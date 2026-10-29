@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","queryScope"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","queryScope"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
-        "宽度","高度","大小（字节）","加入日期","修改日期","拍摄日期","时长（毫秒）","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","相册ID","离线","来源查询"};
+        "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -44,9 +44,10 @@ public class SmartRule {
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
+        if("folder".equals(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","orientation").contains(field))return new String[]{"eq","neq"};
-        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty"};
+        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
         if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
     }
@@ -111,9 +112,13 @@ public class SmartRule {
             if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
             if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
+            if("folder".equals(c.field)){SmartValues.paths(c.value);continue;}
             String v=c.value==null?"":c.value.trim();
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
             if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
+            if(TEXT.containsKey(c.field)&&Arrays.asList("in","notIn").contains(c.op)){
+                try{JSONArray values=new JSONArray(v);if(values.length()==0||values.length()>200)throw new Exception();for(int n=0;n<values.length();n++)if(!(values.get(n) instanceof String)||values.getString(n).trim().isEmpty())throw new Exception();}catch(Exception e){throw new IllegalArgumentException("请选择至少一个有效的文本值");}continue;
+            }
             if(c.op.startsWith("last")){if(!c.field.startsWith("date")||!v.matches("[1-9]\\d{0,3}"))throw new IllegalArgumentException("最近时段数量应为 1–9999");continue;}
             if(NUM.containsKey(c.field)){
                 if(Arrays.asList("between","in","notIn").contains(c.op)){
@@ -155,6 +160,7 @@ public class SmartRule {
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
         if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
+        if("folder".equals(f)){Sql folders=SmartValues.folderSql(c.value,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
             boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
@@ -169,7 +175,10 @@ public class SmartRule {
             String sign=Arrays.asList("portrait","竖图").contains(v)?"<":Arrays.asList("landscape","横图").contains(v)?">":"=";
             return ("neq".equals(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND m.width"+sign+"m.height)";
         }
-        if(TEXT.containsKey(f))return text(TEXT.get(f),op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
+        if(TEXT.containsKey(f)){
+            if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+TEXT.get(f)+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
+            return text(TEXT.get(f),op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
+        }
         if("extension".equals(f)){
             String ext=v.startsWith(".")?v.substring(1):v;
             if(Arrays.asList("isEmpty","isNotEmpty").contains(op))return "m.name "+("isEmpty".equals(op)?"NOT ":"")+"LIKE '%.%'";

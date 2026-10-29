@@ -17,6 +17,7 @@ public final class ToolbarIcons {
             else if("add".equals(type)){canvas.drawLine(4,12,20,12,p);canvas.drawLine(12,4,12,20,p);}
             else if("check".equals(type)){canvas.drawLine(4,12,10,18,p);canvas.drawLine(10,18,21,5,p);}
             else if("close".equals(type)){canvas.drawLine(5,5,19,19,p);canvas.drawLine(19,5,5,19,p);}
+            else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}
             else if("sort".equals(type)){canvas.drawLine(3,6,21,6,p);canvas.drawLine(3,12,16,12,p);canvas.drawLine(3,18,10,18,p);}
             else if("grid".equals(type)){p.setStyle(Paint.Style.FILL);for(int y=0;y<2;y++)for(int x=0;x<2;x++)canvas.drawRect(3+x*10,3+y*10,10+x*10,10+y*10,p);}
             else if("menu".equals(type)){for(int y=5;y<21;y+=7)canvas.drawLine(3,y,21,y,p);}
