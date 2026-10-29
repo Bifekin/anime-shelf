@@ -51,6 +51,18 @@ public final class TagGroups {
             sql.setTransactionSuccessful();return changes;
         }finally{sql.endTransaction();}
     }
+    /** Move only these memberships, retaining other groups and all image annotations. */
+    public int moveMembers(long from,long to,Collection<Long> tags){
+        if(from==to)throw new IllegalArgumentException("请选择另一个标签组");
+        Set<Long> ids=new LinkedHashSet<>(tags);if(ids.isEmpty())throw new IllegalArgumentException("请选择要移动的标签");
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            validate(sql,"tag_groups",Arrays.asList(from,to));validate(sql,"tags",ids);
+            for(long id:ids)try(Cursor q=sql.rawQuery("SELECT 1 FROM tag_group_items WHERE group_id=? AND tag_id=?",new String[]{""+from,""+id})){if(!q.moveToFirst())throw new IllegalArgumentException("组内标签已变化，请刷新后重试");}
+            for(long id:ids){add(to,id);sql.delete("tag_group_items","group_id=? AND tag_id=?",new String[]{""+from,""+id});}
+            sql.setTransactionSuccessful();return ids.size();
+        }finally{sql.endTransaction();}
+    }
     public int deleteTags(Collection<Long> tags){
         Set<Long> ids=new LinkedHashSet<>(tags);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
         try{validate(sql,"tags",ids);int count=0;for(long id:ids)count+=sql.delete("tags","id=?",new String[]{""+id});sql.setTransactionSuccessful();return count;}finally{sql.endTransaction();}

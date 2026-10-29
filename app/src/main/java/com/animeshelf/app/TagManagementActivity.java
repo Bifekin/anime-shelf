@@ -1,0 +1,46 @@
+package com.animeshelf.app;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+
+/** Shared, recycled management rows for tags and organizational groups. */
+public final class TagManagementActivity extends BaseGalleryActivity {
+    boolean groups;AppDatabase db;ListView list;TextView empty;final List<Row> rows=new ArrayList<>();int generation;
+    static final class Row {long id;String name;int count;}
+    public static void open(android.app.Activity a,boolean groups){a.startActivity(new Intent(a,TagManagementActivity.class).putExtra("groups",groups));}
+    @Override protected void onCreate(Bundle state){
+        Ui.prepare(this);super.onCreate(state);groups=getIntent().getBooleanExtra("groups",false);db=AppDatabase.get(this);
+        LinearLayout root=TagUi.column(this);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);setContentView(root);Ui.blueChrome(this,root);
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setBackgroundColor(getColor(R.color.toolbar));root.addView(top,new LinearLayout.LayoutParams(-1,Ui.dp(this,56)));
+        TextView back=new TextView(this);back.setText("←");back.setTextColor(android.graphics.Color.WHITE);back.setTextSize(24);back.setGravity(Gravity.CENTER);back.setContentDescription("返回");top.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-1));back.setOnClickListener(v->finish());
+        TextView title=new TextView(this);title.setId(R.id.title);title.setText(groups?"标签组管理":"标签管理");title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(18);top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        ImageButton add=ToolbarIcons.button(this,"more","更多操作",()->{PopupMenu menu=new PopupMenu(this,top.getChildAt(2));menu.getMenu().add(groups?"新建标签组":"新建标签").setOnMenuItemClickListener(item->{if(groups)TagGroupUi.newGroup(this,id->changed());else TagUi.input(this,"新建标签","标签名","",name->{db.createTag(name);changed();});return true;});menu.show();});top.addView(add);
+        FrameLayout area=new FrameLayout(this);root.addView(area,new LinearLayout.LayoutParams(-1,0,1));list=new ListView(this);list.setId(android.R.id.list);list.setDivider(new android.graphics.drawable.ColorDrawable(getColor(R.color.line)));list.setDividerHeight(Ui.dp(this,1));list.setAdapter(adapter);area.addView(list);
+        empty=Ui.muted(this,groups?"还没有标签组，点右上角菜单新建":"还没有标签，点右上角菜单新建");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));list.setEmptyView(empty);
+    }
+    @Override protected void onResume(){super.onResume();reload();}
+    @Override protected void onFilesChanged(){reload();}
+    void reload(){int token=++generation;TaskUi.worker.execute(()->{List<Row> data=new ArrayList<>();
+        if(groups){for(TagGroups.Group g:new TagGroups(db).groups()){Row row=new Row();row.id=g.id;row.name=g.name;row.count=g.count;data.add(row);}}
+        else for(Models.Tag t:new TagGroups(db).tags(TagGroups.ALL,"",0)){Row row=new Row();row.id=t.id;row.name=t.name;row.count=t.count;data.add(row);}
+        runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;rows.clear();rows.addAll(data);adapter.notifyDataSetChanged();});
+    });}
+    void changed(){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));MetadataQueue.changed(this);reload();}
+    void edit(Row row){
+        TagUi.input(this,groups?"重命名标签组":"重命名标签","新名称",row.name,name->TaskUi.run(this,groups?"重命名标签组":"重命名标签",p->{boolean ok=groups?new TagGroups(db).rename(row.id,name):db.renameTag(row.id,name);if(!ok)throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");return groups?"已重命名标签组":"已更新图库标签；相关图片已加入更新元数据，尚未修改 XMP。";},this::changed));
+    }
+    void groupMenu(Row row,View anchor){TagGroups.Group g=new TagGroups.Group();g.id=row.id;g.name=row.name;g.count=row.count;TagGroupUi.details(this,g,this::changed,anchor);}
+    void remove(Row row){TagUi.confirm(this,groups?"删除标签组":"删除标签",groups?"删除“"+row.name+"”的分组关系，保留标签和图片标注。":"从所有图片和标签组移除“"+row.name+"”，不删除图片。相关图片将进入更新元数据；XMP 在明确保存前保持原样。",()->TaskUi.run(this,groups?"删除标签组":"删除标签",p->{if(groups)new TagGroups(db).delete(row.id);else db.deleteTag(row.id);return groups?"已删除分组，标签和图片保留。":"已从图库移除标签，相关图片等待保存元数据。";},this::changed));}
+    final BaseAdapter adapter=new BaseAdapter(){
+        public int getCount(){return rows.size();}public Row getItem(int n){return rows.get(n);}public long getItemId(int n){return getItem(n).id;}
+        public View getView(int n,View recycled,ViewGroup parent){Holder h=recycled!=null?(Holder)recycled.getTag():null;
+            if(h==null){h=new Holder();h.row=new LinearLayout(TagManagementActivity.this);h.row.setGravity(Gravity.CENTER_VERTICAL);h.row.setPadding(Ui.dp(TagManagementActivity.this,12),0,Ui.dp(TagManagementActivity.this,4),0);h.row.setMinimumHeight(Ui.dp(TagManagementActivity.this,64));LinearLayout words=TagUi.column(TagManagementActivity.this);h.row.addView(words,new LinearLayout.LayoutParams(0,-2,1));h.name=Ui.muted(TagManagementActivity.this,"");h.name.setTextSize(16);h.name.setMaxLines(2);h.name.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(h.name);h.count=Ui.muted(TagManagementActivity.this,"");h.count.setPadding(0,Ui.dp(TagManagementActivity.this,3),0,0);words.addView(h.count);h.edit=ToolbarIcons.button(TagManagementActivity.this,"edit","重命名",()->{});h.edit.setImageDrawable(new MenuUi.Glyph("edit",getColor(R.color.text)));h.row.addView(h.edit);h.delete=ToolbarIcons.button(TagManagementActivity.this,"close","删除",()->{});h.delete.setImageDrawable(new ToolbarIcons.Icon("close",getColor(R.color.text)));h.row.addView(h.delete);h.row.setTag(h);}
+            Row row=getItem(n);h.name.setText(row.name);h.name.setTextColor(row.count>0?getColor(R.color.text):getColor(R.color.muted));h.name.setAlpha(row.count>0?1f:.55f);h.count.setText(groups?"组内标签："+row.count:"带标签："+row.count);h.count.setTextColor(getColor(R.color.accent));h.count.setAlpha(row.count>0?1f:.4f);h.edit.setContentDescription((groups?"编辑标签组：":"重命名：")+row.name);h.delete.setContentDescription("删除："+row.name);h.edit.setOnClickListener(v->{if(groups)groupMenu(row,v);else edit(row);});h.delete.setOnClickListener(v->remove(row));h.row.setOnClickListener(v->{if(groups)groupMenu(row,v);});return h.row;
+        }
+    };
+    static final class Holder {LinearLayout row;TextView name,count;ImageButton edit,delete;}
+    @Override protected void onDestroy(){generation++;super.onDestroy();}
+}

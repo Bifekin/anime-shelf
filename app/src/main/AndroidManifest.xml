@@ -54,6 +54,7 @@
             android:name=".FoldersActivity"
             android:exported="false" />
 
+        <activity android:name=".TagManagementActivity" android:exported="false" />
         <activity android:name=".ToolsActivity" android:exported="false" />
         <activity android:name=".MetadataStatusActivity" android:exported="false" />
         <activity android:name=".TrashActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />

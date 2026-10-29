@@ -66,7 +66,7 @@ public final class SidecarManager {
                     s.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
                     if(data.tagsPresent&&j.baseline==null)s.delete("media_tags","media_id=? AND source='EMBEDDED'",new String[]{""+m.id});
                     if(data.tagsPresent&&(force||j.baseline!=null))s.delete("media_tags","media_id=?",new String[]{""+m.id});
-                    for(String tag:data.tags)db.addTagToMedia(m.id,tag,"IMPORT",1);
+                    for(String tag:data.tags){long tagId=force?db.createMetadataTag(tag):db.createTag(tag);if(tagId>0)db.addTagToMedia(m.id,tagId,"IMPORT",1);}
                     if(data.rating!=null)db.setRating(m.id,data.rating);
                     if(data.favorite!=null)db.setFavorite(m.id,data.favorite);
                     s.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");

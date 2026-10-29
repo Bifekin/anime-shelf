@@ -582,15 +582,23 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}return id;
     }
 
+    /** Explicit adoption of disk metadata uses its literal names, not search aliases. */
+    public long createMetadataTag(String name){
+        String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("元数据标签名为空");
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
+            long id=-1;try(Cursor q=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
+            if(id<0){ContentValues v=new ContentValues();v.put("name",clean);v.put("created_at",System.currentTimeMillis());id=sql.insertOrThrow("tags",null,v);}
+            sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();return id;
+        }finally{sql.endTransaction();}
+    }
     public boolean renameTag(long id, String name) {
-        ContentValues v = new ContentValues();
-        v.put("name", name.trim());
-        try {
-            return getWritableDatabase().update("tags", v, "id=?",
-                    new String[]{String.valueOf(id)}) > 0;
-        } catch (Exception e) {
-            return false;
-        }
+        String clean=name==null?"":name.trim();if(clean.isEmpty())return false;
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
+            try(Cursor alias=sql.rawQuery("SELECT 1 FROM tag_aliases WHERE alias=? AND tag_id<>?",new String[]{clean,""+id})){if(alias.moveToFirst())return false;}
+            ContentValues v=new ContentValues();v.put("name",clean);boolean ok=sql.update("tags",v,"id=?",new String[]{""+id})>0;
+            if(ok)sql.execSQL("UPDATE sidecar_jobs SET error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) AND status='PENDING'",new Object[]{id});
+            sql.setTransactionSuccessful();return ok;
+        }catch(Exception error){return false;}finally{sql.endTransaction();}
     }
 
     public void deleteTag(long id) {

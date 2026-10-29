@@ -122,11 +122,11 @@ public class ActivitySmokeTest {
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);View root=main.get().getWindow().getDecorView();
             assertEquals("标签组",((TextView)main.get().findViewById(R.id.title)).getText().toString());drain();assertEquals(3,tagAdapter(root).getCount());
-            text(root,"全部标签 ▾").performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();((ListView)dialog.findViewById(android.R.id.list)).performItemClick(null,2,2);drain();
+            text(root," · 全部标签").performClick();PopupMenu dialog=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();dialog.getMenu().performIdentifierAction(2,0);drain();
             assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
-            drain();View root=main.get().getWindow().getDecorView();assertNotNull(text(root,"角色 ▾"));assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);
+            drain();View root=main.get().getWindow().getDecorView();assertNotNull(text(root," · 角色"));assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);
         }
     }
     @Test public void tagSelectionSurvivesFilteringAndRotationAndBackOnlyCancelsSelection()throws Exception{
@@ -134,7 +134,7 @@ public class ActivitySmokeTest {
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);drain();TagBrowser browser=(TagBrowser)field.get(main.get());int position=0;for(int i=0;i<browser.adapter.getCount();i++)if(browser.adapter.getItem(i).id==a)position=i;
             assertTrue(browser.grid.getOnItemLongClickListener().onItemLongClick(browser.grid,null,position,a));assertTrue(browser.isSelecting());assertTrue(browser.adapter.selected.contains(a));browser.toggle(0);assertFalse(browser.adapter.selected.contains(0L));
-            browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("已选 2 个标签",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
+            browser.toggleSearch();assertEquals(View.GONE,browser.search.getVisibility());browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("已选 2 个标签",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
             drain();TagBrowser browser=(TagBrowser)field.get(main.get());assertTrue(browser.isSelecting());assertEquals(2,browser.adapter.selected.size());assertEquals("作品乙",browser.search.getText().toString());main.get().onBackPressed();assertFalse(main.get().isFinishing());assertFalse(browser.isSelecting());assertTrue(browser.adapter.selected.isEmpty());
