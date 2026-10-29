@@ -155,7 +155,7 @@ public final class LibraryBackup {
             }finally{db.execSQL("DETACH DATABASE restored");}
             if(backup.has("display")){
                 JSONObject display=new JSONObject(backup.getString("display"));SharedPreferences.Editor editor=c.getSharedPreferences("display",0).edit();
-                Iterator<String> names=display.keys();Set<String> allowed=new HashSet<>(Arrays.asList("tagEditorAllLayout","tagEditorGroupLayout","theme","sort","columns","fit","advanceRating","slideSeconds","sortAscending","tagSort","tagAscending","tagView","tagColumns","showUntaggedTag","folderSort","folderAscending","albumSort","albumAscending","folderView","albumView","dateGrouping","dateGroupUnit","namePrefixChars"));
+                Iterator<String> names=display.keys();Set<String> allowed=new HashSet<>(Arrays.asList("tagEditorCurrentLayout","tagEditorAllLayout","tagEditorGroupLayout","theme","sort","columns","fit","advanceRating","slideSeconds","sortAscending","tagSort","tagAscending","tagView","tagColumns","showUntaggedTag","folderSort","folderAscending","albumSort","albumAscending","folderView","albumView","dateGrouping","dateGroupUnit","namePrefixChars"));
                 while(names.hasNext()){
                     String key=names.next();if(!allowed.contains(key))continue;Object value=display.get(key);
                     if(value instanceof Boolean)editor.putBoolean(key,(Boolean)value);

@@ -48,11 +48,11 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         List<TagChipAdapter.Chip> current=new ArrayList<>(),quick=new ArrayList<>(),all=new ArrayList<>();
         for(long id:draft.tags.keySet())if(draft.current(id))current.add(new TagChipAdapter.Chip(draft,id));
         for(long id:shortcutIds)if(draft.tags.containsKey(id)&&draft.matches(id,text))quick.add(new TagChipAdapter.Chip(draft,id));for(long id:draft.candidates(TagGroups.ALL,text))all.add(new TagChipAdapter.Chip(draft,id));
-        int width=Math.max(Ui.dp(this,100),(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,24));Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setTextSize(14*getResources().getDisplayMetrics().scaledDensity);String groupName=activeGroupName;boolean selectableGroup=hasGroups;int groupLayout=getSharedPreferences("display",0).getInt("tagEditorGroupLayout",0),allLayout=getSharedPreferences("display",0).getInt("tagEditorAllLayout",0);
+        int width=Math.max(Ui.dp(this,100),(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,24));Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setTextSize(14*getResources().getDisplayMetrics().scaledDensity);String groupName=activeGroupName;boolean selectableGroup=hasGroups;int currentLayout=getSharedPreferences("display",0).getInt("tagEditorCurrentLayout",0),groupLayout=getSharedPreferences("display",0).getInt("tagEditorGroupLayout",0),allLayout=getSharedPreferences("display",0).getInt("tagEditorAllLayout",0);
         status.setVisibility(View.GONE);save.setEnabled(draft.dirty());save.setAlpha(save.isEnabled()?1f:.4f);save.setContentDescription("保存标签，"+ids.size()+" 张图片，"+draft.changes.size()+" 项更改");updateSearchUi();
         TaskUi.worker.execute(()->{List<TagChipAdapter.Row> rows=new ArrayList<>();
             if(text.trim().isEmpty()){
-                TagChipAdapter.section(rows,"当前标签",current,width,paint,Ui.dp(this,24),Ui.dp(this,6));int heading=rows.size();
+                TagChipAdapter.section(rows,"当前标签",current,width,paint,Ui.dp(this,24),Ui.dp(this,6),currentLayout);rows.get(0).menuKey="current";int heading=rows.size();
                 TagChipAdapter.section(rows,groupName.isEmpty()?"标签组":"标签组 · "+groupName,quick,width,paint,Ui.dp(this,24),Ui.dp(this,6),groupLayout);rows.get(heading).header=groupName.isEmpty()?"标签组":"标签组 · "+groupName;rows.get(heading).groupSelector=selectableGroup;rows.get(heading).menuKey="group";
                 int allHeading=rows.size();TagChipAdapter.section(rows,"全部标签 ("+all.size()+")",all,width,paint,Ui.dp(this,24),Ui.dp(this,6),allLayout);rows.get(allHeading).menuKey="all";
             }else{TagChipAdapter.section(rows,"搜索结果",all,width,paint,Ui.dp(this,24),Ui.dp(this,6),allLayout);rows.get(0).menuKey="all";}
@@ -70,7 +70,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         PopupMenu menu=new PopupMenu(this,anchor);boolean groups="group".equals(section);
         if(groups){menu.getMenu().add(0,0,0,"创建新组");menu.getMenu().add(0,1,1,"编辑此组").setEnabled(group>0);menu.getMenu().add(0,2,2,"删除此组").setEnabled(group>0);}
         android.view.SubMenu views=menu.getMenu().addSubMenu(0,50,3,"视图");String[] labels={"流","1列","2列","3列","4列"};for(int i=0;i<labels.length;i++)views.add(1,100+i,i,labels[i]);
-        menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n>=100&&n<=104){getSharedPreferences("display",0).edit().putInt(groups?"tagEditorGroupLayout":"tagEditorAllLayout",n-100).apply();rebuild();return true;}
+        menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n>=100&&n<=104){getSharedPreferences("display",0).edit().putInt(groups?"tagEditorGroupLayout":"current".equals(section)?"tagEditorCurrentLayout":"tagEditorAllLayout",n-100).apply();rebuild();return true;}
             if(groups&&n==0)TagGroupEditor.open(this,0,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
             if(groups&&n==1)TagGroupEditor.open(this,group,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
             if(groups&&n==2){long deleting=group;TagUi.confirm(this,"删除此组","是否删除“"+activeGroupName+"”？标签与图片标注保留。",()->TaskUi.load(this,"删除标签组",()->{new TagGroups(AppDatabase.get(this)).delete(deleting);return true;},done->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(0);}));}return n!=50;
