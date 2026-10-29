@@ -11,6 +11,7 @@ final class TagDraft {
     final List<Long> media;
     final Map<Long,Models.Tag> tags=new LinkedHashMap<>();
     final Map<Long,Integer> counts;final Map<Long,Integer> changes=new LinkedHashMap<>();
+    final Set<Long> touched=new LinkedHashSet<>();
     final Map<String,Long> names=new HashMap<>();final Map<Long,Set<Long>> memberships=new HashMap<>();
     final Map<Long,String> searchable=new HashMap<>();long next=-1;
     TagDraft(List<Long> ids,Map<Long,Integer> summary){media=new ArrayList<>(new LinkedHashSet<>(ids));counts=new HashMap<>(summary);}
@@ -33,6 +34,7 @@ final class TagDraft {
     void set(long id,int action){
         if(!tags.containsKey(id))throw new IllegalArgumentException("标签已变化，请重新打开标注页");
         if(action==ADD&&original(id)==media.size()||action==REMOVE&&original(id)==0)action=KEEP;
+        if(action!=KEEP)touched.add(id);
         if(action==KEEP)changes.remove(id);else changes.put(id,action);
     }
     void toggle(long id,boolean removeOnly){
@@ -46,6 +48,7 @@ final class TagDraft {
         Long id=names.get(name);if(id==null){Models.Tag t=new Models.Tag();t.id=next--;t.name=name;register(t);id=t.id;}set(id,ADD);return id;
     }
     boolean dirty(){return !changes.isEmpty();}
+    boolean current(long id){return original(id)>0||touched.contains(id);}
     String label(long id){return tags.get(id).name;}
     boolean matches(long id,String text){return searchable.getOrDefault(id,"").contains(text.trim().toLowerCase(Locale.ROOT));}
     List<Long> candidates(long group,String text){
@@ -54,12 +57,14 @@ final class TagDraft {
     String json()throws JSONException{
         JSONArray draft=new JSONArray(),actions=new JSONArray();for(Models.Tag t:tags.values())if(t.id<0)draft.put(new JSONArray().put(t.id).put(t.name));
         for(Map.Entry<Long,Integer> e:changes.entrySet())actions.put(new JSONArray().put(e.getKey()).put(e.getValue()));
-        return new JSONObject().put("new",draft).put("changes",actions).toString();
+        JSONArray visited=new JSONArray();for(long id:touched)visited.put(id);
+        return new JSONObject().put("new",draft).put("changes",actions).put("touched",visited).toString();
     }
     void restore(String raw)throws JSONException{
         if(raw==null||raw.isEmpty())return;JSONObject saved=new JSONObject(raw);JSONArray added=saved.getJSONArray("new");
         for(int i=0;i<added.length();i++){JSONArray row=added.getJSONArray(i);Models.Tag tag=new Models.Tag();tag.id=row.getLong(0);tag.name=row.getString(1);if(tag.id>=0)throw new JSONException("草稿标签无效");register(tag);next=Math.min(next,tag.id-1);}
         JSONArray actions=saved.getJSONArray("changes");for(int i=0;i<actions.length();i++){JSONArray row=actions.getJSONArray(i);long id=row.getLong(0);int action=row.getInt(1);if(action!=ADD&&action!=REMOVE)throw new JSONException("草稿操作无效");if(!tags.containsKey(id))throw new JSONException("草稿中的标签已被删除，请重新标注");set(id,action);}
+        JSONArray visited=saved.optJSONArray("touched");if(visited!=null)for(int i=0;i<visited.length();i++){long id=visited.getLong(i);if(tags.containsKey(id))touched.add(id);}
     }
     int commit(Context context,TaskUi.Progress progress)throws Exception{
         if(!dirty())return 0;AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();

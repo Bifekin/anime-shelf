@@ -1,1 +1,1 @@
-<resources><item name="btnTagSelectionMenu" type="id"/></resources>
+<resources><item name="btnTagSelectionMenu" type="id"/><item name="tagEditorSearch" type="id"/><item name="btnClearTagSearch" type="id"/><item name="btnSaveTags" type="id"/><item name="btnTagEditorMore" type="id"/><item name="tagEditorAdd" type="id"/><item name="tagEditorPreview" type="id"/></resources>
