@@ -12,6 +12,7 @@ public final class ToolbarIcons {
         final String type;final Paint p=new Paint(3);Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}
         @Override public void draw(Canvas canvas){int save=canvas.save();canvas.translate(getBounds().left,getBounds().top);canvas.scale(getBounds().width()/24f,getBounds().height()/24f);p.setStyle(Paint.Style.STROKE);
             if("search".equals(type)){canvas.drawCircle(10,10,6,p);canvas.drawLine(14.5f,14.5f,21,21,p);}
+            else if("moreHorizontal".equals(type)){p.setStyle(Paint.Style.FILL);for(int x=5;x<=19;x+=7)canvas.drawCircle(x,12,1.7f,p);}
             else if("filter".equals(type)){Path path=new Path();path.moveTo(3,4);path.lineTo(21,4);path.lineTo(14,12);path.lineTo(14,20);path.lineTo(10,18);path.lineTo(10,12);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("check".equals(type)){canvas.drawLine(4,12,10,18,p);canvas.drawLine(10,18,21,5,p);}
             else if("close".equals(type)){canvas.drawLine(5,5,19,19,p);canvas.drawLine(19,5,5,19,p);}

@@ -13,7 +13,7 @@ import java.util.List;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 10;
+    static final int DB_VERSION = 11;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -154,6 +154,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<8)LibrarySchema.install(db);
         if(oldVersion<9)LibrarySchema.install(db);
         if(oldVersion<10)LibrarySchema.install(db);
+        if(oldVersion<11)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------

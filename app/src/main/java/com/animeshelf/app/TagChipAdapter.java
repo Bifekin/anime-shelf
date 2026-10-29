@@ -13,30 +13,41 @@ import java.util.function.LongConsumer;
 final class TagChipAdapter extends BaseAdapter {
     static final class Chip {
         final long id;final String label,description;final int state,change;final boolean dashed;
+        Chip(long key,String name,boolean selected){id=key;label=name;state=selected?TagDraft.ALL:TagDraft.NONE;change=0;dashed=false;description=name+(selected?"，已加入组":"，未加入组");}
         Chip(TagDraft draft,long key){id=key;label=draft.label(key);state=draft.state(key);change=draft.changes.getOrDefault(key,0);dashed=draft.original(key)==0&&draft.touched.contains(key);description=draft.tags.get(key).name+"，"+(state==TagDraft.ALL?"全部选中":state==TagDraft.SOME?"部分已有，保持原状":"全部不选")+"，"+draft.amount(key)+" / "+draft.media.size()+(change==TagDraft.ADD?"，本次添加":change==TagDraft.REMOVE?"，本次移除":"");}
     }
-    static final class Row {String header;boolean groupSelector;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
-    final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;List<Row> rows=new ArrayList<>();
+    static final class Row {String header,menuKey;boolean groupSelector;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
+    final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
-    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){context=c;clicked=action;chooseGroup=group;}
+    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){this(c,action,group,null);}
+    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){context=c;clicked=action;chooseGroup=group;this.menu=menu;}
     static void section(List<Row> rows,String title,List<Chip> chips,int available,Paint paint,int padding,int gap){
+        section(rows,title,chips,available,paint,padding,gap,0);
+    }
+    static void section(List<Row> rows,String title,List<Chip> chips,int available,Paint paint,int padding,int gap,int columns){
+        columns=Math.max(0,Math.min(4,columns));
         Row header=new Row();header.header=title+(chips.isEmpty()?" · 暂无":"");rows.add(header);Row current=null;int used=0;
+        if(columns>0){int side=Math.max(1,(available-gap*(columns-1))/columns);for(int i=0;i<chips.size();i++){if(i%columns==0){current=new Row();current.columns=columns;rows.add(current);}current.chips.add(chips.get(i));current.widths.add(side);}return;}
         for(Chip chip:chips){int width=Math.min(available,Math.max(padding*2,(int)Math.ceil(paint.measureText(chip.label))+padding));
             if(current==null||used+width>available){current=new Row();rows.add(current);used=0;}current.chips.add(chip);current.widths.add(width);used+=width+gap;}
     }
     void items(List<Row> value){rows=value;notifyDataSetChanged();}
     public int getCount(){return rows.size();}public Row getItem(int p){return rows.get(p);}public long getItemId(int p){return p;}
     public int getViewTypeCount(){return 2;}public int getItemViewType(int p){return rows.get(p).header==null?1:0;}public boolean isEnabled(int p){return rows.get(p).groupSelector;}
+    static final class Header {LinearLayout root;TextView label;ImageButton more;}
     static final class Holder {LinearLayout root;List<TextView> chips=new ArrayList<>();}
     @Override public View getView(int position,View recycled,ViewGroup parent){
-        Row row=getItem(position);if(row.header!=null){TextView label=recycled instanceof TextView?(TextView)recycled:Ui.title(context,"",16);label.setText(row.header);label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);label.setPadding(Ui.dp(context,14),Ui.dp(context,16),Ui.dp(context,10),Ui.dp(context,8));label.setLayoutParams(new AbsListView.LayoutParams(-1,-2));label.setOnClickListener(row.groupSelector&&chooseGroup!=null?v->chooseGroup.accept(v):null);label.setClickable(row.groupSelector&&chooseGroup!=null);label.setContentDescription(row.groupSelector?"选择"+row.header:row.header);return label;}
+        Row row=getItem(position);if(row.header!=null){Header holder=recycled!=null&&recycled.getTag() instanceof Header?(Header)recycled.getTag():new Header();
+            if(holder.root==null){holder.root=new LinearLayout(context);holder.root.setGravity(Gravity.CENTER_VERTICAL);holder.root.setPadding(Ui.dp(context,14),Ui.dp(context,8),Ui.dp(context,6),0);holder.root.setMinimumHeight(Ui.dp(context,44));holder.root.setTag(holder);holder.label=Ui.title(context,"",16);holder.label.setSingleLine(true);holder.label.setEllipsize(TextUtils.TruncateAt.END);holder.root.addView(holder.label,new LinearLayout.LayoutParams(0,-2,1));holder.more=new ImageButton(context);holder.more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",context.getColor(R.color.text)));holder.more.setPadding(Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10));holder.more.setBackgroundColor(Color.TRANSPARENT);holder.root.addView(holder.more,new LinearLayout.LayoutParams(Ui.dp(context,40),Ui.dp(context,40)));}
+            holder.label.setText(row.header);holder.root.setOnClickListener(row.groupSelector&&chooseGroup!=null?v->chooseGroup.accept(v):null);holder.root.setClickable(row.groupSelector&&chooseGroup!=null);holder.root.setContentDescription(row.groupSelector?"选择"+row.header:row.header);boolean hasMenu=row.menuKey!=null&&menu!=null;holder.more.setVisibility(hasMenu?View.VISIBLE:View.GONE);holder.more.setContentDescription("group".equals(row.menuKey)?"标签组操作":"全部标签视图");holder.more.setOnClickListener(hasMenu?v->menu.accept(row.menuKey,v):null);return holder.root;
+        }
         Holder holder=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():new Holder();
         if(holder.root==null){holder.root=new LinearLayout(context);holder.root.setGravity(Gravity.CENTER_VERTICAL);holder.root.setPadding(Ui.dp(context,12),Ui.dp(context,2),Ui.dp(context,6),Ui.dp(context,2));holder.root.setTag(holder);holder.root.setLayoutParams(new AbsListView.LayoutParams(-1,-2));}
         while(holder.chips.size()<row.chips.size()){
             TextView chip=new TextView(context);chip.setTextSize(14);chip.setGravity(Gravity.CENTER);chip.setSingleLine();chip.setEllipsize(TextUtils.TruncateAt.END);chip.setPadding(Ui.dp(context,10),Ui.dp(context,6),Ui.dp(context,10),Ui.dp(context,6));chip.setMinHeight(Ui.dp(context,36));chip.setClickable(true);chip.setFocusable(true);chip.setOnClickListener(v->clicked.accept((Long)v.getTag()));holder.chips.add(chip);holder.root.addView(chip);
         }
         for(int i=0;i<holder.chips.size();i++){
-            TextView view=holder.chips.get(i);if(i>=row.chips.size()){view.setVisibility(View.GONE);continue;}Chip chip=row.chips.get(i);view.setVisibility(View.VISIBLE);view.setTag(chip.id);view.setText(chip.label);view.setContentDescription(chip.description);view.setSelected(chip.state==TagDraft.ALL);
+            TextView view=holder.chips.get(i);if(i>=row.chips.size()){view.setVisibility(View.GONE);continue;}Chip chip=row.chips.get(i);view.setVisibility(View.VISIBLE);view.setTag(chip.id);view.setText(chip.label);view.setGravity(row.columns>0?Gravity.CENTER_VERTICAL|Gravity.START:Gravity.CENTER);view.setContentDescription(chip.description);view.setSelected(chip.state==TagDraft.ALL);
             int color=chip.state==TagDraft.ALL?0xff3f51b5:chip.state==TagDraft.SOME?0xff555555:Color.TRANSPARENT;
             GradientDrawable background=new GradientDrawable();background.setColor(color);background.setCornerRadius(Ui.dp(context,3));int stroke=chip.state==TagDraft.NONE||chip.dashed?context.getColor(R.color.muted):color;if(chip.dashed)background.setStroke(Ui.dp(context,1),stroke,Ui.dp(context,4),Ui.dp(context,3));else background.setStroke(Ui.dp(context,1),stroke);view.setBackground(background);view.setTextColor(chip.state==TagDraft.NONE?context.getColor(R.color.text):Color.WHITE);
             LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(row.widths.get(i),-2);params.rightMargin=Ui.dp(context,6);view.setLayoutParams(params);

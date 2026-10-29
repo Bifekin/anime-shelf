@@ -32,6 +32,12 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
+        Set<String> groupColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tag_groups)",null)){while(q.moveToNext())groupColumns.add(q.getString(1));}
+        if(!groupColumns.contains("recent_count"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN recent_count INTEGER NOT NULL DEFAULT 0 CHECK(recent_count BETWEEN 0 AND 50)");
+        if(!groupColumns.contains("frequent_count"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN frequent_count INTEGER NOT NULL DEFAULT 0 CHECK(frequent_count BETWEEN 0 AND 50)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_usage(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,last_used INTEGER NOT NULL DEFAULT 0,use_count INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_usage_recent ON tag_usage(last_used DESC,tag_id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_usage_frequent ON tag_usage(use_count DESC,last_used DESC,tag_id DESC)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_group_items(group_id INTEGER REFERENCES tag_groups(id) ON DELETE CASCADE,tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE,PRIMARY KEY(group_id,tag_id))");
         db.execSQL("CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,tags TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS import_profiles(name TEXT PRIMARY KEY,config TEXT NOT NULL)");

@@ -8,15 +8,15 @@ import java.util.*;
 public final class TagGroups {
     public static final long ALL=-1,UNGROUPED=0;
     public static final class Group {
-        public long id;public String name;public int count;
+        public long id;public String name;public int count,recentCount,frequentCount;
         public String label(){return name+" · "+count+" 个标签";}
     }
     final AppDatabase db;
     public TagGroups(AppDatabase database){db=database;}
     public List<Group> groups(){
         List<Group> rows=new ArrayList<>();
-        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT g.id,g.name,COUNT(gi.tag_id) FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE,g.id",null)){
-            while(q.moveToNext()){Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);rows.add(g);}
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT g.id,g.name,COUNT(gi.tag_id),g.recent_count,g.frequent_count FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE,g.id",null)){
+            while(q.moveToNext()){Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);g.recentCount=q.getInt(3);g.frequentCount=q.getInt(4);rows.add(g);}
         }return rows;
     }
     public long create(String name){
@@ -31,6 +31,29 @@ public final class TagGroups {
         try{return db.getWritableDatabase().update("tag_groups",v,"id=?",new String[]{""+id})>0;}catch(Exception e){return false;}
     }
     public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
+    public Group get(long id){for(Group g:groups())if(g.id==id)return g;return null;}
+    public long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent){
+        String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入组名称");
+        if(recent<0||recent>50||frequent<0||frequent>50)throw new IllegalArgumentException("动态标签数量应为 0 到 50");
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{validate(sql,"tags",new LinkedHashSet<>(members));ContentValues v=new ContentValues();v.put("name",clean);v.put("recent_count",recent);v.put("frequent_count",frequent);
+            if(id==0)id=sql.insertOrThrow("tag_groups",null,v);else if(sql.update("tag_groups",v,"id=?",new String[]{""+id})!=1)throw new IllegalArgumentException("标签组已不存在，请刷新");
+            setMembers(id,members);sql.setTransactionSuccessful();return id;
+        }catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IllegalArgumentException("组名称重复，或标签已变化");}finally{sql.endTransaction();}
+    }
+    static void recordUse(AppDatabase db,long tag,long now){
+        SQLiteDatabase sql=db.getWritableDatabase();sql.execSQL("INSERT OR IGNORE INTO tag_usage(tag_id) VALUES(?)",new Object[]{tag});sql.execSQL("UPDATE tag_usage SET last_used=?,use_count=use_count+1 WHERE tag_id=?",new Object[]{now,tag});
+    }
+    /** Fixed members plus independent recent/frequent lists; the union never changes membership. */
+    public List<Long> shortcuts(long group){
+        Group definition=get(group);if(definition==null)return Collections.emptyList();LinkedHashSet<Long> fixed=new LinkedHashSet<>();
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT t.id FROM tags t JOIN tag_group_items gi ON gi.tag_id=t.id WHERE gi.group_id=? ORDER BY t.name COLLATE NOCASE,t.id",new String[]{""+group})){while(q.moveToNext())fixed.add(q.getLong(0));}
+        LinkedHashSet<Long> result=new LinkedHashSet<>(fixed);for(int type=0;type<2;type++){int limit=type==0?definition.recentCount:definition.frequentCount;if(limit==0)continue;int count=0;
+            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT tag_id FROM tag_usage WHERE use_count>0 ORDER BY "+(type==0?"last_used DESC,tag_id DESC":"use_count DESC,last_used DESC,tag_id DESC"),null)){
+                while(count<limit&&q.moveToNext()){long id=q.getLong(0);if(!fixed.contains(id)){result.add(id);count++;}}
+            }
+        }return new ArrayList<>(result);
+    }
     public Set<Long> forTag(long id){
         Set<Long> ids=new LinkedHashSet<>();try(Cursor q=db.getReadableDatabase().rawQuery("SELECT group_id FROM tag_group_items WHERE tag_id=?",new String[]{""+id})){while(q.moveToNext())ids.add(q.getLong(0));}return ids;
     }

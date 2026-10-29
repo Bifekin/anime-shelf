@@ -22,6 +22,10 @@ public final class LibraryOps {
             try{
                 JSONObject before=snapshot(id);change.apply(id);JSONObject after=snapshot(id);
                 if(!before.toString().equals(after.toString())){
+                    if(!label.startsWith("导入-")&&!label.startsWith("审核-")){
+                        Set<String> oldNames=new HashSet<>();JSONArray oldTags=before.getJSONArray("tags"),newTags=after.getJSONArray("tags");for(int i=0;i<oldTags.length();i++)oldNames.add(oldTags.getString(i));
+                        for(int i=0;i<newTags.length();i++)if(!oldNames.contains(newTags.getString(i)))try(Cursor tag=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{newTags.getString(i)})){if(tag.moveToFirst())TagGroups.recordUse(db,tag.getLong(0),System.currentTimeMillis());}
+                    }
                     ContentValues v=new ContentValues();v.put("kind",group);v.put("created_at",System.currentTimeMillis());
                     v.put("payload",new JSONObject().put("id",id).put("before",before).put("after",after).toString());sql.insertOrThrow("edit_history",null,v);
                 }
@@ -99,6 +103,8 @@ public final class LibraryOps {
             sql.execSQL("INSERT OR IGNORE INTO media_tags SELECT media_id,?,source,confidence,confirmed FROM media_tags WHERE tag_id=?",new Object[]{to,from});
             sql.execSQL("UPDATE tag_aliases SET tag_id=? WHERE tag_id=?",new Object[]{to,from});
             sql.execSQL("UPDATE tag_group_items SET tag_id=? WHERE tag_id=? AND NOT EXISTS(SELECT 1 FROM tag_group_items b WHERE b.group_id=tag_group_items.group_id AND b.tag_id=?)",new Object[]{to,from,to});
+            sql.execSQL("INSERT OR IGNORE INTO tag_usage(tag_id) SELECT ? WHERE EXISTS(SELECT 1 FROM tag_usage WHERE tag_id=?)",new Object[]{to,from});
+            sql.execSQL("UPDATE tag_usage SET last_used=MAX(last_used,COALESCE((SELECT last_used FROM tag_usage WHERE tag_id=?),0)),use_count=use_count+COALESCE((SELECT use_count FROM tag_usage WHERE tag_id=?),0) WHERE tag_id=?",new Object[]{from,from,to});
             sql.delete("tags","id=?",new String[]{""+from});alias(to,old.name);
             List<Object[]> rules=new ArrayList<>();
             try(Cursor c=sql.rawQuery("SELECT id,rule_json FROM albums WHERE is_smart=1",null)){while(c.moveToNext())rules.add(new Object[]{c.getLong(0),c.getString(1)});}

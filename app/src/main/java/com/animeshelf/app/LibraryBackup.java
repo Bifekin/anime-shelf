@@ -13,7 +13,7 @@ import java.util.zip.*;
 /** Streaming archive and isolated SQLite staging keep 100k-record restore off the Java heap. */
 public final class LibraryBackup {
     static final String[] TABLES={"folders","media","tags","albums","album_items","media_tags","suggestions",
-        "tag_aliases","tag_groups","tag_group_items","templates","import_profiles","label_rules","folder_rules",
+        "tag_aliases","tag_groups","tag_group_items","tag_usage","templates","import_profiles","label_rules","folder_rules",
         "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order"};
     public static void beforeUpgrade(Context c,SQLiteDatabase db,int version){
         File dir=new File(c.getFilesDir(),"migration-backups");dir.mkdirs();
@@ -155,7 +155,7 @@ public final class LibraryBackup {
             }finally{db.execSQL("DETACH DATABASE restored");}
             if(backup.has("display")){
                 JSONObject display=new JSONObject(backup.getString("display"));SharedPreferences.Editor editor=c.getSharedPreferences("display",0).edit();
-                Iterator<String> names=display.keys();Set<String> allowed=new HashSet<>(Arrays.asList("theme","sort","columns","fit","advanceRating","slideSeconds","sortAscending","tagSort","tagAscending","tagView","tagColumns","showUntaggedTag","folderSort","folderAscending","albumSort","albumAscending","folderView","albumView","dateGrouping","dateGroupUnit","namePrefixChars"));
+                Iterator<String> names=display.keys();Set<String> allowed=new HashSet<>(Arrays.asList("tagEditorAllLayout","tagEditorGroupLayout","theme","sort","columns","fit","advanceRating","slideSeconds","sortAscending","tagSort","tagAscending","tagView","tagColumns","showUntaggedTag","folderSort","folderAscending","albumSort","albumAscending","folderView","albumView","dateGrouping","dateGroupUnit","namePrefixChars"));
                 while(names.hasNext()){
                     String key=names.next();if(!allowed.contains(key))continue;Object value=display.get(key);
                     if(value instanceof Boolean)editor.putBoolean(key,(Boolean)value);
