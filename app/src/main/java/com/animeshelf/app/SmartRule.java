@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","queryScope"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","unavailable","queryScope"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","来源查询"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","条件暂不可用","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -44,6 +44,7 @@ public class SmartRule {
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
+        if("unavailable".equals(field))return new String[]{"eq"};
         if("folder".equals(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef","orientation").contains(field))return new String[]{"eq","neq"};
@@ -162,6 +163,7 @@ public class SmartRule {
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
         if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
+        if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
         if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
         if("folder".equals(f)){Sql folders=SmartValues.folderSql(c.value,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
         if("tag".equals(f)||"tagId".equals(f)){

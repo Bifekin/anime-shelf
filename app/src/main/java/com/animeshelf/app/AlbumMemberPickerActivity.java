@@ -1,0 +1,39 @@
+package com.animeshelf.app;
+import android.content.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.lang.ref.WeakReference;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Dedicated staged multi-picker; filtering and paging do not discard chosen members. */
+public final class AlbumMemberPickerActivity extends BaseGalleryActivity {
+    long albumId;boolean remove,restoring;String restoreToken;String filename="";final LinkedHashSet<Long> chosen=new LinkedHashSet<>();
+    MediaGridView grid;MediaAdapter adapter;PagedGrid pager;MediaBrowseUi browse;TextView title,status,empty;ImageButton apply,search;int selectionGeneration;MemberJob job;
+    public static void open(android.app.Activity a,long album,boolean remove){a.startActivity(new Intent(a,AlbumMemberPickerActivity.class).putExtra("albumId",album).putExtra("remove",remove));}
+    @Override protected void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);albumId=getIntent().getLongExtra("albumId",0);remove=getIntent().getBooleanExtra("remove",false);Models.Album album=AlbumRules.definition(AppDatabase.get(this),albumId);if(album==null||album.smart){Ui.toast(this,album==null?"相册已不存在":"请编辑智能条件");finish();return;}
+        job=getLastNonConfigurationInstance() instanceof MemberJob?(MemberJob)getLastNonConfigurationInstance():new MemberJob(getApplicationContext());filename=saved==null?"":saved.getString("filename","");
+        LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));setContentView(root);Ui.blueChrome(this,root);LinearLayout top=Ui.toolbar(this,"已选 0",null,null);top.getChildAt(0).setOnClickListener(v->onBackPressed());title=(TextView)top.getChildAt(1);root.addView(top);search=ToolbarIcons.button(this,"filter","筛选文件名",()->{});apply=ToolbarIcons.button(this,"check",remove?"移出相册":"加入相册",this::save);top.addView(search);top.addView(apply);browse=new MediaBrowseUi(this,title,search,filename,saved!=null&&saved.getBoolean("expanded"),text->{filename=text;reload();});
+        status=Ui.muted(this,(remove?"移出「":"加入「")+album.name+"」");status.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));root.addView(status);FrameLayout area=new FrameLayout(this);grid=new MediaGridView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);grid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));area.addView(grid);empty=Ui.muted(this,"没有匹配的图片");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
+        pager=new PagedGrid(this,grid,adapter,count->renderSelection());grid.setOnMediaClickListener(position->{long id=adapter.getItem(position).id;if(!chosen.remove(id))chosen.add(id);renderSelection();});new SelectionDrag(grid,adapter,()->{chosen.clear();chosen.addAll(adapter.getSelected());renderSelection();});title.setOnClickListener(v->toggleAll());
+        if(saved!=null&&saved.getString("selection")!=null){String token=saved.getString("selection");restoreToken=token;restoring=true;TaskUi.worker.execute(()->{try{List<Long> restored=SelectionStore.read(this,token);runOnUiThread(()->{if(isDestroyed()||isFinishing())return;chosen.addAll(restored);restoring=false;restoreToken=null;renderSelection();});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed()){restoring=false;restoreToken=null;renderSelection();Ui.toast(this,"选择记录未能恢复，请重新选择");}});}});}reload();
+    }
+    LibraryQuery query(){LibraryQuery q=new LibraryQuery();if(remove){q.mode="album";q.id=albumId;}q.filename=filename;DisplayOptions.apply(this,q);return q;}
+    void reload(){selectionGeneration++;if(pager!=null)pager.filter(query());}
+    void renderSelection(){if(adapter==null)return;adapter.getSelected().clear();adapter.getSelected().addAll(chosen);adapter.setSelectionMode(true);title.setText("已选 "+chosen.size());title.setContentDescription("已选 "+chosen.size()+" 张；点击全选或清空当前结果");empty.setVisibility(pager==null||pager.total==0?View.VISIBLE:View.GONE);if(job!=null)renderJob();}
+    void toggleAll(){if(job.busy||restoring)return;LibraryQuery spec=query();int token=++selectionGeneration;TaskUi.worker.execute(()->{try{List<Long> ids=spec.ids(AppDatabase.get(this));runOnUiThread(()->{if(isDestroyed()||isFinishing()||token!=selectionGeneration)return;if(chosen.containsAll(ids))chosen.removeAll(ids);else chosen.addAll(ids);renderSelection();});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed())Ui.toast(this,SidecarManager.message(e));});}});}
+    void save(){if(job.busy||restoring||chosen.isEmpty())return;job.start(albumId,new ArrayList<>(chosen),remove);renderJob();}
+    void renderJob(){if(job==null||apply==null)return;boolean enabled=!job.busy&&!restoring;apply.setEnabled(enabled&&!chosen.isEmpty());search.setEnabled(enabled);browse.input.setEnabled(enabled);grid.setEnabled(enabled);if(job.busy)status.setText("正在保存相册关系…");else if(job.done){setResult(RESULT_OK);Ui.toast(this,(remove?"已移出 ":"已加入 ")+job.count+" 张");finish();}else if(job.error!=null)status.setText(job.error);}
+    @Override protected void onStart(){super.onStart();if(job!=null){job.listener=new WeakReference<>(this);renderJob();}}
+    @Override protected void onFilesChanged(){reload();}
+    @Override public Object onRetainNonConfigurationInstance(){return job;}
+    @Override public void onBackPressed(){if(job!=null&&job.busy){Ui.toast(this,"正在保存，请稍候");return;}if(browse!=null&&browse.expanded()){browse.toggle();return;}if(!chosen.isEmpty())TagUi.confirm(this,"放弃本次选择？","相册关系尚未保存。",this::finish);else super.onBackPressed();}
+    @Override protected void onSaveInstanceState(Bundle out){out.putString("filename",filename);out.putBoolean("expanded",browse!=null&&browse.expanded());try{out.putString("selection",restoring?restoreToken:SelectionStore.save(this,new ArrayList<>(chosen)));}catch(Exception ignored){}super.onSaveInstanceState(out);}
+    @Override protected void onDestroy(){selectionGeneration++;if(job!=null&&job.listener.get()==this)job.listener.clear();if(pager!=null)pager.close();super.onDestroy();}
+    static final class MemberJob {
+        final Context context;final Handler main=new Handler(Looper.getMainLooper());volatile boolean busy,done;volatile String error;volatile int count;WeakReference<AlbumMemberPickerActivity> listener=new WeakReference<>(null);
+        MemberJob(Context c){context=c;}
+        void start(long album,List<Long> ids,boolean remove){if(busy)return;busy=true;done=false;error=null;TaskUi.worker.execute(()->{try{count=AlbumMembers.change(context,album,ids,remove);done=true;context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));}catch(Exception e){error=SidecarManager.message(e);}finally{busy=false;main.post(()->{AlbumMemberPickerActivity a=listener.get();if(a!=null&&!a.isDestroyed())a.renderJob();});}});}
+    }
+}

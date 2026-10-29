@@ -148,6 +148,7 @@ public final class LibraryBackup {
                     // still own today's paths. Keep their history, never replay it.
                     db.execSQL("UPDATE file_journal SET status=CASE WHEN status IN('COMPLETE','BACKUP_COMPLETE') THEN 'BACKUP_COMPLETE' ELSE 'BACKUP_HISTORY' END");
                     db.delete("scan_state",null,null);
+                    db.delete("library_settings","key LIKE 'album_restore/%'",null);
                     db.execSQL("UPDATE media SET offline=1");
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("恢复后的数据关联不完整");}
                     db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");db.setTransactionSuccessful();

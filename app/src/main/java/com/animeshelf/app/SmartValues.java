@@ -24,7 +24,7 @@ final class SmartValues {
         List<String> args=new ArrayList<>(),clauses=new ArrayList<>();boolean descendants=descendants(value);
         for(String path:paths(value)){int separator=path.indexOf('|');String volume=separator<0?null:path.substring(0,separator),folder=separator<0?path:path.substring(separator+1);String clause="(";
             if(volume!=null){clause+="m.volume=? COLLATE NOCASE AND ";args.add(volume);}clause+="(m.folder_key=?";args.add(folder);
-            if(descendants){clause+=" OR m.folder_key LIKE ? ESCAPE '\\'";args.add(LibraryQuery.escape(folder)+(folder.isEmpty()?"%":"/%"));}clauses.add(clause+"))");
+            if(descendants){clause+=" OR instr(m.folder_key,?)=1";args.add(folder.isEmpty()?"":folder+"/");}clauses.add(clause+"))");
         }return new SmartRule.Sql((exclude?"NOT ":"")+"("+String.join(" OR ",clauses)+")",args);
     }
     static String dateRange(LocalDate from,LocalDate to){
@@ -43,6 +43,7 @@ final class SmartValues {
             if("in".equals(c.op)||"notIn".equals(c.op)){JSONArray list=new JSONArray(v);List<String> labels=new ArrayList<>();for(int n=0;n<list.length();n++)labels.add("rating".equals(c.field)?(list.getInt(n)==0?"未评分":list.get(n)+" 星"):list.getString(n));return String.join("、",labels);}
             if("between".equals(c.op)){JSONArray range=new JSONArray(v);return amount(c.field,range.getString(0))+" 至 "+amount(c.field,range.getString(1));}
             if(Arrays.asList("favorite","offline","video").contains(c.field)){boolean yes="1".equals(v)||"true".equalsIgnoreCase(v);return "video".equals(c.field)?(yes?"视频":"图片"):(yes?"是":"否");}
+            if("orientation".equals(c.field))return "portrait".equals(v)?"竖图":"landscape".equals(v)?"横图":"square".equals(v)?"方图":v;
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))return "";
             if(c.op.startsWith("last"))return v+("lastDays".equals(c.op)?" 天":"lastMonths".equals(c.op)?" 个月":" 年");
             return amount(c.field,v);

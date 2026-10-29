@@ -133,6 +133,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void albumItems(android.widget.PopupMenu menu){
         if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0)return;
         Models.Album album=AlbumRules.definition(db,id);if(album==null)return;
+        if(!album.smart)AlbumUi.memberItems(this,menu.getMenu(),id);
         AlbumUi.createItems(this,menu.getMenu().addSubMenu("新建子相册"),id,this::showChildren);
         if(album.smart)menu.getMenu().add("编辑智能条件").setOnMenuItemClickListener(item->{startActivity(new Intent(this,SmartAlbumActivity.class).putExtra("albumId",id));return true;});
         menu.getMenu().add("管理当前相册").setOnMenuItemClickListener(item->{AlbumUi.menu(this,selectBtn,album,this::showChildren);return true;});

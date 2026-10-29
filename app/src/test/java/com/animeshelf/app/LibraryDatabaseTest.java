@@ -121,7 +121,7 @@ public class LibraryDatabaseTest {
     @Test public void backupRestorePreservesOrganization()throws Exception{
         Models.MediaItem m=media("backup.png");db.addTagToMedia(m.id,"备份标签","MANUAL",1);long album=db.createAlbum("父相册",null,false,null);db.addToAlbum(album,Collections.singletonList(m.id));
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);File backup=new File(directory,"backup.zip");Files.write(backup.toPath(),bytes.toByteArray());
-        JSONObject inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));db.renameAlbum(album,"已改名");LibraryBackup.restore(context,inspected);
+        JSONObject inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));db.renameAlbum(album,"已改名");db.getWritableDatabase().execSQL("INSERT INTO library_settings(key,value) VALUES('album_restore/test','old receipt')");LibraryBackup.restore(context,inspected);assertEquals(0,db.getReadableDatabase().compileStatement("SELECT COUNT(*) FROM library_settings WHERE key LIKE 'album_restore/%'").simpleQueryForLong());
         assertEquals("父相册",db.getAlbum(album).name);assertEquals("备份标签",db.getTagsForMedia(m.id).get(0).name);assertTrue(db.getMedia(m.id).offline);
     }
     @Test public void recoverableWriteRestoresAnInterruptedReplacement()throws Exception{

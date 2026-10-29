@@ -10,7 +10,7 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 30
+        versionCode 31
         versionName '1.2.0'
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }

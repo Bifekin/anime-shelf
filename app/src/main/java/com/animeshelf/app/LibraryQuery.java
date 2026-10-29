@@ -42,7 +42,7 @@ public final class LibraryQuery {
                 String path=folder;int separator=path.indexOf('|');
                 if(separator>=0){w+=" AND m.volume=? COLLATE NOCASE";a.add(path.substring(0,separator));path=path.substring(separator+1);}
                 w+=" AND (m.folder_key=?";a.add(path);
-                if(descendants){w+=" OR m.folder_key LIKE ? ESCAPE '\\'";a.add(escape(path)+(path.isEmpty()?"%":"/%"));}
+                if(descendants){w+=" OR instr(m.folder_key,?)=1";a.add(path.isEmpty()?"":path+"/");}
                 w+=")";break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "filter":break;

@@ -72,6 +72,7 @@ public final class LibraryOps {
             for(Object[] row:batch){
                 progress.check();beforeId=(Long)row[0];JSONObject e=new JSONObject((String)row[1]);
                 if("album_add".equals(e.optString("operation"))){JSONArray added=e.getJSONArray("added");List<Long> ids=new ArrayList<>();for(int i=0;i<added.length();i++)ids.add(added.getLong(i));sql.beginTransaction();try{db.removeFromAlbum(e.getLong("album"),ids);sql.execSQL("UPDATE edit_history SET undone=1 WHERE id=?",new Object[]{row[0]});sql.setTransactionSuccessful();done+=ids.size();}finally{sql.endTransaction();}continue;}
+                if("album_remove".equals(e.optString("operation"))){sql.beginTransaction();try{int restored=AlbumMembers.undoRemove(db,e);done+=restored;conflicts+=e.getJSONArray("removed").length()-restored;sql.execSQL("UPDATE edit_history SET undone=1 WHERE id=?",new Object[]{row[0]});sql.setTransactionSuccessful();}finally{sql.endTransaction();}continue;}
                 long id=e.getLong("id");
                 sql.beginTransaction();
                 try{

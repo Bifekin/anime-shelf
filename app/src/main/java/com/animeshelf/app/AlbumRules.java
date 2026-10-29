@@ -26,7 +26,7 @@ final class AlbumRules {
         input.validate();SmartRule out=new SmartRule();out.match=input.match;out.not=input.not;expandNode(db,input.conditions,input.groups,out.conditions,out.groups,visiting);out.validate();return out;
     }
     private static void expandNode(AppDatabase db,List<SmartRule.Condition> cs,List<SmartRule.Group> gs,List<SmartRule.Condition> out,List<SmartRule.Group> groups,Set<Long> visiting){
-        for(SmartRule.Condition c:cs){if("albumRef".equals(c.field)){SmartRule referenced=resolve(db,Long.parseLong(c.value),visiting);SmartRule.Group wrapper=new SmartRule.Group();wrapper.match="all";wrapper.not="neq".equals(c.op);wrapper.groups.add(group(referenced));groups.add(wrapper);}else out.add(new SmartRule.Condition(c.field,c.op,c.value));}
+        for(SmartRule.Condition c:cs){if("unavailable".equals(c.field))throw new IllegalArgumentException("条件暂不可用："+c.value);if("albumRef".equals(c.field)){SmartRule referenced=resolve(db,Long.parseLong(c.value),visiting);SmartRule.Group wrapper=new SmartRule.Group();wrapper.match="all";wrapper.not="neq".equals(c.op);wrapper.groups.add(group(referenced));groups.add(wrapper);}else out.add(new SmartRule.Condition(c.field,c.op,c.value));}
         for(SmartRule.Group g:gs){SmartRule.Group copy=new SmartRule.Group();copy.match=g.match;copy.not=g.not;expandNode(db,g.conditions,g.groups,copy.conditions,copy.groups,visiting);groups.add(copy);}
     }
 }
