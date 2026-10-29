@@ -1,36 +1,29 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000" android:fitsSystemWindows="true">
-
-    <com.animeshelf.app.PhotoPager android:id="@+id/photoPager" android:layout_width="match_parent" android:layout_height="match_parent" /><VideoView android:id="@+id/video" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone" />
-
-    <ProgressBar android:id="@+id/progress" android:layout_width="36dp" android:layout_height="36dp" android:layout_gravity="center" android:indeterminateTint="@color/accent" />
-
-    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="top" android:background="#B3000000" android:gravity="center_vertical" android:orientation="horizontal" android:paddingStart="0dp" android:paddingTop="0dp" android:paddingEnd="0dp" android:paddingBottom="0dp" android:id="@+id/viewerToolbar">
-
-        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="44dp" android:layout_height="48dp" android:minWidth="0dp" android:text="←" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFF" android:textSize="14sp" />
-
-        <TextView android:id="@+id/counter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:textSize="12sp" />
-        <Button android:id="@+id/btnMoreViewer" style="@style/PillButton" android:layout_width="44dp" android:layout_height="48dp" android:text="⋮" android:contentDescription="查看选项" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-    </LinearLayout>
-
-    <Button android:id="@+id/btnPrev" style="@style/PillButton" android:layout_width="40dp" android:layout_height="56dp" android:layout_gravity="start|center_vertical" android:layout_marginStart="8dp" android:minWidth="0dp" android:text="‹" android:textSize="24sp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-    <Button android:id="@+id/btnNext" style="@style/PillButton" android:layout_width="40dp" android:layout_height="56dp" android:layout_gravity="end|center_vertical" android:layout_marginEnd="8dp" android:minWidth="0dp" android:text="›" android:textSize="24sp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="bottom" android:background="#B3000000" android:gravity="center" android:orientation="horizontal" android:paddingStart="0dp" android:paddingTop="0dp" android:paddingEnd="0dp" android:paddingBottom="0dp" android:id="@+id/viewerActions">
-
-        <Button android:id="@+id/btnFav" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="♡" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <Button android:id="@+id/btnRating" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="☆" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <Button android:id="@+id/btnTag" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="标签" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <Button android:id="@+id/btnInfo" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="信息" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <Button android:id="@+id/btnShare" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="分享" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-
-        <Button android:id="@+id/btnDelete" style="@style/PillButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="删除" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:minWidth="0dp" android:minHeight="0dp" android:paddingLeft="4dp" android:paddingRight="4dp" />
-    </LinearLayout>
-</FrameLayout>
+<com.animeshelf.app.PhotoPager android:id="@+id/photoPager" android:layout_width="match_parent" android:layout_height="match_parent"/>
+<VideoView android:id="@+id/video" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone"/>
+<ProgressBar android:id="@+id/progress" android:layout_width="36dp" android:layout_height="36dp" android:layout_gravity="center" android:indeterminateTint="@color/accent"/>
+<LinearLayout android:id="@+id/viewerToolbar" android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="top" android:background="#E6303F79" android:gravity="center_vertical">
+<com.animeshelf.app.ViewerButton android:id="@+id/btnBack" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="返回"/>
+<TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:singleLine="true" android:ellipsize="end" android:textColor="#FFFFFF" android:textSize="18sp"/><TextView android:id="@+id/counter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:textSize="12sp" android:textColor="#D9DEF7"/><com.animeshelf.app.ViewerButton android:id="@+id/btnViewerPanel" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="面板显示设置"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnTopShare" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="分享"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnTopDelete" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="删除"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnTopTag" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="编辑标签"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnMoreViewer" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="更多选项"/>
+</LinearLayout>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnPrev" android:layout_width="48dp" android:layout_height="56dp" android:layout_gravity="start|center_vertical" android:contentDescription="上一张" android:visibility="gone"/><com.animeshelf.app.ViewerButton android:id="@+id/btnNext" android:layout_width="48dp" android:layout_height="56dp" android:layout_gravity="end|center_vertical" android:contentDescription="下一张" android:visibility="gone"/><LinearLayout android:id="@+id/viewerBottom" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:orientation="vertical" android:background="#CC000000">
+<LinearLayout android:orientation="horizontal" android:id="@+id/viewerQuickRating" android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center"/>
+<TextView android:id="@+id/viewerFilename" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="12dp" android:singleLine="true" android:ellipsize="middle" android:textColor="#FFFFFF" android:textSize="14sp"/>
+<TextView android:id="@+id/viewerSpecs" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="12dp" android:textColor="#D9D9D9" android:textSize="13sp"/>
+<HorizontalScrollView android:id="@+id/viewerTagScroll" android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none"><TextView android:id="@+id/viewerTags" android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingHorizontal="12dp" android:paddingVertical="4dp" android:textColor="#CAD4FF" android:textSize="13sp"/></HorizontalScrollView>
+<HorizontalScrollView android:id="@+id/viewerFilmstrip" android:layout_width="match_parent" android:layout_height="76dp" android:visibility="gone" android:scrollbars="none"><LinearLayout android:orientation="horizontal" android:id="@+id/viewerThumbnails" android:layout_width="wrap_content" android:layout_height="match_parent"/></HorizontalScrollView>
+<FrameLayout android:layout_width="match_parent" android:layout_height="52dp" android:background="#303F79"><LinearLayout android:id="@+id/viewerActions" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:background="#303F79">
+<com.animeshelf.app.ViewerButton android:id="@+id/btnShare" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="分享"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnDelete" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="移入回收站"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnFileTools" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="文件整理"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnInfo" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="图片详情"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnSlideshow" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="幻灯片"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnTag" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="编辑标签"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnRating" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="评分"/>
+<com.animeshelf.app.ViewerButton android:id="@+id/btnFav" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="收藏"/>
+</LinearLayout></FrameLayout></LinearLayout></FrameLayout>

@@ -7,6 +7,7 @@ import java.util.*;
 import java.util.function.Consumer;
 
 final class MediaPicker {
+    static void chooseCover(Activity a,LibraryQuery base,Consumer<Models.MediaItem> callback){new CoverPicker(a,base,callback).show();}
     static void choose(Activity a,LibraryQuery base,Consumer<Models.MediaItem> callback){
         LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);EditText input=new EditText(a);input.setHint("搜索文件名或标签");body.addView(input);
         ListView list=new ListView(a);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,360)));

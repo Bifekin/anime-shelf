@@ -44,7 +44,7 @@ public class TagGroupsTest {
         db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{root,branch});db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{branch,leaf});
         long photo=media("legacy.png");db.addTagToMedia(photo,leaf,"MANUAL",1);SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("tagId","eq",""+leaf));long album=db.createAlbum("角色图库",null,true,rule.toJson());
         db.getWritableDatabase().setVersion(5);reset();db=AppDatabase.get(context);groups=new TagGroups(db);
-        assertEquals(8,db.getReadableDatabase().getVersion());assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));assertEquals(leaf,db.getTagsForMedia(photo).get(0).id);assertEquals(1,db.getAlbum(album).count);
+        assertEquals(AppDatabase.DB_VERSION,db.getReadableDatabase().getVersion());assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));assertEquals(leaf,db.getTagsForMedia(photo).get(0).id);assertEquals(1,db.getAlbum(album).count);
         assertEquals(Collections.singleton(root),new HashSet<>(Collections.singletonList(groups.tags(existing,"",0).get(0).id)));
         Map<String,TagGroups.Group> names=new HashMap<>();for(TagGroups.Group g:groups.groups())names.put(g.name,g);
         assertTrue(names.containsKey("作品（旧层级）"));assertEquals(2,names.get("作品（旧层级）").count);assertEquals(leaf,groups.tags(names.get("作品 / 原神").id,"",0).get(0).id);

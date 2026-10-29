@@ -37,6 +37,8 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS import_profiles(name TEXT PRIMARY KEY,config TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS label_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,field TEXT NOT NULL,pattern TEXT NOT NULL,tags TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS folder_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,volume TEXT NOT NULL,path TEXT NOT NULL,mode TEXT NOT NULL,UNIQUE(volume,path))");
+        db.execSQL("CREATE TABLE IF NOT EXISTS folder_covers(folder TEXT PRIMARY KEY,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS custom_media_order(scope TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,position INTEGER NOT NULL,PRIMARY KEY(scope,media_id))");
         db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,spec TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at INTEGER NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,undone INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS file_journal(id INTEGER PRIMARY KEY AUTOINCREMENT,media_id INTEGER,operation TEXT,status TEXT,source TEXT,destination TEXT,payload TEXT)");

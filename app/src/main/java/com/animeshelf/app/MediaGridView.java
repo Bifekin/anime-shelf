@@ -17,6 +17,7 @@ public final class MediaGridView extends GridView {
     public void setMediaAdapter(MediaAdapter value){if(media!=null)media.unregisterDataSetObserver(observer);media=value;media.registerDataSetObserver(observer);super.setAdapter(adapter);rebuild();}
     public MediaAdapter mediaAdapter(){return media;}
     public int mediaColumns(){return columns;}
+    public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);rebuild();restoreAnchor(anchor);}
     public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
     public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
     public void configure(LibraryQuery query){namePrefixChars=query.namePrefixChars;grouping=query.grouping;sort=query.sort;totals=Collections.emptyMap();rebuild();}
@@ -24,7 +25,7 @@ public final class MediaGridView extends GridView {
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
     void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
     void refreshSelection(){
-        if(media==null)return;for(int row=0;row<getChildCount();row++){View view=getChildAt(row);if(!(view instanceof LinearLayout))continue;LinearLayout line=(LinearLayout)view;for(int col=0;col<line.getChildCount();col++){View cell=line.getChildAt(col);if(!(cell.getTag() instanceof Long))continue;View overlay=cell.findViewById(R.id.selectionOverlay);if(overlay!=null)overlay.setVisibility(media.isSelectionMode()&&media.isSelected((Long)cell.getTag())?VISIBLE:GONE);}}
+        if(media==null)return;for(int row=0;row<getChildCount();row++){View view=getChildAt(row);if(!(view instanceof LinearLayout))continue;LinearLayout line=(LinearLayout)view;for(int col=0;col<line.getChildCount();col++){View cell=line.getChildAt(col);if(!(cell.getTag() instanceof Long))continue;View overlay=cell.findViewById(R.id.selectionOverlay);boolean selected=media.isSelectionMode()&&media.isSelected((Long)cell.getTag());cell.setSelected(selected);cell.setActivated(selected);if(overlay!=null)overlay.setVisibility(selected?VISIBLE:GONE);}}
     }
     public int firstMediaPosition(){for(int row=Math.max(0,getFirstVisiblePosition());row<rows.size();row++)if(!rows.get(row).header)return rows.get(row).start;return 0;}
     public int lastMediaPosition(){for(int row=Math.min(getLastVisiblePosition(),rows.size()-1);row>=0;row--)if(!rows.get(row).header)return rows.get(row).end-1;return -1;}
@@ -35,7 +36,7 @@ public final class MediaGridView extends GridView {
         if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
     }
     final class Rows extends BaseAdapter{
-        public int getCount(){return rows.size();}public MediaSections.Row getItem(int position){return rows.get(position);}public long getItemId(int position){MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
+        public int getCount(){return rows.size();}public MediaSections.Row getItem(int position){return rows.get(position);}public long getItemId(int position){if(position<0||position>=rows.size())return AdapterView.INVALID_ROW_ID;MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
         public int getViewTypeCount(){return 2;}public int getItemViewType(int position){return getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return !getItem(position).header;}
         public View getView(int position,View recycled,ViewGroup parent){MediaSections.Row value=getItem(position);LinearLayout line=recycled instanceof LinearLayout?(LinearLayout)recycled:new LinearLayout(getContext());
             if(value.header){if(line.getChildCount()!=2){line.removeAllViews();line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(Ui.dp(getContext(),10),0,Ui.dp(getContext(),10),0);TextView title=new TextView(getContext());title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(16);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView count=new TextView(getContext());count.setTextColor(android.graphics.Color.WHITE);count.setTextSize(13);line.addView(count);}

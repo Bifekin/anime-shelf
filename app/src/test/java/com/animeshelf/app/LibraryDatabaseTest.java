@@ -187,7 +187,7 @@ public class LibraryDatabaseTest {
         old.execSQL("INSERT INTO media SELECT * FROM baseline_media");old.execSQL("DROP TABLE baseline_media");old.execSQL("UPDATE media SET folder_key='Anime'");
         for(String table:new String[]{"library_settings","sidecar_jobs","tag_aliases","tag_groups","tag_group_items","templates","import_profiles","label_rules","folder_rules","bookmarks","edit_history","file_journal","scan_state","import_staging"})old.execSQL("DROP TABLE IF EXISTS "+table);
         old.setVersion(4);old.close();java.lang.reflect.Field singleton=AppDatabase.class.getDeclaredField("INSTANCE");singleton.setAccessible(true);singleton.set(null,null);
-        db=AppDatabase.get(context);assertEquals(8,db.getReadableDatabase().getVersion());assertEquals("原标签",db.getTagsForMedia(m.id).get(0).name);assertEquals(4,db.getMedia(m.id).rating);assertEquals(1,db.getAlbum(album).count);
+        db=AppDatabase.get(context);assertEquals(AppDatabase.DB_VERSION,db.getReadableDatabase().getVersion());assertEquals("原标签",db.getTagsForMedia(m.id).get(0).name);assertEquals(4,db.getMedia(m.id).rating);assertEquals(1,db.getAlbum(album).count);
         LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder="primary|Pictures/Anime";assertEquals(Collections.singletonList(m.id),q.ids(db));
         File[] backups=new File(context.getFilesDir(),"migration-backups").listFiles((dir,name)->name.startsWith("schema-4-"));assertNotNull(backups);assertTrue(backups.length>0);
     }

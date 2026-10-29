@@ -110,7 +110,7 @@ public class TrashDeletionTest {
     @Test public void migrationFromInstalledSchemaSevenReplacesBrokenTrigger()throws Exception{
         Models.MediaItem item=media("upgrade.png");db.addTagToMedia(item.id,"迁移保留","MANUAL",1);
         db.getWritableDatabase().execSQL("DROP TRIGGER dirty_tag_DELETE");db.getWritableDatabase().execSQL("CREATE TRIGGER dirty_tag_DELETE AFTER DELETE ON media_tags BEGIN INSERT OR REPLACE INTO sidecar_jobs(media_id) VALUES(OLD.media_id); END");db.getWritableDatabase().setVersion(7);db.close();
-        java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);field.set(null,null);db=AppDatabase.get(context);assertEquals(8,db.getWritableDatabase().getVersion());
+        java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);field.set(null,null);db=AppDatabase.get(context);assertEquals(AppDatabase.DB_VERSION,db.getWritableDatabase().getVersion());
         db.getWritableDatabase().delete("media","id=?",new String[]{""+item.id});assertNull(db.getMedia(item.id));assertEquals(1,count("tags"));assertEquals(0,count("sidecar_jobs"));
     }
     @Implements(android.os.Environment.class) public static class PermissionEnvironment extends org.robolectric.shadows.ShadowEnvironment {

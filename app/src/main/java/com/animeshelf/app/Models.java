@@ -27,6 +27,8 @@ public final class Models {
         public boolean favorite;
         public int rating;
         public boolean analyzed;
+        public boolean hasTags,metadataPending;
+        public String metadataSaveState="SAVED";
     }
 
     public static class Album {

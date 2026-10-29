@@ -20,6 +20,8 @@ import java.util.concurrent.Executors;
 
 public class GalleryActivity extends BaseGalleryActivity {
 
+    private MediaBrowseUi browseUi;
+    private String filename="";private boolean filterExpanded;
     private AppDatabase db;
     private MediaAdapter adapter;
     private MediaGridView grid;
@@ -36,7 +38,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private String filter = "all";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private SidecarManager sidecar;
-    private PagedGrid pager;
+    private PagedGrid pager;private LinearLayout selectionTop;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,7 +72,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         grid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));
         grid.setOnMediaClickListener(position -> {
             if (adapter.isSelectionMode()) {
-                adapter.toggle(adapter.getItem(position).id);drag.tapped(position);
+                adapter.toggleFromTap(adapter.getItem(position).id);drag.tapped(position);
                 updateSelection();
             } else {
                 openViewer(position);
@@ -78,12 +80,16 @@ public class GalleryActivity extends BaseGalleryActivity {
         });
         drag=new SelectionDrag(grid,adapter,this::updateSelection);
 
-        selectBtn.setOnClickListener(v->{if(adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}else new AlertDialog.Builder(this).setTitle(titleText).setItems(new String[]{"选择图片","全选","排序与显示","对全部结果批量操作"},(d,n)->{if(n==0){adapter.setSelectionMode(true);updateSelection();}else if(n==1)pager.selectAll();else if(n==2)DisplayOptions.show(this,this::load);else BatchMenu.showQuery(this,pager.query,this::load);}).show();});
+        LibraryQuery original=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        filename=savedInstanceState==null?original.filename:savedInstanceState.getString("filename",original.filename);
+        filterExpanded=savedInstanceState==null?!filename.isEmpty():savedInstanceState.getBoolean("filterExpanded",false);
+        browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),filename,filterExpanded,value->{filename=value;load();});
+        selectBtn.setOnClickListener(v->viewMenu());
         android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->DisplayOptions.show(this,this::load));getWindow().setStatusBarColor(getColor(R.color.toolbar));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> addToAlbum(adapter.getSelectedList()));
         findViewById(R.id.btnTag).setOnClickListener(v -> tagMedia(adapter.getSelectedList()));
-        findViewById(R.id.btnFav).setOnClickListener(v -> BatchMenu.show(this,adapter.getSelectedList(),this::load));
+        findViewById(R.id.btnFav).setOnClickListener(v -> BatchMenu.show(this,adapter.getSelectedList(),this::load,pager.query));
         findViewById(R.id.btnDelete).setOnClickListener(v -> deleteMedia(adapter.getSelectedList()));
         findViewById(R.id.btnCancel).setOnClickListener(v -> {
             adapter.setSelectionMode(false);
@@ -91,6 +97,9 @@ public class GalleryActivity extends BaseGalleryActivity {
             updateSelection();
         });
 
+        selectionBar.removeAllViews();selectionBar.setPadding(0,0,0,0);selectionBar.addView(SelectionUi.bar(this,()->adapter.getSelectedList(),()->pager.query,this::load),new LinearLayout.LayoutParams(-1,-2));
+        selectionTop=SelectionUi.top(this,()->adapter.getSelectedList(),()->pager.query);((ViewGroup)title.getParent()).addView(selectionTop);
+        title.setOnClickListener(v->{if(adapter.isSelectionMode()&&pager!=null)pager.toggleAll();});
         showChildren();
         load();
     }
@@ -128,10 +137,11 @@ public class GalleryActivity extends BaseGalleryActivity {
             chip.setOnClickListener(v -> {
                 Intent it = new Intent(this, GalleryActivity.class);
                 it.putExtra("mode", "folder");
-                it.putExtra("folderPath", f.path);
+                it.putExtra("folderPath", f.path);it.putExtra("disableCategoryCover",getIntent().getBooleanExtra("disableCategoryCover",false));
                 it.putExtra("title", f.name);
                 startActivity(it);
             });
+            chip.setOnLongClickListener(v->{CategoryCovers.folderMenu(this,f.path,f.name,this::showChildren);return true;});
             row.addView(chip);
         }
         for (Models.Album a : children) {
@@ -148,36 +158,47 @@ public class GalleryActivity extends BaseGalleryActivity {
                 it.putExtra("rule", a.ruleJson);
                 startActivity(it);
             });
+            chip.setOnLongClickListener(v->{CategoryCovers.albumMenu(this,a,this::showChildren);return true;});
             row.addView(chip);
         }
+    }
+
+    private void viewMenu(){
+        if(adapter.isSelectionMode()){SelectionUi.menu(this,selectBtn,adapter.getSelectedList(),pager.query,this::load);return;}
+        if(pager==null||pager.query==null)return;
+        MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
+            adapter.setSelectionMode(true);updateSelection();Ui.toast(this,"选择要调整位置的图片，再打开右下角菜单中的设置自定义排序");
+        },()->{LibraryQuery q=LibraryQuery.parse(pager.query.json());TaskUi.load(this,"读取全部结果",()->q.ids(db),ids->BatchMenu.show(this,ids,this::load,q));});
     }
 
     private void load() {
         if(pager==null)pager=new PagedGrid(this,grid,adapter,count->{
             ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
-            empty.setVisibility(count==0?View.VISIBLE:View.GONE);grid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelection();
+            empty.setVisibility(count==0&&filename.isEmpty()?View.VISIBLE:View.GONE);grid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelection();
         });
         LibraryQuery q=LibraryQuery.parse(getIntent().getStringExtra("query"));
-        if(!getIntent().hasExtra("query")){q.mode=mode;q.id=id;q.folder=folderPath==null?"":folderPath;q.filter=filter;q.rule=ruleJson==null?"":ruleJson;}
-        View oldBar=findViewById(R.id.metadataSaveBar);if(oldBar!=null)((ViewGroup)oldBar.getParent()).removeView(oldBar);
-        if("pending".equals(q.filter)){LinearLayout bar=MetadataSave.bar(this,this::load);bar.setId(R.id.metadataSaveBar);((LinearLayout)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0)).addView(bar,1);}
-        DisplayOptions.apply(this,q);pager.load(q);
+        if(!getIntent().hasExtra("query")){q.categoryCover=!getIntent().getBooleanExtra("disableCategoryCover",false);q.mode=mode;q.id=id;q.folder=folderPath==null?"":folderPath;q.filter=filter;q.rule=ruleJson==null?"":ruleJson;}
+        q.filename=filename;DisplayOptions.apply(this,q);pager.filter(q);
         findViewById(R.id.subtitle).setOnClickListener(v->DisplayOptions.show(this,this::load));
-        findViewById(R.id.btnSelect).setOnLongClickListener(v->{pager.selectAll();return true;});
-        findViewById(R.id.selCount).setOnClickListener(v->BatchMenu.show(this,adapter.getSelectedList(),this::load));
-        findViewById(R.id.title).setOnLongClickListener(v->{if(pager!=null)BatchMenu.showQuery(this,pager.query,this::load);return true;});
+
+
+
     }
 
     private void updateSelection() {
-        boolean mode = adapter.isSelectionMode();
+        boolean mode = adapter.isSelectionMode();if(browseUi!=null)browseUi.selecting(mode);
         selectBtn.setText(mode?"完成":"⋮");selectBtn.setTextSize(mode?14:24);selectBtn.setContentDescription(mode?"取消选择":"更多操作");
         selectionBar.setVisibility(mode ? View.VISIBLE : View.GONE);
-        selCount.setText("已选 " + adapter.getSelected().size());
+        TextView heading=findViewById(R.id.title);if(mode)SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);else{heading.setText((titleText==null?"照片":titleText)+" ("+(pager==null?0:pager.total)+")");heading.setContentDescription(null);}
+        selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.enabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
+        findViewById(R.id.btnSort).setVisibility(mode?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);
+        ((Button)findViewById(R.id.btnBack)).setText(mode?"×":"←");
         findViewById(R.id.btnBack).setContentDescription(mode?"取消选择":"返回");
     }
 
     @Override public void onBackPressed(){
         if(adapter!=null&&adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}
+        else if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         else super.onBackPressed();
     }
 
@@ -196,6 +217,8 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void deleteMedia(List<Long> ids) {TrashUi.confirm(this,ids);}
 
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
+
+    @Override protected void onSaveInstanceState(Bundle out){out.putString("filename",filename);out.putBoolean("filterExpanded",browseUi!=null&&browseUi.expanded());super.onSaveInstanceState(out);}
 
     @Override protected void onDestroy(){if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();}
 }

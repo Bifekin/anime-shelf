@@ -5,14 +5,14 @@ import android.widget.*;
 import java.util.*;
 
 public final class DisplayOptions {
-    public static void apply(Context c,LibraryQuery q){SharedPreferences p=c.getSharedPreferences("display",0);q.namePrefixChars=Math.max(1,Math.min(4,p.getInt("namePrefixChars",1)));q.grouping=p.getString("dateGrouping","day");q.sort=withoutCaptureSort(p);q.ascending=p.contains("sortAscending")?p.getBoolean("sortAscending",false):null;}
+    public static void apply(Context c,LibraryQuery q){SharedPreferences p=c.getSharedPreferences("display",0);q.namePrefixChars=Math.max(1,Math.min(4,p.getInt("namePrefixChars",1)));q.grouping=p.getString("dateGrouping","day");q.sort=withoutCaptureSort(p);q.ascending=p.contains("sortAscending")?p.getBoolean("sortAscending",false):null;if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="date";}
     public static void show(Activity a,Runnable reload){
-        SharedPreferences prefs=a.getSharedPreferences("display",0);String[] keys={"date","name","modified","rating","size","path","manual"};
+        SharedPreferences prefs=a.getSharedPreferences("display",0);String[] keys={"date","name","modified","rating","size","path","manual","custom"};
         String old=withoutCaptureSort(prefs);int index=Arrays.asList(keys).indexOf(old);final int[] selected={Math.max(0,index)};
         LinearLayout options=new LinearLayout(a);options.setOrientation(LinearLayout.VERTICAL);options.setPadding(Ui.dp(a,20),0,Ui.dp(a,12),0);
         CheckBox asc=new CheckBox(a);asc.setText("升序（取消为降序）");asc.setChecked(prefs.getBoolean("sortAscending","name".equals(old)||"oldest".equals(old)||"manual".equals(old)));options.addView(asc);
         CheckBox groups=new CheckBox(a);groups.setText("显示分组标题");groups.setChecked(!"none".equals(prefs.getString("dateGrouping","day")));options.addView(groups);
-        MenuUi.polish(new AlertDialog.Builder(a).setTitle("媒体排序").setSingleChoiceItems(new String[]{"加入日期","文件名","修改日期","评分","文件大小","完整路径","相册手动顺序"},selected[0],(d,n)->selected[0]=n).setView(options)
+        MenuUi.polish(new AlertDialog.Builder(a).setTitle("媒体排序").setSingleChoiceItems(new String[]{"加入日期","文件名","修改日期","评分","文件大小","完整路径","相册手动顺序","自定义排序"},selected[0],(d,n)->selected[0]=n).setView(options)
             .setPositiveButton("应用",(d,n)->{prefs.edit().putString("sort",keys[selected[0]]).putBoolean("sortAscending",asc.isChecked()).putString("dateGrouping",groups.isChecked()?prefs.getString("dateGroupUnit","day"):"none").apply();reload.run();})
             .setNeutralButton("显示方式",(d,n)->layout(a,reload)).setNegativeButton("取消",null).show());
     }

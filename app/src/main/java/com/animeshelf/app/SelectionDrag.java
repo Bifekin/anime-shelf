@@ -19,6 +19,7 @@ public final class SelectionDrag {
             if(event.getActionMasked()==MotionEvent.ACTION_MOVE){move(position());return true;}
             if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){
                 if(last>=0&&last<adapter.getCount())anchor=adapter.getItem(last).id;active=false;handler.removeCallbacks(scroll);grid.getParent().requestDisallowInterceptTouchEvent(false);grid.setPressed(false);
+                if(adapter.getSelected().isEmpty()){adapter.setSelectionMode(false);changed.run();}
                 return true;
             }return true;
     }

@@ -13,7 +13,7 @@ import java.util.List;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 8;
+    static final int DB_VERSION = 10;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -152,6 +152,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<6)TagGroups.migrateLegacy(db);
         if(oldVersion<7){LibrarySchema.install(db);RetiredSuggestions.removePending(db);}
         if(oldVersion<8)LibrarySchema.install(db);
+        if(oldVersion<9)LibrarySchema.install(db);
+        if(oldVersion<10)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -335,7 +337,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.FolderNode> getFolderTree() {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT g.volume,g.folder_key,g.n,m.uri FROM (SELECT volume,folder_key,COUNT(*) n,MIN(id) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
+        String sql="SELECT g.volume,g.folder_key,g.n,m.uri FROM (SELECT volume,folder_key,COUNT(*) n,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null||path.isEmpty())path="未分类";
@@ -350,7 +352,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 }
                 parent.directCount+=count;
             }
-        }sortFolderTree(roots);return roots;
+        }CategoryCovers.applyFolders(this,nodes);sortFolderTree(roots);return roots;
     }
 
     private void sortFolderTree(List<Models.FolderNode> nodes) {
@@ -395,6 +397,12 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         c.close();
         return out;
+    }
+
+    private void thumbnailStates(List<Models.MediaItem> rows){
+        for(int start=0;start<rows.size();start+=240){List<String> marks=new ArrayList<>(),args=new ArrayList<>();java.util.Map<Long,Models.MediaItem> items=new java.util.HashMap<>();for(int i=start;i<Math.min(start+240,rows.size());i++){Models.MediaItem m=rows.get(i);marks.add("?");args.add(""+m.id);items.put(m.id,m);}
+            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id),COALESCE(j.status,'SAVED') FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){while(states.moveToNext()){Models.MediaItem m=items.get(states.getLong(0));if(m!=null){m.hasTags=states.getInt(1)!=0;m.metadataSaveState=states.getString(2);m.metadataPending=!"SAVED".equals(m.metadataSaveState);}}}
+        }
     }
 
     public Models.Album getAlbum(long id) {
@@ -496,10 +504,12 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public String getAlbumCoverUri(long albumId) {
-        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0",new String[]{""+albumId})){
+        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0",new String[]{""+albumId})){
             if(selected.moveToFirst())return selected.getString(0);
         }
-        String sql="WITH RECURSIVE tree(id) AS(SELECT id FROM albums WHERE id=? UNION SELECT a.id FROM albums a JOIN tree t ON a.parent_id=t.id) SELECT m.uri FROM media m JOIN album_items ai ON ai.media_id=m.id JOIN tree t ON t.id=ai.album_id WHERE m.deleted=0 AND m.excluded=0 ORDER BY ai.position,m.id LIMIT 1";
+        Models.Album album=getAlbum(albumId);
+        if(album!=null&&album.smart){LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=album.ruleJson;q.filter="images";List<Models.MediaItem> rows=q.page(this,0,1);return rows.isEmpty()?null:rows.get(0).uri;}
+        String sql="WITH RECURSIVE tree(id) AS(SELECT id FROM albums WHERE id=? UNION SELECT a.id FROM albums a JOIN tree t ON a.parent_id=t.id) SELECT m.uri FROM media m JOIN album_items ai ON ai.media_id=m.id JOIN tree t ON t.id=ai.album_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0 ORDER BY ai.position,m.id LIMIT 1";
         try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{""+albumId})){return c.moveToFirst()?c.getString(0):null;}
     }
 
@@ -743,6 +753,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         Cursor c = getReadableDatabase().rawQuery(sql, args);
         while (c.moveToNext()) out.add(readMedia(c));
         c.close();
+        thumbnailStates(out);
         return out;
     }
 

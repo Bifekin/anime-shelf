@@ -26,6 +26,7 @@ public class FileTaskActivity extends BaseGalleryActivity {
                 else finish();
             });
         }setContentView(body);
+        if(saved==null){String action=getIntent().getStringExtra("action");if("copy".equals(action)||"move".equals(action)){move="move".equals(action);chooseDirectory(41);}else if("rename".equals(action))rename();}
     }
     void chooseDirectory(int request){
         Intent it=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(it,request);

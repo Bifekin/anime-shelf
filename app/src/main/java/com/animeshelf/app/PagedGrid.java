@@ -24,7 +24,29 @@ public final class PagedGrid implements AutoCloseable {
         });
     }
     public void load(LibraryQuery q){
+        selectionRequest++;selectingAll=false;
         query=q;grid.configure(q);generation++;worker.getQueue().clear();busy=false;initialized=false;total=0;cursor=0;snapshot=new ArrayList<>();removed.clear();selectionToken=null;adapter.setSelectionMode(false);adapter.setItems(new ArrayList<>());changed.accept(0);request(true);
+    }
+    /** Replace live-filter results together, keeping the displayed query and viewer snapshot in sync. */
+    public void filter(LibraryQuery source){
+        if(closed)return;
+        if(!initialized&&adapter.getCount()==0){load(source);return;}
+        selectionRequest++;selectingAll=false;final int token=++generation;
+        worker.getQueue().clear();busy=true;initialized=false;
+        adapter.setSelectionMode(false);changed.accept(total);
+        final LibraryQuery spec=LibraryQuery.parse(source.json());
+        worker.execute(()->{
+            try{
+                List<Long> ids=spec.ids(db);List<Models.MediaItem> page=spec.page(db,0,240);
+                Map<String,Integer> sections=MediaSections.counts(db,spec);String saved=SelectionStore.save(activity,ids);
+                activity.runOnUiThread(()->{
+                    if(closed||token!=generation||activity.isFinishing())return;
+                    query=spec;snapshot=ids;selectionToken=saved;cursor=Math.min(240,ids.size());total=ids.size();removed.clear();
+                    grid.configure(spec);grid.setSectionCounts(sections);adapter.setSelectionMode(false);adapter.setItems(page);if(!page.isEmpty())grid.setSelection(0);
+                    busy=false;initialized=true;changed.accept(total);
+                });
+            }catch(Exception error){activity.runOnUiThread(()->{if(!closed&&token==generation){busy=false;initialized=true;changed.accept(total);Ui.toast(activity,SidecarManager.message(error));}});}
+        });
     }
     private void more(){if(!busy&&!closed&&cursor<snapshot.size())request(false);}
     private void request(boolean reset){
@@ -67,11 +89,15 @@ public final class PagedGrid implements AutoCloseable {
             }catch(Exception e){activity.runOnUiThread(()->{if(!closed&&token==generation){busy=false;Ui.toast(activity,SidecarManager.message(e));}});}
         });
     }
+    private boolean selectingAll;private int selectionRequest;
+    public void toggleAll(){if(selectingAll||(!snapshot.isEmpty()&&adapter.getSelected().containsAll(snapshot))){selectionRequest++;selectingAll=false;adapter.clearSelection();adapter.setSelectionMode(true);changed.accept(total);}else selectAll();}
     public void selectAll(){
+        if(!initialized||closed)return;selectingAll=true;int request=++selectionRequest;adapter.setSelectionMode(true);changed.accept(total);
         final int token=generation;final List<Long> current=snapshot;
         worker.execute(()->{
             List<Long> ids=new ArrayList<>(current);
-            activity.runOnUiThread(()->{if(!closed&&token==generation){
+            activity.runOnUiThread(()->{if(!closed&&token==generation&&request==selectionRequest&&adapter.isSelectionMode()){
+                selectingAll=false;
                 adapter.setSelectionMode(true);adapter.getSelected().clear();adapter.getSelected().addAll(ids);adapter.getSelected().removeAll(removed);
                 adapter.notifyDataSetChanged();changed.accept(total);
             }});

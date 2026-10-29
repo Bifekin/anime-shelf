@@ -28,6 +28,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private int index;
     private Models.MediaItem media;
     private ZoomImageView image;
+    private ViewerChrome chrome;
     private PhotoPager pager;private ViewerPreviews previews;private Models.MediaItem before,after;
     private String displayedVersion="";private boolean fullLoaded;
     private VideoView video;
@@ -48,7 +49,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(result instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)result).start();
     }};
     private final android.os.Handler slideHandler=new android.os.Handler(android.os.Looper.getMainLooper());
-    private boolean slideshow,stopped;
+    private boolean slideshow,stopped,autoSlideshowStarted;
     private boolean controlsVisible=true;
     private final Runnable advance=new Runnable(){public void run(){if(!slideshow||ids==null)return;move(index+1>=ids.length?-index:1);slideHandler.postDelayed(this,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);}};
     private void replaceImage(android.graphics.drawable.Drawable replacement,boolean preserveViewport){
@@ -80,6 +81,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         fav = findViewById(R.id.btnFav);
         rating = findViewById(R.id.btnRating);
         actionsEnabled(false);
+        chrome=new ViewerChrome(this);showControls(controlsVisible);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);getWindow().setNavigationBarColor(0xff303f79);
+        findViewById(R.id.btnFileTools).setOnClickListener(v->fileAction(null));findViewById(R.id.btnSlideshow).setOnClickListener(v->toggleSlideshow());
 
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
         findViewById(R.id.btnPrev).setOnClickListener(v -> move(-1));
@@ -121,7 +125,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if (next < 0 || next >= ids.length) return;
         if(Math.abs(delta)==1)pager.go(delta);else{index=next;load();}
     }
-    void showControls(boolean visible){controlsVisible=visible;int state=visible?View.VISIBLE:View.GONE;for(int id:new int[]{R.id.viewerToolbar,R.id.viewerActions,R.id.btnPrev,R.id.btnNext})findViewById(id).setVisibility(state);}
+    void showControls(boolean visible){controlsVisible=visible;if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);}
 
     private void load() {
         media = db.getMedia(ids[index]);
@@ -132,7 +136,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         title.setText(media.name);
         counter.setText((index + 1) + " / " + ids.length);
+        if(getIntent().getBooleanExtra("slideshow",false)&&!autoSlideshowStarted){autoSlideshowStarted=true;toggleSlideshow();}
         fav.setText(media.favorite ? "♥" : "♡");
+        if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
         rating.setText(media.rating == 0 ? "☆" : "★" + media.rating);
         before=index>0?db.getMedia(ids[index-1]):null;after=index+1<ids.length?db.getMedia(ids[index+1]):null;previews.retain(java.util.Arrays.asList(media,before,after));updatePreviews();
         String version=ViewerPreviews.key(media);if(version.equals(displayedVersion)&&fullLoaded&&!media.video)return;displayedVersion=version;fullLoaded=false;progress.setVisibility(View.GONE);
@@ -171,7 +177,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
     }
     private void actionsEnabled(boolean enabled){
-        for(int id:new int[]{R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnInfo,R.id.btnShare,R.id.btnDelete,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext})findViewById(id).setEnabled(enabled);
+        for(int id:new int[]{R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnInfo,R.id.btnShare,R.id.btnDelete,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnTopShare,R.id.btnTopDelete,R.id.btnTopTag,R.id.btnFileTools,R.id.btnSlideshow})findViewById(id).setEnabled(enabled);
     }
     void updatePreviews(){
         if(media==null||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
@@ -204,6 +210,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         media.favorite = !media.favorite;
         db.setFavorite(media.id, media.favorite);
         fav.setText(media.favorite ? "♥" : "♡");
+        if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
         export();
     }
 
@@ -215,12 +222,7 @@ public class ViewerActivity extends BaseGalleryActivity {
                 .setTitle("评分")
                 .setSingleChoiceItems(items, media.rating, (d, which) -> {
                     if(media==null||media.id!=ratingId){d.dismiss();return;}
-                    media.rating = which;
-                    db.setRating(media.id, which);
-                    rating.setText(which == 0 ? "☆" : "★" + which);
-                    export();
-                    d.dismiss();
-                    if(getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);
+                    quickRating(which);d.dismiss();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -243,7 +245,8 @@ public class ViewerActivity extends BaseGalleryActivity {
                 "尺寸：" + media.width + " × " + media.height + "\n" +
                 "大小：" + Ui.size(media.size) + "\n" +
                 "类型：" + media.mime + "\n" +
-                "拍摄/加入：" + Ui.date(media.dateAdded) + "\n" +
+                "修改时间：" + Ui.date(media.dateModified) + "\n" +
+                "加入图库：" + Ui.date(media.dateAdded) + "\n" +
                 "路径：" + (media.path == null || media.path.isEmpty() ? "—" : media.path) + "\n" +
                 "标签：" + (names.length() == 0 ? "无" : names) + "\n" +
                 "评分：" + media.rating + " · 收藏：" + (media.favorite ? "是" : "否") + "\n" +
@@ -256,11 +259,13 @@ public class ViewerActivity extends BaseGalleryActivity {
                 if(fields.getLong(8)>0)msg+="\n视频时长："+(fields.getLong(8)/1000.0)+" 秒";
             }
         }
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("信息")
                 .setMessage(msg)
                 .setPositiveButton("关闭", null)
                 .show();
+        TextView details=dialog.findViewById(android.R.id.message);
+        if(details!=null){details.setLineSpacing(Ui.dp(this,3),1.08f);details.setTextIsSelectable(true);}
     }
 
     private void share() {
@@ -286,20 +291,21 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void export(){MetadataQueue.changed(this);}
 
+    void quickRating(int value){if(media==null)return;media.rating=Math.max(0,Math.min(5,value));db.setRating(media.id,media.rating);rating.setText(media.rating==0?"☆":"★"+media.rating);export();if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}if(getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);}
+    void jumpTo(int position){if(ids==null||position<0||position>=ids.length||position==index)return;move(position-index);}
+    void toggleSlideshow(){if(media==null)return;slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
+    void fileAction(String action){if(media==null)return;Intent it=new Intent(this,FileTaskActivity.class).putExtra("selection",SelectionStore.save(this,java.util.Collections.singletonList(media.id)));if(action!=null)it.putExtra("action",action);startActivity(it);}
     void more(){
-        if(media==null)return;
-        MenuUi.show(this,"查看选项",media.name,new MenuUi.Entry[]{
-            MenuUi.entry(slideshow?"停止幻灯片":"开始幻灯片","grid","","播放"),
-            MenuUi.entry("幻灯片间隔","sort",getSharedPreferences("display",0).getInt("slideSeconds",5)+" 秒","播放"),
-            MenuUi.entry("裁剪与旋转","edit","另存副本，保留原图","整理"),
-            MenuUi.entry("当前图片批量工具","folder","标注、整理与元数据","整理"),
-            MenuUi.entry("评分后自动下一张","star",getSharedPreferences("display",0).getBoolean("advanceRating",false)?"已开启":"已关闭","整理")},n->{
-            if(n==0){slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,5000);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
-            if(n==1)new AlertDialog.Builder(this).setTitle("间隔").setItems(new String[]{"3 秒","5 秒","10 秒","30 秒"},(x,i)->getSharedPreferences("display",0).edit().putInt("slideSeconds",new int[]{3,5,10,30}[i]).apply()).show();
-            if(n==2){Intent it=new Intent(this,EditorActivity.class);it.putExtra("id",media.id);startActivity(it);}
-            if(n==3)BatchMenu.show(this,java.util.Collections.singletonList(media.id),this::load);
-            if(n==4){boolean old=getSharedPreferences("display",0).getBoolean("advanceRating",false);getSharedPreferences("display",0).edit().putBoolean("advanceRating",!old).apply();Ui.toast(this,old?"已关闭":"已开启");}
-        });
+        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));String[] titles={"面板显示设置","复制","移动","重命名文件","评分","裁剪与旋转（另存副本）",slideshow?"停止幻灯片":"幻灯片","幻灯片间隔","详情","在文件夹中显示","评分后自动下一张","元数据保存状态","更多整理工具"};for(int n=0;n<titles.length;n++)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().findItem(10).setCheckable(true).setChecked(getSharedPreferences("display",0).getBoolean("advanceRating",false));
+        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String coverAction=CategoryCovers.currentAction(source);if(coverAction!=null)menu.getMenu().add(0,13,1,coverAction);
+        menu.setOnMenuItemClickListener(item->{if(media==null)return false;switch(item.getItemId()){
+            case 0:chrome.settings();break;case 1:fileAction("copy");break;case 2:fileAction("move");break;case 3:fileAction("rename");break;case 4:setRating();break;
+            case 5:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;case 6:toggleSlideshow();break;
+            case 7:new AlertDialog.Builder(this).setTitle("幻灯片间隔").setSingleChoiceItems(new String[]{"3 秒","5 秒","10 秒","30 秒"},java.util.Arrays.asList(3,5,10,30).indexOf(getSharedPreferences("display",0).getInt("slideSeconds",5)),(d,n)->{getSharedPreferences("display",0).edit().putInt("slideSeconds",new int[]{3,5,10,30}[n]).apply();d.dismiss();}).setNegativeButton("取消",null).show();break;
+            case 8:info();break;case 9:LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);startActivity(new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title",media.relativePath));break;
+            case 10:getSharedPreferences("display",0).edit().putBoolean("advanceRating",!item.isChecked()).apply();break;case 11:startActivity(new Intent(this,MetadataStatusActivity.class));break;case 12:BatchMenu.show(this,java.util.Collections.singletonList(media.id),this::load,source);break;
+            case 13:CategoryCovers.current(this,source,media.id,()->{});break;
+        }return true;});menu.show();
     }
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("controlsVisible",controlsVisible);out.putInt("index",index);super.onSaveInstanceState(out);}
     @Override protected void onFilesChanged(){

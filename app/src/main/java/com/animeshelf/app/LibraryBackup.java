@@ -14,7 +14,7 @@ import java.util.zip.*;
 public final class LibraryBackup {
     static final String[] TABLES={"folders","media","tags","albums","album_items","media_tags","suggestions",
         "tag_aliases","tag_groups","tag_group_items","templates","import_profiles","label_rules","folder_rules",
-        "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state"};
+        "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order"};
     public static void beforeUpgrade(Context c,SQLiteDatabase db,int version){
         File dir=new File(c.getFilesDir(),"migration-backups");dir.mkdirs();
         File file=new File(dir,"schema-"+version+"-"+System.currentTimeMillis()+".zip");

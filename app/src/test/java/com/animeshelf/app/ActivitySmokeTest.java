@@ -68,10 +68,10 @@ public class ActivitySmokeTest {
     @Test public void savingTheTagEditorDoesNotWriteSidecarsWhenReturningToTheGallery()throws Exception{
         Context c=RuntimeEnvironment.getApplication();java.io.File image=new java.io.File(c.getFilesDir(),"manual-editor.png"),xmp=new java.io.File(c.getFilesDir(),"manual-editor.xmp");java.nio.file.Files.write(image.toPath(),new byte[]{1,2,3});Models.MediaItem item=new Models.MediaItem();item.name=image.getName();item.path=image.getAbsolutePath();item.uri=android.net.Uri.fromFile(image).toString();item.mime="image/png";item.relativePath="Test/";long id=AppDatabase.get(c).upsertMedia(item);String token=SelectionStore.save(c,java.util.Collections.singletonList(id));
         try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,new Intent(c,TagEditorActivity.class).putExtra("selection",token)).setup()){drain();assertNotNull(editor.get().draft);editor.get().draft.add("待手动写入");editor.get().commit();drain();assertTrue(editor.get().isFinishing());assertFalse(xmp.exists());}
-        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){main.pause().stop().start().resume();choose(main.get(),R.id.navigationPending);assertNotNull(text(main.get().getWindow().getDecorView(),"保存全部未保存改动"));LibraryQuery pending=new LibraryQuery();pending.filter="pending";assertEquals(java.util.Collections.singletonList(id),pending.ids(AppDatabase.get(c)));assertFalse(xmp.exists());assertEquals("待手动写入",AppDatabase.get(c).getTagsForMedia(id).get(0).name);}
+        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){main.pause().stop().start().resume();choose(main.get(),R.id.navigationPending);assertNull(text(main.get().getWindow().getDecorView(),"保存全部未保存改动"));LibraryQuery pending=new LibraryQuery();pending.filter="pending";assertEquals(java.util.Collections.singletonList(id),pending.ids(AppDatabase.get(c)));assertFalse(xmp.exists());assertEquals("待手动写入",AppDatabase.get(c).getTagsForMedia(id).get(0).name);}
     }
-    @Test public void pendingMetadataHasVisibleSaveAllAndFailureDetails(){
-        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){choose(main.get(),R.id.navigationPending);View root=main.get().getWindow().getDecorView();assertNotNull(text(root,"保存全部未保存改动"));View details=text(root,"查看失败原因");assertNotNull(details);details.performClick();Intent intent=Shadows.shadowOf(main.get()).getNextStartedActivity();assertEquals(MetadataStatusActivity.class.getName(),intent.getComponent().getClassName());}
+    @Test public void pendingMetadataHasSaveAllAndFailureDetailsOnlyInMenu(){
+        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){choose(main.get(),R.id.navigationPending);View root=main.get().getWindow().getDecorView();assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"查看失败原因"));main.get().findViewById(R.id.topBadge).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals("保存全部元数据",menu.getMenu().findItem(4).getTitle());menu.getMenu().performIdentifierAction(5,0);Intent intent=Shadows.shadowOf(main.get()).getNextStartedActivity();assertEquals(MetadataStatusActivity.class.getName(),intent.getComponent().getClassName());}
     }
     @Test public void styledBatchMenuKeepsFileActionsAndDeleteConfirmationDistinct(){
         try(ActivityController<Activity> controller=Robolectric.buildActivity(Activity.class).setup()){
@@ -88,7 +88,7 @@ public class ActivitySmokeTest {
     }
     @Test public void deleteButtonsOpenOnlyTheTrashConfirmation()throws Exception{
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
-            choose(main.get(),R.id.navigationPending);java.lang.reflect.Field field=MainActivity.class.getDeclaredField("photosAdapter");field.setAccessible(true);MediaAdapter adapter=(MediaAdapter)field.get(main.get());adapter.setSelectionMode(true);adapter.toggle(123);text(main.get().getWindow().getDecorView(),"删除").performClick();
+            choose(main.get(),R.id.navigationPending);java.lang.reflect.Field field=MainActivity.class.getDeclaredField("photosAdapter");field.setAccessible(true);MediaAdapter adapter=(MediaAdapter)field.get(main.get());adapter.setSelectionMode(true);adapter.toggle(123);main.get().findViewById(R.id.btnDelete).performClick();
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(dialog).getTitle());assertNull("Delete must not open the general batch menu",dialog.getListView());dialog.dismiss();
         }
         try(ActivityController<GalleryActivity> gallery=Robolectric.buildActivity(GalleryActivity.class).setup()){
@@ -122,7 +122,7 @@ public class ActivitySmokeTest {
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);View root=main.get().getWindow().getDecorView();
             assertEquals("标签组",((TextView)main.get().findViewById(R.id.title)).getText().toString());drain();assertEquals(3,tagAdapter(root).getCount());
-            text(root,"全部标签 ▾").performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();dialog.getListView().performItemClick(null,2,2);drain();
+            text(root,"全部标签 ▾").performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();((ListView)dialog.findViewById(android.R.id.list)).performItemClick(null,2,2);drain();
             assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){

@@ -1,0 +1,35 @@
+package com.animeshelf.app;
+import android.content.Context;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.util.AttributeSet;
+import android.widget.Button;
+
+/** Fixed optical icon size with a full native button touch/ripple target. */
+public final class ViewerButton extends Button {
+    Drawable icon;String kind="more";
+    public ViewerButton(Context c){this(c,null);}public ViewerButton(Context c,AttributeSet attrs){super(c,attrs);setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x40ffffff),null,new android.graphics.drawable.ColorDrawable(Color.WHITE)));}
+    void glyph(String type,boolean selected){kind=type;icon=new Glyph(type,selected);invalidate();}
+    @Override protected void onDraw(Canvas canvas){if(icon==null)icon=new Glyph(kind,false);int side=Ui.dp(getContext(),24),x=(getWidth()-side)/2,y=(getHeight()-side)/2;icon.setBounds(x,y,x+side,y+side);icon.setAlpha(isEnabled()?255:90);icon.draw(canvas);}
+    static final class Glyph extends Drawable {
+        final String type;final boolean selected;final Paint p=new Paint(3);int alpha=255;final Drawable delegate;
+        Glyph(String type,boolean selected){this.type=type;this.selected=selected;delegate=("copy".equals(type)||"edit".equals(type))?new MenuUi.Glyph(type,Color.WHITE):new ToolbarIcons.Icon(type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
+        public void draw(Canvas c){int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(selected?0xffffd166:Color.WHITE);p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
+            switch(type){
+                case "share":c.drawCircle(5,12,2.5f,p);c.drawCircle(19,5,2.5f,p);c.drawCircle(19,19,2.5f,p);path(c,7.5f,10.7f,16.5f,6.3f);path(c,7.5f,13.3f,16.5f,17.7f);break;
+                case "back":path(c,19,12,5,12,11,6);path(c,5,12,11,18);break;
+                case "previous":path(c,15,5,8,12,15,19);break;case "next":path(c,9,5,16,12,9,19);break;
+                case "panel":c.drawRoundRect(3,3,21,15,1,1,p);path(c,5,12,10,7,14,12,18,8);for(int x=3;x<22;x+=7)c.drawRect(x,18,x+4,21,p);break;
+                case "info":c.drawCircle(12,12,9,p);c.drawCircle(12,7,.7f,p);path(c,12,11,12,17);break;
+                case "play":c.drawRoundRect(3,3,21,21,1,1,p);path(c,10,7,17,12,10,17,10,7);break;
+                case "heart":Path heart=new Path();heart.moveTo(12,21);heart.cubicTo(8,17,2,13,2,7);heart.cubicTo(2,1,9,1,12,6);heart.cubicTo(15,1,22,1,22,7);heart.cubicTo(22,13,16,17,12,21);if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(heart,p);break;
+                case "star":Path star=new Path();for(int n=0;n<10;n++){double a=n*Math.PI/5-Math.PI/2;float r=n%2==0?10:4.5f,x=12+(float)Math.cos(a)*r,y=12+(float)Math.sin(a)*r;if(n==0)star.moveTo(x,y);else star.lineTo(x,y);}star.close();if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(star,p);break;
+                case "rename":p.setStyle(Paint.Style.FILL);p.setTextSize(10);p.setTypeface(Typeface.DEFAULT_BOLD);c.drawText("abc",3,16,p);break;
+                case "more":p.setStyle(Paint.Style.FILL);for(int y=4;y<23;y+=8)c.drawCircle(12,y,1.6f,p);break;
+                default:delegate.setAlpha(alpha);delegate.setBounds(0,0,24,24);delegate.draw(c);
+            }c.restoreToCount(save);
+        }
+        void path(Canvas c,float... xy){Path path=new Path();path.moveTo(xy[0],xy[1]);for(int n=2;n<xy.length;n+=2)path.lineTo(xy[n],xy[n+1]);c.drawPath(path,p);}
+        public void setAlpha(int a){alpha=a;p.setAlpha(a);}public void setColorFilter(ColorFilter f){p.setColorFilter(f);}public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+}

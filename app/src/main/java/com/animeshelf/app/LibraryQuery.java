@@ -7,21 +7,23 @@ import java.util.*;
 /** One query contract for browsing, counts, bulk selection and viewer navigation. */
 public final class LibraryQuery {
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
+    public String filename="";
     public long id;
     public int namePrefixChars=1;
     public boolean descendants;
+    public boolean categoryCover=true;
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
     public static LibraryQuery parse(String s){
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
-        try{JSONObject o=new JSONObject(s);q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
+        try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
+            q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     SmartRule.Sql where(){
@@ -48,6 +50,7 @@ public final class LibraryQuery {
         switch(filter){
             case "favorites":w+=" AND m.favorite=1";break;
             case "videos":w+=" AND m.is_video=1";break;
+            case "images":w+=" AND m.is_video=0 AND m.offline=0";break;
             case "untagged":w+=" AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";break;
             case "rated":w+=" AND m.rating>0";break;
             case "pending":w+=" AND EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')";break;
@@ -58,11 +61,13 @@ public final class LibraryQuery {
             w+=" AND (m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias LIKE ? ESCAPE '\\'))))";
             for(int i=0;i<4;i++)a.add("%"+escape(text.trim())+"%");
         }
+        if(filename!=null&&!filename.isEmpty()){w+=" AND m.name LIKE ? ESCAPE '\\'";a.add("%"+escape(filename)+"%");}
         return new SmartRule.Sql(w,a);
     }
     String order(){
         boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
         switch(sort){
+            case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.id ASC";
             case "name":expr=("none".equals(grouping)?"":"substr(m.name,1,"+Math.max(1,Math.min(8,namePrefixChars))+") COLLATE NOCASE"+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
             case "takenModified":expr="CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";break;

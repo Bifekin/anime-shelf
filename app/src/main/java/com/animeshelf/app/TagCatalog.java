@@ -25,6 +25,8 @@ public final class TagCatalog {
         }return rows;
     }
     public static void cover(AppDatabase db,long tag,long media){
+        if(db.getTag(tag)==null)throw new IllegalArgumentException("标签已不存在");
+        if(media!=0&&!CategoryCovers.available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");
         if(media!=0)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM media_tags WHERE tag_id=? AND media_id=?",new String[]{""+tag,""+media})){if(!q.moveToFirst())throw new IllegalArgumentException("封面需选择带有该标签的图片");}
         ContentValues values=new ContentValues();values.put("cover_media_id",media);db.getWritableDatabase().update("tags",values,"id=?",new String[]{""+tag});
     }

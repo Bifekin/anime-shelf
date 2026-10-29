@@ -11,12 +11,17 @@ public final class BatchMenu {
         TaskUi.run(a,title,p->{int n=new LibraryOps(a).edit(ids,title,action,p);MetadataQueue.changed(a);return "已保存 "+n+" 张到图库；请在更新元数据页写入文件。";},done);
     }
     public static void show(Activity a,List<Long> selection,Runnable done){
+        show(a,selection,done,null);
+    }
+    public static void show(Activity a,List<Long> selection,Runnable done,LibraryQuery source){
         List<Long> ids=new ArrayList<>(selection);if(ids.isEmpty()){Ui.toast(a,"请先选择图片；长按选择按钮可跨页全选");return;}
         String[] items={"添加标签","移除标签","设置评分","收藏","取消收藏","应用标签模板","移动／复制／批量重命名","移入回收站","恢复回收站中的文件","分享","元数据：采用图库并写入","元数据：采用外部文件"};
-        MenuUi.Entry[] rows=new MenuUi.Entry[items.length];String[] icons={"tag","tag","star","star","star","tag","folder","trash","restore","share","file","file"};
+        String cover=ids.size()==1?CategoryCovers.currentAction(source):null;MenuUi.Entry[] rows=new MenuUi.Entry[items.length+(cover==null?0:1)];String[] icons={"tag","tag","star","star","star","tag","folder","trash","restore","share","file","file"};
         for(int i=0;i<items.length;i++){String group=i<6?"标注与收藏":i<9?"文件整理":i==9?"分享":"元数据";String hint=i==6?"图片与标注文件一起处理":i==7?"可从回收站恢复":i==10?"用图库标注更新 XMP":i==11?"读取 XMP 中的标注":"";rows[i]=i==7?MenuUi.danger(items[i],icons[i],hint,group):MenuUi.entry(items[i],icons[i],hint,group);}
+        if(cover!=null)rows[items.length]=MenuUi.entry(cover,"grid","使用选中的这张图片","分类封面");
         MenuUi.show(a,"图片操作","已选择 "+ids.size()+" 张图片",rows,n->{
             AppDatabase db=AppDatabase.get(a);
+            if(n==12){CategoryCovers.current(a,source,ids.get(0),done);return;}
             if(n==0||n==1)TagEditorActivity.open(a,ids,0,n==1);
             if(n==2)new AlertDialog.Builder(a).setTitle("评分").setItems(new String[]{"未评分","1 星","2 星","3 星","4 星","5 星"},(v,r)->edit(a,ids,"设置评分",id->db.setRating(id,r),done)).show();
             if(n==3||n==4)edit(a,ids,n==3?"收藏":"取消收藏",id->db.setFavorite(id,n==3),done);

@@ -24,6 +24,9 @@ public final class TagAndAlbumTools {
         }return false;
     }
     public static void albums(Activity a){
+        albums(a,()->{});
+    }
+    public static void albums(Activity a,Runnable changed){
         AppDatabase db=AppDatabase.get(a);List<Models.Album> albums=Models.flattenAlbums(db.getAlbums());String[] names=new String[albums.size()];
         for(int i=0;i<names.length;i++)names[i]=indent(albums.get(i).depth)+albums.get(i).name;
         new AlertDialog.Builder(a).setTitle("相册管理").setItems(names,(dialog,index)->{
@@ -35,7 +38,7 @@ public final class TagAndAlbumTools {
                     ContentValues v=new ContentValues();if(target==null)v.putNull("parent_id");else v.put("parent_id",target.id);db.getWritableDatabase().update("albums",v,"id=?",new String[]{""+album.id});
                 });
                 if(n==2)db.getWritableDatabase().execSQL("UPDATE albums SET sort_order=(SELECT COALESCE(MIN(sort_order),0)-1 FROM albums) WHERE id=?",new Object[]{album.id});
-                if(n==3)MediaPicker.choose(a,new LibraryQuery(),m->db.getWritableDatabase().execSQL("UPDATE albums SET cover_media_id=? WHERE id=?",new Object[]{m.id,album.id}));
+                if(n==3)CategoryCovers.albumMenu(a,album,changed);
                 if(n==4){
                     if(album.smart){Ui.toast(a,"请先把智能相册结果固定为普通相册");return;}
                     chooseAlbum(a,album.id,target->{if(target==null)return;
