@@ -25,11 +25,6 @@ public final class TagGroups {
         if(id<0)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tag_groups WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
         if(id<0)throw new IllegalStateException("无法创建标签组");return id;
     }
-    public boolean rename(long id,String name){
-        String clean=name==null?"":name.trim();if(clean.isEmpty())return false;
-        ContentValues v=new ContentValues();v.put("name",clean);
-        try{return db.getWritableDatabase().update("tag_groups",v,"id=?",new String[]{""+id})>0;}catch(Exception e){return false;}
-    }
     public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
     public Group get(long id){for(Group g:groups())if(g.id==id)return g;return null;}
     public long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent){
@@ -72,18 +67,6 @@ public final class TagGroups {
                 for(long group:groupIds)for(long tag:tagIds){statement.bindLong(1,group);statement.bindLong(2,tag);if(add){if(statement.executeInsert()!=-1)changes++;}else changes+=statement.executeUpdateDelete();}
             }
             sql.setTransactionSuccessful();return changes;
-        }finally{sql.endTransaction();}
-    }
-    /** Move only these memberships, retaining other groups and all image annotations. */
-    public int moveMembers(long from,long to,Collection<Long> tags){
-        if(from==to)throw new IllegalArgumentException("请选择另一个标签组");
-        Set<Long> ids=new LinkedHashSet<>(tags);if(ids.isEmpty())throw new IllegalArgumentException("请选择要移动的标签");
-        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-        try{
-            validate(sql,"tag_groups",Arrays.asList(from,to));validate(sql,"tags",ids);
-            for(long id:ids)try(Cursor q=sql.rawQuery("SELECT 1 FROM tag_group_items WHERE group_id=? AND tag_id=?",new String[]{""+from,""+id})){if(!q.moveToFirst())throw new IllegalArgumentException("组内标签已变化，请刷新后重试");}
-            for(long id:ids){add(to,id);sql.delete("tag_group_items","group_id=? AND tag_id=?",new String[]{""+from,""+id});}
-            sql.setTransactionSuccessful();return ids.size();
         }finally{sql.endTransaction();}
     }
     public int deleteTags(Collection<Long> tags){

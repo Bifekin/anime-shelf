@@ -63,7 +63,7 @@ public class TagGroupsTest {
     @Test public void mergingTagsUnionsTheirGroupsAndRemainsFlat()throws Exception{
         long from=db.createTag("旧角色"),to=db.createTag("新角色"),a=groups.create("角色"),b=groups.create("作品");groups.setForTag(from,Arrays.asList(a,b));groups.add(a,to);
         new LibraryOps(context).mergeTag(from,to);assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(to));assertEquals(1,scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));
-        assertFalse(groups.rename(b,"角色"));assertTrue(groups.rename(b,"新作品"));
+        try{groups.saveDefinition(b,"角色",Collections.singleton(to),0,0);fail();}catch(IllegalArgumentException expected){}assertEquals(b,groups.saveDefinition(b,"新作品",Collections.singleton(to),0,0));
     }
     @After public void close(){if(db!=null)db.close();}
 }

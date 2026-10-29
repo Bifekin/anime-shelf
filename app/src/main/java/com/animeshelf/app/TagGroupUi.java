@@ -1,8 +1,5 @@
 package com.animeshelf.app;
 import android.app.*;
-import android.content.*;
-import android.database.Cursor;
-import org.json.JSONArray;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -61,47 +58,4 @@ public final class TagGroupUi {
         TagUi.confirm(a,"删除 "+ids.size()+" 个标签","会从所有图片和标签组中移除这些标签，图片保留。",()->TaskUi.run(a,"删除标签",p->{int count=store(a).deleteTags(ids);MetadataQueue.changed(a);return "已删除 "+count+" 个标签";},changed));
     }
     public static void manage(Activity a,Runnable changed){TagManagementActivity.open(a,true);}
-    static void details(Activity a,TagGroups.Group group,Runnable changed){details(a,group,changed,a.getWindow().getDecorView());}
-    static void details(Activity a,TagGroups.Group group,Runnable changed,android.view.View anchor){
-        AppDatabase db=AppDatabase.get(a);TagGroups data=store(a);
-        android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);String[] labels={"添加标签到组","从组中移除标签","移动标签到其他组","重命名标签组","新建组内标签","查看组内图片","存为标签模板","删除标签组"};for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
-        menu.setOnMenuItemClickListener(item->{int n=item.getItemId();
-            if(n<=2)editMembers(a,group,n,changed);
-            if(n==3)TagUi.input(a,"重命名标签组","名称",group.name,name->{if(!data.rename(group.id,name))throw new IllegalArgumentException("名称重复或修改失败");changed.run();});
-            if(n==4)TagUi.input(a,"新建组内标签","标签名","",name->{long id=db.createTag(name);if(id>0){data.add(group.id,id);changed.run();}});
-            if(n==5){LibraryQuery q=new LibraryQuery();q.mode="tagGroup";q.id=group.id;a.startActivity(new Intent(a,GalleryActivity.class).putExtra("query",q.json()).putExtra("title",group.name+" · 任一组内标签"));}
-            if(n==6)TaskUi.run(a,"保存标签模板",p->{List<String> tags=new ArrayList<>();for(Models.Tag t:data.tags(group.id,"",0))tags.add(t.name);ContentValues v=new ContentValues();v.put("name",group.name);v.put("tags",new JSONArray(tags).toString());db.getWritableDatabase().insertWithOnConflict("templates",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);return "已保存标签模板";},null);
-            if(n==7)TagUi.confirm(a,"删除标签组","仅删除分组关系，保留所有标签、图片和图片标注。",()->{data.delete(group.id);changed.run();});
-            return true;
-        });menu.show();
-    }
-    static void editMembers(Activity a,TagGroups.Group group,int action,Runnable changed){
-        TagGroups data=store(a);String title=action==0?"添加标签到组":action==1?"从组中移除标签":"移动标签到其他组";
-        TaskUi.load(a,"读取标签",()->data.tags(action==0?TagGroups.ALL:group.id,"",0),tags->{
-            if(tags.isEmpty()){Ui.toast(a,action==0?"还没有标签，请先在标签管理中新建":"这个标签组还没有成员");return;}
-            List<TagUi.Choice> rows=new ArrayList<>();for(Models.Tag tag:tags)rows.add(new TagUi.Choice(tag.id,tag.name,"","tag"));
-            new TagUi.Chooser(a,title,group.name,rows,Collections.emptySet(),true,action==2?"选择目标组":"应用",selected->{
-                if(selected.isEmpty())throw new IllegalArgumentException("请选择标签");
-                if(action==2){moveDestination(a,group,selected,changed);return;}
-                TaskUi.run(a,title,p->{int count=data.changeMemberships(selected,Collections.singleton(group.id),action==0);return "已更新 "+count+" 条分组关系，图片标注保持不变。";},changed);
-            },null,null).show();
-        });
-    }
-    static void moveDestination(Activity a,TagGroups.Group from,Set<Long> selected,Runnable changed){
-        List<TagGroups.Group> targets=new ArrayList<>();for(TagGroups.Group g:store(a).groups())if(g.id!=from.id)targets.add(g);
-        if(targets.isEmpty()){Ui.toast(a,"请先在标签组管理中新建目标组");return;}
-        android.view.View anchor=a.findViewById(R.id.title);if(anchor==null)anchor=a.getWindow().getDecorView();android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);
-        for(int i=0;i<targets.size();i++)menu.getMenu().add(0,i,i,targets.get(i).name);
-        menu.setOnMenuItemClickListener(item->{TagGroups.Group target=targets.get(item.getItemId());TagUi.confirm(a,"移动组内标签",from.name+" → "+target.name+"\n移动 "+selected.size()+" 个标签；其他组归属与图片标注保持不变。",()->TaskUi.run(a,"移动组内标签",p->{int count=store(a).moveMembers(from.id,target.id,selected);return "已移动 "+count+" 个标签的分组归属。";},changed));return true;});menu.show();
-    }
-    static final class MemberEdit {List<Models.Tag> tags;Set<Long> selected=new LinkedHashSet<>();}
-    static void members(Activity a,TagGroups.Group group,Runnable changed){
-        TaskUi.load(a,"读取组内标签",()->{
-            MemberEdit edit=new MemberEdit();edit.tags=store(a).tags(TagGroups.ALL,"",0);
-            try(Cursor q=AppDatabase.get(a).getReadableDatabase().rawQuery("SELECT tag_id FROM tag_group_items WHERE group_id=?",new String[]{""+group.id})){while(q.moveToNext())edit.selected.add(q.getLong(0));}return edit;
-        },edit->{
-            List<TagUi.Choice> rows=new ArrayList<>();for(Models.Tag t:edit.tags)rows.add(new TagUi.Choice(t.id,t.name,"","tag"));
-            new TagUi.Chooser(a,group.name,"选择组内标签；搜索不会清除已选项目",rows,edit.selected,true,"保存",selected->{store(a).setMembers(group.id,selected);changed.run();},null,null).show();
-        });
-    }
 }
