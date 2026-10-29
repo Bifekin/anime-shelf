@@ -31,7 +31,7 @@ public class ActivitySmokeTest {
             assertNotNull(tools.get().getWindow().getDecorView());
         }
         try(ActivityController<SmartAlbumActivity> editor=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-            assertNotNull(editor.get().editor);assertNotNull(editor.get().collect().toSql());
+            assertNotNull(editor.get().editor);assertTrue(editor.get().draft().conditions.isEmpty());try{editor.get().collect();fail("New smart album needs an explicit condition");}catch(IllegalArgumentException expected){}
         }
     }
     @Test public void lightThemeAndNestedNegationSurviveEditorRoundTrip(){
