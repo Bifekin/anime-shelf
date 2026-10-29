@@ -37,6 +37,7 @@ final class SmartValues {
         String low=number(first,multiplier);if(!range)return low;String high=number(second,multiplier);if(new BigDecimal(low).compareTo(new BigDecimal(high))>0)throw new IllegalArgumentException("上限不能小于下限");try{return new JSONArray().put(new BigDecimal(low)).put(new BigDecimal(high)).toString();}catch(Exception e){throw new IllegalArgumentException(e);}
     }
     static String display(SmartRule.Condition c){
+        if("hasGps".equals(c.field)){if("isEmpty".equals(c.op))return "尚未确认";if("isNotEmpty".equals(c.op))return "已确认";if(c.value==null||c.value.isEmpty())return "";return "1".equals(c.value)||"true".equalsIgnoreCase(c.value)?"带有 GPS 信息":"不带 GPS 信息";}
         String v=c.value;if(v==null||v.isEmpty())return "";try{
             if("folder".equals(c.field)){List<String> names=new ArrayList<>();for(String path:paths(v))names.add(path.replace('|',':'));return String.join("、",names)+(descendants(v)?"（含子目录）":"（仅此目录）");}
             if(c.field.startsWith("date")&&"between".equals(c.op)){JSONArray range=new JSONArray(v);ZoneId zone=ZoneId.systemDefault();return Instant.ofEpochMilli(range.getLong(0)).atZone(zone).toLocalDate()+" 至 "+Instant.ofEpochMilli(range.getLong(1)).atZone(zone).toLocalDate();}

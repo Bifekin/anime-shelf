@@ -15,6 +15,7 @@ public final class ToolbarIcons {
             else if("moreHorizontal".equals(type)){p.setStyle(Paint.Style.FILL);for(int x=5;x<=19;x+=7)canvas.drawCircle(x,12,1.7f,p);}
             else if("filter".equals(type)){Path path=new Path();path.moveTo(3,4);path.lineTo(21,4);path.lineTo(14,12);path.lineTo(14,20);path.lineTo(10,18);path.lineTo(10,12);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("add".equals(type)){canvas.drawLine(4,12,20,12,p);canvas.drawLine(12,4,12,20,p);}
+            else if("smart".equals(type)){p.setStyle(Paint.Style.FILL);canvas.drawCircle(12,8,6.8f,p);canvas.drawRoundRect(8.5f,10,15.5f,18,1,1,p);p.setStyle(Paint.Style.STROKE);canvas.drawLine(9,21,15,21,p);}
             else if("check".equals(type)){canvas.drawLine(4,12,10,18,p);canvas.drawLine(10,18,21,5,p);}
             else if("close".equals(type)){canvas.drawLine(5,5,19,19,p);canvas.drawLine(19,5,5,19,p);}
             else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}

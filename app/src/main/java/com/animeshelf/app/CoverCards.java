@@ -7,7 +7,7 @@ import android.widget.*;
 
 /** Shared collection presentation. */
 public final class CoverCards {
-    static final class Holder{int mode;ImageView image;TextView name,detail;}
+    static final class Holder{int mode;ImageView image,badge;TextView name,detail;}
     static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
     public static View bind(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
         Holder h=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():null;View root=recycled;
@@ -18,6 +18,14 @@ public final class CoverCards {
         }
         int columns=parent instanceof GridView?Math.max(1,((GridView)parent).getNumColumns()):2;int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
         int height=mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(columns+1)))/columns;root.setLayoutParams(new AbsListView.LayoutParams(-1,Math.max(Ui.dp(c,64),height)));
-        h.name.setText(name);h.detail.setText(detail);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(c.getColor(R.color.surface2));if(uri!=null)ThumbnailLoader.get(c).loadUri(uri,false,h.image,Math.min(720,Math.max(160,height)));else{h.image.setTag(null);h.image.setImageDrawable(null);}return root;
+        ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setVisibility(View.VISIBLE);h.name.setText(name);h.detail.setText(detail);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(c.getColor(R.color.surface2));if(uri!=null)ThumbnailLoader.get(c).loadUri(uri,false,h.image,Math.min(720,Math.max(160,height)));else{h.image.setTag(null);h.image.setImageDrawable(null);}return root;
+    }
+    static View album(Context c,View recycled,ViewGroup parent,int mode,Models.Album album){
+        String name=(album.depth>0?"↳ ":"")+album.name,detail=album.count+" 张"+(album.smart?" · 智能相册":"")+(album.childCount>0?" · "+album.childCount+" 个子相册":"");
+        View root=bind(c,recycled,parent,mode,name,detail,album.coverUri);Holder h=(Holder)root.getTag();
+        if(mode==0){h.name.setText(name+" "+album.count);h.name.setTextSize(13);h.name.setGravity(Gravity.CENTER);h.detail.setVisibility(View.GONE);((View)h.name.getParent()).setPadding(Ui.dp(c,4),Ui.dp(c,5),Ui.dp(c,4),Ui.dp(c,5));}
+        if(root instanceof FrameLayout){if(h.badge==null){h.badge=new ImageView(c);h.badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);h.badge.setImageDrawable(new ToolbarIcons.Icon("smart",0xffffd54f));FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(Ui.dp(c,22),Ui.dp(c,22),Gravity.TOP|Gravity.START);badge.topMargin=Ui.dp(c,3);badge.leftMargin=Ui.dp(c,3);((FrameLayout)root).addView(h.badge,badge);}h.badge.setVisibility(album.smart?View.VISIBLE:View.GONE);}
+        else if(album.smart){ToolbarIcons.Icon icon=new ToolbarIcons.Icon("smart",0xffffd54f);icon.setBounds(0,0,Ui.dp(c,20),Ui.dp(c,20));h.name.setCompoundDrawablePadding(Ui.dp(c,5));h.name.setCompoundDrawables(icon,null,null,null);}
+        return root;
     }
 }

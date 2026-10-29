@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","unavailable","queryScope"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","完整路径","条件暂不可用","来源查询"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","完整路径","GPS 信息","条件暂不可用","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -46,6 +46,7 @@ public class SmartRule {
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
         if("unavailable".equals(field))return new String[]{"eq"};
+        if("hasGps".equals(field))return new String[]{"eq","neq","isEmpty","isNotEmpty"};
         if("folder".equals(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef","orientation").contains(field))return new String[]{"eq","neq"};
@@ -134,7 +135,7 @@ public class SmartRule {
                 }else if(!c.field.startsWith("date")||!v.matches("\\d{4}-\\d{2}-\\d{2}"))number(v);
                 else try{java.time.LocalDate.parse(v);}catch(Exception e){throw new IllegalArgumentException("日期无效");}
             }
-            if(Arrays.asList("favorite","video","offline").contains(c.field)&&!Arrays.asList("0","1","true","false").contains(v.toLowerCase(Locale.ROOT)))
+            if(Arrays.asList("favorite","video","offline","hasGps").contains(c.field)&&!Arrays.asList("0","1","true","false").contains(v.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("是／否请填 1 或 0");
             if(Arrays.asList("tagId","albumId","albumRef").contains(c.field)&&!v.matches("[1-9]\\d{0,18}"))throw new IllegalArgumentException("ID 必须是正整数");
             if(Arrays.asList("tagId","albumId","albumRef").contains(c.field))try{Long.parseLong(v);}catch(Exception e){throw new IllegalArgumentException("引用编号超出范围");}
@@ -194,6 +195,7 @@ public class SmartRule {
             a.add("%. " .replace(" ","")+escaped);
             return "LOWER(m.name) "+("neq".equals(op)||"notContains".equals(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
         }
+        if("hasGps".equals(f)){if("isEmpty".equals(op)||"isNotEmpty".equals(op))return "m.gps_present"+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");return "m.gps_present"+("neq".equals(op)?"<>":"=")+"CAST(? AS INTEGER)";}
         if(Arrays.asList("favorite","video","offline").contains(f)){
             expr="video".equals(f)?"m.is_video":"m."+f;a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");
             return expr+("neq".equals(op)?"<>":"=")+"?";

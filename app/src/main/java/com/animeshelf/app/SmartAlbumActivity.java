@@ -117,7 +117,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this);
         final Spinner field=spinner(Arrays.copyOf(SmartRule.FIELD_LABELS,SmartRule.FIELD_LABELS.length-2)),op=spinner(new String[]{"等于"});
         final EditText value=new EditText(SmartAlbumActivity.this);
-        final Button choose=Ui.button(SmartAlbumActivity.this,"选择值");
+        final Button choose=Ui.button(SmartAlbumActivity.this,"选择值"),readGps=Ui.button(SmartAlbumActivity.this,"读取 GPS 有无状态");
         String[] ops;int lastField;
         ConditionForm(SmartRule.Condition c){
             root.setPadding(Ui.dp(SmartAlbumActivity.this,12),0,Ui.dp(SmartAlbumActivity.this,12),0);root.setOrientation(LinearLayout.VERTICAL);LinearLayout line=new LinearLayout(SmartAlbumActivity.this);
@@ -131,9 +131,11 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 public void onItemSelected(AdapterView<?> p,View v,int position,long id){if(position!=lastField){lastField=position;value.setText("");update(null);}}
                 public void onNothingSelected(AdapterView<?> p){}
             });
+            root.addView(readGps);readGps.setOnClickListener(v->GpsMetadataUi.read(SmartAlbumActivity.this));
             root.addView(choose);choose.setOnClickListener(v->{String key=SmartRule.FIELD_KEYS[field.getSelectedItemPosition()],operator=ops[Math.max(0,op.getSelectedItemPosition())];
                 java.util.function.BooleanSupplier active=()->activeForm==this&&!isDestroyed()&&key.equals(SmartRule.FIELD_KEYS[field.getSelectedItemPosition()])&&operator.equals(ops[Math.max(0,op.getSelectedItemPosition())]);java.util.function.Consumer<String> apply=selected->{if(active.getAsBoolean())value.setText(selected);};
                 if("folder".equals(key)){SmartValues.chooseFolders(SmartAlbumActivity.this,value.getText().toString(),active,apply);return;}
+                if("hasGps".equals(key)){new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("GPS 信息").setItems(new String[]{"带有 GPS 信息","不带 GPS 信息","尚未确认"},(d,n)->{if(!active.getAsBoolean())return;if(n==2){value.setText("");selectOp("isEmpty");}else{value.setText(n==0?"1":"0");if(Arrays.asList("isEmpty","isNotEmpty").contains(operator))selectOp("eq");}}).show();return;}
                 if(key.startsWith("date")){SmartValues.chooseDate(SmartAlbumActivity.this,operator,value.getText().toString(),apply);return;}
                 if(Arrays.asList("size","duration","megapixels","width","height","tagCount","aspectRatio","iso","aperture","exposure","focalLength").contains(key)&&!Arrays.asList("in","notIn").contains(operator)){SmartValues.chooseNumber(SmartAlbumActivity.this,key,operator,value.getText().toString(),apply);return;}
                 if("extension".equals(key)){SmartValues.chooseFormats(SmartAlbumActivity.this,value.getText().toString(),active,selected->{if(active.getAsBoolean()){value.setText(selected);if(!"notIn".equals(operator))selectOp("in");}});return;}
@@ -157,8 +159,9 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             ArrayAdapter<String>a=new ArrayAdapter<>(SmartAlbumActivity.this,android.R.layout.simple_spinner_item,labels);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);op.setAdapter(a);op.setSelection(selected);value.setHint(SmartRule.fieldHint(f));refreshValue();
         }
         void selectOp(String key){for(int i=0;i<ops.length;i++)if(ops[i].equals(key))op.setSelection(i);}
-        void refreshValue(){if(ops==null)return;SmartRule.Condition c=value();boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=Arrays.asList("folder","favorite","video","offline","orientation","albumId","albumRef","tagId").contains(c.field)||c.field.startsWith("date")||("rating".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op))||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));value.setVisibility(empty||typed?View.GONE:View.VISIBLE);choose.setVisibility(empty?View.GONE:View.VISIBLE);String label=SmartValues.display(c);if("albumId".equals(c.field)||"albumRef".equals(c.field))try{Models.Album album=db.getAlbum(Long.parseLong(c.value));label=album==null?"已删除的相册":album.name;}catch(Exception ignored){}if("tagId".equals(c.field))try{Models.Tag tag=db.getTag(Long.parseLong(c.value));label=tag==null?"已删除的标签":tag.name;}catch(Exception ignored){}choose.setText(label.isEmpty()?"选择值":"选择值 · "+label);}
+        void refreshValue(){if(ops==null)return;SmartRule.Condition c=value();readGps.setVisibility("hasGps".equals(c.field)?View.VISIBLE:View.GONE);readGps.setText(GpsPresence.allowed(SmartAlbumActivity.this)?"更新 GPS 有无状态":"读取 GPS 有无状态");boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=Arrays.asList("folder","favorite","video","offline","hasGps","orientation","albumId","albumRef","tagId").contains(c.field)||c.field.startsWith("date")||("rating".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op))||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));value.setVisibility(empty||typed?View.GONE:View.VISIBLE);choose.setVisibility(empty?View.GONE:View.VISIBLE);String label=SmartValues.display(c);if("albumId".equals(c.field)||"albumRef".equals(c.field))try{Models.Album album=db.getAlbum(Long.parseLong(c.value));label=album==null?"已删除的相册":album.name;}catch(Exception ignored){}if("tagId".equals(c.field))try{Models.Tag tag=db.getTag(Long.parseLong(c.value));label=tag==null?"已删除的标签":tag.name;}catch(Exception ignored){}choose.setText(label.isEmpty()?"选择值":"选择值 · "+label);}
         SmartRule.Condition value(){return new SmartRule.Condition(SmartRule.FIELD_KEYS[field.getSelectedItemPosition()],ops[Math.min(ops.length-1,Math.max(0,op.getSelectedItemPosition()))],value.getText().toString().trim());}
     }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==GpsMetadataUi.REQUEST){if(GpsPresence.allowed(this))ScanService.beginGps(this);else Ui.toast(this,"未允许读取，未确认的 GPS 状态保持未知");if(activeForm!=null)activeForm.refreshValue();}}
     @Override protected void onDestroy(){previewGeneration++;if(activeDialog!=null)activeDialog.dismiss();worker.shutdownNow();super.onDestroy();}
 }

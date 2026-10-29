@@ -23,5 +23,5 @@ public final class CategoryOrder {
     }
     public static void folders(Context a,List<Models.FolderNode> rows){rows.sort(folderComparator(a,true));for(Models.FolderNode row:rows)folders(a,row.children);}
     public static void flatFolders(Context a,List<Models.FolderNode> rows){rows.sort(folderComparator(a,false));}
-    public static void albums(Context a,List<Models.Album> rows){Comparator<Models.Album> base=comparator(a,"album",x->x.name,x->x.count);rows.sort((x,y)->{if(x.sortOrder<0||y.sortOrder<0){int order=Long.compare(x.sortOrder,y.sortOrder);if(order!=0)return order;}return base.compare(x,y);});}
+    public static void albums(Context a,List<Models.Album> rows){Comparator<Models.Album> names=comparator(a,"album",x->x.name,x->x.count);SharedPreferences p=a.getSharedPreferences("display",0);boolean modified="modified".equals(p.getString("albumSort","name")),asc=p.getBoolean("albumAscending",true);rows.sort((x,y)->{if(x.sortOrder<0||y.sortOrder<0){int order=Long.compare(x.sortOrder,y.sortOrder);if(order!=0)return order;}if(modified){int order=Long.compare(x.modified,y.modified);if(order!=0)return asc?order:-order;}return names.compare(x,y);});}
 }

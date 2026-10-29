@@ -47,10 +47,22 @@ public final class MediaScanner {
             while(true){
                 check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after});
                 if(rows.isEmpty())break;
-                for(Models.MediaItem m:rows){check();sidecar.importSidecar(m);readExif(m);after=m.id;processed++;}
+                for(Models.MediaItem m:rows){check();sidecar.importSidecar(m);readExif(m);GpsPresence.scanOne(context,db,m);after=m.id;processed++;}
                 cb.onProgress(processed,Math.max(processed,found));
             }
             MetadataQueue.changed(context);cb.onDone(found);
+        }catch(Exception e){cb.onError(SidecarManager.message(e));}
+    }
+    /** Only reads presence flags; never imports sidecars or edits media annotations. */
+    public void scanGps(Callback cb){
+        try{
+            if(!GpsPresence.allowed(context))throw new IOException("尚未允许读取原始位置元数据；GPS 状态保持未知");
+            int total;try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0",null)){c.moveToFirst();total=c.getInt(0);}
+            long after=0;int processed=0,resolved=0;
+            while(true){check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after});if(rows.isEmpty())break;
+                for(Models.MediaItem m:rows){check();if(GpsPresence.scanOne(context,db,m)!=null)resolved++;after=m.id;processed++;}cb.onProgress(processed,total);
+            }
+            cb.onDone(resolved);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
     }
     int scanCollection(Uri collection,boolean video,String volume,long generation,long token,Callback cb)throws Exception{

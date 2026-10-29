@@ -15,6 +15,7 @@ final class LibrarySchema {
         columns.put("iso","REAL");columns.put("aperture","REAL");columns.put("exposure","REAL");columns.put("focal_length","REAL");
         columns.put("metadata_done","INTEGER DEFAULT 0");
         columns.put("metadata_error","TEXT");
+        columns.put("gps_present","INTEGER CHECK(gps_present IN(0,1) OR gps_present IS NULL)");
         columns.put("excluded","INTEGER DEFAULT 0");columns.put("offline","INTEGER DEFAULT 0");
         columns.put("trashed_at","INTEGER DEFAULT 0");columns.put("hash","TEXT");
         columns.put("scan_token","INTEGER DEFAULT 0");

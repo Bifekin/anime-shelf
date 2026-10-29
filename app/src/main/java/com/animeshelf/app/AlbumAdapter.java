@@ -47,5 +47,5 @@ public class AlbumAdapter extends BaseAdapter {
 
     int mode;
     public void presentation(int value){mode=value;}
-    @Override public View getView(int position,View recycled,ViewGroup parent){Models.Album a=getItem(position);String detail=a.count+" 张"+(a.smart?" · 智能相册":"")+(a.childCount>0?" · "+a.childCount+" 个子相册":"");return CoverCards.bind(context,recycled,parent,mode,(a.depth>0?"↳ ":"")+a.name,detail,a.coverUri);}
+    @Override public View getView(int position,View recycled,ViewGroup parent){return CoverCards.album(context,recycled,parent,mode,getItem(position));}
 }

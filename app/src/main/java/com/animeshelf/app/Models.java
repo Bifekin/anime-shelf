@@ -40,6 +40,8 @@ public final class Models {
         public boolean smart;
         public String ruleJson;
         public long createdAt;
+        /** Latest image/file modification time in the current direct result. */
+        public long modified;
         public long sortOrder;
         public int count;
         public int childCount;

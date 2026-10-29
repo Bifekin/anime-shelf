@@ -13,7 +13,7 @@ import java.util.List;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 11;
+    static final int DB_VERSION = 12;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -155,6 +155,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<9)LibrarySchema.install(db);
         if(oldVersion<10)LibrarySchema.install(db);
         if(oldVersion<11)LibrarySchema.install(db);
+        if(oldVersion<12)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -193,7 +194,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
         long id = db.insertWithOnConflict("media", null, v, SQLiteDatabase.CONFLICT_IGNORE);
         if (id == -1) {
-            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed"},
+            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed", "size"},
                     "uri=?", new String[]{m.uri}, null, null, null);
             if (c.moveToFirst()) {
                 id = c.getLong(0);
@@ -219,10 +220,11 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("width", m.width);
                 u.put("height", m.height);
                 u.put("is_video", m.video ? 1 : 0);
-                if (oldModified != m.dateModified) {
+                if (oldModified != m.dateModified || c.getLong(3) != m.size) {
                     u.put("analyzed", 0);
                     u.put("metadata_done",0);
                     u.putNull("hash");
+                    u.putNull("gps_present");
                 } else {
                     u.put("analyzed", analyzed);
                 }
@@ -387,13 +389,14 @@ public class AppDatabase extends SQLiteOpenHelper {
         String sql = "SELECT a.*, " +
                 "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
                 " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
+                "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified, " +
                 "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                 "FROM albums a ORDER BY a.sort_order ASC, a.name COLLATE NOCASE ASC";
         List<Models.Album> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(sql, null);
         while (c.moveToNext()) {
             Models.Album a = readAlbum(c);
-            if (a.smart) a.count = countAlbumSmart(a.id);
+            if (a.smart) smartAlbumStats(a);
             out.add(a);
         }
         c.close();
@@ -411,12 +414,13 @@ public class AppDatabase extends SQLiteOpenHelper {
                 "SELECT a.*, " +
                         "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
                         " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
-                        "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
+                        "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified, " +
+                "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                         "FROM albums a WHERE a.id=?",
                 new String[]{String.valueOf(id)});
         Models.Album a = c.moveToFirst() ? readAlbum(c) : null;
         c.close();
-        if (a != null && a.smart) a.count = countAlbumSmart(a.id);
+        if (a != null && a.smart) smartAlbumStats(a);
         return a;
     }
 
@@ -477,7 +481,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     private int countSmart(SmartRule rule) {
         return countSmartSql(AlbumRules.sql(this,rule));
     }
-    private int countAlbumSmart(long id){return countSmartSql(AlbumRules.sql(this,id));}
+    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
     private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND " + sql.where,
@@ -493,7 +497,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.Album> getChildAlbums(long parentId) {
         List<Models.Album> out=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)a.count=countAlbumSmart(a.id);out.add(a);}}return out;
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt,(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)smartAlbumStats(a);out.add(a);}}return out;
     }
 
     // ------------------------------------------------------------
@@ -762,6 +766,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         a.smart = c.getInt(c.getColumnIndexOrThrow("is_smart")) == 1;
         a.ruleJson = c.getString(c.getColumnIndexOrThrow("rule_json"));
         a.createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"));
+        int modified=c.getColumnIndex("modified");if(modified>=0)a.modified=c.getLong(modified);
         a.sortOrder = c.getLong(c.getColumnIndexOrThrow("sort_order"));
         a.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
         a.childCount = c.getInt(c.getColumnIndexOrThrow("child_cnt"));
