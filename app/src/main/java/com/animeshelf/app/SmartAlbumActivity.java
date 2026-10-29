@@ -9,11 +9,12 @@ import java.util.concurrent.*;
 
 public class SmartAlbumActivity extends BaseGalleryActivity {
     String invalidOriginal,baseline;boolean loading=true,saving,started;int previewGeneration;ConditionForm activeForm;GroupEditor activeParent;ConditionEditor activeRow;AlertDialog activeDialog;
-    AppDatabase db;long albumId;EditText name;GroupEditor editor;LinearLayout body;TextView preview;
+    AppDatabase db;long albumId;Long parentId;CheckBox parentOnly;EditText name;GroupEditor editor;LinearLayout body;TextView preview;
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);albumId=getIntent().getLongExtra("id",getIntent().getLongExtra("albumId",0));
         Models.Album album=albumId>0?db.getAlbum(albumId):null;
+        parentId=album==null?(getIntent().getLongExtra("parentId",0)>0?getIntent().getLongExtra("parentId",0):null):album.parentId;
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);
         LinearLayout toolbar=Ui.toolbar(this,"智能相册","保存",this::save);toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());root.addView(toolbar);Ui.blueChrome(this,root);
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(this,12),8,Ui.dp(this,12),32);scroll.addView(body);
@@ -26,6 +27,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
 
         if(r.error!=null){Ui.toast(this,r.describe());invalidOriginal=album==null?null:album.ruleJson;r=new SmartRule();}
         if(saved!=null&&saved.containsKey("draft")){r=SmartRule.fromJson(saved.getString("draft"));r.error=null;invalidOriginal=saved.getString("invalidOriginal");name.setText(saved.getString("name",""));}
+        parentOnly=new CheckBox(this);parentOnly.setText("仅使用上级相册的图片");parentOnly.setTextColor(getColor(R.color.text));parentOnly.setChecked(r.parentOnly);parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);parentOnly.setOnCheckedChangeListener((button,checked)->changed());body.addView(parentOnly);
 
         SmartRule.Group g=new SmartRule.Group();g.match=r.match;g.not=r.not;g.conditions.addAll(r.conditions);g.groups.addAll(r.groups);
         editor=new GroupEditor(g,0,null);body.addView(editor.root);
@@ -39,22 +41,22 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
 
     }
     SmartRule draft(){
-        SmartRule.Group g=editor.value();SmartRule r=new SmartRule();r.match=g.match;r.not=g.not;r.conditions.addAll(g.conditions);r.groups.addAll(g.groups);return r;
+        SmartRule.Group g=editor.value();SmartRule r=new SmartRule();r.match=g.match;r.not=g.not;r.parentOnly=parentOnly.isChecked();r.conditions.addAll(g.conditions);r.groups.addAll(g.groups);return r;
     }
     SmartRule collect(){
-        SmartRule.Group g=editor.value();SmartRule r=new SmartRule();r.match=g.match;r.not=g.not;r.conditions.addAll(g.conditions);r.groups.addAll(g.groups);r.validate();return r;
+        SmartRule r=draft();r.validate();return r;
     }
     String snapshot(){return name.getText().toString()+"\n"+draft().toJson()+"\n"+String.valueOf(invalidOriginal);}
     void changed(){if(loading)return;previewGeneration++;if(preview!=null)preview.setText("");}
     void save(){
         if(saving)return;if(invalidOriginal!=null){Ui.toast(this,"请先修复原有规则文本");raw();return;}
         try{SmartRule r=collect();String title=name.getText().toString().trim();if(title.isEmpty())throw new IllegalArgumentException("请填写相册名称");saving=true;
-            worker.execute(()->{try{android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{if(albumId>0){Models.Album original=db.getAlbum(albumId);if(original==null||!original.smart)throw new IllegalArgumentException("原相册已变化，请返回重试");db.updateSmartAlbum(albumId,title,r.toJson());}else if(db.createAlbum(title,null,true,r.toJson())<=0)throw new IllegalStateException("无法创建相册");sql.setTransactionSuccessful();}finally{sql.endTransaction();}runOnUiThread(()->{if(!isDestroyed()){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finish();}});}catch(Exception e){runOnUiThread(()->{saving=false;if(!isDestroyed())Ui.toast(this,SidecarManager.message(e));});}});
+            worker.execute(()->{try{android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{AlbumRules.draft(db,r,parentId,albumId);if(albumId>0){Models.Album original=AlbumRules.definition(db,albumId);if(original==null||!original.smart||!Objects.equals(parentId,original.parentId))throw new IllegalArgumentException("原相册或上级已变化，请返回重试");db.updateSmartAlbum(albumId,title,r.toJson());}else if(db.createAlbum(title,parentId,true,r.toJson())<=0)throw new IllegalStateException("无法创建相册");sql.setTransactionSuccessful();}finally{sql.endTransaction();}runOnUiThread(()->{if(!isDestroyed()){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finish();}});}catch(Exception e){runOnUiThread(()->{saving=false;if(!isDestroyed())Ui.toast(this,SidecarManager.message(e));});}});
 
         }catch(Exception e){saving=false;Ui.toast(this,SidecarManager.message(e));}
     }
     void preview(){
-        try{SmartRule r=collect();String version=draft().toJson();int token=++previewGeneration;preview.setText("正在查询…");worker.execute(()->{try{int n=db.countSmartPublic(r);runOnUiThread(()->{if(isFinishing()||isDestroyed()||!started||token!=previewGeneration||!version.equals(draft().toJson()))return;preview.setText("命中 "+n+" 张");startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","smart").putExtra("rule",r.toJson()).putExtra("title","规则预览 · "+n+" 张"));});}catch(Exception error){runOnUiThread(()->{if(token==previewGeneration&&!isDestroyed())preview.setText(SidecarManager.message(error));});}});
+        try{SmartRule r=collect();String version=draft().toJson();int token=++previewGeneration;preview.setText("正在查询…");worker.execute(()->{try{SmartRule effective=AlbumRules.draft(db,r,parentId,albumId);int n=db.countSmartPublic(effective);runOnUiThread(()->{if(isFinishing()||isDestroyed()||!started||token!=previewGeneration||!version.equals(draft().toJson()))return;preview.setText("命中 "+n+" 张");startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","smart").putExtra("rule",effective.toJson()).putExtra("title","规则预览 · "+n+" 张"));});}catch(Exception error){runOnUiThread(()->{if(token==previewGeneration&&!isDestroyed())preview.setText(SidecarManager.message(error));});}});
         }catch(Exception e){preview.setText(SidecarManager.message(e));}
     }
     @Override public void onBackPressed(){if(saving)return;if(baseline!=null&&!baseline.equals(snapshot()))TagUi.confirm(this,"放弃智能相册草稿？","本次名称和条件尚未保存。",this::finish);else super.onBackPressed();}
@@ -73,7 +75,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         d.setOnShowListener(v->d.getButton(-1).setOnClickListener(x->{
             SmartRule r=SmartRule.fromJson(text.getText().toString());try{r.validate();}catch(Exception e){text.setError(e.getMessage());return;}
             SmartRule.Group g=new SmartRule.Group();g.match=r.match;g.not=r.not;g.conditions.addAll(r.conditions);g.groups.addAll(r.groups);
-            int position=body.indexOfChild(editor.root);body.removeView(editor.root);editor=new GroupEditor(g,0,null);body.addView(editor.root,position);invalidOriginal=null;changed();d.dismiss();
+            int position=body.indexOfChild(editor.root);body.removeView(editor.root);editor=new GroupEditor(g,0,null);body.addView(editor.root,position);parentOnly.setChecked(r.parentOnly);parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);invalidOriginal=null;changed();d.dismiss();
         }));d.show();
     }
     Spinner spinner(String[] labels){
@@ -106,7 +108,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     class ConditionEditor {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this);final TextView summary=Ui.title(SmartAlbumActivity.this,"",15);SmartRule.Condition condition;
         ConditionEditor(SmartRule.Condition c,GroupEditor parent){condition=new SmartRule.Condition(c.field,c.op,c.value);root.setGravity(Gravity.CENTER_VERTICAL);root.setPadding(Ui.dp(SmartAlbumActivity.this,8),Ui.dp(SmartAlbumActivity.this,6),0,Ui.dp(SmartAlbumActivity.this,6));root.setMinimumHeight(Ui.dp(SmartAlbumActivity.this,56));root.addView(summary,new LinearLayout.LayoutParams(0,-2,1));summary.setOnClickListener(v->{if(!"queryScope".equals(condition.field))openCondition(parent,this,condition);});if(!"queryScope".equals(c.field))root.addView(ToolbarIcons.button(SmartAlbumActivity.this,"edit","编辑条件",()->openCondition(parent,this,condition)));root.addView(ToolbarIcons.button(SmartAlbumActivity.this,"close","删除条件",()->{parent.cs.remove(this);parent.children.removeView(root);changed();}));render();}
-        void render(){String text=SmartRule.fieldLabel(condition.field)+" · "+SmartRule.opLabel(condition.op)+" · "+SmartValues.display(condition);try{if("queryScope".equals(condition.field))text=SmartSource.describe(SmartSource.parse(condition.value));else if("tagId".equals(condition.field)){Models.Tag tag=db.getTag(Long.parseLong(condition.value));text="标签 · "+SmartRule.opLabel(condition.op)+" · "+(tag==null?"已删除的标签":tag.name);}else if("albumId".equals(condition.field)){Models.Album a=db.getAlbum(Long.parseLong(condition.value));text="相册 · "+SmartRule.opLabel(condition.op)+" · "+(a==null?"已删除的相册":a.name);}}catch(Exception ignored){}summary.setText(text);}
+        void render(){String text=SmartRule.fieldLabel(condition.field)+" · "+SmartRule.opLabel(condition.op)+" · "+SmartValues.display(condition);try{if("queryScope".equals(condition.field))text=SmartSource.describe(SmartSource.parse(condition.value));else if("tagId".equals(condition.field)){Models.Tag tag=db.getTag(Long.parseLong(condition.value));text="标签 · "+SmartRule.opLabel(condition.op)+" · "+(tag==null?"已删除的标签":tag.name);}else if("albumId".equals(condition.field)||"albumRef".equals(condition.field)){Models.Album a=db.getAlbum(Long.parseLong(condition.value));text="相册 · "+SmartRule.opLabel(condition.op)+" · "+(a==null?"已删除的相册":a.name);}}catch(Exception ignored){}summary.setText(text);}
         SmartRule.Condition value(){return new SmartRule.Condition(condition.field,condition.op,condition.value);}
     }
     class ConditionForm {
@@ -137,6 +139,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 if("tag".equals(key)){TagPicker.choose(SmartAlbumActivity.this,tag->value.setText(tag));return;}
                 if("tagId".equals(key)){TagPicker.choose(SmartAlbumActivity.this,tag->{try(android.database.Cursor cursor=db.getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{tag})){if(cursor.moveToFirst())value.setText(""+cursor.getLong(0));}});return;}
                 if("albumId".equals(key)){java.util.List<Models.Album> albums=Models.flattenAlbums(db.getAlbums());albums.removeIf(a->a.smart);String[] names=new String[albums.size()];for(int i=0;i<names.length;i++)names[i]=albums.get(i).name;new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择普通相册").setItems(names,(x,n)->value.setText(""+albums.get(n).id)).show();return;}
+                if("albumRef".equals(key)){java.util.List<Models.Album> albums=Models.flattenAlbums(db.getAlbums());albums.removeIf(a->a.id==albumId);String[] names=new String[albums.size()];for(int i=0;i<names.length;i++)names[i]=TagAndAlbumTools.indent(albums.get(i).depth)+albums.get(i).name+(albums.get(i).smart?" · 智能":"");new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择相册范围").setItems(names,(x,n)->apply.accept(""+albums.get(n).id)).show();return;}
                 String[] names,values;if(java.util.Arrays.asList("favorite","video","offline").contains(key)){names="video".equals(key)?new String[]{"视频","图片"}:new String[]{"是","否"};values=new String[]{"1","0"};}else if("orientation".equals(key)){names=new String[]{"竖图","横图","方图"};values=new String[]{"portrait","landscape","square"};}else{value.requestFocus();return;}new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择条件值").setItems(names,(x,n)->value.setText(values[n])).show();
             });
             value.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){refreshValue();}public void afterTextChanged(android.text.Editable e){}});
@@ -152,7 +155,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             ArrayAdapter<String>a=new ArrayAdapter<>(SmartAlbumActivity.this,android.R.layout.simple_spinner_item,labels);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);op.setAdapter(a);op.setSelection(selected);value.setHint(SmartRule.fieldHint(f));refreshValue();
         }
         void selectOp(String key){for(int i=0;i<ops.length;i++)if(ops[i].equals(key))op.setSelection(i);}
-        void refreshValue(){if(ops==null)return;SmartRule.Condition c=value();boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=Arrays.asList("folder","favorite","video","offline","orientation","albumId").contains(c.field)||c.field.startsWith("date")||("rating".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op))||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));value.setVisibility(empty||typed?View.GONE:View.VISIBLE);choose.setVisibility(empty?View.GONE:View.VISIBLE);String label=SmartValues.display(c);if("albumId".equals(c.field))try{Models.Album album=db.getAlbum(Long.parseLong(c.value));label=album==null?"已删除的相册":album.name;}catch(Exception ignored){}choose.setText(label.isEmpty()?"选择值":"选择值 · "+label);}
+        void refreshValue(){if(ops==null)return;SmartRule.Condition c=value();boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=Arrays.asList("folder","favorite","video","offline","orientation","albumId","albumRef","tagId").contains(c.field)||c.field.startsWith("date")||("rating".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op))||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));value.setVisibility(empty||typed?View.GONE:View.VISIBLE);choose.setVisibility(empty?View.GONE:View.VISIBLE);String label=SmartValues.display(c);if("albumId".equals(c.field)||"albumRef".equals(c.field))try{Models.Album album=db.getAlbum(Long.parseLong(c.value));label=album==null?"已删除的相册":album.name;}catch(Exception ignored){}if("tagId".equals(c.field))try{Models.Tag tag=db.getTag(Long.parseLong(c.value));label=tag==null?"已删除的标签":tag.name;}catch(Exception ignored){}choose.setText(label.isEmpty()?"选择值":"选择值 · "+label);}
         SmartRule.Condition value(){return new SmartRule.Condition(SmartRule.FIELD_KEYS[field.getSelectedItemPosition()],ops[Math.min(ops.length-1,Math.max(0,op.getSelectedItemPosition()))],value.getText().toString().trim());}
     }
     @Override protected void onDestroy(){previewGeneration++;if(activeDialog!=null)activeDialog.dismiss();worker.shutdownNow();super.onDestroy();}

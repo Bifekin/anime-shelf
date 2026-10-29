@@ -40,6 +40,7 @@ public final class Models {
         public boolean smart;
         public String ruleJson;
         public long createdAt;
+        public long sortOrder;
         public int count;
         public int childCount;
         public int depth;

@@ -271,8 +271,8 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.MediaItem> getMediaBySmart(SmartRule rule, int limit) {
-        SmartRule.Sql sql = rule.toSql();
-        String where = "m.deleted=0 AND " + sql.where;
+        SmartRule.Sql sql = AlbumRules.sql(this,rule);
+        String where = "m.deleted=0 AND m.excluded=0 AND " + sql.where;
         return queryMedia(where, sql.args.toArray(new String[0]),
                 "m.date_added DESC, m.id DESC", limit);
     }
@@ -386,14 +386,14 @@ public class AppDatabase extends SQLiteOpenHelper {
     public List<Models.Album> getAlbums() {
         String sql = "SELECT a.*, " +
                 "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                " WHERE ai.album_id=a.id AND m.deleted=0) AS cnt, " +
+                " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
                 "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                 "FROM albums a ORDER BY a.sort_order ASC, a.name COLLATE NOCASE ASC";
         List<Models.Album> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(sql, null);
         while (c.moveToNext()) {
             Models.Album a = readAlbum(c);
-            if (a.smart) a.count = countSmart(SmartRule.fromJson(a.ruleJson));
+            if (a.smart) a.count = countAlbumSmart(a.id);
             out.add(a);
         }
         c.close();
@@ -410,84 +410,44 @@ public class AppDatabase extends SQLiteOpenHelper {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT a.*, " +
                         "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                        " WHERE ai.album_id=a.id AND m.deleted=0) AS cnt, " +
+                        " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
                         "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                         "FROM albums a WHERE a.id=?",
                 new String[]{String.valueOf(id)});
         Models.Album a = c.moveToFirst() ? readAlbum(c) : null;
         c.close();
-        if (a != null && a.smart) a.count = countSmart(SmartRule.fromJson(a.ruleJson));
+        if (a != null && a.smart) a.count = countAlbumSmart(a.id);
         return a;
     }
 
     public long createAlbum(String name, Long parentId, boolean smart, String ruleJson) {
-        ContentValues v = new ContentValues();
-        v.put("name", name);
-        if (parentId == null) v.putNull("parent_id");
-        else v.put("parent_id", parentId);
-        v.put("is_smart", smart ? 1 : 0);
-        if (ruleJson != null) v.put("rule_json", ruleJson);
-        v.put("created_at", System.currentTimeMillis());
-        return getWritableDatabase().insert("albums", null, v);
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
+        try{ContentValues v=new ContentValues();v.put("name",AlbumOps.name(this,name,parentId,0));if(parentId==null)v.putNull("parent_id");else v.put("parent_id",parentId);v.put("is_smart",smart?1:0);if(ruleJson!=null)v.put("rule_json",ruleJson);v.put("created_at",System.currentTimeMillis());long id=sql.insertOrThrow("albums",null,v);sql.setTransactionSuccessful();return id;}finally{sql.endTransaction();}
     }
 
-    public boolean renameAlbum(long id, String name) {
-        ContentValues v = new ContentValues();
-        v.put("name", name);
-        return getWritableDatabase().update("albums", v, "id=?",
-                new String[]{String.valueOf(id)}) > 0;
+    public boolean renameAlbum(long id,String name) {
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
+        try{ContentValues v=new ContentValues();v.put("name",AlbumOps.name(this,name,AlbumOps.require(this,id).parentId,id));boolean changed=sql.update("albums",v,"id=?",new String[]{""+id})>0;sql.setTransactionSuccessful();return changed;}finally{sql.endTransaction();}
     }
 
-    public void updateSmartAlbum(long id, String name, String ruleJson) {
-        ContentValues v = new ContentValues();
-        v.put("name", name);
-        v.put("rule_json", ruleJson);
-        v.put("is_smart", 1);
-        getWritableDatabase().update("albums", v, "id=?", new String[]{String.valueOf(id)});
+    public void updateSmartAlbum(long id,String name,String ruleJson) {
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
+        try{ContentValues v=new ContentValues();v.put("name",AlbumOps.name(this,name,AlbumOps.require(this,id).parentId,id));v.put("rule_json",ruleJson);v.put("is_smart",1);sql.update("albums",v,"id=?",new String[]{""+id});sql.setTransactionSuccessful();}finally{sql.endTransaction();}
     }
 
-    public void deleteAlbum(long id) {
-        SQLiteDatabase db = getWritableDatabase();
-        Cursor c = db.query("albums", new String[]{"parent_id"}, "id=?",
-                new String[]{String.valueOf(id)}, null, null, null);
-        Long parent = null;
-        if (c.moveToFirst() && !c.isNull(0)) parent = c.getLong(0);
-        c.close();
+    public void deleteAlbum(long id) {AlbumOps.delete(this,id);}
 
-        ContentValues v = new ContentValues();
-        if (parent == null) v.putNull("parent_id");
-        else v.put("parent_id", parent);
-        db.update("albums", v, "parent_id=?", new String[]{String.valueOf(id)});
-        db.delete("album_items", "album_id=?", new String[]{String.valueOf(id)});
-        db.delete("albums", "id=?", new String[]{String.valueOf(id)});
-    }
-
-    public void addToAlbum(long albumId, List<Long> mediaIds) {
-        SQLiteDatabase db = getWritableDatabase();
-        long position = 0;
-        Cursor c = db.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",
-                new String[]{String.valueOf(albumId)});
-        if (c.moveToFirst()) position = c.getLong(0);
-        c.close();
-
-        db.beginTransaction();
-        try {
-            for (long mediaId : mediaIds) {
-                ContentValues v = new ContentValues();
-                v.put("album_id", albumId);
-                v.put("media_id", mediaId);
-                v.put("position", ++position);
-                v.put("added_at", System.currentTimeMillis());
-                db.insertWithOnConflict("album_items", null, v, SQLiteDatabase.CONFLICT_IGNORE);
-            }
-            ContentValues cover = new ContentValues();
-            cover.put("cover_media_id", mediaIds.isEmpty() ? 0 : mediaIds.get(0));
-            db.update("albums", cover, "id=? AND (cover_media_id IS NULL OR cover_media_id=0)",
-                    new String[]{String.valueOf(albumId)});
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
+    public void addToAlbum(long albumId,List<Long> mediaIds) {
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
+        try{
+            if(AlbumOps.require(this,albumId).smart)throw new IllegalArgumentException("智能相册按条件自动收集，不能手动添加图片");
+            List<Long> ids=new ArrayList<>(new java.util.LinkedHashSet<>(mediaIds));
+            for(int start=0;start<ids.size();start+=400){List<String> args=new ArrayList<>(),marks=new ArrayList<>();for(int n=start;n<Math.min(start+400,ids.size());n++){args.add(""+ids.get(n));marks.add("?");}try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media WHERE id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){c.moveToFirst();if(c.getInt(0)!=args.size())throw new IllegalArgumentException("部分图片已删除，请刷新后重试");}}
+            long position=0;try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",new String[]{""+albumId})){if(c.moveToFirst())position=c.getLong(0);}
+            for(long mediaId:ids){ContentValues v=new ContentValues();v.put("album_id",albumId);v.put("media_id",mediaId);v.put("position",++position);v.put("added_at",System.currentTimeMillis());sql.insertWithOnConflict("album_items",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
+            if(!ids.isEmpty()){ContentValues cover=new ContentValues();cover.put("cover_media_id",ids.get(0));sql.update("albums",cover,"id=? AND (cover_media_id IS NULL OR cover_media_id=0)",new String[]{""+albumId});}
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
 
     public void removeFromAlbum(long albumId, List<Long> mediaIds) {
@@ -509,15 +469,18 @@ public class AppDatabase extends SQLiteOpenHelper {
             if(selected.moveToFirst())return selected.getString(0);
         }
         Models.Album album=getAlbum(albumId);
-        if(album!=null&&album.smart){LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=album.ruleJson;q.filter="images";List<Models.MediaItem> rows=q.page(this,0,1);return rows.isEmpty()?null:rows.get(0).uri;}
+        if(album!=null&&album.smart){LibraryQuery q=new LibraryQuery();q.mode="smart";q.id=album.id;q.rule=album.ruleJson;q.filter="images";List<Models.MediaItem> rows=q.page(this,0,1);return rows.isEmpty()?null:rows.get(0).uri;}
         String sql="WITH RECURSIVE tree(id) AS(SELECT id FROM albums WHERE id=? UNION SELECT a.id FROM albums a JOIN tree t ON a.parent_id=t.id) SELECT m.uri FROM media m JOIN album_items ai ON ai.media_id=m.id JOIN tree t ON t.id=ai.album_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0 ORDER BY ai.position,m.id LIMIT 1";
         try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{""+albumId})){return c.moveToFirst()?c.getString(0):null;}
     }
 
     private int countSmart(SmartRule rule) {
-        SmartRule.Sql sql = rule.toSql();
+        return countSmartSql(AlbumRules.sql(this,rule));
+    }
+    private int countAlbumSmart(long id){return countSmartSql(AlbumRules.sql(this,id));}
+    private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND " + sql.where,
+                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND " + sql.where,
                 sql.args.toArray(new String[0]));
         int n = c.moveToFirst() ? c.getInt(0) : 0;
         c.close();
@@ -528,12 +491,9 @@ public class AppDatabase extends SQLiteOpenHelper {
         return countSmart(rule);
     }
 
-    public List<Models.Album> getChildAlbums(long parentId) {        List<Models.Album> all = getAlbums();
-        List<Models.Album> out = new ArrayList<>();
-        for (Models.Album a : all) {
-            if (a.parentId != null && a.parentId == parentId) out.add(a);
-        }
-        return out;
+    public List<Models.Album> getChildAlbums(long parentId) {
+        List<Models.Album> out=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)a.count=countAlbumSmart(a.id);out.add(a);}}return out;
     }
 
     // ------------------------------------------------------------
@@ -792,7 +752,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         return m;
     }
 
-    private Models.Album readAlbum(Cursor c) {
+    Models.Album readAlbum(Cursor c) {
         Models.Album a = new Models.Album();
         a.id = c.getLong(c.getColumnIndexOrThrow("id"));
         a.name = c.getString(c.getColumnIndexOrThrow("name"));
@@ -802,6 +762,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         a.smart = c.getInt(c.getColumnIndexOrThrow("is_smart")) == 1;
         a.ruleJson = c.getString(c.getColumnIndexOrThrow("rule_json"));
         a.createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"));
+        a.sortOrder = c.getLong(c.getColumnIndexOrThrow("sort_order"));
         a.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
         a.childCount = c.getInt(c.getColumnIndexOrThrow("child_cnt"));
         return a;

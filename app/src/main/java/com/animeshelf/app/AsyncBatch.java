@@ -8,7 +8,7 @@ public final class AsyncBatch {
         for(Models.Album item:Models.flattenAlbums(db.getAlbums()))if(!item.smart)albums.add(item);
         String[] names=new String[albums.size()+1];for(int i=0;i<albums.size();i++)names[i]=TagAndAlbumTools.indent(albums.get(i).depth)+albums.get(i).name;names[albums.size()]="＋ 新建普通相册";
         new AlertDialog.Builder(a).setTitle("加入相册").setItems(names,(d,n)->{
-            if(n==albums.size())Ui.input(a,"新建相册","相册名","",name->{if(!name.isEmpty())add(a,db.createAlbum(name,null,false,null),ids,done);});
+            if(n==albums.size())TagUi.input(a,"新建相册","相册名","",name->{if(!name.isEmpty())add(a,db.createAlbum(name,null,false,null),ids,done);});
             else add(a,albums.get(n).id,ids,done);
         }).show();
     }

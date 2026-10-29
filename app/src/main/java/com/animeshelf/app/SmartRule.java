@@ -6,14 +6,14 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","queryScope"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","queryScope"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源查询"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
-    public boolean not;
+    public boolean not,parentOnly;
     public final List<Condition> conditions=new ArrayList<>();
     public final List<Group> groups=new ArrayList<>();
     public static class Condition {
@@ -46,7 +46,7 @@ public class SmartRule {
         if("queryScope".equals(field))return new String[]{"eq"};
         if("folder".equals(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
-        if(Arrays.asList("favorite","video","offline","tagId","albumId","orientation").contains(field))return new String[]{"eq","neq"};
+        if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef","orientation").contains(field))return new String[]{"eq","neq"};
         if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
         if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
@@ -63,6 +63,7 @@ public class SmartRule {
             JSONObject o=new JSONObject(json);
             int version=o.optInt("version",1);if(version<1||version>2)throw new IllegalArgumentException("不支持的规则版本");
             r.match=o.optString("match","all");r.not=o.optBoolean("not",false);
+            r.parentOnly=o.optBoolean("parentOnly",false);
             if(o.has("conditions")||o.has("groups"))readNode(o,r.conditions,r.groups,0);
             else{
                 if(o.optBoolean("favorite"))r.conditions.add(new Condition("favorite","eq","1"));
@@ -131,14 +132,15 @@ public class SmartRule {
             }
             if(Arrays.asList("favorite","video","offline").contains(c.field)&&!Arrays.asList("0","1","true","false").contains(v.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("是／否请填 1 或 0");
-            if(("tagId".equals(c.field)||"albumId".equals(c.field))&&!v.matches("[1-9]\\d*"))throw new IllegalArgumentException("ID 必须是正整数");
+            if(Arrays.asList("tagId","albumId","albumRef").contains(c.field)&&!v.matches("[1-9]\\d{0,18}"))throw new IllegalArgumentException("ID 必须是正整数");
+            if(Arrays.asList("tagId","albumId","albumRef").contains(c.field))try{Long.parseLong(v);}catch(Exception e){throw new IllegalArgumentException("引用编号超出范围");}
             if("orientation".equals(c.field)&&!Arrays.asList("portrait","landscape","square","竖图","横图","方图").contains(v))throw new IllegalArgumentException("方向填：竖图、横图、方图");
         }
         for(Group g:gs)validateNode(g.match,g.conditions,g.groups,depth+1,count);
     }
     private static double number(String s){try{double n=Double.parseDouble(s);if(!Double.isFinite(n))throw new Exception();return n;}catch(Exception e){throw new IllegalArgumentException("需要有限数字："+s);}}
     public String toJson(){
-        try{return node(match,not,conditions,groups).put("version",2).toString();}catch(Exception e){throw new IllegalArgumentException(e);}
+        try{JSONObject json=node(match,not,conditions,groups).put("version",2);if(parentOnly)json.put("parentOnly",true);return json.toString();}catch(Exception e){throw new IllegalArgumentException(e);}
     }
     private static JSONObject node(String match,boolean not,List<Condition> cs,List<Group> gs)throws Exception{
         JSONObject n=new JSONObject().put("match",match).put("not",not);JSONArray c=new JSONArray(),g=new JSONArray();
@@ -148,7 +150,7 @@ public class SmartRule {
     }
     public Sql toSql(){
         List<String> args=new ArrayList<>();
-        try{validate();return new Sql(build(match,not,conditions,groups,args),args);}
+        try{validate();if(parentOnly)throw new IllegalArgumentException("需要上级相册范围");return new Sql(build(match,not,conditions,groups,args),args);}
         catch(IllegalArgumentException e){return new Sql("0=1",new ArrayList<>());}
     }
     private static String build(String match,boolean not,List<Condition> cs,List<Group> gs,List<String> args){
@@ -159,6 +161,7 @@ public class SmartRule {
     }
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
+        if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
         if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
         if("folder".equals(f)){Sql folders=SmartValues.folderSql(c.value,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
         if("tag".equals(f)||"tagId".equals(f)){
@@ -220,7 +223,7 @@ public class SmartRule {
     static String numericOp(String s){switch(s){case "neq":return "<>";case "gt":return ">";case "gte":return ">=";case "lt":return "<";case "lte":return "<=";default:return "=";}}
     public String describe(){return error==null?description(match,not,conditions,groups):"规则错误："+error;}
     private static String description(String m,boolean not,List<Condition> cs,List<Group> gs){
-        List<String> p=new ArrayList<>();for(Condition c:cs)p.add("queryScope".equals(c.field)?SmartSource.describe(SmartSource.parse(c.value)):fieldLabel(c.field)+" "+opLabel(c.op)+" "+c.value);
+        List<String> p=new ArrayList<>();for(Condition c:cs)p.add("queryScope".equals(c.field)?SmartSource.describe(SmartSource.parse(c.value)):fieldLabel(c.field)+" "+opLabel(c.op)+" "+SmartValues.display(c));
         for(Group g:gs)p.add(description(g.match,g.not,g.conditions,g.groups));
         return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
     }

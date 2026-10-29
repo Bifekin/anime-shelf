@@ -38,7 +38,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private String filter = "all";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private SidecarManager sidecar;
-    private PagedGrid pager;private LinearLayout selectionTop;
+    private PagedGrid pager;private LinearLayout selectionTop;private int childrenGeneration;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,6 +81,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         drag=new SelectionDrag(grid,adapter,this::updateSelection);
 
         LibraryQuery original=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
         filename=savedInstanceState==null?original.filename:savedInstanceState.getString("filename",original.filename);
         filterExpanded=savedInstanceState==null?!filename.isEmpty():savedInstanceState.getBoolean("filterExpanded",false);
         browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),filename,filterExpanded,value->{filename=value;load();});
@@ -107,43 +108,18 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (adapter != null){if(pager!=null)pager.refreshVisible(grid);else load();}
+        if (adapter != null){showChildren();if(pager!=null)pager.refreshVisible(grid);else load();}
     }
-    @Override protected void onFilesChanged(){if(adapter!=null){if(pager!=null)pager.refreshVisible(grid);else load();}}
+    @Override protected void onFilesChanged(){if(adapter!=null){showChildren();if(pager!=null)pager.refreshVisible(grid);else load();}}
 
     private void showChildren() {
-        HorizontalScrollView scroll = findViewById(R.id.childScroll);
-        LinearLayout row = findViewById(R.id.childRow);
-        row.removeAllViews();
+        int token=++childrenGeneration;findViewById(R.id.childScroll).setVisibility(View.GONE);
+        ((LinearLayout)findViewById(R.id.childRow)).removeAllViews();
         if("folder".equals(mode)){
-            scroll.setVisibility(View.GONE);List<Models.FolderNode> folders=db.getChildFolders(folderPath);CategoryOrder.folders(this,folders);grid.setPrefix(folders.isEmpty()?null:new FolderPrefix(this,grid,folders,getIntent().getBooleanExtra("disableCategoryCover",false),this::showChildren));return;
+            List<Models.FolderNode> folders=db.getChildFolders(folderPath);CategoryOrder.folders(this,folders);grid.setPrefix(folders.isEmpty()?null:new FolderPrefix(this,grid,folders,getIntent().getBooleanExtra("disableCategoryCover",false),this::showChildren));return;
         }
-        grid.setPrefix(null);
-        if (!"album".equals(mode)) {
-            scroll.setVisibility(View.GONE);
-            return;
-        }
-        List<Models.Album> children = "album".equals(mode)
-                ? db.getChildAlbums(id) : new ArrayList<>();
-        if(children.isEmpty()){scroll.setVisibility(View.GONE);return;}
-        scroll.setVisibility(View.VISIBLE);
-        for (Models.Album a : children) {
-            TextView chip = Ui.chip(this, a.name + "  " + a.count, false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34));
-            lp.rightMargin = Ui.dp(this, 6);
-            chip.setLayoutParams(lp);
-            chip.setOnClickListener(v -> {
-                Intent it = new Intent(this, GalleryActivity.class);
-                it.putExtra("mode", a.smart ? "smart" : "album");
-                it.putExtra("id", a.id);
-                it.putExtra("title", a.name);
-                it.putExtra("rule", a.ruleJson);
-                startActivity(it);
-            });
-            chip.setOnLongClickListener(v->{CategoryCovers.albumMenu(this,a,this::showChildren);return true;});
-            row.addView(chip);
-        }
+        if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0){grid.setPrefix(null);return;}
+        TaskUi.worker.execute(()->{try{List<Models.Album> children=db.getChildAlbums(id);CategoryOrder.albums(this,children);for(Models.Album child:children)child.coverUri=db.getAlbumCoverUri(child.id);runOnUiThread(()->{if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;long[] anchor=grid.scrollAnchor();grid.setPrefix(children.isEmpty()?null:new AlbumPrefix(this,grid,children,this::showChildren));grid.restoreAnchor(anchor);int count=pager==null?0:pager.total;empty.setVisibility(count==0&&filename.isEmpty()&&!grid.hasPrefix()?View.VISIBLE:View.GONE);grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed()&&token==childrenGeneration)Ui.toast(this,SidecarManager.message(e));});}});
     }
 
     private void viewMenu(){
@@ -151,7 +127,15 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(pager==null||pager.query==null)return;
         MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
             adapter.setSelectionMode(true);updateSelection();Ui.toast(this,"选择要调整位置的图片，再打开右下角菜单中的设置自定义排序");
-        },()->{LibraryQuery q=LibraryQuery.parse(pager.query.json());TaskUi.load(this,"读取全部结果",()->q.ids(db),ids->BatchMenu.show(this,ids,this::load,q));});
+        },()->{LibraryQuery q=LibraryQuery.parse(pager.query.json());TaskUi.load(this,"读取全部结果",()->q.ids(db),ids->BatchMenu.show(this,ids,this::load,q));},this::albumItems);
+    }
+
+    private void albumItems(android.widget.PopupMenu menu){
+        if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0)return;
+        Models.Album album=AlbumRules.definition(db,id);if(album==null)return;
+        AlbumUi.createItems(this,menu.getMenu().addSubMenu("新建子相册"),id,this::showChildren);
+        if(album.smart)menu.getMenu().add("编辑智能条件").setOnMenuItemClickListener(item->{startActivity(new Intent(this,SmartAlbumActivity.class).putExtra("albumId",id));return true;});
+        menu.getMenu().add("管理当前相册").setOnMenuItemClickListener(item->{AlbumUi.menu(this,selectBtn,album,this::showChildren);return true;});
     }
 
     private void load() {
@@ -203,5 +187,5 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     @Override protected void onSaveInstanceState(Bundle out){out.putString("filename",filename);out.putBoolean("filterExpanded",browseUi!=null&&browseUi.expanded());super.onSaveInstanceState(out);}
 
-    @Override protected void onDestroy(){if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){childrenGeneration++;if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();}
 }

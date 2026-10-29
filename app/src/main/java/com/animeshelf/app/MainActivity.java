@@ -297,50 +297,9 @@ public class MainActivity extends BaseGalleryActivity {
         startActivity(it);
     }
 
-    private void newAlbumDialog(Long parentId) {
-        Ui.input(this, "新建相册", "相册名", "", name -> {
-            if (name.isEmpty()) return;
-            long id = db.createAlbum(name, parentId, false, null);
-            if (id > 0) {
-                Ui.toast(this, "已创建");
-                showSection(1);
-            }
-        });
-    }
-
-    private void newSmartAlbumDialog() {
-        startActivity(new Intent(this, SmartAlbumActivity.class));
-    }
-
-    private void albumMenu(Models.Album a,View anchor) {
-        String[] items = a.smart
-                ? new String[]{"打开", "重命名", "编辑规则", "缩略图设置", "删除"}
-                : new String[]{"打开", "重命名", "添加子相册", "缩略图设置", "删除"};
-        android.widget.PopupMenu popup=new android.widget.PopupMenu(this,anchor);for(int i=0;i<items.length;i++)popup.getMenu().add(0,i,i,items[i]);popup.setOnMenuItemClickListener(item->{int which=item.getItemId();
-                    if (which == 0) openAlbum(a);
-                    else if (which == 1) Ui.input(this, "重命名相册", "相册名", a.name, name -> {
-                        if (!name.isEmpty()) {
-                            db.renameAlbum(a.id, name);
-                            showSection(1);
-                        }
-                    });
-                    else if (which == 2) {
-                        if (a.smart) {
-                            Intent it = new Intent(this, SmartAlbumActivity.class);
-                            it.putExtra("albumId", a.id);
-                            it.putExtra("name", a.name);
-                            it.putExtra("rule", a.ruleJson);
-                            startActivity(it);
-                        } else {
-                            newAlbumDialog(a.id);
-                        }
-                    } else if(which==3)CategoryCovers.albumMenu(this,a,()->showSection(1));
-                    else Ui.confirm(this, "删除相册", "只删除相册关系，不删除图片。子相册会移到上一级。", () -> {
-                        db.deleteAlbum(a.id);
-                        showSection(1);
-                    });
-                return true;});popup.show();
-    }
+    private void newAlbumDialog(Long parentId) {AlbumUi.ordinary(this,parentId,()->showSection(1));}
+    private void newSmartAlbumDialog() {AlbumUi.smart(this,null);}
+    private void albumMenu(Models.Album a,View anchor) {AlbumUi.menu(this,anchor,a,()->showSection(1));}
 
     // ============================================================
     // Tags

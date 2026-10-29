@@ -59,6 +59,9 @@ final class MediaBrowseUi {
     void close(){hideKeyboard();((ViewGroup)input.getParent()).removeView(input);}
 
     static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Runnable bulk){
+        return menu(a,anchor,query,presentation,customOrder,bulk,null);
+    }
+    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Runnable bulk,Consumer<PopupMenu> customize){
         PopupMenu popup=new PopupMenu(a,anchor);
         android.view.SubMenu views=popup.getMenu().addSubMenu(0,0,0,"更改视图");
         String[] labels={"网格视图","大缩略图","紧凑网格"};int[] columns={3,2,5};
@@ -82,6 +85,6 @@ final class MediaBrowseUi {
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
             return n!=0;
-        });popup.show();return popup;
+        });if(customize!=null)customize.accept(popup);popup.show();return popup;
     }
 }

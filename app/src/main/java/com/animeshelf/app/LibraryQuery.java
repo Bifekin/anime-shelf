@@ -26,7 +26,8 @@ public final class LibraryQuery {
             q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
-    SmartRule.Sql where(){
+    SmartRule.Sql where(){return where(null);}
+    SmartRule.Sql where(AppDatabase db){
         List<String> a=new ArrayList<>();
         String w="m.deleted="+("trash".equals(filter)?"1":"0");
         if(!"excluded".equals(filter)&&!"trash".equals(filter))w+=" AND m.excluded=0";
@@ -36,7 +37,7 @@ public final class LibraryQuery {
             case "album":w+=" AND EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";a.add(""+id);break;
             case "tag":w+=" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)";a.add(""+id);break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
-            case "smart":SmartRule.Sql r=SmartRule.fromJson(rule).toSql();w+=" AND ("+r.where+")";a.addAll(r.args);break;
+            case "smart":SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toSql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));w+=" AND ("+r.where+")";a.addAll(r.args);break;
             case "folder":
                 String path=folder;int separator=path.indexOf('|');
                 if(separator>=0){w+=" AND m.volume=? COLLATE NOCASE";a.add(path.substring(0,separator));path=path.substring(separator+1);}
@@ -77,15 +78,15 @@ public final class LibraryQuery {
         }return expr+direction+",m.id"+direction;
     }
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
-        SmartRule.Sql s=where();List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
+        SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
         return db.rawMedia("SELECT m.* FROM media m WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
     }
     public int count(AppDatabase db){
-        SmartRule.Sql s=where();
+        SmartRule.Sql s=where(db);
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
     }
     public List<Long> ids(AppDatabase db){
-        SmartRule.Sql s=where();List<Long> ids=new ArrayList<>();
+        SmartRule.Sql s=where(db);List<Long> ids=new ArrayList<>();
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE "+s.where+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
         return ids;
     }

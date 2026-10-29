@@ -34,7 +34,7 @@ public final class MediaSections {
         }return rows;
     }
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
-        Map<String,Integer> out=new HashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where();String key;
+        Map<String,Integer> out=new HashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where(db);String key;
         switch(query.sort){
             case "name":key="substr(m.name,1,"+Math.max(1,Math.min(8,query.namePrefixChars))+")";break;
             case "rating":key="m.rating";break;

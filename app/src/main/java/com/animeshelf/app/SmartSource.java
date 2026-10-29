@@ -12,7 +12,7 @@ final class SmartSource {
     }
     static SmartRule convert(LibraryQuery query){
         LibraryQuery q=LibraryQuery.parse(query.json());SmartRule result=new SmartRule();
-        if("smart".equals(q.mode)){SmartRule original=SmartRule.fromJson(q.rule);original.validate();SmartRule.Group group=new SmartRule.Group();group.match=original.match;group.not=original.not;group.conditions.addAll(original.conditions);group.groups.addAll(original.groups);result.groups.add(group);q.mode="filter";q.rule="";}
+        if("smart".equals(q.mode)){if(q.id>0)result.conditions.add(new SmartRule.Condition("albumRef","eq",""+q.id));else{SmartRule original=SmartRule.fromJson(q.rule);original.validate();if(original.parentOnly)throw new IllegalArgumentException("缺少原相册范围");result.groups.add(AlbumRules.group(original));}q.mode="filter";q.id=0;q.rule="";}
         parse(q.json());result.conditions.add(new SmartRule.Condition("queryScope","eq",q.json()));result.validate();return result;
     }
     static boolean supported(LibraryQuery q){try{convert(q);return true;}catch(Exception e){return false;}}
