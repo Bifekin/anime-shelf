@@ -50,6 +50,8 @@ final class MenuUi {
                 case "star":path(canvas,12,3,15,9,22,10,17,15,18,22,12,18,6,22,7,15,2,10,9,9,12,3);break;
                 case "copy":canvas.drawRoundRect(8,7,21,21,2,2,p);path(canvas,16,4,16,2,3,2,3,16,5,16);break;
                 case "folder":path(canvas,2,7,2,20,22,20,22,6,12,6,10,3,2,3,2,7);break;
+                case "album":canvas.drawRoundRect(4,3,21,21,1,1,p);canvas.drawCircle(9,8,1.5f,p);path(canvas,6,18,12,12,17,17,19,15);break;
+                case "smart":canvas.drawCircle(12,8,6,p);path(canvas,8,13,8,18,16,18,16,13);path(canvas,9,21,15,21);break;
                 case "trash":path(canvas,4,6,20,6);path(canvas,7,6,8,21,16,21,17,6);path(canvas,9,3,15,3);path(canvas,10,10,10,17);path(canvas,14,10,14,17);break;
                 case "share":canvas.drawCircle(5,12,3,p);canvas.drawCircle(19,5,3,p);canvas.drawCircle(19,19,3,p);path(canvas,8,10,16,6);path(canvas,8,14,16,18);break;
                 case "grid":for(int x:new int[]{3,14})for(int y:new int[]{3,14})canvas.drawRoundRect(x,y,x+7,y+7,1,1,p);break;

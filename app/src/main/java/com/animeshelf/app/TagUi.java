@@ -15,8 +15,11 @@ import java.util.function.Consumer;
 final class TagUi {
     static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
     static AlertDialog.Builder dialog(Activity a,String title,String subtitle){
+        return dialog(a,title,subtitle,"tag");
+    }
+    static AlertDialog.Builder dialog(Activity a,String title,String subtitle,String glyph){
         LinearLayout heading=new LinearLayout(a);heading.setOrientation(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);heading.setPadding(Ui.dp(a,20),Ui.dp(a,20),Ui.dp(a,20),Ui.dp(a,12));
-        ImageView icon=new ImageView(a);icon.setImageDrawable(new MenuUi.Glyph("tag",a.getColor(R.color.accent)));icon.setPadding(Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8));icon.setBackground(MenuUi.rounded(a,a.getColor(R.color.surface2),10));icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);heading.addView(icon,new LinearLayout.LayoutParams(Ui.dp(a,38),Ui.dp(a,38)));
+        ImageView icon=new ImageView(a);icon.setImageDrawable(new MenuUi.Glyph(glyph,a.getColor(R.color.accent)));icon.setPadding(Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8));icon.setBackground(MenuUi.rounded(a,a.getColor(R.color.surface2),10));icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);heading.addView(icon,new LinearLayout.LayoutParams(Ui.dp(a,38),Ui.dp(a,38)));
         LinearLayout words=column(a);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMarginStart(Ui.dp(a,12));heading.addView(words,p);words.addView(Ui.title(a,title,19));
         if(subtitle!=null&&!subtitle.isEmpty()){TextView hint=Ui.muted(a,subtitle);hint.setPadding(0,Ui.dp(a,4),0,0);words.addView(hint);}
         return new AlertDialog.Builder(a).setTitle(title).setCustomTitle(heading);
@@ -53,12 +56,15 @@ final class TagUi {
         final Activity activity;final List<Choice> all,visible=new ArrayList<>();final Set<Long> selected;final boolean multi;
         final EditText search;final ListView list;final TextView empty;final BaseAdapter adapter;final AlertDialog dialog;
         Chooser(Activity a,String title,String subtitle,List<Choice> choices,Collection<Long> initial,boolean multiple,String primary,Consumer<Set<Long>> saved,String extra,Consumer<Set<Long>> extraAction){
+            this(a,title,subtitle,choices,initial,multiple,primary,saved,extra,extraAction,"tag");
+        }
+        Chooser(Activity a,String title,String subtitle,List<Choice> choices,Collection<Long> initial,boolean multiple,String primary,Consumer<Set<Long>> saved,String extra,Consumer<Set<Long>> extraAction,String glyph){
             activity=a;all=new ArrayList<>(choices);visible.addAll(all);selected=new LinkedHashSet<>(initial);multi=multiple;
             LinearLayout body=column(a);body.setPadding(Ui.dp(a,12),0,Ui.dp(a,12),Ui.dp(a,4));search=field(a,"搜索名称");body.addView(search,new LinearLayout.LayoutParams(-1,Ui.dp(a,46)));
             FrameLayout frame=new FrameLayout(a);LinearLayout.LayoutParams area=new LinearLayout.LayoutParams(-1,Ui.dp(a,Math.max(80,Math.min(Math.min(320,a.getResources().getConfiguration().screenHeightDp-280),Math.max(108,choices.size()*58)))));area.topMargin=Ui.dp(a,8);body.addView(frame,area);
             list=new ListView(a);list.setId(android.R.id.list);list.setDivider(null);list.setSelector(android.R.color.transparent);frame.addView(list,new FrameLayout.LayoutParams(-1,-1));empty=Ui.muted(a,choices.isEmpty()?"还没有可选项目":"没有匹配结果");empty.setGravity(Gravity.CENTER);frame.addView(empty,new FrameLayout.LayoutParams(-1,-1));list.setEmptyView(empty);
             adapter=new BaseAdapter(){public int getCount(){return visible.size();}public Choice getItem(int n){return visible.get(n);}public long getItemId(int n){return getItem(n).id;}public View getView(int n,View old,ViewGroup parent){Choice c=getItem(n);return choiceRow(a,c,selected.contains(c.id),multi,old);}};list.setAdapter(adapter);
-            AlertDialog.Builder builder=TagUi.dialog(a,title,subtitle).setView(body).setNegativeButton("取消",null);
+            AlertDialog.Builder builder=TagUi.dialog(a,title,subtitle,glyph).setView(body).setNegativeButton("取消",null);
             if(multi)builder.setPositiveButton(primary,null);if(extra!=null)builder.setNeutralButton(extra,(d,n)->extraAction.accept(new LinkedHashSet<>(selected)));dialog=builder.create();
             list.setOnItemClickListener((p,v,n,id)->{long key=visible.get(n).id;if(multi){if(!selected.remove(key))selected.add(key);adapter.notifyDataSetChanged();}else{Set<Long> value=new LinkedHashSet<>();value.add(key);saved.accept(value);dialog.dismiss();}});
             search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void afterTextChanged(Editable e){}public void onTextChanged(CharSequence s,int st,int before,int count){String q=s.toString().trim().toLowerCase(Locale.ROOT);visible.clear();for(Choice c:all)if(q.isEmpty()||c.search.contains(q))visible.add(c);adapter.notifyDataSetChanged();empty.setText(all.isEmpty()?"还没有可选项目":"没有匹配结果");}});
