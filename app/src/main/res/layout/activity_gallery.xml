@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ink"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="@color/toolbar">
+        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="←"/>
+        <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="18sp" android:ellipsize="end" android:singleLine="true"/>
+        <TextView android:id="@+id/subtitle" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"/>
+        <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="排序"/>
+        <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="⋮" android:contentDescription="更多操作"/>
+    </LinearLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/childScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/childRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp" />
+    </HorizontalScrollView>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <com.animeshelf.app.MediaGridView
+            android:id="@+id/grid"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:horizontalSpacing="2dp"
+            android:numColumns="3"
+            android:padding="2dp"
+            android:stretchMode="columnWidth"
+            android:verticalSpacing="2dp" />
+
+        <LinearLayout
+            android:id="@+id/empty"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="32dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="这里还没有图片"
+                android:textColor="@color/text"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/emptyHint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:text="从左上角菜单扫描手机图库"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/selectionBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/selCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="已选 0"
+            android:textColor="@color/accent"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnAddAlbum"
+            style="@style/PillButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:text="相册" />
+
+        <Button
+            android:id="@+id/btnTag"
+            style="@style/PillButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:text="标签" />
+
+        <Button
+            android:id="@+id/btnFav"
+            style="@style/PillButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:text="更多" />
+
+        <Button
+            android:id="@+id/btnDelete"
+            style="@style/PillButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:text="删除" />
+
+        <Button
+            android:id="@+id/btnCancel"
+            style="@style/PillButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:text="取消" />
+    </LinearLayout>
+</LinearLayout>

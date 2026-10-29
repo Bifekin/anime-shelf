@@ -1,0 +1,74 @@
+package com.animeshelf.app;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.util.*;
+
+final class LibrarySchema {
+    static void install(SQLiteDatabase db){
+        Set<String> tagColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tags)",null)){while(q.moveToNext())tagColumns.add(q.getString(1));}
+        if(!tagColumns.contains("cover_media_id"))db.execSQL("ALTER TABLE tags ADD COLUMN cover_media_id INTEGER DEFAULT 0");
+        LinkedHashMap<String,String> columns=new LinkedHashMap<>();
+        columns.put("volume","TEXT NOT NULL DEFAULT 'primary'");
+        columns.put("extension","TEXT");columns.put("sort_name","TEXT");columns.put("sidecar_key","TEXT");columns.put("document_parent","TEXT");
+        columns.put("duration","INTEGER DEFAULT 0");columns.put("date_taken","INTEGER DEFAULT 0");
+        columns.put("camera_make","TEXT");columns.put("camera_model","TEXT");columns.put("lens","TEXT");
+        columns.put("iso","REAL");columns.put("aperture","REAL");columns.put("exposure","REAL");columns.put("focal_length","REAL");
+        columns.put("metadata_done","INTEGER DEFAULT 0");
+        columns.put("metadata_error","TEXT");
+        columns.put("excluded","INTEGER DEFAULT 0");columns.put("offline","INTEGER DEFAULT 0");
+        columns.put("trashed_at","INTEGER DEFAULT 0");columns.put("hash","TEXT");
+        columns.put("scan_token","INTEGER DEFAULT 0");
+        Set<String> existing=new HashSet<>();
+        try(Cursor c=db.rawQuery("PRAGMA table_info(media)",null)){while(c.moveToNext())existing.add(c.getString(1));}
+        for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
+            db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS library_settings(key TEXT PRIMARY KEY,value TEXT)");
+        db.execSQL("INSERT OR IGNORE INTO library_settings VALUES('sync_import','0')");
+        db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_jobs(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'SAVED',baseline_hash TEXT,file_modified INTEGER DEFAULT 0,file_size INTEGER DEFAULT 0,error TEXT,saved_at INTEGER DEFAULT 0)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_group_items(group_id INTEGER REFERENCES tag_groups(id) ON DELETE CASCADE,tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE,PRIMARY KEY(group_id,tag_id))");
+        db.execSQL("CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,tags TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS import_profiles(name TEXT PRIMARY KEY,config TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS label_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,field TEXT NOT NULL,pattern TEXT NOT NULL,tags TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS folder_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,volume TEXT NOT NULL,path TEXT NOT NULL,mode TEXT NOT NULL,UNIQUE(volume,path))");
+        db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,spec TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at INTEGER NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,undone INTEGER DEFAULT 0)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS file_journal(id INTEGER PRIMARY KEY AUTOINCREMENT,media_id INTEGER,operation TEXT,status TEXT,source TEXT,destination TEXT,payload TEXT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS import_staging(id INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT,media_id INTEGER REFERENCES media(id) ON DELETE CASCADE,source TEXT,data TEXT,UNIQUE(job,media_id))");
+        db.execSQL("CREATE TABLE IF NOT EXISTS scan_state(volume TEXT PRIMARY KEY,version TEXT,generation INTEGER DEFAULT 0)");
+        String guard="(SELECT value FROM library_settings WHERE key='sync_import')='0'";
+        // Avoid a conflict entirely: SQLite propagates an outer REPLACE policy into triggers.
+        String dirty="INSERT INTO sidecar_jobs(media_id) SELECT NEW.id WHERE NOT EXISTS(SELECT 1 FROM sidecar_jobs WHERE media_id=NEW.id); UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id=NEW.id;";
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS dirty_rating AFTER UPDATE OF rating,favorite ON media WHEN "+guard+" AND (OLD.rating<>NEW.rating OR OLD.favorite<>NEW.favorite) BEGIN "+dirty+" END");
+        for(String event:new String[]{"INSERT","DELETE"}){
+            String row=event.equals("INSERT")?"NEW":"OLD";
+            // Cascading deletion runs AFTER DELETE on media_tags after its parent has gone.
+            // A dirty job for that absent parent violates the job's foreign key.
+            db.execSQL("DROP TRIGGER IF EXISTS dirty_tag_"+event);
+            db.execSQL("CREATE TRIGGER dirty_tag_"+event+" AFTER "+event+" ON media_tags WHEN "+guard+" AND EXISTS(SELECT 1 FROM media WHERE id="+row+".media_id) BEGIN INSERT INTO sidecar_jobs(media_id) SELECT "+row+".media_id WHERE NOT EXISTS(SELECT 1 FROM sidecar_jobs WHERE media_id="+row+".media_id); UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id="+row+".media_id; END");
+        }
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS dirty_tag_name AFTER UPDATE OF name ON tags WHEN OLD.name<>NEW.name BEGIN INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT media_id FROM media_tags WHERE tag_id=NEW.id; UPDATE sidecar_jobs SET revision=revision+1,status='PENDING' WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=NEW.id); INSERT OR IGNORE INTO tag_aliases(alias,tag_id) VALUES(OLD.name,NEW.id); END");
+        List<Object[]> pending=new ArrayList<>();
+        try(Cursor c=db.rawQuery("SELECT id,name,relative_path,path FROM media WHERE sidecar_key IS NULL",null)){
+            while(c.moveToNext())pending.add(new Object[]{c.getLong(0),c.getString(1),c.getString(2),c.getString(3)});
+        }
+        for(Object[] r:pending){
+            String volume=volumeForPath((String)r[3]);
+            db.execSQL("UPDATE media SET volume=?,folder_key=?,sidecar_key=?,sort_name=?,extension=? WHERE id=?",new Object[]{volume,FolderUtils.normalize((String)r[2]),key(volume,(String)r[2],(String)r[1]),NaturalNames.key((String)r[1]),NaturalNames.extension((String)r[1]),r[0]});
+        }
+    }
+    static String volumeForPath(String path){
+        if(path!=null&&path.startsWith("/storage/")&&!path.startsWith("/storage/emulated/")){
+            String[] p=path.split("/");if(p.length>2)return p[2];
+        }return "primary";
+    }
+    static String key(String volume,String rel,String name){
+        return volume.toLowerCase(Locale.ROOT)+"|"+FolderUtils.normalize(rel)+"|"+SidecarManager.baseName(name).toLowerCase(Locale.ROOT);
+    }
+}

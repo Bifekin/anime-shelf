@@ -1,0 +1,210 @@
+package com.animeshelf.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+public final class Ui {
+
+    private Ui() {}
+    public static void prepareViewer(Activity a){a.setTheme(R.style.AppTheme);}
+    public static void prepare(Activity a){
+        int night=a.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        a.setTheme(night==android.content.res.Configuration.UI_MODE_NIGHT_NO?R.style.AppThemeLight:R.style.AppTheme);
+    }
+
+    public static int dp(Context c, float v) {
+        return Math.round(v * c.getResources().getDisplayMetrics().density);
+    }
+
+    public static TextView chip(Context c, String text, boolean selected) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextSize(12);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(c, 12), dp(c, 7), dp(c, 12), dp(c, 7));
+        tv.setTextColor(c.getColor(selected ? R.color.ink : R.color.text));
+        tv.setBackgroundResource(selected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+        tv.setSingleLine(true);
+        return tv;
+    }
+
+    public static TextView title(Context c, String text, int size) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextColor(c.getColor(R.color.text));
+        tv.setTextSize(size);
+        tv.setTypeface(tv.getTypeface(), android.graphics.Typeface.BOLD);
+        return tv;
+    }
+
+    public static TextView muted(Context c, String text) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextColor(c.getColor(R.color.muted));
+        tv.setTextSize(12);
+        return tv;
+    }
+
+    public static Button button(Context c, String text) {
+        Button b = new Button(c);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setTextColor(c.getColor(R.color.text));
+        android.util.TypedValue ripple=new android.util.TypedValue();c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);b.setBackgroundResource(ripple.resourceId);
+        b.setMinHeight(0);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setMinimumHeight(0);
+        b.setPadding(dp(c, 12), 0, dp(c, 12), 0);
+        return b;
+    }
+
+    public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
+        LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
+        Button back=button(a,"←");back.setBackgroundColor(Color.TRANSPARENT);back.setTextColor(Color.WHITE);back.setTextSize(24);back.setContentDescription("返回");back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
+        TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
+    }
+
+    /** Paint the status inset as well as the toolbar on Android's edge-to-edge windows. */
+    public static void blueChrome(Activity a,View root){
+        a.getWindow().setStatusBarColor(a.getColor(R.color.toolbar));a.getWindow().setNavigationBarColor(a.getColor(R.color.ink));
+        a.getWindow().getDecorView().setSystemUiVisibility(a.getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
+        java.util.function.IntConsumer paint=top->{
+            // Restored content may begin below a transparent Android 15 status bar.
+            a.getWindow().setBackgroundDrawable(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
+            root.setBackground(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
+        };
+        paint.accept(height[0]);
+        root.setOnApplyWindowInsetsListener((v,insets)->{
+            int top=statusInset(insets);if(top<=0&&v.getRootWindowInsets()!=null)top=statusInset(v.getRootWindowInsets());
+            if(top>0)height[0]=top;paint.accept(height[0]);return v.onApplyWindowInsets(insets);
+        });root.requestApplyInsets();
+    }
+    private static int statusInset(android.view.WindowInsets insets){int top=insets.getSystemWindowInsetTop();if(android.os.Build.VERSION.SDK_INT>=30)top=Math.max(top,insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top);return top;}
+    static final class SystemBarBackground extends android.graphics.drawable.Drawable{
+        final int base,top,height;final android.graphics.Paint paint=new android.graphics.Paint();SystemBarBackground(int b,int t,int h){base=b;top=t;height=h;}
+        public void draw(android.graphics.Canvas c){c.drawColor(base);paint.setColor(top);c.drawRect(getBounds().left,getBounds().top,getBounds().right,getBounds().top+height,paint);}
+        public void setAlpha(int alpha){}public void setColorFilter(android.graphics.ColorFilter filter){}public int getOpacity(){return android.graphics.PixelFormat.OPAQUE;}
+    }
+
+    public static LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    public static LinearLayout.LayoutParams lp(int w, int h, float weight) {
+        return new LinearLayout.LayoutParams(w, h, weight);
+    }
+
+    public static void margins(View v, int l, int t, int r, int b) {
+        ViewGroup.LayoutParams p = v.getLayoutParams();
+        if (p instanceof ViewGroup.MarginLayoutParams) {
+            ((ViewGroup.MarginLayoutParams) p).setMargins(l, t, r, b);
+            v.setLayoutParams(p);
+        }
+    }
+
+    public static String size(long bytes) {
+        if (bytes <= 0) return "0 B";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.ROOT, "%.1f MB", bytes / 1024.0 / 1024.0);
+        return String.format(Locale.ROOT, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
+    }
+
+    public static String date(long ms) {
+        if (ms <= 0) return "未知";
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(ms));
+    }
+
+    public static String pct(double v) {
+        return Math.round(v * 100) + "%";
+    }
+
+    public static void toast(Context c, String s) {
+        Toast.makeText(c, s, Toast.LENGTH_SHORT).show();
+    }
+
+    public static void confirm(Activity a, String title, String message, Runnable yes) {
+        new AlertDialog.Builder(a)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("确定", (d, w) -> yes.run())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    public static void input(Activity a, String title, String hint, String initial, InputCallback cb) {
+        EditText et = new EditText(a);
+        et.setHint(hint);
+        et.setText(initial == null ? "" : initial);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_TEXT);
+        et.setTextColor(a.getColor(R.color.text));
+        et.setHintTextColor(a.getColor(R.color.muted));
+        int pad = dp(a, 20);
+        et.setPadding(pad, dp(a, 8), pad, dp(a, 8));
+        new AlertDialog.Builder(a)
+                .setTitle(title)
+                .setView(et)
+                .setPositiveButton("确定", (d, w) -> cb.onInput(et.getText().toString().trim()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    public interface InputCallback {
+        void onInput(String value);
+    }
+
+    public static GradientDrawable roundRect(int color, int radiusPx) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(radiusPx);
+        return g;
+    }
+
+    public static View divider(Context c) {
+        View v = new View(c);
+        v.setBackgroundColor(c.getColor(R.color.line));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 1));
+        p.topMargin = dp(c, 8);
+        p.bottomMargin = dp(c, 8);
+        v.setLayoutParams(p);
+        return v;
+    }
+
+    public static TextView badge(Context c, String text, int color) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextSize(10);
+        tv.setTextColor(color);
+        tv.setBackgroundResource(R.drawable.bg_badge);
+        tv.setPadding(dp(c, 6), dp(c, 2), dp(c, 6), dp(c, 2));
+        return tv;
+    }
+
+    public static void bg(View v, int color, float radiusDp) {
+        v.setBackground(roundRect(color, dp(v.getContext(), radiusDp)));
+    }
+
+    public static int alpha(int color, int a) {
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color));
+    }
+}

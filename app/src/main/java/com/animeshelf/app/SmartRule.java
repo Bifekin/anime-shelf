@@ -1,0 +1,225 @@
+package com.animeshelf.app;
+import org.json.*;
+import java.util.*;
+
+/** Version 2 boolean tree; malformed legacy rules fail closed instead of becoming "all". */
+public class SmartRule {
+    public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
+        "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline"};
+    public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
+        "宽度","高度","大小（字节）","加入日期","修改日期","拍摄日期","时长（毫秒）","宽高比","百万像素","方向",
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","相册ID","离线"};
+    public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
+    public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
+    public String match="all",error;
+    public boolean not;
+    public final List<Condition> conditions=new ArrayList<>();
+    public final List<Group> groups=new ArrayList<>();
+    public static class Condition {
+        public String field,op,value;
+        public Condition(){}
+        public Condition(String f,String o,String v){field=f;op=o;value=v==null?"":v;}
+    }
+    public static class Group {
+        public String match="any";public boolean not;
+        public final List<Condition> conditions=new ArrayList<>();
+        public final List<Group> groups=new ArrayList<>();
+    }
+    public static class Sql {
+        public final String where;public final List<String> args;
+        public Sql(String w,List<String>a){where=w;args=a;}
+    }
+    static final Map<String,String> NUM=new LinkedHashMap<>(),TEXT=new LinkedHashMap<>();
+    static{
+        String[][] nums={{"rating","m.rating"},{"width","m.width"},{"height","m.height"},{"size","m.size"},
+            {"dateAdded","m.date_added"},{"dateModified","m.date_modified"},{"dateTaken","m.date_taken"},{"duration","m.duration"},
+            {"aspectRatio","(CAST(m.width AS REAL)/NULLIF(m.height,0))"},{"megapixels","(CAST(m.width AS REAL)*m.height/1000000.0)"},
+            {"tagCount","(SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id=m.id)"},{"iso","m.iso"},{"aperture","m.aperture"},
+            {"exposure","m.exposure"},{"focalLength","m.focal_length"}};
+        for(String[] x:nums)NUM.put(x[0],x[1]);
+        String[][] texts={{"extension","LOWER(m.extension)"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
+            {"cameraModel","m.camera_model"},{"lens","m.lens"}};
+        for(String[] x:texts)TEXT.put(x[0],x[1]);
+    }
+    public static String[] opsFor(String field){
+        if("tag".equals(field))return new String[]{"has","notHas","none","contains","startsWith","endsWith"};
+        if(Arrays.asList("favorite","video","offline","tagId","albumId","orientation").contains(field))return new String[]{"eq","neq"};
+        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","endsWith","isEmpty","isNotEmpty"};
+        return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
+    }
+    private static String alias(String f){
+        String[][] a={{"displayName","name"},{"isFavorite","favorite"},{"mediaType","video"},{"sizeBytes","size"},{"durationMs","duration"},
+            {"lensModel","lens"},{"exposureTime","exposure"},{"focalLength35mm","focalLength"}};
+        for(String[] x:a)if(x[0].equals(f))return x[1];return f;
+    }
+    public static SmartRule fromJson(String json){
+        SmartRule r=new SmartRule();
+        if(json==null||json.trim().isEmpty()){r.error="规则为空";return r;}
+        try{
+            JSONObject o=new JSONObject(json);
+            int version=o.optInt("version",1);if(version<1||version>2)throw new IllegalArgumentException("不支持的规则版本");
+            r.match=o.optString("match","all");r.not=o.optBoolean("not",false);
+            if(o.has("conditions")||o.has("groups"))readNode(o,r.conditions,r.groups,0);
+            else{
+                if(o.optBoolean("favorite"))r.conditions.add(new Condition("favorite","eq","1"));
+                if(o.optInt("minRating")>0)r.conditions.add(new Condition("rating","gte",""+o.getInt("minRating")));
+                if(o.optBoolean("untagged"))r.conditions.add(new Condition("tag","none",""));
+                if(o.optBoolean("videos"))r.conditions.add(new Condition("video","eq","1"));
+                if(o.optLong("tagId")>0)r.conditions.add(new Condition("tagId","eq",""+o.getLong("tagId")));
+            }
+            r.validate();
+        }catch(Exception e){r.error=e.getMessage()==null?"规则格式错误":e.getMessage();}
+        return r;
+    }
+    private static void readNode(JSONObject o,List<Condition> cs,List<Group> gs,int depth)throws Exception{
+        if(depth>8)throw new IllegalArgumentException("条件嵌套最多 8 层");
+        JSONArray a=o.optJSONArray("conditions");if(o.has("conditions")&&a==null)throw new IllegalArgumentException("conditions 应是数组");
+        if(a!=null)for(int i=0;i<a.length();i++){
+            JSONObject c=a.getJSONObject(i);String field=c.getString("field"),op=c.getString("op");
+            Object value=c.opt("value");
+            if("tags".equals(field)&&value instanceof JSONArray){
+                Group group=new Group();group.match="any".equals(op)?"any":"all";group.not="none".equals(op);
+                if(!Arrays.asList("all","any","none").contains(op))throw new IllegalArgumentException("旧版标签操作无效");
+                JSONArray tags=(JSONArray)value;
+                for(int j=0;j<tags.length();j++)group.conditions.add(new Condition("tagId","eq",String.valueOf(tags.get(j))));
+                gs.add(group);
+            }else{
+                field=alias(field);String v=value==null||value==JSONObject.NULL?"":String.valueOf(value);
+                if("video".equals(field)&&("Image".equalsIgnoreCase(v)||"Video".equalsIgnoreCase(v)))v="Video".equalsIgnoreCase(v)?"1":"0";
+                cs.add(new Condition(field,op,v));
+            }
+        }
+        a=o.optJSONArray("groups");if(o.has("groups")&&a==null)throw new IllegalArgumentException("groups 应是数组");
+        if(a!=null)for(int i=0;i<a.length();i++){
+            JSONObject n=a.getJSONObject(i);Group g=new Group();g.match=n.getString("match");g.not=n.optBoolean("not",false);
+            readNode(n,g.conditions,g.groups,depth+1);gs.add(g);
+        }
+    }
+    public void validate(){
+        if(error!=null)throw new IllegalArgumentException(error);
+        int[] count={0};validateNode(match,conditions,groups,0,count);
+    }
+    private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
+        if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
+        if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
+        if(cs.isEmpty()&&gs.isEmpty())throw new IllegalArgumentException("不能保存空条件组");
+        for(Condition c:cs){
+            count[0]++;if(count[0]>200)throw new IllegalArgumentException("最多 200 个条件");
+            if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
+            if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
+            String v=c.value==null?"":c.value.trim();
+            if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
+            if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
+            if(NUM.containsKey(c.field)){
+                if(Arrays.asList("between","in","notIn").contains(c.op)){
+                    try{JSONArray a=new JSONArray(v);if(a.length()==0||a.length()>500||("between".equals(c.op)&&a.length()!=2))throw new Exception();
+                        for(int j=0;j<a.length();j++)number(a.getString(j));
+                        if("between".equals(c.op)&&a.getDouble(0)>a.getDouble(1))throw new Exception();
+                    }catch(Exception e){throw new IllegalArgumentException("范围或列表应写成数字数组，例如 [1,5]");}
+                }else if(!c.field.startsWith("date")||!v.matches("\\d{4}-\\d{2}-\\d{2}"))number(v);
+                else try{java.time.LocalDate.parse(v);}catch(Exception e){throw new IllegalArgumentException("日期无效");}
+            }
+            if(Arrays.asList("favorite","video","offline").contains(c.field)&&!Arrays.asList("0","1","true","false").contains(v.toLowerCase(Locale.ROOT)))
+                throw new IllegalArgumentException("是／否请填 1 或 0");
+            if(("tagId".equals(c.field)||"albumId".equals(c.field))&&!v.matches("[1-9]\\d*"))throw new IllegalArgumentException("ID 必须是正整数");
+            if("orientation".equals(c.field)&&!Arrays.asList("portrait","landscape","square","竖图","横图","方图").contains(v))throw new IllegalArgumentException("方向填：竖图、横图、方图");
+        }
+        for(Group g:gs)validateNode(g.match,g.conditions,g.groups,depth+1,count);
+    }
+    private static double number(String s){try{double n=Double.parseDouble(s);if(!Double.isFinite(n))throw new Exception();return n;}catch(Exception e){throw new IllegalArgumentException("需要有限数字："+s);}}
+    public String toJson(){
+        try{return node(match,not,conditions,groups).put("version",2).toString();}catch(Exception e){throw new IllegalArgumentException(e);}
+    }
+    private static JSONObject node(String match,boolean not,List<Condition> cs,List<Group> gs)throws Exception{
+        JSONObject n=new JSONObject().put("match",match).put("not",not);JSONArray c=new JSONArray(),g=new JSONArray();
+        for(Condition x:cs)c.put(new JSONObject().put("field",x.field).put("op",x.op).put("value",x.value));
+        for(Group x:gs)g.put(node(x.match,x.not,x.conditions,x.groups));
+        return n.put("conditions",c).put("groups",g);
+    }
+    public Sql toSql(){
+        List<String> args=new ArrayList<>();
+        try{validate();return new Sql(build(match,not,conditions,groups,args),args);}
+        catch(IllegalArgumentException e){return new Sql("0=1",new ArrayList<>());}
+    }
+    private static String build(String match,boolean not,List<Condition> cs,List<Group> gs,List<String> args){
+        List<String> parts=new ArrayList<>();
+        for(Condition c:cs)parts.add(condition(c,args));
+        for(Group g:gs)parts.add(build(g.match,g.not,g.conditions,g.groups,args));
+        return (not?"NOT ":"")+"("+String.join("all".equals(match)?" AND ":" OR ",parts)+")";
+    }
+    private static String condition(Condition c,List<String>a){
+        String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
+        if("tag".equals(f)||"tagId".equals(f)){
+            if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+            boolean neg="notHas".equals(op)||"neq".equals(op);
+            String q;
+            if("tagId".equals(f)){a.add(v);q="mt.tag_id=?";}
+            else if(Arrays.asList("contains","startsWith","endsWith").contains(op))q=text("t.name",op,v,a);
+            else{a.add(v);a.add(v);q="(t.name=? OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias=?))";}
+            return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";
+        }
+        if("albumId".equals(f)){a.add(v);return ("neq".equals(op)?"NOT ":"")+"EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";}
+        if("orientation".equals(f)){
+            String sign=Arrays.asList("portrait","竖图").contains(v)?"<":Arrays.asList("landscape","横图").contains(v)?">":"=";
+            return ("neq".equals(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND m.width"+sign+"m.height)";
+        }
+        if(TEXT.containsKey(f))return text(TEXT.get(f),op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
+        if("extension".equals(f)){
+            String ext=v.startsWith(".")?v.substring(1):v;
+            if(Arrays.asList("isEmpty","isNotEmpty").contains(op))return "m.name "+("isEmpty".equals(op)?"NOT ":"")+"LIKE '%.%'";
+            String escaped=LibraryQuery.escape(ext.toLowerCase(Locale.ROOT));
+            a.add("%. " .replace(" ","")+escaped);
+            return "LOWER(m.name) "+("neq".equals(op)||"notContains".equals(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
+        }
+        if(Arrays.asList("favorite","video","offline").contains(f)){
+            expr="video".equals(f)?"m.is_video":"m."+f;a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");
+            return expr+("neq".equals(op)?"<>":"=")+"?";
+        }
+        expr=NUM.get(f);
+        if("isEmpty".equals(op)||"isNotEmpty".equals(op))return expr+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");
+        boolean calendarDate=c.field.startsWith("date")&&v.matches("\\d{4}-\\d{2}-\\d{2}");
+        if(calendarDate)expr="date("+expr+"/1000,'unixepoch','localtime')";
+        // rawQuery binds selectionArgs as text; computed SQLite expressions have
+        // no column affinity. Cast parameters, including lists and ranges.
+        String parameter=calendarDate?"?":"CAST(? AS NUMERIC)";
+        if(Arrays.asList("between","in","notIn").contains(op)){
+            try{
+                JSONArray list=new JSONArray(v);
+                if("between".equals(op)){a.add(list.getString(0));a.add(list.getString(1));return expr+" BETWEEN "+parameter+" AND "+parameter;}
+                List<String> marks=new ArrayList<>();for(int i=0;i<list.length();i++){marks.add(parameter);a.add(list.getString(i));}
+                return expr+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";
+            }catch(Exception e){throw new IllegalArgumentException(e);}
+        }
+        a.add(v);return expr+" "+numericOp(op)+" "+parameter;
+    }
+    private static String text(String col,String op,String v,List<String>a){
+        if("isEmpty".equals(op))return "("+col+" IS NULL OR "+col+"='')";
+        if("isNotEmpty".equals(op))return "("+col+" IS NOT NULL AND "+col+"<>'')";
+        if("eq".equals(op)||"neq".equals(op)){a.add(v);return "COALESCE("+col+",'') "+("eq".equals(op)?"=":"<>")+" ?";}
+        String x=LibraryQuery.escape(v);
+        a.add("startsWith".equals(op)?x+"%":"endsWith".equals(op)?"%"+x:"%"+x+"%");
+        return "COALESCE("+col+",'') "+("notContains".equals(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
+    }
+    static String numericOp(String s){switch(s){case "neq":return "<>";case "gt":return ">";case "gte":return ">=";case "lt":return "<";case "lte":return "<=";default:return "=";}}
+    public String describe(){return error==null?description(match,not,conditions,groups):"规则错误："+error;}
+    private static String description(String m,boolean not,List<Condition> cs,List<Group> gs){
+        List<String> p=new ArrayList<>();for(Condition c:cs)p.add(fieldLabel(c.field)+" "+opLabel(c.op)+" "+c.value);
+        for(Group g:gs)p.add(description(g.match,g.not,g.conditions,g.groups));
+        return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
+    }
+    static String fieldLabel(String f){for(int i=0;i<FIELD_KEYS.length;i++)if(FIELD_KEYS[i].equals(f))return FIELD_LABELS[i];return f;}
+    public static String opLabel(String o){for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
+    public static String fieldLabelAt(int i){return FIELD_LABELS[i];}
+    public static String fieldKeyAt(int i){return FIELD_KEYS[i];}
+    public static String opLabelAt(int i){return OP_LABELS[i];}
+    public static String opKeyAt(int i){return OP_KEYS[i];}
+    public static String fieldHint(String f){
+        if(f.startsWith("date"))return "YYYY-MM-DD 或毫秒时间戳";
+        if(Arrays.asList("video","favorite","offline").contains(f))return "1=是，0=否";
+        if("orientation".equals(f))return "竖图／横图／方图";
+        if("rating".equals(f))return "0–5；范围示例 [3,5]";
+        if("tag".equals(f))return "标签或别名";
+        return NUM.containsKey(f)?"数字；范围示例 [1,5]":"值";
+    }
+}

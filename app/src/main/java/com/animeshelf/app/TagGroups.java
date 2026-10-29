@@ -1,0 +1,113 @@
+package com.animeshelf.app;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.util.*;
+
+/** Flat tags with independent, many-to-many organizational groups. */
+public final class TagGroups {
+    public static final long ALL=-1,UNGROUPED=0;
+    public static final class Group {
+        public long id;public String name;public int count;
+        public String label(){return name+" · "+count+" 个标签";}
+    }
+    final AppDatabase db;
+    public TagGroups(AppDatabase database){db=database;}
+    public List<Group> groups(){
+        List<Group> rows=new ArrayList<>();
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT g.id,g.name,COUNT(gi.tag_id) FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE,g.id",null)){
+            while(q.moveToNext()){Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);rows.add(g);}
+        }return rows;
+    }
+    public long create(String name){
+        String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入标签组名称");
+        ContentValues v=new ContentValues();v.put("name",clean);long id=db.getWritableDatabase().insertWithOnConflict("tag_groups",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+        if(id<0)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tag_groups WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
+        if(id<0)throw new IllegalStateException("无法创建标签组");return id;
+    }
+    public boolean rename(long id,String name){
+        String clean=name==null?"":name.trim();if(clean.isEmpty())return false;
+        ContentValues v=new ContentValues();v.put("name",clean);
+        try{return db.getWritableDatabase().update("tag_groups",v,"id=?",new String[]{""+id})>0;}catch(Exception e){return false;}
+    }
+    public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
+    public Set<Long> forTag(long id){
+        Set<Long> ids=new LinkedHashSet<>();try(Cursor q=db.getReadableDatabase().rawQuery("SELECT group_id FROM tag_group_items WHERE tag_id=?",new String[]{""+id})){while(q.moveToNext())ids.add(q.getLong(0));}return ids;
+    }
+    public void add(long group,long tag){
+        db.getWritableDatabase().execSQL("INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)",new Object[]{group,tag});
+    }
+    /** Add/remove only the chosen relationships; unrelated memberships remain intact. */
+    public int changeMemberships(Collection<Long> tags,Collection<Long> groups,boolean add){
+        Set<Long> tagIds=new LinkedHashSet<>(tags),groupIds=new LinkedHashSet<>(groups);
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            validate(sql,"tags",tagIds);validate(sql,"tag_groups",groupIds);int changes=0;
+            try(android.database.sqlite.SQLiteStatement statement=sql.compileStatement(add?
+                    "INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)":
+                    "DELETE FROM tag_group_items WHERE group_id=? AND tag_id=?")){
+                for(long group:groupIds)for(long tag:tagIds){statement.bindLong(1,group);statement.bindLong(2,tag);if(add){if(statement.executeInsert()!=-1)changes++;}else changes+=statement.executeUpdateDelete();}
+            }
+            sql.setTransactionSuccessful();return changes;
+        }finally{sql.endTransaction();}
+    }
+    public int deleteTags(Collection<Long> tags){
+        Set<Long> ids=new LinkedHashSet<>(tags);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{validate(sql,"tags",ids);int count=0;for(long id:ids)count+=sql.delete("tags","id=?",new String[]{""+id});sql.setTransactionSuccessful();return count;}finally{sql.endTransaction();}
+    }
+    static void validate(SQLiteDatabase sql,String table,Collection<Long> ids){
+        for(Long id:ids){if(id==null||id<=0)throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");
+            try(Cursor q=sql.rawQuery("SELECT 1 FROM "+table+" WHERE id=?",new String[]{""+id})){if(!q.moveToFirst())throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");}}
+    }
+    public void setForTag(long tag,Collection<Long> groups){
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            if(db.getTag(tag)==null)throw new IllegalArgumentException("标签不存在");
+            sql.delete("tag_group_items","tag_id=?",new String[]{""+tag});for(long id:new LinkedHashSet<>(groups))add(id,tag);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+    public void setMembers(long group,Collection<Long> tags){
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            try(Cursor q=sql.rawQuery("SELECT 1 FROM tag_groups WHERE id=?",new String[]{""+group})){if(!q.moveToFirst())throw new IllegalArgumentException("标签组不存在");}
+            sql.delete("tag_group_items","group_id=?",new String[]{""+group});for(long id:new LinkedHashSet<>(tags))add(group,id);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+    public List<Models.Tag> tags(long group,String text,int limit){
+        String where="1=1";List<String> args=new ArrayList<>();
+        if(group==UNGROUPED)where="NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
+        else if(group>0){where="EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id AND gi.group_id=?)";args.add(""+group);}
+        if(text!=null&&!text.trim().isEmpty()){
+            where+=" AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias LIKE ? ESCAPE '\\'))";
+            args.add("%"+LibraryQuery.escape(text.trim())+"%");args.add(args.get(args.size()-1));
+        }
+        String sql="SELECT t.id,t.name,(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE mt.tag_id=t.id AND m.deleted=0 AND m.excluded=0) AS cnt FROM tags t WHERE "+where+" ORDER BY t.name COLLATE NOCASE,t.id";
+        if(limit>0){sql+=" LIMIT ?";args.add(""+limit);}List<Models.Tag> rows=new ArrayList<>();
+        try(Cursor q=db.getReadableDatabase().rawQuery(sql,args.toArray(new String[0]))){while(q.moveToNext()){Models.Tag t=new Models.Tag();t.id=q.getLong(0);t.name=q.getString(1);t.count=q.getInt(2);rows.add(t);}}return rows;
+    }
+    /** Used both on upgrade and when restoring legacy backups; tag IDs and image assignments stay intact. */
+    public static void migrateLegacy(SQLiteDatabase sql){
+        sql.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_group_tag ON tag_group_items(tag_id,group_id)");
+        Map<Long,String> names=new LinkedHashMap<>();Map<Long,Long> parents=new HashMap<>();Map<Long,List<Long>> children=new LinkedHashMap<>();
+        try(Cursor q=sql.rawQuery("SELECT id,name,parent_id FROM tags ORDER BY id",null)){
+            while(q.moveToNext()){long id=q.getLong(0);names.put(id,q.getString(1));if(!q.isNull(2)){long parent=q.getLong(2);parents.put(id,parent);children.computeIfAbsent(parent,k->new ArrayList<>()).add(id);}}
+        }
+        Set<String> used=new HashSet<>();try(Cursor q=sql.rawQuery("SELECT name FROM tag_groups",null)){while(q.moveToNext())used.add(q.getString(0));}
+        for(long parent:children.keySet()){
+            if(!names.containsKey(parent))continue;LinkedList<String> path=new LinkedList<>();Set<Long> seen=new HashSet<>();Long node=parent;
+            while(node!=null&&names.containsKey(node)&&seen.add(node)){path.addFirst(names.get(node));node=parents.get(node);}
+            String base=String.join(" / ",path),name=base;int suffix=1;
+            while(used.contains(name)){name=base+"（旧层级"+(suffix==1?"":" "+suffix)+"）";suffix++;}used.add(name);
+            ContentValues group=new ContentValues();group.put("name",name);long id=sql.insertOrThrow("tag_groups",null,group);
+            ArrayDeque<Long> pending=new ArrayDeque<>(children.get(parent));seen.clear();seen.add(parent);
+            while(!pending.isEmpty()){
+                long child=pending.removeFirst();if(!seen.add(child)||!names.containsKey(child))continue;
+                sql.execSQL("INSERT OR IGNORE INTO tag_group_items VALUES(?,?)",new Object[]{id,child});
+                if(children.containsKey(child))pending.addAll(children.get(child));
+            }
+        }
+        sql.execSQL("UPDATE tags SET parent_id=NULL WHERE parent_id IS NOT NULL");
+    }
+}

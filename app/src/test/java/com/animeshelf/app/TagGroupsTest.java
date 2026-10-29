@@ -1,0 +1,69 @@
+package com.animeshelf.app;
+import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
+import android.net.Uri;
+import java.io.*;
+import java.util.*;
+import org.json.JSONObject;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34}) @GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class TagGroupsTest {
+    Context context;AppDatabase db;TagGroups groups;
+    @Before public void setup()throws Exception{
+        context=RuntimeEnvironment.getApplication();reset();context.deleteDatabase("anime_shelf.db");db=AppDatabase.get(context);db.getWritableDatabase();groups=new TagGroups(db);
+    }
+    void reset()throws Exception{
+        java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);AppDatabase old=(AppDatabase)field.get(null);if(old!=null)old.close();field.set(null,null);
+    }
+    long media(String name){Models.MediaItem m=new Models.MediaItem();m.name=name;m.uri="content://test/"+name;return db.upsertMedia(m);}
+    int scalar(String sql){try(Cursor q=db.getReadableDatabase().rawQuery(sql,null)){q.moveToFirst();return q.getInt(0);}}
+    @Test public void aTagCanBelongToMultipleGroupsAndDeletingGroupKeepsAnnotations()throws Exception{
+        long character=db.createTag("初音未来"),plain=db.createTag("未分类"),a=groups.create("角色"),b=groups.create("歌姬"),photo=media("one.png");
+        db.addTagToMedia(photo,character,"MANUAL",1);db.setRating(photo,4);groups.setForTag(character,Arrays.asList(a,b));
+        assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(character));assertEquals(character,groups.tags(a,"",0).get(0).id);assertEquals(plain,groups.tags(TagGroups.UNGROUPED,"",0).get(0).id);
+        db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED',baseline_hash='unchanged' WHERE media_id=?",new Object[]{photo});
+        groups.delete(a);assertEquals(Collections.singleton(b),groups.forTag(character));assertEquals(1,db.getTagsForMedia(photo).size());assertEquals(4,db.getMedia(photo).rating);
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT status,baseline_hash FROM sidecar_jobs WHERE media_id=?",new String[]{""+photo})){assertTrue(q.moveToFirst());assertEquals("SAVED",q.getString(0));assertEquals("unchanged",q.getString(1));}
+        groups.setForTag(character,Collections.emptyList());assertEquals(2,groups.tags(TagGroups.UNGROUPED,"",0).size());
+    }
+    @Test public void groupFilterMatchesAnyMemberWithoutDuplicateImagesAndAliasSearchIsScoped()throws Exception{
+        long a=db.createTag("角色甲"),b=db.createTag("角色乙"),c=db.createTag("角色丙"),group=groups.create("作品");groups.setMembers(group,Arrays.asList(a,b));
+        new LibraryOps(context).alias(a,"character_a");long both=media("both.png"),other=media("other.png");db.addTagToMedia(both,a,"MANUAL",1);db.addTagToMedia(both,b,"MANUAL",1);db.addTagToMedia(other,c,"MANUAL",1);
+        LibraryQuery q=new LibraryQuery();q.mode="tagGroup";q.id=group;assertEquals(Collections.singletonList(both),q.ids(db));assertEquals(1,q.count(db));assertEquals(1,q.page(db,0,240).size());
+        assertEquals(a,groups.tags(group,"character_a",200).get(0).id);assertTrue(groups.tags(TagGroups.UNGROUPED,"character_a",200).isEmpty());
+        groups.setMembers(group,Collections.singletonList(c));assertEquals(Collections.singletonList(other),q.ids(db));assertEquals(2,db.getTagsForMedia(both).size());
+    }
+    @Test public void upgradeFiveFlattensHierarchyAndPreservesGroupsRulesAndTagIds()throws Exception{
+        long root=db.createTag("作品"),branch=db.createTag("原神"),leaf=db.createTag("刻晴"),existing=groups.create("作品");groups.add(existing,root);
+        db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{root,branch});db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{branch,leaf});
+        long photo=media("legacy.png");db.addTagToMedia(photo,leaf,"MANUAL",1);SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("tagId","eq",""+leaf));long album=db.createAlbum("角色图库",null,true,rule.toJson());
+        db.getWritableDatabase().setVersion(5);reset();db=AppDatabase.get(context);groups=new TagGroups(db);
+        assertEquals(8,db.getReadableDatabase().getVersion());assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));assertEquals(leaf,db.getTagsForMedia(photo).get(0).id);assertEquals(1,db.getAlbum(album).count);
+        assertEquals(Collections.singleton(root),new HashSet<>(Collections.singletonList(groups.tags(existing,"",0).get(0).id)));
+        Map<String,TagGroups.Group> names=new HashMap<>();for(TagGroups.Group g:groups.groups())names.put(g.name,g);
+        assertTrue(names.containsKey("作品（旧层级）"));assertEquals(2,names.get("作品（旧层级）").count);assertEquals(leaf,groups.tags(names.get("作品 / 原神").id,"",0).get(0).id);
+        int count=groups.groups().size();TagGroups.migrateLegacy(db.getWritableDatabase());assertEquals(count,groups.groups().size());
+        File[] backup=new File(context.getFilesDir(),"migration-backups").listFiles((d,n)->n.startsWith("schema-5-"));assertNotNull(backup);assertTrue(backup.length>0);
+    }
+    @Test public void backupRoundTripAndLegacyBackupBothRestoreAsGroups()throws Exception{
+        long parent=db.createTag("角色"),child=db.createTag("初音"),group=groups.create("收藏标签");groups.add(group,child);
+        db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{parent,child});db.getWritableDatabase().setVersion(5);
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);File backup=new File(context.getFilesDir(),"legacy-groups.zip");java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());db.getWritableDatabase().setVersion(6);
+        JSONObject inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));LibraryBackup.restore(context,inspected);
+        assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));assertEquals(2,groups.forTag(child).size());
+        bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));groups.delete(group);LibraryBackup.restore(context,inspected);
+        assertEquals(2,groups.forTag(child).size());assertEquals(2,groups.groups().size());
+    }
+    @Test public void mergingTagsUnionsTheirGroupsAndRemainsFlat()throws Exception{
+        long from=db.createTag("旧角色"),to=db.createTag("新角色"),a=groups.create("角色"),b=groups.create("作品");groups.setForTag(from,Arrays.asList(a,b));groups.add(a,to);
+        new LibraryOps(context).mergeTag(from,to);assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(to));assertEquals(1,scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));
+        assertFalse(groups.rename(b,"角色"));assertTrue(groups.rename(b,"新作品"));
+    }
+    @After public void close(){if(db!=null)db.close();}
+}

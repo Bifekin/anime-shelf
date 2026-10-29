@@ -1,0 +1,53 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.database.DataSetObserver;
+import android.util.AttributeSet;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.util.function.IntConsumer;
+
+/** Recycles complete grid rows, allowing real full-width date headings. */
+public final class MediaGridView extends GridView {
+    private MediaAdapter media;private final Rows adapter=new Rows();private int columns=3,namePrefixChars=1;private String grouping="day",sort="date";private Map<String,Integer> totals=Collections.emptyMap();
+    private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;SelectionDrag drag;
+    public MediaGridView(Context c){this(c,null);}public MediaGridView(Context c,AttributeSet attrs){super(c,attrs);super.setNumColumns(1);setStretchMode(STRETCH_COLUMN_WIDTH);setVerticalSpacing(Ui.dp(c,2));setClipToPadding(false);}
+    final DataSetObserver observer=new DataSetObserver(){@Override public void onChanged(){if(media!=null&&version!=media.dataVersion){version=media.dataVersion;rebuild();}else refreshSelection();}};
+    public void setMediaAdapter(MediaAdapter value){if(media!=null)media.unregisterDataSetObserver(observer);media=value;media.registerDataSetObserver(observer);super.setAdapter(adapter);rebuild();}
+    public MediaAdapter mediaAdapter(){return media;}
+    public int mediaColumns(){return columns;}
+    public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
+    public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
+    public void configure(LibraryQuery query){namePrefixChars=query.namePrefixChars;grouping=query.grouping;sort=query.sort;totals=Collections.emptyMap();rebuild();}
+    public void setSectionCounts(Map<String,Integer> value){totals=value;rebuild();}
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
+    void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
+    void refreshSelection(){
+        if(media==null)return;for(int row=0;row<getChildCount();row++){View view=getChildAt(row);if(!(view instanceof LinearLayout))continue;LinearLayout line=(LinearLayout)view;for(int col=0;col<line.getChildCount();col++){View cell=line.getChildAt(col);if(!(cell.getTag() instanceof Long))continue;View overlay=cell.findViewById(R.id.selectionOverlay);if(overlay!=null)overlay.setVisibility(media.isSelectionMode()&&media.isSelected((Long)cell.getTag())?VISIBLE:GONE);}}
+    }
+    public int firstMediaPosition(){for(int row=Math.max(0,getFirstVisiblePosition());row<rows.size();row++)if(!rows.get(row).header)return rows.get(row).start;return 0;}
+    public int lastMediaPosition(){for(int row=Math.min(getLastVisiblePosition(),rows.size()-1);row>=0;row--)if(!rows.get(row).header)return rows.get(row).end-1;return -1;}
+    long[] scrollAnchor(){for(int child=0;child<getChildCount();child++){int index=getFirstVisiblePosition()+child;if(index<rows.size()&&!rows.get(index).header)return new long[]{media.getItem(rows.get(index).start).id,getChildAt(child).getTop()};}return null;}
+    void restoreAnchor(long[] anchor){if(anchor==null)return;for(int row=0;row<rows.size();row++){MediaSections.Row value=rows.get(row);if(!value.header)for(int i=value.start;i<value.end;i++)if(media.getItem(i).id==anchor[0]){setSelectionFromTop(row,(int)anchor[1]);return;}}}
+    public int mediaPositionAt(float x,float y){int row=super.pointToPosition((int)x,(int)y);if(row<0||row>=rows.size()||rows.get(row).header)return -1;MediaSections.Row value=rows.get(row);int col=Math.max(0,Math.min(columns-1,(int)((x-getPaddingLeft())*columns/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight()))));int index=value.start+col;return index<value.end?index:-1;}
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
+    }
+    final class Rows extends BaseAdapter{
+        public int getCount(){return rows.size();}public MediaSections.Row getItem(int position){return rows.get(position);}public long getItemId(int position){MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
+        public int getViewTypeCount(){return 2;}public int getItemViewType(int position){return getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return !getItem(position).header;}
+        public View getView(int position,View recycled,ViewGroup parent){MediaSections.Row value=getItem(position);LinearLayout line=recycled instanceof LinearLayout?(LinearLayout)recycled:new LinearLayout(getContext());
+            if(value.header){if(line.getChildCount()!=2){line.removeAllViews();line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(Ui.dp(getContext(),10),0,Ui.dp(getContext(),10),0);TextView title=new TextView(getContext());title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(16);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView count=new TextView(getContext());count.setTextColor(android.graphics.Color.WHITE);count.setTextSize(13);line.addView(count);}
+                line.setBackgroundColor(getContext().getColor(R.color.toolbar));((TextView)line.getChildAt(0)).setText(value.label);((TextView)line.getChildAt(1)).setText(""+value.count);line.setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(getContext(),36)));line.setContentDescription(value.label+"，"+value.count+" 张");return line;
+            }
+            int gap=Ui.dp(getContext(),2),width=(MediaGridView.this.getWidth()>0?MediaGridView.this.getWidth():getResources().getDisplayMetrics().widthPixels)-getPaddingLeft()-getPaddingRight(),side=Math.max(Ui.dp(getContext(),40),(width-gap*(columns-1))/columns);line.setPadding(0,0,0,0);line.setBackgroundColor(android.graphics.Color.TRANSPARENT);line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
+            if(line.getChildCount()!=columns)line.removeAllViews();
+            for(int col=0;col<columns;col++){int index=value.start+col;View old=line.getChildCount()>col?line.getChildAt(col):null;View cell;
+                if(index<value.end){cell=media.getView(index,old instanceof android.widget.FrameLayout?old:null,MediaGridView.this);final int mediaIndex=index;cell.setVisibility(VISIBLE);cell.setOnClickListener(v->{if(clicked!=null)clicked.accept(mediaIndex);});cell.setOnLongClickListener(v->{if(drag==null)return false;drag.begin(mediaIndex);return true;});}
+                else{cell=old==null?new View(getContext()):old;cell.setVisibility(INVISIBLE);cell.setOnClickListener(null);cell.setOnLongClickListener(null);}
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,side,1);if(col<columns-1)lp.rightMargin=gap;cell.setLayoutParams(lp);if(cell!=old){if(old!=null)line.removeViewAt(col);line.addView(cell,col);} }
+            return line;
+        }
+    }
+}

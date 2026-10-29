@@ -1,0 +1,49 @@
+package com.animeshelf.app;
+import android.app.*;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.concurrent.*;
+
+public final class TaskUi {
+    public interface Load<T>{T run()throws Exception;}
+    public static <T> void load(Activity a,String title,Load<T> task,java.util.function.Consumer<T> result){
+        ProgressDialog dialog=ProgressDialog.show(a,title,"正在读取…",true,false);
+        worker.execute(()->{
+            try{T value=task.run();a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();result.accept(value);}});}
+            catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new AlertDialog.Builder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}
+        });
+    }
+    static final ExecutorService worker=Executors.newSingleThreadExecutor();
+    public interface Work{String run(Progress p)throws Exception;}
+    public interface ResultWork<T>{T run(Progress p)throws Exception;}
+    public static <T> void result(Activity a,String title,ResultWork<T> work,java.util.function.Consumer<T> completed){
+        ProgressDialog dialog=new ProgressDialog(a);dialog.setTitle(title);dialog.setMessage("正在准备…");dialog.setCancelable(false);dialog.setButton(-2,"安全停止",(d,w)->{});dialog.show();Progress p=new Progress(a,dialog);dialog.getButton(-2).setOnClickListener(v->{p.cancelled=true;dialog.setMessage("正在停止，已完成部分保留…");});
+        worker.execute(()->{try{T value=work.run(p);a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();completed.accept(value);}});}catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new AlertDialog.Builder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}});
+    }
+    public static final class Progress {
+        public volatile boolean cancelled;
+        final Activity activity;final ProgressDialog dialog;
+        Progress(Activity a,ProgressDialog d){activity=a;dialog=d;}
+        public void check()throws Exception{if(cancelled)throw new Exception("操作已取消，已完成的部分已保留");}
+        public void set(String text){if(activity!=null)activity.runOnUiThread(()->{if(!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
+    }
+    public static void run(Activity a,String title,Work work,Runnable refresh){
+        run(a,title,work,refresh,null);
+    }
+    public static void run(Activity a,String title,Work work,Runnable refresh,Runnable closed){
+        ProgressDialog dialog=new ProgressDialog(a);dialog.setTitle(title);dialog.setMessage("正在准备…");
+        dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,w)->{});dialog.show();
+        Progress p=new Progress(a,dialog);dialog.getButton(-2).setOnClickListener(v->{p.cancelled=true;dialog.setMessage("正在安全停止…");});
+        worker.execute(()->{
+            String result;
+            try{result=work.run(p);}catch(Exception e){result=SidecarManager.message(e);}
+            String finalResult=result;
+            a.runOnUiThread(()->{
+                if(a.isFinishing()||a.isDestroyed())return;
+                dialog.dismiss();if(refresh!=null)refresh.run();
+                AlertDialog resultDialog=new AlertDialog.Builder(a).setTitle(title).setMessage(finalResult).setPositiveButton("关闭",null).create();
+                if(closed!=null)resultDialog.setOnDismissListener(d->closed.run());resultDialog.show();
+            });
+        });
+    }
+}

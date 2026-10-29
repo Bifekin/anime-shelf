@@ -1,0 +1,88 @@
+package com.animeshelf.app;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import org.json.*;
+import java.util.*;
+
+/** One query contract for browsing, counts, bulk selection and viewer navigation. */
+public final class LibraryQuery {
+    public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
+    public long id;
+    public int namePrefixChars=1;
+    public boolean descendants;
+    public Boolean ascending;
+    public String json(){
+        JSONObject o=new JSONObject();
+        try{o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+                .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
+        return o.toString();
+    }
+    public static LibraryQuery parse(String s){
+        LibraryQuery q=new LibraryQuery();if(s==null)return q;
+        try{JSONObject o=new JSONObject(s);q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
+            q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
+            q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
+        }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
+    }
+    SmartRule.Sql where(){
+        List<String> a=new ArrayList<>();
+        String w="m.deleted="+("trash".equals(filter)?"1":"0");
+        if(!"excluded".equals(filter)&&!"trash".equals(filter))w+=" AND m.excluded=0";
+        else if("excluded".equals(filter))w+=" AND m.excluded=1";
+        if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
+        switch(mode){
+            case "album":w+=" AND EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";a.add(""+id);break;
+            case "tag":w+=" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)";a.add(""+id);break;
+            case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
+            case "smart":SmartRule.Sql r=SmartRule.fromJson(rule).toSql();w+=" AND ("+r.where+")";a.addAll(r.args);break;
+            case "folder":
+                String path=folder;int separator=path.indexOf('|');
+                if(separator>=0){w+=" AND m.volume=? COLLATE NOCASE";a.add(path.substring(0,separator));path=path.substring(separator+1);}
+                w+=" AND (m.folder_key=?";a.add(path);
+                if(descendants){w+=" OR m.folder_key LIKE ? ESCAPE '\\'";a.add(escape(path)+(path.isEmpty()?"%":"/%"));}
+                w+=")";break;
+            case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
+            case "filter":break;
+            default:throw new IllegalArgumentException("未知浏览类型");
+        }
+        switch(filter){
+            case "favorites":w+=" AND m.favorite=1";break;
+            case "videos":w+=" AND m.is_video=1";break;
+            case "untagged":w+=" AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";break;
+            case "rated":w+=" AND m.rating>0";break;
+            case "pending":w+=" AND EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')";break;
+            case "offline":w+=" AND m.offline=1";break;
+            case "large":w+=" AND m.size>=20971520";break;
+        }
+        if(text!=null&&!text.trim().isEmpty()){
+            w+=" AND (m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias LIKE ? ESCAPE '\\'))))";
+            for(int i=0;i<4;i++)a.add("%"+escape(text.trim())+"%");
+        }
+        return new SmartRule.Sql(w,a);
+    }
+    String order(){
+        boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
+        switch(sort){
+            case "name":expr=("none".equals(grouping)?"":"substr(m.name,1,"+Math.max(1,Math.min(8,namePrefixChars))+") COLLATE NOCASE"+direction+",")+"m.sort_name COLLATE BINARY";break;
+            case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
+            case "takenModified":expr="CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";break;
+            case "path":expr="m.volume COLLATE NOCASE"+direction+",m.relative_path COLLATE NOCASE"+direction+",m.sort_name COLLATE BINARY";break;
+            case "manual":expr="album".equals(mode)?"(SELECT position FROM album_items WHERE album_id="+id+" AND media_id=m.id)":"m.date_added";break;
+            default:expr="m.date_added";
+        }return expr+direction+",m.id"+direction;
+    }
+    public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
+        SmartRule.Sql s=where();List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
+        return db.rawMedia("SELECT m.* FROM media m WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
+    }
+    public int count(AppDatabase db){
+        SmartRule.Sql s=where();
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
+    }
+    public List<Long> ids(AppDatabase db){
+        SmartRule.Sql s=where();List<Long> ids=new ArrayList<>();
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE "+s.where+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
+        return ids;
+    }
+    public static String escape(String s){return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");}
+}

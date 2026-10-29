@@ -1,0 +1,99 @@
+package com.animeshelf.app;
+import android.content.Context;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import androidx.exifinterface.media.ExifInterface;
+import android.net.Uri;
+import android.os.*;
+import java.io.*;
+import java.util.concurrent.*;
+
+/** Full-resolution coordinates, sampled overview and at most one visible high-resolution region. */
+public final class TiledDrawable extends Drawable implements AutoCloseable {
+    static final ThreadPoolExecutor workers=new ThreadPoolExecutor(2,2,10,TimeUnit.SECONDS,new LinkedBlockingQueue<>());
+    final Handler main=new Handler(Looper.getMainLooper());final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
+    final BitmapRegionDecoder decoder;final ParcelFileDescriptor descriptor;final Bitmap overview;
+    final Matrix orientation=new Matrix();final int width,height,rawWidth,rawHeight;
+    volatile boolean closed;Bitmap tile;Rect tileRect;String requested="";Future<?> future;
+    public static Drawable open(Context c,Uri uri)throws Exception{
+        String mime=c.getContentResolver().getType(uri);
+        if("image/gif".equals(mime)||"image/webp".equals(mime)){
+            Drawable d=ImageDecoder.decodeDrawable(ImageDecoder.createSource(c.getContentResolver(),uri),(decoder,info,source)->{
+                {int w=info.getSize().getWidth(),h=info.getSize().getHeight();double ratio=Math.min(1,2048.0/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));}
+            });
+            if(d instanceof AnimatedImageDrawable)return d;
+        }
+        ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(uri,"r");if(fd==null)throw new IOException("图片无法读取");
+        BitmapRegionDecoder region=null;
+        try{
+            region=BitmapRegionDecoder.newInstance(fd.getFileDescriptor(),false);
+            int o=1;
+            try(InputStream in=c.getContentResolver().openInputStream(uri)){o=new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);}catch(Exception ignored){}
+            return new TiledDrawable(region,fd,o);
+        }catch(Exception e){
+            if(region!=null)region.recycle();fd.close();
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(c.getContentResolver(),uri),(decoder,info,source)->{
+                int w=info.getSize().getWidth(),h=info.getSize().getHeight();double ratio=Math.min(1,2048.0/Math.max(w,h));
+                decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));
+            });
+        }
+    }
+    TiledDrawable(BitmapRegionDecoder d,ParcelFileDescriptor fd,int exif)throws Exception{
+        decoder=d;descriptor=fd;rawWidth=d.getWidth();rawHeight=d.getHeight();
+        width=exif>=5&&exif<=8?rawHeight:rawWidth;height=exif>=5&&exif<=8?rawWidth:rawHeight;
+        float[] values;
+        switch(exif){
+            case 2:values=new float[]{-1,0,rawWidth,0,1,0,0,0,1};break;
+            case 3:values=new float[]{-1,0,rawWidth,0,-1,rawHeight,0,0,1};break;
+            case 4:values=new float[]{1,0,0,0,-1,rawHeight,0,0,1};break;
+            case 5:values=new float[]{0,1,0,1,0,0,0,0,1};break;
+            case 6:values=new float[]{0,-1,rawHeight,1,0,0,0,0,1};break;
+            case 7:values=new float[]{0,-1,rawHeight,-1,0,rawWidth,0,0,1};break;
+            case 8:values=new float[]{0,1,0,-1,0,rawWidth,0,0,1};break;
+            default:values=new float[]{1,0,0,0,1,0,0,0,1};
+        }orientation.setValues(values);
+        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;
+        while(Math.max(rawWidth,rawHeight)/opts.inSampleSize>2048)opts.inSampleSize*=2;
+        overview=d.decodeRegion(new Rect(0,0,rawWidth,rawHeight),opts);
+    }
+    @Override public void draw(Canvas canvas){
+        if(closed)return;
+        int save=canvas.save();canvas.concat(orientation);
+        canvas.drawBitmap(overview,null,new Rect(0,0,rawWidth,rawHeight),paint);
+        if(tile!=null&&!tile.isRecycled())canvas.drawBitmap(tile,null,tileRect,paint);
+        Rect visible=canvas.getClipBounds();if(!visible.intersect(0,0,rawWidth,rawHeight)){canvas.restoreToCount(save);return;}
+        if(!visible.isEmpty()){
+            float[] m=new float[9];canvas.getMatrix().getValues(m);
+            double scale=Math.hypot(m[0],m[3]);int sample=1;
+            while(scale>0&&sample<(1<<20)&&sample*2*scale<1)sample*=2;
+            while((long)Math.max(1,visible.width()/sample)*Math.max(1,visible.height()/sample)>3_000_000)sample*=2;
+            if(sample<Math.max(1,Math.max(rawWidth,rawHeight)/2048))request(new Rect(visible),sample);
+        }
+        canvas.restoreToCount(save);
+    }
+    void request(Rect rect,int sample){
+        String key=rect.toShortString()+":"+sample;if(key.equals(requested))return;requested=key;
+        main.removeCallbacksAndMessages(this);
+        Runnable run=()->{
+            if(closed)return;
+            if(future!=null){future.cancel(false);workers.remove((Runnable)future);}
+            future=workers.submit(()->{
+                Bitmap bitmap=null;
+                try{synchronized(decoder){if(!closed){BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=sample;bitmap=decoder.decodeRegion(rect,o);}}}
+                catch(Exception|OutOfMemoryError ignored){}
+                Bitmap result=bitmap;
+                main.post(()->{if(!closed&&key.equals(requested)&&result!=null){tile=result;tileRect=rect;invalidateSelf();}else if(result!=null)result.recycle();});
+            });
+        };
+        main.postAtTime(run,this,SystemClock.uptimeMillis()+70);
+    }
+    @Override public int getIntrinsicWidth(){return width;}
+    @Override public int getIntrinsicHeight(){return height;}
+    @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    @Override public void setAlpha(int a){paint.setAlpha(a);}
+    @Override public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
+    @Override public void close(){
+        closed=true;main.removeCallbacksAndMessages(this);if(future!=null){future.cancel(false);workers.remove((Runnable)future);}
+        workers.execute(()->{synchronized(decoder){if(!decoder.isRecycled())decoder.recycle();try{descriptor.close();}catch(Exception ignored){}}});
+    }
+}

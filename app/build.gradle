@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.animeshelf.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.animeshelf.app'
+        minSdk 29
+        targetSdk 35
+        versionCode 14
+        versionName '1.2.0'
+        manifestPlaceholders = [galleryLabel: '@string/app_name']
+    }
+
+    buildTypes {
+        review {
+            initWith debug
+            applicationIdSuffix '.review'
+            versionNameSuffix '-review'
+            manifestPlaceholders = [galleryLabel: '次元相册·工作版']
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Personal release keeps the prototype certificate so installed data survives upgrades.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            if (System.getenv('ROBOLECTRIC_JAR_DIR')) {
+                systemProperty 'robolectric.offline', 'true'
+                systemProperty 'robolectric.dependency.dir', System.getenv('ROBOLECTRIC_JAR_DIR')
+            }
+            maxHeapSize = '2048m'
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.exifinterface:exifinterface:1.4.1'
+    implementation 'com.drewnoakes:metadata-extractor:2.19.0'
+    compileOnly 'androidx.annotation:annotation:1.8.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}

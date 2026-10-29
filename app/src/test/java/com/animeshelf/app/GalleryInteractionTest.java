@@ -1,0 +1,82 @@
+package com.animeshelf.app;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.*;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34}) @GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class GalleryInteractionTest {
+    static Models.MediaItem media(long id,int day){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name="image"+id+".png";m.uri="content://test/"+id;m.dateAdded=Instant.parse("2026-10-"+day+"T12:00:00Z").toEpochMilli();return m;}
+    static void layout(View v,int w,int h){v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h);Shadows.shadowOf(Looper.getMainLooper()).idle();}
+    @Test public void headersAndBlankCellsNeverOpenPicturesAndClicksUseMediaIndices(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);final int[] clicked={-1};grid.setOnMediaClickListener(n->clicked[0]=n);data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1200);
+            ListAdapter rows=grid.getAdapter();assertEquals(4,rows.getCount());assertFalse(rows.isEnabled(0));assertFalse(rows.getView(0,null,grid).isLongClickable());LinearLayout first=(LinearLayout)rows.getView(1,null,grid);assertEquals(View.INVISIBLE,first.getChildAt(2).getVisibility());first.getChildAt(1).performClick();assertEquals(1,clicked[0]);
+            LinearLayout second=(LinearLayout)rows.getView(3,null,grid);second.getChildAt(0).performClick();assertEquals(2,clicked[0]);assertEquals("日期标题不应改变 viewer 的媒体编号",3,data.getCount());
+        }
+    }
+    @Test public void aDragAcrossAHeaderSelectsOnlyTheActualPictures(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);SelectionDrag drag=new SelectionDrag(grid,data,()->{});data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1400);
+            assertEquals(-1,grid.mediaPositionAt(30,grid.getChildAt(0).getTop()+5));assertEquals(-1,grid.mediaPositionAt(850,grid.getChildAt(1).getTop()+30));drag.begin(0);drag.move(2);assertEquals(new LinkedHashSet<>(Arrays.asList(1L,2L,3L)),data.getSelected());drag.active=false;drag.handler.removeCallbacksAndMessages(null);
+        }
+    }
+    @Test public void pagerFollowsTheFingerAndACancelReturnsWithoutChangingTheIndex(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            PhotoPager pager=new PhotoPager(activity.get());activity.get().setContentView(pager);layout(pager,1000,800);pager.image.setImageBitmap(Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888));Shadows.shadowOf(Looper.getMainLooper()).idle();pager.neighbors(true,true,new BitmapDrawable(),new BitmapDrawable());final int[] selected={0};pager.setOnPageSelected(n->selected[0]+=n);
+            float width=pager.getWidth();long t=SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,width*.8f,100,0),move=MotionEvent.obtain(t,t+80,MotionEvent.ACTION_MOVE,width*.4f,100,0),cancel=MotionEvent.obtain(t,t+90,MotionEvent.ACTION_CANCEL,width*.4f,100,0);assertFalse(pager.onInterceptTouchEvent(down));assertTrue(pager.onInterceptTouchEvent(move));pager.onTouchEvent(move);assertEquals(-width*.4f,pager.image.getTranslationX(),.1f);assertEquals(width*.6f,pager.next.getTranslationX(),.1f);assertEquals(0,selected[0]);pager.onTouchEvent(cancel);pager.animator.end();assertEquals(0,selected[0]);assertEquals(0,pager.image.getTranslationX(),.1f);down.recycle();move.recycle();cancel.recycle();
+        }
+    }
+    @Test public void rapidButtonsDoNotDoubleQueueAndTouchCommitsTheReleasedFling(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            PhotoPager pager=new PhotoPager(activity.get());activity.get().setContentView(pager);layout(pager,1000,800);pager.neighbors(true,true,null,null);final int[] selected={0};pager.setOnPageSelected(n->selected[0]+=n);pager.go(1);pager.go(1);pager.animator.end();assertEquals(1,selected[0]);
+            pager.go(1);pager.animator.setCurrentPlayTime(100);float visible=pager.next.getTranslationX();long t=SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,400,300,0);assertTrue(pager.onInterceptTouchEvent(down));assertEquals(visible,pager.offset,.1f);assertEquals(2,selected[0]);pager.settle(0);pager.animator.end();assertEquals(2,selected[0]);assertEquals(0,pager.offset,.1f);down.recycle();
+        }
+    }
+    @Test public void threeRapidFlingsAdvanceThreePagesWithoutWaitingForEachAnimation(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            PhotoPager pager=new PhotoPager(activity.get());activity.get().setContentView(pager);layout(pager,1000,800);pager.image.setImageBitmap(Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888));pager.neighbors(true,true,null,null);final int[] selected={0};pager.setOnPageSelected(n->selected[0]+=n);long t=SystemClock.uptimeMillis();
+            for(int i=0;i<3;i++){
+                MotionEvent down=MotionEvent.obtain(t+i*190,t+i*190,MotionEvent.ACTION_DOWN,800,300,0),move=MotionEvent.obtain(t+i*190,t+i*190+80,MotionEvent.ACTION_MOVE,120,300,0),up=MotionEvent.obtain(t+i*190,t+i*190+90,MotionEvent.ACTION_UP,120,300,0);
+                pager.onInterceptTouchEvent(down);assertTrue(pager.onInterceptTouchEvent(move));pager.onTouchEvent(move);pager.onTouchEvent(up);assertNotNull(pager.animator);pager.animator.setCurrentPlayTime(100);down.recycle();move.recycle();up.recycle();
+            }
+            pager.animator.end();assertEquals(3,selected[0]);assertEquals(0,pager.offset,.01f);
+        }
+    }
+    @Test public void interruptingAReturnAnimationNeverCreatesAPageChange(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            PhotoPager pager=new PhotoPager(activity.get());activity.get().setContentView(pager);layout(pager,1000,800);pager.neighbors(true,true,null,null);final int[] selected={0};pager.setOnPageSelected(n->selected[0]+=n);pager.position(-100);pager.settle(0);pager.animator.setCurrentPlayTime(50);float retained=pager.offset;long t=SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,500,300,0);assertTrue(pager.onInterceptTouchEvent(down));assertEquals(retained,pager.offset,.01f);assertEquals(0,selected[0]);pager.settle(0);pager.animator.end();assertEquals(0,selected[0]);down.recycle();
+        }
+    }
+    @Test public void latePreviewResultsCannotReturnAfterLeavingTheThreePictureWindow()throws Exception{
+        Models.MediaItem a=media(1,26),b=media(2,26),c=media(3,26),d=media(4,26);CountDownLatch started=new CountDownLatch(1),release=new CountDownLatch(1);final int[] changes={0};
+        ViewerPreviews previews=new ViewerPreviews(RuntimeEnvironment.getApplication(),()->changes[0]++,item->{if(item.id==1){started.countDown();boolean done=false;while(!done)try{done=release.await(2,TimeUnit.SECONDS);}catch(InterruptedException ignored){}}return Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888);});
+        try{previews.retain(Arrays.asList(a,b,c));assertTrue(started.await(2,TimeUnit.SECONDS));previews.retain(Arrays.asList(b,c,d));release.countDown();previews.worker.shutdown();assertTrue(previews.worker.awaitTermination(4,TimeUnit.SECONDS));Shadows.shadowOf(Looper.getMainLooper()).idle();assertNull(previews.get(a));assertNotNull(previews.get(b));assertNotNull(previews.get(c));assertNotNull(previews.get(d));assertEquals(3,previews.cache.size());assertEquals(3,changes[0]);}finally{release.countDown();previews.close();}
+    }
+    @Test public void aSecondFingerCancelsPagingAndTheRemainingFingerCannotSwitchThePhoto(){
+        try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
+            PhotoPager pager=new PhotoPager(activity.get());activity.get().setContentView(pager);layout(pager,1000,800);pager.image.setImageBitmap(Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888));Shadows.shadowOf(Looper.getMainLooper()).idle();pager.neighbors(true,true,null,null);final int[] selected={0};pager.setOnPageSelected(n->selected[0]+=n);long t=SystemClock.uptimeMillis();float width=pager.getWidth();
+            MotionEvent down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,width*.8f,100,0),move=MotionEvent.obtain(t,t+20,MotionEvent.ACTION_MOVE,width*.4f,100,0),up=MotionEvent.obtain(t,t+80,MotionEvent.ACTION_UP,0,100,0);
+            MotionEvent.PointerProperties[] properties=new MotionEvent.PointerProperties[2];MotionEvent.PointerCoords[] coords=new MotionEvent.PointerCoords[2];for(int i=0;i<2;i++){properties[i]=new MotionEvent.PointerProperties();properties[i].id=i;properties[i].toolType=MotionEvent.TOOL_TYPE_FINGER;coords[i]=new MotionEvent.PointerCoords();coords[i].x=width*(.4f+i*.2f);coords[i].y=100;coords[i].pressure=1;coords[i].size=1;}
+            MotionEvent two=MotionEvent.obtain(t,t+30,MotionEvent.ACTION_POINTER_DOWN|(1<<MotionEvent.ACTION_POINTER_INDEX_SHIFT),2,properties,coords,0,0,1,1,0,0,0,0);
+            pager.onInterceptTouchEvent(down);assertTrue(pager.onInterceptTouchEvent(move));pager.onTouchEvent(move);pager.onTouchEvent(two);pager.animator.end();pager.onTouchEvent(move);pager.onTouchEvent(up);assertEquals(0,selected[0]);assertEquals(0,pager.offset,.1f);assertFalse(pager.onInterceptTouchEvent(move));down.recycle();move.recycle();up.recycle();two.recycle();
+        }
+    }
+    @Test public void returningToACancelledPreviewCannotReplaceTheNewerRequest()throws Exception{
+        Models.MediaItem a=media(1,26),b=media(2,26);CountDownLatch started=new CountDownLatch(1),release=new CountDownLatch(1);java.util.concurrent.atomic.AtomicInteger attempts=new java.util.concurrent.atomic.AtomicInteger();final int[] changes={0};
+        ViewerPreviews previews=new ViewerPreviews(RuntimeEnvironment.getApplication(),()->changes[0]++,item->{if(item.id==1&&attempts.incrementAndGet()==1){started.countDown();boolean done=false;while(!done)try{done=release.await(2,TimeUnit.SECONDS);}catch(InterruptedException ignored){}}return Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888);});
+        try{previews.retain(Collections.singletonList(a));assertTrue(started.await(2,TimeUnit.SECONDS));previews.retain(Collections.singletonList(b));previews.retain(Collections.singletonList(a));previews.worker.submit(()->{}).get(4,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();Bitmap newer=previews.get(a);assertNotNull(newer);release.countDown();previews.worker.shutdown();assertTrue(previews.worker.awaitTermination(4,TimeUnit.SECONDS));Shadows.shadowOf(Looper.getMainLooper()).idle();assertSame(newer,previews.get(a));assertEquals(1,changes[0]);}finally{release.countDown();previews.close();}
+    }
+}

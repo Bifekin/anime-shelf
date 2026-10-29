@@ -1,0 +1,789 @@
+package com.animeshelf.app;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.database.sqlite.SQLiteStatement;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class AppDatabase extends SQLiteOpenHelper {
+
+    private static final String DB_NAME = "anime_shelf.db";
+    static final int DB_VERSION = 8;
+    private static AppDatabase INSTANCE;
+    private final Context context;
+
+    public static synchronized AppDatabase get(Context context) {
+        if (INSTANCE == null) {
+            INSTANCE = new AppDatabase(context.getApplicationContext());
+        }
+        return INSTANCE;
+    }
+
+    private AppDatabase(Context context) {
+        super(context, DB_NAME, null, DB_VERSION);
+        this.context=context;
+        setWriteAheadLoggingEnabled(true);
+    }
+
+    @Override
+    public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        db.setForeignKeyConstraintsEnabled(true);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE folders (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "uri TEXT NOT NULL UNIQUE," +
+                "name TEXT," +
+                "added_at INTEGER DEFAULT 0," +
+                "last_scan INTEGER DEFAULT 0)");
+
+        db.execSQL("CREATE TABLE media (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "uri TEXT NOT NULL UNIQUE," +
+                "path TEXT," +
+                "folder_key TEXT," +
+                "name TEXT NOT NULL," +
+                "relative_path TEXT," +
+                "mime TEXT," +
+                "size INTEGER DEFAULT 0," +
+                "date_added INTEGER DEFAULT 0," +
+                "date_modified INTEGER DEFAULT 0," +
+                "width INTEGER DEFAULT 0," +
+                "height INTEGER DEFAULT 0," +
+                "is_video INTEGER DEFAULT 0," +
+                "favorite INTEGER DEFAULT 0," +
+                "rating INTEGER DEFAULT 0," +
+                "deleted INTEGER DEFAULT 0," +
+                "analyzed INTEGER DEFAULT 0," +
+                "created_at INTEGER DEFAULT 0)");
+
+        db.execSQL("CREATE INDEX idx_media_date ON media(date_added)");
+        db.execSQL("CREATE INDEX idx_media_video ON media(is_video)");
+        db.execSQL("CREATE INDEX idx_media_fav ON media(favorite)");
+        db.execSQL("CREATE INDEX idx_media_deleted ON media(deleted)");
+        db.execSQL("CREATE INDEX idx_media_analyzed ON media(analyzed)");
+
+        db.execSQL("CREATE TABLE albums (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "name TEXT NOT NULL," +
+                "parent_id INTEGER," +
+                "cover_media_id INTEGER DEFAULT 0," +
+                "is_smart INTEGER DEFAULT 0," +
+                "rule_json TEXT," +
+                "created_at INTEGER DEFAULT 0," +
+                "sort_order INTEGER DEFAULT 0," +
+                "FOREIGN KEY(parent_id) REFERENCES albums(id) ON DELETE SET NULL)");
+
+        db.execSQL("CREATE INDEX idx_albums_parent ON albums(parent_id)");
+
+        db.execSQL("CREATE TABLE album_items (" +
+                "album_id INTEGER NOT NULL," +
+                "media_id INTEGER NOT NULL," +
+                "position INTEGER DEFAULT 0," +
+                "added_at INTEGER DEFAULT 0," +
+                "PRIMARY KEY(album_id, media_id)," +
+                "FOREIGN KEY(album_id) REFERENCES albums(id) ON DELETE CASCADE," +
+                "FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE)");
+
+        db.execSQL("CREATE INDEX idx_album_items_album ON album_items(album_id, position)");
+        db.execSQL("CREATE INDEX idx_album_items_media ON album_items(media_id)");
+
+        db.execSQL("CREATE TABLE tags (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "name TEXT NOT NULL UNIQUE," +
+                "parent_id INTEGER," +
+                "color TEXT," +
+                "created_at INTEGER DEFAULT 0)");
+
+        db.execSQL("CREATE TABLE media_tags (" +
+                "media_id INTEGER NOT NULL," +
+                "tag_id INTEGER NOT NULL," +
+                "source TEXT DEFAULT 'MANUAL'," +
+                "confidence REAL DEFAULT 1.0," +
+                "confirmed INTEGER DEFAULT 1," +
+                "PRIMARY KEY(media_id, tag_id)," +
+                "FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE," +
+                "FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE)");
+
+        db.execSQL("CREATE INDEX idx_media_tags_tag ON media_tags(tag_id)");
+        db.execSQL("CREATE INDEX idx_media_tags_media ON media_tags(media_id)");
+
+        db.execSQL("CREATE TABLE suggestions (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "media_id INTEGER NOT NULL," +
+                "tag_name TEXT NOT NULL," +
+                "confidence REAL NOT NULL," +
+                "reason TEXT," +
+                "status TEXT NOT NULL DEFAULT 'PENDING'," +
+                "created_at INTEGER DEFAULT 0," +
+                "FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE," +
+                "UNIQUE(media_id, tag_name, status))");
+
+        db.execSQL("CREATE INDEX idx_suggestions_status ON suggestions(status, confidence)");
+        db.execSQL("CREATE INDEX idx_suggestions_media ON suggestions(media_id)");
+        LibrarySchema.install(db);
+        TagGroups.migrateLegacy(db);
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        LibraryBackup.beforeUpgrade(context,db,oldVersion);
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE media ADD COLUMN path TEXT");
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE tags ADD COLUMN parent_id INTEGER");
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE media ADD COLUMN folder_key TEXT");
+        }
+        if(oldVersion<5){
+            LibrarySchema.install(db);
+            db.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id,status) SELECT id,'PENDING' FROM media WHERE favorite<>0 OR rating<>0 OR EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=media.id)");
+        }
+        if(oldVersion<6)TagGroups.migrateLegacy(db);
+        if(oldVersion<7){LibrarySchema.install(db);RetiredSuggestions.removePending(db);}
+        if(oldVersion<8)LibrarySchema.install(db);
+    }
+
+    // ------------------------------------------------------------
+    // media
+    // ------------------------------------------------------------
+
+    public long upsertMedia(Models.MediaItem m) {
+        SQLiteDatabase db = getWritableDatabase();
+        if(m.uri!=null&&m.uri.startsWith("content://media/")){
+            try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
+                if(known.moveToFirst()){String uri=known.getString(0),parent=known.getString(1);if(!known.moveToNext()){m.uri=uri;m.documentParent=parent;}}
+            }
+        }
+        ContentValues v = new ContentValues();
+        v.put("uri", m.uri);
+        v.put("volume",m.volume);
+        v.put("document_parent",m.documentParent);
+        v.put("sidecar_key",LibrarySchema.key(m.volume,m.relativePath,m.name));
+        v.put("offline",0);
+        v.put("duration",m.duration);
+        v.put("date_taken",m.dateTaken);
+        v.put("path", m.path == null ? "" : m.path);
+        v.put("folder_key", FolderUtils.normalize(m.relativePath));
+        v.put("name", m.name == null ? "" : m.name);
+        v.put("sort_name",NaturalNames.key(m.name));
+        v.put("extension",NaturalNames.extension(m.name));
+        v.put("relative_path", m.relativePath == null ? "" : m.relativePath);
+        v.put("mime", m.mime == null ? "" : m.mime);
+        v.put("size", m.size);
+        v.put("date_added", m.dateAdded);
+        v.put("date_modified", m.dateModified);
+        v.put("width", m.width);
+        v.put("height", m.height);
+        v.put("is_video", m.video ? 1 : 0);
+        v.put("created_at", System.currentTimeMillis());
+
+        long id = db.insertWithOnConflict("media", null, v, SQLiteDatabase.CONFLICT_IGNORE);
+        if (id == -1) {
+            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed"},
+                    "uri=?", new String[]{m.uri}, null, null, null);
+            if (c.moveToFirst()) {
+                id = c.getLong(0);
+                long oldModified = c.getLong(1);
+                int analyzed = c.getInt(2);
+                ContentValues u = new ContentValues();
+                u.put("path", m.path);
+                u.put("volume",m.volume);
+                if(m.documentParent!=null&&!m.documentParent.isEmpty())u.put("document_parent",m.documentParent);
+                u.put("sidecar_key",LibrarySchema.key(m.volume,m.relativePath,m.name));
+                u.put("offline",0);
+                u.put("duration",m.duration);
+                u.put("date_taken",m.dateTaken);
+                u.put("folder_key", FolderUtils.normalize(m.relativePath));
+                u.put("name", m.name);
+                u.put("sort_name",NaturalNames.key(m.name));
+                u.put("extension",NaturalNames.extension(m.name));
+                u.put("relative_path", m.relativePath);
+                u.put("mime", m.mime);
+                u.put("size", m.size);
+                u.put("date_added", m.dateAdded);
+                u.put("date_modified", m.dateModified);
+                u.put("width", m.width);
+                u.put("height", m.height);
+                u.put("is_video", m.video ? 1 : 0);
+                if (oldModified != m.dateModified) {
+                    u.put("analyzed", 0);
+                    u.put("metadata_done",0);
+                    u.putNull("hash");
+                } else {
+                    u.put("analyzed", analyzed);
+                }
+                db.update("media", u, "id=?", new String[]{String.valueOf(id)});
+            }
+            c.close();
+        }
+        return id;
+    }
+
+    public List<Models.MediaItem> getMediaByFilter(String filter, String query, int limit) {
+        StringBuilder where = new StringBuilder("m.deleted=0");
+        List<String> args = new ArrayList<>();
+        if ("favorites".equals(filter)) {
+            where.append(" AND m.favorite=1");
+        } else if ("videos".equals(filter)) {
+            where.append(" AND m.is_video=1");
+        } else if ("untagged".equals(filter)) {
+            where.append(" AND NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)");
+        } else if ("rated".equals(filter)) {
+            where.append(" AND m.rating>0");
+        }
+        if (query != null && !query.trim().isEmpty()) {
+            String q = "%" + query.trim() + "%";
+            where.append(" AND (m.name LIKE ? OR m.relative_path LIKE ? OR EXISTS (" +
+                    "SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id " +
+                    "WHERE mt.media_id=m.id AND t.name LIKE ?))");
+            args.add(q);
+            args.add(q);
+            args.add(q);
+        }
+        return queryMedia(where.toString(), args.toArray(new String[0]),
+                "m.date_added DESC, m.id DESC", limit);
+    }
+
+    public List<Models.MediaItem> getMediaByAlbum(long albumId, int limit) {
+        String sql = "SELECT m.* FROM media m JOIN album_items ai ON ai.media_id=m.id " +
+                "WHERE m.deleted=0 AND ai.album_id=? ORDER BY ai.position ASC, m.date_added DESC LIMIT ?";
+        return rawMedia(sql, new String[]{String.valueOf(albumId), String.valueOf(limit)});
+    }
+
+    public List<Models.MediaItem> getMediaByTag(long tagId, int limit) {
+        String sql = "SELECT m.* FROM media m JOIN media_tags mt ON mt.media_id=m.id " +
+                "WHERE m.deleted=0 AND mt.tag_id=? ORDER BY m.date_added DESC, m.id DESC LIMIT ?";
+        return rawMedia(sql, new String[]{String.valueOf(tagId), String.valueOf(limit)});
+    }
+
+    public List<Models.MediaItem> getMediaBySmart(SmartRule rule, int limit) {
+        SmartRule.Sql sql = rule.toSql();
+        String where = "m.deleted=0 AND " + sql.where;
+        return queryMedia(where, sql.args.toArray(new String[0]),
+                "m.date_added DESC, m.id DESC", limit);
+    }
+
+    public Models.MediaItem getMedia(long id) {
+        Cursor c = getReadableDatabase().query("media", null, "id=?",
+                new String[]{String.valueOf(id)}, null, null, null);
+        Models.MediaItem m = c.moveToFirst() ? readMedia(c) : null;
+        c.close();
+        return m;
+    }
+
+    public void setFavorite(long mediaId, boolean favorite) {
+        ContentValues v = new ContentValues();
+        v.put("favorite", favorite ? 1 : 0);
+        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+    }
+
+    public void setRating(long mediaId, int rating) {
+        ContentValues v = new ContentValues();
+        v.put("rating", Math.max(0, Math.min(5, rating)));
+        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+    }
+
+    public void softDelete(long mediaId) {
+        ContentValues v = new ContentValues();
+        v.put("deleted", 1);
+        v.put("trashed_at",System.currentTimeMillis());
+        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+    }
+
+    public List<Models.MediaItem> getMediaByFolder(String folderPath, int limit) {
+        backfillFolderKeys();
+        String key = folderPath == null ? "未分类" : folderPath;
+        String sql = "SELECT m.* FROM media m WHERE m.deleted=0 AND m.folder_key=? " +
+                "ORDER BY m.date_added DESC, m.id DESC LIMIT ?";
+        return rawMedia(sql, new String[]{key, String.valueOf(limit)});
+    }
+
+    private void backfillFolderKeys() {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id, relative_path FROM media WHERE folder_key IS NULL OR folder_key=''",
+                null);
+        List<Object[]> pending = new ArrayList<>();
+        while (c.moveToNext()) {
+            pending.add(new Object[]{c.getLong(0), c.getString(1)});
+        }
+        c.close();
+        if (pending.isEmpty()) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Object[] row : pending) {
+                ContentValues v = new ContentValues();
+                v.put("folder_key", FolderUtils.normalize((String) row[1]));
+                db.update("media", v, "id=?", new String[]{String.valueOf(row[0])});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public List<Models.FolderNode> getFolderTree() {
+        List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
+        String sql="SELECT g.volume,g.folder_key,g.n,m.uri FROM (SELECT volume,folder_key,COUNT(*) n,MIN(id) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
+            while(c.moveToNext()){
+                String volume=c.getString(0),path=c.getString(1);if(path==null||path.isEmpty())path="未分类";
+                int count=c.getInt(2);String uri=c.getString(3),key=volume+"|";
+                Models.FolderNode parent=nodes.get(key);
+                if(parent==null){parent=new Models.FolderNode();parent.path=key;parent.name="primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;nodes.put(key,parent);roots.add(parent);}
+                parent.totalCount+=count;if(parent.coverUri==null)parent.coverUri=uri;
+                for(String part:path.split("/")){
+                    if(part.isEmpty())continue;key+=part;Models.FolderNode node=nodes.get(key);
+                    if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;nodes.put(key,node);parent.children.add(node);}
+                    node.totalCount+=count;if(node.coverUri==null)node.coverUri=uri;parent=node;key+="/";
+                }
+                parent.directCount+=count;
+            }
+        }sortFolderTree(roots);return roots;
+    }
+
+    private void sortFolderTree(List<Models.FolderNode> nodes) {
+        nodes.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+        for (Models.FolderNode n : nodes) sortFolderTree(n.children);
+    }
+
+    public List<Models.FolderNode> getChildFolders(String folderPath) {
+        if (folderPath == null || folderPath.isEmpty()) return getFolderTree();
+        for (Models.FolderNode root : getFolderTree()) {
+            Models.FolderNode found = findFolder(root, folderPath);
+            if (found != null) return found.children;
+        }
+        return new ArrayList<>();
+    }
+
+    private Models.FolderNode findFolder(Models.FolderNode node, String path) {
+        if (node.path.equals(path)) return node;
+        for (Models.FolderNode child : node.children) {
+            Models.FolderNode found = findFolder(child, path);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------
+    // albums
+    // ------------------------------------------------------------
+
+    public List<Models.Album> getAlbums() {
+        String sql = "SELECT a.*, " +
+                "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
+                " WHERE ai.album_id=a.id AND m.deleted=0) AS cnt, " +
+                "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
+                "FROM albums a ORDER BY a.sort_order ASC, a.name COLLATE NOCASE ASC";
+        List<Models.Album> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery(sql, null);
+        while (c.moveToNext()) {
+            Models.Album a = readAlbum(c);
+            if (a.smart) a.count = countSmart(SmartRule.fromJson(a.ruleJson));
+            out.add(a);
+        }
+        c.close();
+        return out;
+    }
+
+    public Models.Album getAlbum(long id) {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT a.*, " +
+                        "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
+                        " WHERE ai.album_id=a.id AND m.deleted=0) AS cnt, " +
+                        "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
+                        "FROM albums a WHERE a.id=?",
+                new String[]{String.valueOf(id)});
+        Models.Album a = c.moveToFirst() ? readAlbum(c) : null;
+        c.close();
+        if (a != null && a.smart) a.count = countSmart(SmartRule.fromJson(a.ruleJson));
+        return a;
+    }
+
+    public long createAlbum(String name, Long parentId, boolean smart, String ruleJson) {
+        ContentValues v = new ContentValues();
+        v.put("name", name);
+        if (parentId == null) v.putNull("parent_id");
+        else v.put("parent_id", parentId);
+        v.put("is_smart", smart ? 1 : 0);
+        if (ruleJson != null) v.put("rule_json", ruleJson);
+        v.put("created_at", System.currentTimeMillis());
+        return getWritableDatabase().insert("albums", null, v);
+    }
+
+    public boolean renameAlbum(long id, String name) {
+        ContentValues v = new ContentValues();
+        v.put("name", name);
+        return getWritableDatabase().update("albums", v, "id=?",
+                new String[]{String.valueOf(id)}) > 0;
+    }
+
+    public void updateSmartAlbum(long id, String name, String ruleJson) {
+        ContentValues v = new ContentValues();
+        v.put("name", name);
+        v.put("rule_json", ruleJson);
+        v.put("is_smart", 1);
+        getWritableDatabase().update("albums", v, "id=?", new String[]{String.valueOf(id)});
+    }
+
+    public void deleteAlbum(long id) {
+        SQLiteDatabase db = getWritableDatabase();
+        Cursor c = db.query("albums", new String[]{"parent_id"}, "id=?",
+                new String[]{String.valueOf(id)}, null, null, null);
+        Long parent = null;
+        if (c.moveToFirst() && !c.isNull(0)) parent = c.getLong(0);
+        c.close();
+
+        ContentValues v = new ContentValues();
+        if (parent == null) v.putNull("parent_id");
+        else v.put("parent_id", parent);
+        db.update("albums", v, "parent_id=?", new String[]{String.valueOf(id)});
+        db.delete("album_items", "album_id=?", new String[]{String.valueOf(id)});
+        db.delete("albums", "id=?", new String[]{String.valueOf(id)});
+    }
+
+    public void addToAlbum(long albumId, List<Long> mediaIds) {
+        SQLiteDatabase db = getWritableDatabase();
+        long position = 0;
+        Cursor c = db.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",
+                new String[]{String.valueOf(albumId)});
+        if (c.moveToFirst()) position = c.getLong(0);
+        c.close();
+
+        db.beginTransaction();
+        try {
+            for (long mediaId : mediaIds) {
+                ContentValues v = new ContentValues();
+                v.put("album_id", albumId);
+                v.put("media_id", mediaId);
+                v.put("position", ++position);
+                v.put("added_at", System.currentTimeMillis());
+                db.insertWithOnConflict("album_items", null, v, SQLiteDatabase.CONFLICT_IGNORE);
+            }
+            ContentValues cover = new ContentValues();
+            cover.put("cover_media_id", mediaIds.isEmpty() ? 0 : mediaIds.get(0));
+            db.update("albums", cover, "id=? AND (cover_media_id IS NULL OR cover_media_id=0)",
+                    new String[]{String.valueOf(albumId)});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public void removeFromAlbum(long albumId, List<Long> mediaIds) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (long mediaId : mediaIds) {
+                db.delete("album_items", "album_id=? AND media_id=?",
+                        new String[]{String.valueOf(albumId), String.valueOf(mediaId)});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public String getAlbumCoverUri(long albumId) {
+        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0",new String[]{""+albumId})){
+            if(selected.moveToFirst())return selected.getString(0);
+        }
+        String sql="WITH RECURSIVE tree(id) AS(SELECT id FROM albums WHERE id=? UNION SELECT a.id FROM albums a JOIN tree t ON a.parent_id=t.id) SELECT m.uri FROM media m JOIN album_items ai ON ai.media_id=m.id JOIN tree t ON t.id=ai.album_id WHERE m.deleted=0 AND m.excluded=0 ORDER BY ai.position,m.id LIMIT 1";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{""+albumId})){return c.moveToFirst()?c.getString(0):null;}
+    }
+
+    private int countSmart(SmartRule rule) {
+        SmartRule.Sql sql = rule.toSql();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND " + sql.where,
+                sql.args.toArray(new String[0]));
+        int n = c.moveToFirst() ? c.getInt(0) : 0;
+        c.close();
+        return n;
+    }
+
+    public int countSmartPublic(SmartRule rule) {
+        return countSmart(rule);
+    }
+
+    public List<Models.Album> getChildAlbums(long parentId) {        List<Models.Album> all = getAlbums();
+        List<Models.Album> out = new ArrayList<>();
+        for (Models.Album a : all) {
+            if (a.parentId != null && a.parentId == parentId) out.add(a);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------
+    // tags
+    // ------------------------------------------------------------
+
+    public List<Models.Tag> getTags() {
+        String sql = "SELECT t.*, " +
+                "(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id " +
+                " WHERE mt.tag_id=t.id AND m.deleted=0) AS cnt " +
+                "FROM tags t ORDER BY t.parent_id, cnt DESC, t.name COLLATE NOCASE ASC";
+        List<Models.Tag> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery(sql, null);
+        while (c.moveToNext()) {
+            Models.Tag t = new Models.Tag();
+            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+            t.name = c.getString(c.getColumnIndexOrThrow("name"));
+            int pi = c.getColumnIndexOrThrow("parent_id");
+            t.parentId = c.isNull(pi) ? null : c.getLong(pi);
+            t.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
+            out.add(t);
+        }
+        c.close();
+        return out;
+    }
+
+    public Models.Tag getTag(long id) {
+        Cursor c = getReadableDatabase().query("tags", null, "id=?",
+                new String[]{String.valueOf(id)}, null, null, null);
+        Models.Tag t = null;
+        if (c.moveToFirst()) {
+            t = new Models.Tag();
+            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+            t.name = c.getString(c.getColumnIndexOrThrow("name"));
+            int pi = c.getColumnIndexOrThrow("parent_id");
+            t.parentId = c.isNull(pi) ? null : c.getLong(pi);
+        }
+        c.close();
+        return t;
+    }
+
+    public long createTag(String name) {
+        if(name==null||name.trim().isEmpty())return -1;String clean=name.trim();
+        try(Cursor alias=getReadableDatabase().rawQuery("SELECT tag_id FROM tag_aliases WHERE alias=?",new String[]{clean})){if(alias.moveToFirst())return alias.getLong(0);}
+        ContentValues v=new ContentValues();v.put("name",clean);v.putNull("parent_id");v.put("created_at",System.currentTimeMillis());
+        long id=getWritableDatabase().insertWithOnConflict("tags",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+        if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}return id;
+    }
+
+    public boolean renameTag(long id, String name) {
+        ContentValues v = new ContentValues();
+        v.put("name", name.trim());
+        try {
+            return getWritableDatabase().update("tags", v, "id=?",
+                    new String[]{String.valueOf(id)}) > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void deleteTag(long id) {
+        getWritableDatabase().delete("tags","id=?",new String[]{String.valueOf(id)});
+    }
+
+    public void addTagToMedia(long mediaId, long tagId, String source, double confidence) {
+        ContentValues v = new ContentValues();
+        v.put("media_id", mediaId);
+        v.put("tag_id", tagId);
+        v.put("source", source);
+        v.put("confidence", confidence);
+        v.put("confirmed", "MANUAL".equals(source) ? 1 : 1);
+        int mode = "MANUAL".equals(source)
+                ? SQLiteDatabase.CONFLICT_REPLACE
+                : SQLiteDatabase.CONFLICT_IGNORE;
+        getWritableDatabase().insertWithOnConflict("media_tags", null, v, mode);
+    }
+
+    public long addTagToMedia(long mediaId, String tagName, String source, double confidence) {
+        long tagId = createTag(tagName);
+        if (tagId > 0) addTagToMedia(mediaId, tagId, source, confidence);
+        return tagId;
+    }
+
+    public void removeTagFromMedia(long mediaId, long tagId) {
+        getWritableDatabase().delete("media_tags", "media_id=? AND tag_id=?",
+                new String[]{String.valueOf(mediaId), String.valueOf(tagId)});
+    }
+
+    public List<Models.Tag> getTagsForMedia(long mediaId) {
+        String sql = "SELECT t.*, 0 AS cnt FROM tags t JOIN media_tags mt ON mt.tag_id=t.id " +
+                "WHERE mt.media_id=? ORDER BY t.name COLLATE NOCASE ASC";
+        List<Models.Tag> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(mediaId)});
+        while (c.moveToNext()) {
+            Models.Tag t = new Models.Tag();
+            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+            t.name = c.getString(c.getColumnIndexOrThrow("name"));
+            out.add(t);
+        }
+        c.close();
+        return out;
+    }
+
+    // ------------------------------------------------------------
+    // suggestions
+    // ------------------------------------------------------------
+
+    public void insertSuggestion(long mediaId, String tagName, double confidence, String reason) {
+        try(Cursor current=getReadableDatabase().rawQuery("SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=? AND (t.name=? OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias=?)) LIMIT 1",new String[]{""+mediaId,tagName,tagName})){if(current.moveToFirst())return;}
+        try(Cursor existing=getReadableDatabase().rawQuery("SELECT 1 FROM suggestions WHERE media_id=? AND tag_name=? LIMIT 1",new String[]{""+mediaId,tagName})){if(existing.moveToFirst())return;}
+        ContentValues v = new ContentValues();
+        v.put("media_id", mediaId);
+        v.put("tag_name", tagName);
+        v.put("confidence", confidence);
+        v.put("reason", reason);
+        v.put("status", "PENDING");
+        v.put("created_at", System.currentTimeMillis());
+        getWritableDatabase().insertWithOnConflict("suggestions", null, v,
+                SQLiteDatabase.CONFLICT_IGNORE);
+    }
+
+    public int getPendingSuggestionCount() {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM suggestions s JOIN media m ON m.id=s.media_id " +
+                        "WHERE s.status='PENDING' AND m.deleted=0", null);
+        int n = c.moveToFirst() ? c.getInt(0) : 0;
+        c.close();
+        return n;
+    }
+
+    public List<Models.Suggestion> getPendingSuggestions(int limit) {
+        List<Models.Suggestion> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT s.* FROM suggestions s JOIN media m ON m.id=s.media_id " +
+                        "WHERE s.status='PENDING' AND m.deleted=0 " +
+                        "ORDER BY s.confidence DESC, s.id DESC LIMIT ?",
+                new String[]{String.valueOf(limit)});
+        while (c.moveToNext()) {
+            Models.Suggestion s = new Models.Suggestion();
+            s.id = c.getLong(c.getColumnIndexOrThrow("id"));
+            s.mediaId = c.getLong(c.getColumnIndexOrThrow("media_id"));
+            s.tagName = c.getString(c.getColumnIndexOrThrow("tag_name"));
+            s.confidence = c.getDouble(c.getColumnIndexOrThrow("confidence"));
+            s.reason = c.getString(c.getColumnIndexOrThrow("reason"));
+            s.status = c.getString(c.getColumnIndexOrThrow("status"));
+            s.media = getMedia(s.mediaId);
+            if (s.media != null) out.add(s);
+        }
+        c.close();
+        return out;
+    }
+
+    public void acceptSuggestion(long suggestionId) {
+        SQLiteDatabase db = getWritableDatabase();
+        Cursor c = db.query("suggestions", new String[]{"media_id", "tag_name", "confidence"},
+                "id=?", new String[]{String.valueOf(suggestionId)}, null, null, null);
+        if (c.moveToFirst()) {
+            long mediaId = c.getLong(0);
+            String tag = c.getString(1);
+            double conf = c.getDouble(2);
+            addTagToMedia(mediaId, tag, "RULE", conf);
+            ContentValues v = new ContentValues();
+            v.put("status", "ACCEPTED");
+            db.update("suggestions", v, "id=?", new String[]{String.valueOf(suggestionId)});
+        }
+        c.close();
+    }
+
+    public void rejectSuggestion(long suggestionId) {
+        ContentValues v = new ContentValues();
+        v.put("status", "REJECTED");
+        getWritableDatabase().update("suggestions", v, "id=?",
+                new String[]{String.valueOf(suggestionId)});
+    }
+
+    // ------------------------------------------------------------
+    // stats
+    // ------------------------------------------------------------
+
+    public Models.Stats getStats() {
+        Models.Stats s = new Models.Stats();
+        SQLiteDatabase db = getReadableDatabase();
+        s.photos = count(db, "SELECT COUNT(*) FROM media WHERE deleted=0 AND is_video=0");
+        s.videos = count(db, "SELECT COUNT(*) FROM media WHERE deleted=0 AND is_video=1");
+        s.albums = count(db, "SELECT COUNT(*) FROM albums");
+        s.tags = count(db, "SELECT COUNT(*) FROM tags");
+        s.suggestions = count(db, "SELECT COUNT(*) FROM suggestions WHERE status='PENDING'");
+        s.favorites = count(db, "SELECT COUNT(*) FROM media WHERE deleted=0 AND favorite=1");
+        return s;
+    }
+
+    private int count(SQLiteDatabase db, String sql) {
+        Cursor c = db.rawQuery(sql, null);
+        int n = c.moveToFirst() ? c.getInt(0) : 0;
+        c.close();
+        return n;
+    }
+
+    // ------------------------------------------------------------
+    // mapping
+    // ------------------------------------------------------------
+
+    private List<Models.MediaItem> queryMedia(String where, String[] args, String order, int limit) {
+        String sql = "SELECT m.* FROM media m WHERE " + where + " ORDER BY " + order + " LIMIT ?";
+        String[] full;
+        if (args == null || args.length == 0) {
+            full = new String[]{String.valueOf(limit)};
+        } else {
+            full = new String[args.length + 1];
+            System.arraycopy(args, 0, full, 0, args.length);
+            full[args.length] = String.valueOf(limit);
+        }
+        return rawMedia(sql, full);
+    }
+
+    public List<Models.MediaItem> rawMedia(String sql, String[] args) {
+        List<Models.MediaItem> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery(sql, args);
+        while (c.moveToNext()) out.add(readMedia(c));
+        c.close();
+        return out;
+    }
+
+    private Models.MediaItem readMedia(Cursor c) {
+        Models.MediaItem m = new Models.MediaItem();
+        m.id = c.getLong(c.getColumnIndexOrThrow("id"));
+        m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
+        m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
+        m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
+        m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
+        m.dateTaken=c.getLong(c.getColumnIndexOrThrow("date_taken"));
+        m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
+        String p = c.getString(c.getColumnIndexOrThrow("path"));
+        m.path = p == null ? "" : p;
+        m.name = c.getString(c.getColumnIndexOrThrow("name"));
+        m.relativePath = c.getString(c.getColumnIndexOrThrow("relative_path"));
+        m.mime = c.getString(c.getColumnIndexOrThrow("mime"));
+        m.size = c.getLong(c.getColumnIndexOrThrow("size"));
+        m.dateAdded = c.getLong(c.getColumnIndexOrThrow("date_added"));
+        m.dateModified = c.getLong(c.getColumnIndexOrThrow("date_modified"));
+        m.width = c.getInt(c.getColumnIndexOrThrow("width"));
+        m.height = c.getInt(c.getColumnIndexOrThrow("height"));
+        m.video = c.getInt(c.getColumnIndexOrThrow("is_video")) == 1;
+        m.favorite = c.getInt(c.getColumnIndexOrThrow("favorite")) == 1;
+        m.rating = c.getInt(c.getColumnIndexOrThrow("rating"));
+        m.analyzed = c.getInt(c.getColumnIndexOrThrow("analyzed")) == 1;
+        return m;
+    }
+
+    private Models.Album readAlbum(Cursor c) {
+        Models.Album a = new Models.Album();
+        a.id = c.getLong(c.getColumnIndexOrThrow("id"));
+        a.name = c.getString(c.getColumnIndexOrThrow("name"));
+        int pi = c.getColumnIndexOrThrow("parent_id");
+        a.parentId = c.isNull(pi) ? null : c.getLong(pi);
+        a.coverMediaId = c.getLong(c.getColumnIndexOrThrow("cover_media_id"));
+        a.smart = c.getInt(c.getColumnIndexOrThrow("is_smart")) == 1;
+        a.ruleJson = c.getString(c.getColumnIndexOrThrow("rule_json"));
+        a.createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"));
+        a.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
+        a.childCount = c.getInt(c.getColumnIndexOrThrow("child_cnt"));
+        return a;
+    }
+}

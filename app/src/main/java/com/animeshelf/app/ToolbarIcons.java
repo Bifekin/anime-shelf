@@ -1,0 +1,33 @@
+package com.animeshelf.app;
+import android.app.Activity;
+import android.graphics.*;
+import android.graphics.drawable.Drawable;
+import android.widget.*;
+
+public final class ToolbarIcons {
+    public static ImageButton button(Activity a,String icon,String label,Runnable action){
+        ImageButton b=new ImageButton(a);b.setImageDrawable(new Icon(icon,a.getColor(R.color.text)));b.setBackgroundColor(Color.TRANSPARENT);b.setContentDescription(label);b.setTooltipText(label);b.setPadding(Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12));b.setOnClickListener(v->action.run());b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));return b;
+    }
+    static final class Icon extends Drawable {
+        final String type;final Paint p=new Paint(3);Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}
+        @Override public void draw(Canvas canvas){int save=canvas.save();canvas.translate(getBounds().left,getBounds().top);canvas.scale(getBounds().width()/24f,getBounds().height()/24f);p.setStyle(Paint.Style.STROKE);
+            if("search".equals(type)){canvas.drawCircle(10,10,6,p);canvas.drawLine(14.5f,14.5f,21,21,p);}
+            else if("sort".equals(type)){canvas.drawLine(3,6,21,6,p);canvas.drawLine(3,12,16,12,p);canvas.drawLine(3,18,10,18,p);}
+            else if("grid".equals(type)){p.setStyle(Paint.Style.FILL);for(int y=0;y<2;y++)for(int x=0;x<2;x++)canvas.drawRect(3+x*10,3+y*10,10+x*10,10+y*10,p);}
+            else if("menu".equals(type)){for(int y=5;y<21;y+=7)canvas.drawLine(3,y,21,y,p);}
+            else if("folder".equals(type)||"nested".equals(type)){if("nested".equals(type))canvas.drawRoundRect(2,3,18,17,1,1,p);p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(4,7,22,21,1,1,p);canvas.drawRect(4,5,12,10,p);}
+            else if("photos".equals(type)||"album".equals(type)){canvas.drawRoundRect(5,3,21,20,1,1,p);if("photos".equals(type)){canvas.drawLine(2,6,2,23,p);canvas.drawLine(2,23,18,23,p);}canvas.drawCircle(10,8,1.2f,p);canvas.drawLine(7,17,12,12,p);canvas.drawLine(12,12,16,17,p);canvas.drawLine(16,17,19,14,p);}
+            else if("tag".equals(type)){Path path=new Path();path.moveTo(3,11);path.lineTo(11,3);path.lineTo(21,3);path.lineTo(21,13);path.lineTo(13,21);path.close();canvas.drawPath(path,p);canvas.drawCircle(17,7,1,p);}
+            else if("bookmark".equals(type)){Path path=new Path();path.moveTo(6,3);path.lineTo(18,3);path.lineTo(18,21);path.lineTo(12,16);path.lineTo(6,21);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
+            else if("trash".equals(type)){canvas.drawLine(4,6,20,6,p);canvas.drawLine(9,3,15,3,p);canvas.drawRoundRect(6,7,18,21,1,1,p);canvas.drawLine(10,10,10,18,p);canvas.drawLine(14,10,14,18,p);}
+            else if("star".equals(type)){Path path=new Path();for(int i=0;i<10;i++){double angle=Math.PI*i/5-Math.PI/2;float radius=i%2==0?10:4.4f;float x=12+(float)Math.cos(angle)*radius,y=12+(float)Math.sin(angle)*radius;if(i==0)path.moveTo(x,y);else path.lineTo(x,y);}path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
+            else if("heart".equals(type)){Path path=new Path();path.moveTo(12,21);path.cubicTo(8,17,2,13,2,7);path.cubicTo(2,1,9,1,12,6);path.cubicTo(15,1,22,1,22,7);path.cubicTo(22,13,16,17,12,21);p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
+            else if("video".equals(type)){canvas.drawRoundRect(2,6,16,19,1,1,p);Path path=new Path();path.moveTo(16,10);path.lineTo(22,6);path.lineTo(22,19);path.lineTo(16,15);path.close();canvas.drawPath(path,p);}
+            else if("offline".equals(type)){canvas.drawCircle(12,12,9,p);canvas.drawLine(8,8,16,16,p);canvas.drawLine(16,8,8,16,p);}
+            else if("sync".equals(type)){canvas.drawArc(4,4,20,20,30,270,false,p);canvas.drawLine(20,5,20,11,p);canvas.drawLine(20,11,14,11,p);}
+            else if("settings".equals(type)){canvas.drawCircle(12,12,6,p);canvas.drawCircle(12,12,2,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;canvas.drawLine(12+(float)Math.cos(a)*7,12+(float)Math.sin(a)*7,12+(float)Math.cos(a)*10,12+(float)Math.sin(a)*10,p);}}
+            else{p.setStyle(Paint.Style.FILL);for(int y=5;y<21;y+=7)canvas.drawCircle(12,y,1.7f,p);}canvas.restoreToCount(save);
+        }
+        @Override public void setAlpha(int a){p.setAlpha(a);}@Override public void setColorFilter(ColorFilter f){p.setColorFilter(f);}@Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+}

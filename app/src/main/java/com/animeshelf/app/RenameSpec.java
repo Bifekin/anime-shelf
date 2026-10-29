@@ -1,0 +1,32 @@
+package com.animeshelf.app;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.regex.*;
+
+public final class RenameSpec {
+    public String pattern="{name}";public long start=1,step=1,now=System.currentTimeMillis();public int digits=4;
+    static String date(long time,String format){return time>0?new SimpleDateFormat(format,Locale.ROOT).format(new Date(time)):"";}
+    public String name(Models.MediaItem m,int index){
+        if(start<0||step<1||digits<0||digits>12)throw new IllegalArgumentException("起点不能为负，步长至少 1，补零位数为 0–12");
+        long number;try{number=Math.addExact(start,Math.multiplyExact((long)index,step));}catch(ArithmeticException e){throw new IllegalArgumentException("计数器超出范围");}
+        String count=Long.toString(number);while(count.length()<digits)count="0"+count;
+        Map<String,String> values=new HashMap<>();values.put("name",SidecarManager.baseName(m.name));values.put("n",count);values.put("counter",count);values.put("width",""+m.width);values.put("height",""+m.height);values.put("rating",""+m.rating);
+        String path=FolderUtils.normalize(m.relativePath);int slash=path.lastIndexOf('/');values.put("folder",slash<0?path:path.substring(slash+1));
+        long taken=m.dateTaken>0?m.dateTaken:m.dateModified>0?m.dateModified:m.dateAdded;
+        String[][] formats={{"date","yyyyMMdd"},{"time","HHmmss"},{"year","yyyy"},{"month","MM"},{"day","dd"},{"hours","HH"},{"minutes","mm"},{"seconds","ss"}};
+        for(String[] field:formats){values.put(field[0],date(now,field[1]));values.put("metadata:"+field[0],date(taken,field[1]));values.put("taken"+Character.toUpperCase(field[0].charAt(0))+field[0].substring(1),date(taken,field[1]));}
+        if(pattern==null||pattern.isEmpty())throw new IllegalArgumentException("请输入名称模板");
+        Matcher matcher=Pattern.compile("\\{([^{}]+)\\}").matcher(pattern);StringBuffer output=new StringBuffer();int end=0;
+        while(matcher.find()){
+            String between=pattern.substring(end,matcher.start());if(between.contains("{")||between.contains("}"))throw new IllegalArgumentException("模板括号不完整");
+            String key=matcher.group(1);if(key.startsWith("#")&&key.endsWith("#"))key=key.substring(1,key.length()-1);
+            String value=values.get(key);if(value==null)throw new IllegalArgumentException("不支持的变量："+key);
+            matcher.appendReplacement(output,Matcher.quoteReplacement(value.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_")));end=matcher.end();
+        }
+        String tail=pattern.substring(end);if(tail.contains("{")||tail.contains("}"))throw new IllegalArgumentException("模板括号不完整");matcher.appendTail(output);
+        int dot=m.name.lastIndexOf('.');String extension=dot>0?m.name.substring(dot):"";String stem=output.toString();
+        if(stem.trim().isEmpty()||stem.equals(".")||stem.equals("..")||stem.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*"))throw new IllegalArgumentException("模板产生无效文件名");
+        String result=stem+extension;if(result.getBytes(StandardCharsets.UTF_8).length>255)throw new IllegalArgumentException("文件名超过 255 字节，请缩短模板");return result;
+    }
+}
