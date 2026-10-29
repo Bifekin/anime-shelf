@@ -338,20 +338,20 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.FolderNode> getFolderTree() {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT g.volume,g.folder_key,g.n,m.uri FROM (SELECT volume,folder_key,COUNT(*) n,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
+        String sql="SELECT g.volume,g.folder_key,g.n,m.uri,g.modified FROM (SELECT volume,folder_key,COUNT(*) n,MAX(date_modified) modified,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null||path.isEmpty())path="未分类";
                 int count=c.getInt(2);String uri=c.getString(3),key=volume+"|";
                 Models.FolderNode parent=nodes.get(key);
                 if(parent==null){parent=new Models.FolderNode();parent.path=key;parent.name="primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;nodes.put(key,parent);roots.add(parent);}
-                parent.totalCount+=count;if(parent.coverUri==null)parent.coverUri=uri;
+                parent.modified=Math.max(parent.modified,c.getLong(4));parent.totalCount+=count;if(parent.coverUri==null)parent.coverUri=uri;
                 for(String part:path.split("/")){
                     if(part.isEmpty())continue;key+=part;Models.FolderNode node=nodes.get(key);
                     if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;nodes.put(key,node);parent.children.add(node);}
-                    node.totalCount+=count;if(node.coverUri==null)node.coverUri=uri;parent=node;key+="/";
+                    node.modified=Math.max(node.modified,c.getLong(4));node.totalCount+=count;if(node.coverUri==null)node.coverUri=uri;parent=node;key+="/";
                 }
-                parent.directCount+=count;
+                parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(4));
             }
         }CategoryCovers.applyFolders(this,nodes);sortFolderTree(roots);return roots;
     }

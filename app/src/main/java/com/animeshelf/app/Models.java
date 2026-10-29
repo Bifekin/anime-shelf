@@ -59,6 +59,7 @@ public final class Models {
         public String path = "";
         public String name = "";
         public int directCount;
+        public long modified,directModified;
         public int totalCount;
         public String coverUri;
         public final List<FolderNode> children = new ArrayList<>();

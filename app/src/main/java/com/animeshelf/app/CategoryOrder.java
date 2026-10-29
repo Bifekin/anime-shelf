@@ -17,7 +17,11 @@ public final class CategoryOrder {
         SharedPreferences p=a.getSharedPreferences("display",0);boolean number="count".equals(p.getString(category+"Sort","name")),asc=p.getBoolean(category+"Ascending",true);Collator collator=Collator.getInstance(Locale.CHINA);
         return (x,y)->{int c=number?Integer.compare(count.applyAsInt(x),count.applyAsInt(y)):0;if(c==0)c=collator.compare(name.apply(x),name.apply(y));return asc?c:-c;};
     }
-    public static void folders(Context a,List<Models.FolderNode> rows){rows.sort(comparator(a,"folder",x->x.name,x->x.totalCount));for(Models.FolderNode row:rows)folders(a,row.children);}
-    public static void flatFolders(Context a,List<Models.FolderNode> rows){rows.sort(comparator(a,"folder",x->x.name,x->x.directCount));}
+    static Comparator<Models.FolderNode> folderComparator(Context a,boolean nested){
+        SharedPreferences p=a.getSharedPreferences("display",0);if(!"modified".equals(p.getString("folderSort","name")))return comparator(a,"folder",x->x.name,x->nested?x.totalCount:x.directCount);
+        boolean asc=p.getBoolean("folderAscending",true);Comparator<Models.FolderNode> names=comparator(a,"folder",x->x.name,x->0);return (x,y)->{int c=Long.compare(nested?x.modified:x.directModified,nested?y.modified:y.directModified);return c==0?names.compare(x,y):asc?c:-c;};
+    }
+    public static void folders(Context a,List<Models.FolderNode> rows){rows.sort(folderComparator(a,true));for(Models.FolderNode row:rows)folders(a,row.children);}
+    public static void flatFolders(Context a,List<Models.FolderNode> rows){rows.sort(folderComparator(a,false));}
     public static void albums(Context a,List<Models.Album> rows){rows.sort(comparator(a,"album",x->x.name,x->x.count));}
 }

@@ -15,8 +15,11 @@ public final class FolderBrowser extends LinearLayout {
         TaskUi.worker.execute(()->{try{List<Models.FolderNode> all=AppDatabase.get(activity).getFolderTree();List<Models.FolderNode> rows=nested?all:flat(all);rows.removeIf(f->!matches(f,search,nested));if(nested)CategoryOrder.folders(activity,rows);else CategoryOrder.flatFolders(activity,rows);activity.runOnUiThread(()->{if(disposed||token!=generation||activity.isFinishing())return;adapter.setItems(rows);empty.setText(search.isEmpty()?"还没有文件夹\n从左上角菜单扫描手机图库":"没有找到匹配的文件夹\n点搜索图标更改条件");grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);empty.setVisibility(rows.isEmpty()?VISIBLE:GONE);});}catch(Exception e){activity.runOnUiThread(()->{if(!disposed)Ui.toast(activity,SidecarManager.message(e));});}});
     }
     static boolean matches(Models.FolderNode f,String search,boolean nested){if(f.name.toLowerCase(Locale.ROOT).contains(search)||f.path.toLowerCase(Locale.ROOT).contains(search))return true;if(nested)for(Models.FolderNode child:f.children)if(matches(child,search,true))return true;return false;}
-    public void search(){Ui.input(activity,"搜索文件夹","名称或路径",text,value->{text=value;reload();});}
-    public void sort(){CategoryOrder.show(activity,"folder",this::reload);}
-    public void presentation(){new AlertDialog.Builder(activity).setTitle("文件夹展示方式").setSingleChoiceItems(new String[]{"网格视图","列表视图","大缩略图"},activity.getSharedPreferences("display",0).getInt("folderView",0),(d,n)->{activity.getSharedPreferences("display",0).edit().putInt("folderView",n).apply();d.dismiss();reload();}).setNegativeButton("关闭",null).show();}
+    FolderHeader header;
+    void attachHeader(TextView title,boolean expanded){header=new FolderHeader(activity,this,title,expanded);}
+    public void search(){if(header!=null)header.toggle();}
+    public void sort(){FolderSort.show(activity,activity.findViewById(R.id.btnSort),this::reload);}
+    public PopupMenu presentation(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnView));String[] labels={"网格视图","列表视图","大缩略图"};for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);menu.setOnMenuItemClickListener(item->{activity.getSharedPreferences("display",0).edit().putInt("folderView",item.getItemId()).apply();reload();return true;});menu.show();return menu;}
+    PopupMenu more(Runnable scan){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));menu.getMenu().add(0,0,0,"扫描图库");menu.getMenu().add(0,1,1,"设置");menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)scan.run();else activity.startActivity(new Intent(activity,ToolsActivity.class));return true;});menu.show();return menu;}
     @Override protected void onDetachedFromWindow(){disposed=true;generation++;super.onDetachedFromWindow();}
 }
