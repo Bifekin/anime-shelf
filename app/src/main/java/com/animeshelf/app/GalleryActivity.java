@@ -115,35 +115,18 @@ public class GalleryActivity extends BaseGalleryActivity {
         HorizontalScrollView scroll = findViewById(R.id.childScroll);
         LinearLayout row = findViewById(R.id.childRow);
         row.removeAllViews();
-        if (!"album".equals(mode) && !"folder".equals(mode)) {
+        if("folder".equals(mode)){
+            scroll.setVisibility(View.GONE);List<Models.FolderNode> folders=db.getChildFolders(folderPath);CategoryOrder.folders(this,folders);grid.setPrefix(folders.isEmpty()?null:new FolderPrefix(this,grid,folders,getIntent().getBooleanExtra("disableCategoryCover",false),this::showChildren));return;
+        }
+        grid.setPrefix(null);
+        if (!"album".equals(mode)) {
             scroll.setVisibility(View.GONE);
             return;
         }
         List<Models.Album> children = "album".equals(mode)
                 ? db.getChildAlbums(id) : new ArrayList<>();
-        List<Models.FolderNode> folders = "folder".equals(mode)
-                ? db.getChildFolders(folderPath) : new ArrayList<>();
-        if (children.isEmpty() && folders.isEmpty()) {
-            scroll.setVisibility(View.GONE);
-            return;
-        }
+        if(children.isEmpty()){scroll.setVisibility(View.GONE);return;}
         scroll.setVisibility(View.VISIBLE);
-        for (Models.FolderNode f : folders) {
-            TextView chip = Ui.chip(this, f.name + "  " + f.totalCount, false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34));
-            lp.rightMargin = Ui.dp(this, 6);
-            chip.setLayoutParams(lp);
-            chip.setOnClickListener(v -> {
-                Intent it = new Intent(this, GalleryActivity.class);
-                it.putExtra("mode", "folder");
-                it.putExtra("folderPath", f.path);it.putExtra("disableCategoryCover",getIntent().getBooleanExtra("disableCategoryCover",false));
-                it.putExtra("title", f.name);
-                startActivity(it);
-            });
-            chip.setOnLongClickListener(v->{CategoryCovers.folderMenu(this,f.path,f.name,this::showChildren);return true;});
-            row.addView(chip);
-        }
         for (Models.Album a : children) {
             TextView chip = Ui.chip(this, a.name + "  " + a.count, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -174,7 +157,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void load() {
         if(pager==null)pager=new PagedGrid(this,grid,adapter,count->{
             ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
-            empty.setVisibility(count==0&&filename.isEmpty()?View.VISIBLE:View.GONE);grid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelection();
+            empty.setVisibility(count==0&&filename.isEmpty()&&!grid.hasPrefix()?View.VISIBLE:View.GONE);grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);updateSelection();
         });
         LibraryQuery q=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(!getIntent().hasExtra("query")){q.categoryCover=!getIntent().getBooleanExtra("disableCategoryCover",false);q.mode=mode;q.id=id;q.folder=folderPath==null?"":folderPath;q.filter=filter;q.rule=ruleJson==null?"":ruleJson;}

@@ -177,7 +177,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
     }
     private void actionsEnabled(boolean enabled){
-        for(int id:new int[]{R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnInfo,R.id.btnShare,R.id.btnDelete,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnTopShare,R.id.btnTopDelete,R.id.btnTopTag,R.id.btnFileTools,R.id.btnSlideshow})findViewById(id).setEnabled(enabled);
+        for(int id:new int[]{R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnInfo,R.id.btnShare,R.id.btnDelete,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnFileTools,R.id.btnSlideshow})findViewById(id).setEnabled(enabled);
     }
     void updatePreviews(){
         if(media==null||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
@@ -296,15 +296,12 @@ public class ViewerActivity extends BaseGalleryActivity {
     void toggleSlideshow(){if(media==null)return;slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
     void fileAction(String action){if(media==null)return;Intent it=new Intent(this,FileTaskActivity.class).putExtra("selection",SelectionStore.save(this,java.util.Collections.singletonList(media.id)));if(action!=null)it.putExtra("action",action);startActivity(it);}
     void more(){
-        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));String[] titles={"面板显示设置","复制","移动","重命名文件","评分","裁剪与旋转（另存副本）",slideshow?"停止幻灯片":"幻灯片","幻灯片间隔","详情","在文件夹中显示","评分后自动下一张","元数据保存状态","更多整理工具"};for(int n=0;n<titles.length;n++)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().findItem(10).setCheckable(true).setChecked(getSharedPreferences("display",0).getBoolean("advanceRating",false));
-        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String coverAction=CategoryCovers.currentAction(source);if(coverAction!=null)menu.getMenu().add(0,13,1,coverAction);
-        menu.setOnMenuItemClickListener(item->{if(media==null)return false;switch(item.getItemId()){
-            case 0:chrome.settings();break;case 1:fileAction("copy");break;case 2:fileAction("move");break;case 3:fileAction("rename");break;case 4:setRating();break;
-            case 5:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;case 6:toggleSlideshow();break;
-            case 7:new AlertDialog.Builder(this).setTitle("幻灯片间隔").setSingleChoiceItems(new String[]{"3 秒","5 秒","10 秒","30 秒"},java.util.Arrays.asList(3,5,10,30).indexOf(getSharedPreferences("display",0).getInt("slideSeconds",5)),(d,n)->{getSharedPreferences("display",0).edit().putInt("slideSeconds",new int[]{3,5,10,30}[n]).apply();d.dismiss();}).setNegativeButton("取消",null).show();break;
-            case 8:info();break;case 9:LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);startActivity(new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title",media.relativePath));break;
-            case 10:getSharedPreferences("display",0).edit().putBoolean("advanceRating",!item.isChecked()).apply();break;case 11:startActivity(new Intent(this,MetadataStatusActivity.class));break;case 12:BatchMenu.show(this,java.util.Collections.singletonList(media.id),this::load,source);break;
-            case 13:CategoryCovers.current(this,source,media.id,()->{});break;
+        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
+            case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;
+            case 7:CategoryCovers.current(this,source,media.id,()->{});break;case 8:info();break;
+            case 9:LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath",q.folder).putExtra("query",q.json()).putExtra("title",media.relativePath));break;
         }return true;});menu.show();
     }
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("controlsVisible",controlsVisible);out.putInt("index",index);super.onSaveInstanceState(out);}
