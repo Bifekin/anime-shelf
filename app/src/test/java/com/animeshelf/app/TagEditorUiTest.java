@@ -34,8 +34,15 @@ public class TagEditorUiTest {
     @Test public void groupSelectorIsASectionHeaderAndRecycledHeadersLoseOldClickActions(){
         long group=new TagGroups(db).create("角色组");new TagGroups(db).add(group,fixture.some);
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
-            drain();TagEditorActivity a=host.get();int selector=-1;for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).groupSelector)selector=i;assertTrue(selector>=0);View header=a.adapter.getView(selector,null,a.list);header.performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals("角色组",menu.getMenu().getItem(2).getTitle());menu.getMenu().performIdentifierAction(2,0);drain();assertEquals(group,a.group);assertEquals(Collections.singletonList(fixture.some),a.draft.candidates(group,""));assertFalse(a.draft.dirty());
+            drain();TagEditorActivity a=host.get();int selector=-1;for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).groupSelector)selector=i;assertTrue(selector>=0);View header=a.adapter.getView(selector,null,a.list);header.performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(1,menu.getMenu().size());assertEquals("角色组",menu.getMenu().getItem(0).getTitle());assertFalse(menu.getMenu().getItem(0).isCheckable());menu.getMenu().performIdentifierAction(0,0);drain();assertEquals(group,a.group);assertEquals(Collections.singletonList(fixture.some),a.draft.candidates(group,""));assertFalse(a.draft.dirty());
             View recycled=a.adapter.getView(0,header,a.list);assertFalse(recycled.isClickable());assertFalse(a.isFinishing());assertEquals(View.GONE,a.status.getVisibility());
+        }
+    }
+    @Test public void noGroupsLeavesAnEmptyGroupHeadingAndAllTagsBelowWithoutAnOverflowIcon(){
+        try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
+            drain();TagEditorActivity a=host.get();assertEquals(0,a.group);assertEquals("",a.activeGroupName);assertFalse(a.hasGroups);assertNull(a.findViewById(R.id.btnTagEditorMore));int groupRow=-1,allRow=-1;Set<Long> candidates=new HashSet<>();boolean inAll=false;
+            for(int i=0;i<a.adapter.rows.size();i++){TagChipAdapter.Row row=a.adapter.rows.get(i);if(row.header!=null){inAll=row.header.startsWith("全部标签");if(row.header.equals("标签组")){groupRow=i;assertFalse(row.groupSelector);}if(inAll)allRow=i;}if(inAll)for(TagChipAdapter.Chip chip:row.chips)candidates.add(chip.id);}
+            assertTrue(groupRow>=0);assertTrue(allRow>groupRow);assertEquals(new HashSet<>(Arrays.asList(fixture.all,fixture.some,fixture.unrelated)),candidates);assertFalse(a.draft.dirty());
         }
     }
     @Test public void cancelledTagsStayInCurrentSectionAndRenderEmptyInsteadOfRed(){

@@ -13,8 +13,8 @@ import java.util.*;
 /** One tagging surface for a single image and a batch; all changes stay staged until Save. */
 public final class TagEditorActivity extends BaseGalleryActivity {
     static final int REQUEST=7293;
-    TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear,moreButton;TextView addTag;HorizontalScrollView strip;
-    TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving;int generation;String restored;
+    TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;HorizontalScrollView strip;
+    TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving,hasGroups;int generation;String restored,activeGroupName="";
     final Handler handler=new Handler(Looper.getMainLooper());final Runnable filter=this::rebuild;
     static void open(Activity a,List<Long> selection){open(a,selection,0,false);}
     static void open(Activity a,List<Long> selection,long previous,boolean remove){
@@ -23,7 +23,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);try{ids=SelectionStore.read(this,getIntent().getStringExtra("selection"));if(ids.isEmpty())throw new IllegalArgumentException("没有选择图片");}catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
-        previous=getIntent().getLongExtra("previous",0);removeOnly=getIntent().getBooleanExtra("remove",false);restored=saved==null?null:saved.getString("draft");group=saved==null?getSharedPreferences("display",0).getLong("tagEditorGroup",TagGroups.ALL):saved.getLong("group",TagGroups.ALL);
+        previous=getIntent().getLongExtra("previous",0);removeOnly=getIntent().getBooleanExtra("remove",false);restored=saved==null?null:saved.getString("draft");group=saved==null?getSharedPreferences("display",0).getLong("tagEditorGroup",0):saved.getLong("group",0);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));
         LinearLayout toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setBackgroundColor(getColor(R.color.toolbar));root.addView(toolbar,new LinearLayout.LayoutParams(-1,Ui.dp(this,56)));
         Button back=Ui.button(this,"←");back.setId(R.id.btnBack);back.setTextColor(android.graphics.Color.WHITE);back.setTextSize(24);back.setContentDescription("返回");toolbar.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-1));back.setOnClickListener(v->onBackPressed());
@@ -31,7 +31,6 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         search.setOnEditorActionListener((v,action,event)->{((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(search.getWindowToken(),0);search.clearFocus();return true;});
         clear=ToolbarIcons.button(this,"close","清空标签搜索",()->search.setText(""));clear.setId(R.id.btnClearTagSearch);clear.setImageDrawable(new ToolbarIcons.Icon("close",android.graphics.Color.WHITE));toolbar.addView(clear,new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,48)));clear.setVisibility(View.GONE);
         save=ToolbarIcons.button(this,"check","保存标签",this::commit);save.setId(R.id.btnSaveTags);save.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));save.setEnabled(false);toolbar.addView(save,new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
-        moreButton=ToolbarIcons.button(this,"more","标注更多操作",this::more);moreButton.setId(R.id.btnTagEditorMore);moreButton.setImageDrawable(new ToolbarIcons.Icon("more",android.graphics.Color.WHITE));toolbar.addView(moreButton,new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,48)));moreButton.setEnabled(false);
         addTag=new TextView(this);addTag.setId(R.id.tagEditorAdd);addTag.setTextColor(getColor(R.color.text));addTag.setTextSize(16);addTag.setGravity(Gravity.CENTER_VERTICAL);addTag.setPadding(Ui.dp(this,16),0,Ui.dp(this,12),0);addTag.setVisibility(View.GONE);addTag.setOnClickListener(v->create());root.addView(addTag,new LinearLayout.LayoutParams(-1,Ui.dp(this,48)));
         strip=new HorizontalScrollView(this);strip.setId(R.id.tagEditorPreview);strip.setHorizontalScrollBarEnabled(false);previews=new LinearLayout(this);previews.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,6),Ui.dp(this,8));strip.addView(previews);root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
@@ -42,30 +41,30 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.worker.execute(()->{try{
         AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);List<Models.MediaItem> images=new ArrayList<>();for(long id:ids.subList(0,Math.min(8,ids.size()))){Models.MediaItem image=db.getMedia(id);if(image!=null)images.add(image);}
-        runOnUiThread(()->{if(!alive())return;draft=loaded;boolean found=group<=0;for(TagGroups.Group g:new TagGroups(AppDatabase.get(this)).groups())if(g.id==group)found=true;if(!found){group=TagGroups.ALL;getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).apply();}restored=null;for(Models.MediaItem image:images){ImageView view=new ImageView(this);view.setScaleType(ImageView.ScaleType.CENTER_CROP);view.setContentDescription(image.name);view.setOnLongClickListener(v->{Ui.toast(this,image.name);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80));p.rightMargin=Ui.dp(this,6);previews.addView(view,p);ThumbnailLoader.get(this).load(image,view,240);}if(ids.size()>images.size()){TextView remaining=Ui.muted(this,"其余 "+(ids.size()-images.size())+" 张");remaining.setGravity(Gravity.CENTER);previews.addView(remaining,new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80)));}rebuild();});
+        runOnUiThread(()->{if(!alive())return;draft=loaded;List<TagGroups.Group> groups=new TagGroups(AppDatabase.get(this)).groups();hasGroups=!groups.isEmpty();boolean found=false;for(TagGroups.Group g:groups)if(g.id==group){activeGroupName=g.name;found=true;}if(!found){group=hasGroups?groups.get(0).id:0;activeGroupName=hasGroups?groups.get(0).name:"";getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).apply();}restored=null;for(Models.MediaItem image:images){ImageView view=new ImageView(this);view.setScaleType(ImageView.ScaleType.CENTER_CROP);view.setContentDescription(image.name);view.setOnLongClickListener(v->{Ui.toast(this,image.name);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80));p.rightMargin=Ui.dp(this,6);previews.addView(view,p);ThumbnailLoader.get(this).load(image,view,240);}if(ids.size()>images.size()){TextView remaining=Ui.muted(this,"其余 "+(ids.size()-images.size())+" 张");remaining.setGravity(Gravity.CENTER);previews.addView(remaining,new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80)));}rebuild();});
     }catch(Exception error){runOnUiThread(()->{if(alive()){status.setText(SidecarManager.message(error));save.setEnabled(false);}});}});}
     void rebuild(){
         if(draft==null||saving||!alive())return;int token=++generation;String text=search.getText().toString();
         List<TagChipAdapter.Chip> current=new ArrayList<>(),quick=new ArrayList<>(),all=new ArrayList<>();
         for(long id:draft.tags.keySet())if(draft.current(id))current.add(new TagChipAdapter.Chip(draft,id));
-        if(group!=TagGroups.ALL)for(long id:draft.candidates(group,text))quick.add(new TagChipAdapter.Chip(draft,id));for(long id:draft.candidates(TagGroups.ALL,text))all.add(new TagChipAdapter.Chip(draft,id));
-        int width=Math.max(Ui.dp(this,100),(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,24));Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setTextSize(14*getResources().getDisplayMetrics().scaledDensity);String groupName=TagGroupUi.label(this,group);
-        status.setVisibility(View.GONE);save.setEnabled(draft.dirty());save.setAlpha(save.isEnabled()?1f:.4f);save.setContentDescription("保存标签，"+ids.size()+" 张图片，"+draft.changes.size()+" 项更改");moreButton.setEnabled(true);updateSearchUi();
+        if(group>0)for(long id:draft.candidates(group,text))quick.add(new TagChipAdapter.Chip(draft,id));for(long id:draft.candidates(TagGroups.ALL,text))all.add(new TagChipAdapter.Chip(draft,id));
+        int width=Math.max(Ui.dp(this,100),(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,24));Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setTextSize(14*getResources().getDisplayMetrics().scaledDensity);String groupName=activeGroupName;boolean selectableGroup=hasGroups;
+        status.setVisibility(View.GONE);save.setEnabled(draft.dirty());save.setAlpha(save.isEnabled()?1f:.4f);save.setContentDescription("保存标签，"+ids.size()+" 张图片，"+draft.changes.size()+" 项更改");updateSearchUi();
         TaskUi.worker.execute(()->{List<TagChipAdapter.Row> rows=new ArrayList<>();
             if(text.trim().isEmpty()){
                 TagChipAdapter.section(rows,"当前标签",current,width,paint,Ui.dp(this,24),Ui.dp(this,6));int heading=rows.size();
-                TagChipAdapter.section(rows,"标签组 · "+groupName,group==TagGroups.ALL?all:quick,width,paint,Ui.dp(this,24),Ui.dp(this,6));rows.get(heading).groupSelector=true;
-                if(group!=TagGroups.ALL)TagChipAdapter.section(rows,"全部标签",all,width,paint,Ui.dp(this,24),Ui.dp(this,6));
+                TagChipAdapter.section(rows,groupName.isEmpty()?"标签组":"标签组 · "+groupName,quick,width,paint,Ui.dp(this,24),Ui.dp(this,6));rows.get(heading).header=groupName.isEmpty()?"标签组":"标签组 · "+groupName;rows.get(heading).groupSelector=selectableGroup;
+                TagChipAdapter.section(rows,"全部标签",all,width,paint,Ui.dp(this,24),Ui.dp(this,6));
             }else TagChipAdapter.section(rows,"搜索结果",all,width,paint,Ui.dp(this,24),Ui.dp(this,6));
             runOnUiThread(()->{if(alive()&&token==generation)adapter.items(rows);});});
     }
     void updateSearchUi(){String text=search.getText().toString().trim();clear.setVisibility(search.length()>0?View.VISIBLE:View.GONE);boolean searching=!text.isEmpty();strip.setVisibility(searching?View.GONE:View.VISIBLE);boolean canAdd=draft!=null&&!saving&&!removeOnly&&searching&&!draft.names.containsKey(text);addTag.setVisibility(canAdd?View.VISIBLE:View.GONE);addTag.setText("＋  添加“"+text+"”");addTag.setContentDescription("添加标签："+text);}
-    void chooseGroup(View anchor){if(draft==null||saving)return;TagGroupUi.chooseFilter(this,anchor,group,id->{group=id;getSharedPreferences("display",0).edit().putLong("tagEditorGroup",id).apply();rebuild();});}
+    void chooseGroup(View anchor){if(draft==null||saving)return;TagGroupUi.chooseAnnotationGroup(this,anchor,selected->{group=selected.id;activeGroupName=selected.name;hasGroups=true;getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).apply();rebuild();});}
     void create(){if(draft==null||saving)return;if(removeOnly){Ui.toast(this,"移除模式只处理已有标签");return;}String name=search.getText().toString().trim();if(name.isEmpty())TagUi.input(this,"新建标签","标签名称","",this::stage);else stage(name);}
     void stage(String name){try{draft.add(name);search.setText("");rebuild();}catch(Exception error){Ui.toast(this,SidecarManager.message(error));}}
     void more(){
-        if(draft==null||saving)return;PopupMenu menu=new PopupMenu(this,moreButton);String[] actions={"选择标签组","应用标签模板","批量输入标签","恢复本次更改","复制上一张的标签"};for(int i=0;i<(previous>0?5:4);i++)menu.getMenu().add(0,i,i,actions[i]);
-        menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n==0)chooseGroup(moreButton);if(n==1)template();if(n==2)bulkInput();if(n==3){draft.changes.clear();rebuild();}if(n==4)TaskUi.load(this,"读取上一张标签",()->AppDatabase.get(this).getTagsForMedia(previous),tags->{for(Models.Tag tag:tags)draft.add(tag.name);rebuild();});return true;});menu.show();
+        if(draft==null||saving)return;PopupMenu menu=new PopupMenu(this,save);menu.getMenu().add(0,0,0,"选择标签组");if(previous>0)menu.getMenu().add(0,4,1,"复制上一张的标签");
+        menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n==0)chooseGroup(save);if(n==1)template();if(n==2)bulkInput();if(n==3){draft.changes.clear();rebuild();}if(n==4)TaskUi.load(this,"读取上一张标签",()->AppDatabase.get(this).getTagsForMedia(previous),tags->{for(Models.Tag tag:tags)draft.add(tag.name);rebuild();});return true;});menu.show();
     }
     void bulkInput(){
         LinearLayout body=TagUi.column(this);body.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));EditText value=TagUi.field(this,"每行一个标签");value.setSingleLine(false);value.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);value.setMinLines(4);value.setGravity(Gravity.TOP);body.addView(value);

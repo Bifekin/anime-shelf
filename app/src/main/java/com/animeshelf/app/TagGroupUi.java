@@ -23,6 +23,13 @@ public final class TagGroupUi {
         android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);for(int i=0;i<ids.size();i++)menu.getMenu().add(0,i,i,names.get(i)).setCheckable(true).setChecked(ids.get(i)==current);
         menu.setOnMenuItemClickListener(item->{selected.accept(ids.get(item.getItemId()));return true;});menu.show();return menu;
     }
+    /** Annotation shortcuts contain only real groups and do not reserve space for check marks. */
+    static android.widget.PopupMenu chooseAnnotationGroup(Activity a,android.view.View anchor,Consumer<TagGroups.Group> selected){
+        List<TagGroups.Group> groups=store(a).groups();if(groups.isEmpty())return null;
+        android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);
+        for(int i=0;i<groups.size();i++)menu.getMenu().add(0,i,i,groups.get(i).name);
+        menu.setOnMenuItemClickListener(item->{selected.accept(groups.get(item.getItemId()));return true;});menu.show();return menu;
+    }
     public static void newGroup(Activity a,Consumer<Long> created){
         TagUi.input(a,"新建标签组","例如：角色、作品、画师","",name->created.accept(store(a).create(name)));
     }
