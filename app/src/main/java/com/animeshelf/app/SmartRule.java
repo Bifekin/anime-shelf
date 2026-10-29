@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","unavailable","queryScope"};
-    public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","unavailable","queryScope"};
+    public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","条件暂不可用","来源查询"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","完整路径","条件暂不可用","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -41,6 +41,7 @@ public class SmartRule {
         String[][] texts={{"extension","LOWER(m.extension)"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
             {"cameraModel","m.camera_model"},{"lens","m.lens"}};
         for(String[] x:texts)TEXT.put(x[0],x[1]);
+        TEXT.put("fullPath","CASE WHEN COALESCE(m.path,'')<>'' THEN m.path WHEN COALESCE(m.relative_path,'')<>'' THEN (CASE WHEN m.volume='primary' COLLATE NOCASE THEN '/storage/emulated/0/' ELSE '/storage/'||m.volume||'/' END)||m.folder_key||'/'||m.name ELSE '' END");
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
@@ -104,7 +105,9 @@ public class SmartRule {
     public void validate(){
         if(error!=null)throw new IllegalArgumentException(error);
         int[] count={0};validateNode(match,conditions,groups,0,count);
+        if(bindings(conditions,groups)>900)throw new IllegalArgumentException("条件值过多（最多 900 个），请减少目录或数值列表");
     }
+    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.parse(c.value).where().args.size();else if("folder".equals(c.field))count+=SmartValues.folderSql(c.value,false).args.size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
     private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
         if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
         if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
