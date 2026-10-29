@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","queryScope"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","标签ID","标签数量","文件名","路径","MIME","扩展名",
         "宽度","高度","大小（字节）","加入日期","修改日期","拍摄日期","时长（毫秒）","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","相册ID","离线"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","相册ID","离线","来源查询"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -43,6 +43,7 @@ public class SmartRule {
         for(String[] x:texts)TEXT.put(x[0],x[1]);
     }
     public static String[] opsFor(String field){
+        if("queryScope".equals(field))return new String[]{"eq"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","startsWith","endsWith"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","orientation").contains(field))return new String[]{"eq","neq"};
         if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","endsWith","isEmpty","isNotEmpty"};
@@ -108,6 +109,7 @@ public class SmartRule {
             count[0]++;if(count[0]>200)throw new IllegalArgumentException("最多 200 个条件");
             if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
+            if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
             String v=c.value==null?"":c.value.trim();
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
             if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
@@ -150,6 +152,7 @@ public class SmartRule {
     }
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
+        if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
             boolean neg="notHas".equals(op)||"neq".equals(op);
@@ -204,7 +207,7 @@ public class SmartRule {
     static String numericOp(String s){switch(s){case "neq":return "<>";case "gt":return ">";case "gte":return ">=";case "lt":return "<";case "lte":return "<=";default:return "=";}}
     public String describe(){return error==null?description(match,not,conditions,groups):"规则错误："+error;}
     private static String description(String m,boolean not,List<Condition> cs,List<Group> gs){
-        List<String> p=new ArrayList<>();for(Condition c:cs)p.add(fieldLabel(c.field)+" "+opLabel(c.op)+" "+c.value);
+        List<String> p=new ArrayList<>();for(Condition c:cs)p.add("queryScope".equals(c.field)?SmartSource.describe(SmartSource.parse(c.value)):fieldLabel(c.field)+" "+opLabel(c.op)+" "+c.value);
         for(Group g:gs)p.add(description(g.match,g.not,g.conditions,g.groups));
         return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
     }

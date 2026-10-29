@@ -71,6 +71,7 @@ final class MediaBrowseUi {
             popup.getMenu().add(0,4,4,"保存全部元数据");
             popup.getMenu().add(0,5,5,"元数据保存状态");
         }
+        popup.getMenu().add(0,6,6,"保存为智能相册").setEnabled(SmartSource.supported(query));
         popup.setOnMenuItemClickListener(item->{
             int n=item.getItemId();
             if(n>=10&&n<=12){a.getSharedPreferences("display",0).edit().putInt("columns",columns[n-10]).apply();presentation.run();}
@@ -79,6 +80,7 @@ final class MediaBrowseUi {
             else if(n==3)bulk.run();
             else if(n==4)MetadataSave.show(a,null);
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
+            else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
             return n!=0;
         });popup.show();return popup;
     }

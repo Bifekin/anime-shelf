@@ -93,7 +93,7 @@ public final class LibraryOps {
         return db.createTag(name);
     }
     static void remap(List<SmartRule.Condition> conditions,List<SmartRule.Group> groups,long from,long to){
-        for(SmartRule.Condition c:conditions)if("tagId".equals(c.field)&&(""+from).equals(c.value))c.value=""+to;
+        for(SmartRule.Condition c:conditions){if("tagId".equals(c.field)&&(""+from).equals(c.value))c.value=""+to;if("queryScope".equals(c.field)){LibraryQuery q=SmartSource.parse(c.value);if("tag".equals(q.mode)&&q.id==from){q.id=to;c.value=q.json();}}}
         for(SmartRule.Group g:groups)remap(g.conditions,g.groups,from,to);
     }
     public void mergeTag(long from,long to)throws Exception{
