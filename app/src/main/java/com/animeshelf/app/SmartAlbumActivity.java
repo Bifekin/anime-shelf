@@ -76,6 +76,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             children.setOrientation(LinearLayout.VERTICAL);root.addView(children);
             LinearLayout actions=new LinearLayout(SmartAlbumActivity.this);Button add=Ui.button(SmartAlbumActivity.this,"＋ 条件");
             add.setOnClickListener(v->add(new SmartRule.Condition("tag","has","")));actions.addView(add);
+            Button tags=Ui.button(SmartAlbumActivity.this,"多标签");tags.setOnClickListener(v->SmartChoices.tags(SmartAlbumActivity.this,this::addGroup));actions.addView(tags);
             Button group=Ui.button(SmartAlbumActivity.this,"＋ 子组");group.setOnClickListener(v->{if(depth>=8){Ui.toast(SmartAlbumActivity.this,"最多 8 层");return;}addGroup(new SmartRule.Group());});actions.addView(group);root.addView(actions);
             for(SmartRule.Condition c:g.conditions)add(c);for(SmartRule.Group sub:g.groups)addGroup(sub);
         }
@@ -86,12 +87,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     }
     class ConditionEditor {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this);
-        final Spinner field=spinner(SmartRule.FIELD_LABELS),op=spinner(new String[]{"等于"});
+        final Spinner field=spinner(Arrays.copyOf(SmartRule.FIELD_LABELS,SmartRule.FIELD_LABELS.length-1)),op=spinner(new String[]{"等于"});
         final EditText value=new EditText(SmartAlbumActivity.this);
-        String[] ops;boolean initializing=true;
+        String[] ops;boolean initializing=true;final String sourceScope;
         ConditionEditor(SmartRule.Condition c,GroupEditor parent){
-            root.setOrientation(LinearLayout.VERTICAL);LinearLayout line=new LinearLayout(SmartAlbumActivity.this);
-            for(int i=0;i<SmartRule.FIELD_KEYS.length;i++)if(SmartRule.FIELD_KEYS[i].equals(c.field))field.setSelection(i);
+            sourceScope="queryScope".equals(c.field)?c.value:null;root.setOrientation(LinearLayout.VERTICAL);LinearLayout line=new LinearLayout(SmartAlbumActivity.this);
+            for(int i=0;i<SmartRule.FIELD_KEYS.length-1;i++)if(SmartRule.FIELD_KEYS[i].equals(c.field))field.setSelection(i);
             line.addView(field,new LinearLayout.LayoutParams(0,Ui.dp(SmartAlbumActivity.this,48),1));
             Button del=Ui.button(SmartAlbumActivity.this,"×");del.setOnClickListener(v->{parent.cs.remove(this);parent.children.removeView(root);});line.addView(del);root.addView(line);
             LinearLayout bottom=new LinearLayout(SmartAlbumActivity.this);bottom.addView(op,new LinearLayout.LayoutParams(0,Ui.dp(SmartAlbumActivity.this,48),1));
@@ -102,6 +103,8 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 public void onNothingSelected(AdapterView<?> p){}
             });
             Button choose=Ui.button(SmartAlbumActivity.this,"选择值");root.addView(choose);choose.setOnClickListener(v->{String key=SmartRule.FIELD_KEYS[field.getSelectedItemPosition()];
+                if(key.startsWith("date")){String operator=ops[op.getSelectedItemPosition()];if(operator.startsWith("last"))TagUi.input(SmartAlbumActivity.this,"最近时段","数量（1–9999）",value.getText().toString(),value::setText);else{java.time.LocalDate date=java.time.LocalDate.now();try{date=java.time.LocalDate.parse(value.getText().toString());}catch(Exception ignored){}new DatePickerDialog(SmartAlbumActivity.this,(picker,y,m,d)->value.setText(java.time.LocalDate.of(y,m+1,d).toString()),date.getYear(),date.getMonthValue()-1,date.getDayOfMonth()).show();}return;}
+                if("rating".equals(key)){SmartChoices.ratings(SmartAlbumActivity.this,value.getText().toString(),selected->{for(int i=0;i<ops.length;i++)if("in".equals(ops[i]))op.setSelection(i);value.setText(selected);});return;}
                 if("tag".equals(key)){TagPicker.choose(SmartAlbumActivity.this,tag->value.setText(tag));return;}
                 if("albumId".equals(key)){java.util.List<Models.Album> albums=Models.flattenAlbums(db.getAlbums());albums.removeIf(a->a.smart);String[] names=new String[albums.size()];for(int i=0;i<names.length;i++)names[i]=albums.get(i).name;new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择普通相册").setItems(names,(x,n)->value.setText(""+albums.get(n).id)).show();return;}
                 String[] names,values;if(java.util.Arrays.asList("favorite","video","offline").contains(key)){names=new String[]{"是","否"};values=new String[]{"1","0"};}else if("rating".equals(key)){names=new String[]{"未评分","1 星","2 星","3 星","4 星","5 星"};values=new String[]{"0","1","2","3","4","5"};}else if("orientation".equals(key)){names=new String[]{"竖图","横图","方图"};values=new String[]{"portrait","landscape","square"};}else{value.requestFocus();return;}new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择条件值").setItems(names,(x,n)->value.setText(values[n])).show();
@@ -117,7 +120,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             String[] labels=new String[ops.length];int selected=0;for(int i=0;i<ops.length;i++){labels[i]=SmartRule.opLabel(ops[i]);if(ops[i].equals(preferred))selected=i;}
             ArrayAdapter<String>a=new ArrayAdapter<>(SmartAlbumActivity.this,android.R.layout.simple_spinner_item,labels);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);op.setAdapter(a);op.setSelection(selected);value.setHint(SmartRule.fieldHint(f));
         }
-        SmartRule.Condition value(){return new SmartRule.Condition(SmartRule.FIELD_KEYS[field.getSelectedItemPosition()],ops[Math.max(0,op.getSelectedItemPosition())],value.getText().toString().trim());}
+        SmartRule.Condition value(){if(sourceScope!=null)return new SmartRule.Condition("queryScope","eq",sourceScope);return new SmartRule.Condition(SmartRule.FIELD_KEYS[field.getSelectedItemPosition()],ops[Math.max(0,op.getSelectedItemPosition())],value.getText().toString().trim());}
     }
     @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
 }

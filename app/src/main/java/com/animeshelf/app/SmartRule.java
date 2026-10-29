@@ -44,9 +44,10 @@ public class SmartRule {
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
-        if("tag".equals(field))return new String[]{"has","notHas","none","contains","startsWith","endsWith"};
+        if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","orientation").contains(field))return new String[]{"eq","neq"};
-        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","endsWith","isEmpty","isNotEmpty"};
+        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty"};
+        if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
     }
     private static String alias(String f){
@@ -113,6 +114,7 @@ public class SmartRule {
             String v=c.value==null?"":c.value.trim();
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
             if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
+            if(c.op.startsWith("last")){if(!c.field.startsWith("date")||!v.matches("[1-9]\\d{0,3}"))throw new IllegalArgumentException("最近时段数量应为 1–9999");continue;}
             if(NUM.containsKey(c.field)){
                 if(Arrays.asList("between","in","notIn").contains(c.op)){
                     try{JSONArray a=new JSONArray(v);if(a.length()==0||a.length()>500||("between".equals(c.op)&&a.length()!=2))throw new Exception();
@@ -155,10 +157,10 @@ public class SmartRule {
         if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
-            boolean neg="notHas".equals(op)||"neq".equals(op);
+            boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
             String q;
             if("tagId".equals(f)){a.add(v);q="mt.tag_id=?";}
-            else if(Arrays.asList("contains","startsWith","endsWith").contains(op))q=text("t.name",op,v,a);
+            else if(Arrays.asList("contains","startsWith","endsWith","notContains","notStartsWith","notEndsWith").contains(op))q=text("t.name",op.replace("notContains","contains").replace("notStartsWith","startsWith").replace("notEndsWith","endsWith"),v,a);
             else{a.add(v);a.add(v);q="(t.name=? OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias=?))";}
             return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";
         }
@@ -180,6 +182,8 @@ public class SmartRule {
             return expr+("neq".equals(op)?"<>":"=")+"?";
         }
         expr=NUM.get(f);
+        if(op.startsWith("last")){long amount=Long.parseLong(v);java.time.ZonedDateTime now=java.time.ZonedDateTime.now();java.time.ZonedDateTime start="lastDays".equals(op)?now.minusDays(amount):"lastMonths".equals(op)?now.minusMonths(amount):now.minusYears(amount);a.add(""+start.toInstant().toEpochMilli());a.add(""+now.toInstant().toEpochMilli());return "("+expr+">0 AND "+expr+" BETWEEN CAST(? AS NUMERIC) AND CAST(? AS NUMERIC))";}
+
         if("isEmpty".equals(op)||"isNotEmpty".equals(op))return expr+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");
         boolean calendarDate=c.field.startsWith("date")&&v.matches("\\d{4}-\\d{2}-\\d{2}");
         if(calendarDate)expr="date("+expr+"/1000,'unixepoch','localtime')";
@@ -201,8 +205,8 @@ public class SmartRule {
         if("isNotEmpty".equals(op))return "("+col+" IS NOT NULL AND "+col+"<>'')";
         if("eq".equals(op)||"neq".equals(op)){a.add(v);return "COALESCE("+col+",'') "+("eq".equals(op)?"=":"<>")+" ?";}
         String x=LibraryQuery.escape(v);
-        a.add("startsWith".equals(op)?x+"%":"endsWith".equals(op)?"%"+x:"%"+x+"%");
-        return "COALESCE("+col+",'') "+("notContains".equals(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
+        a.add(("startsWith".equals(op)||"notStartsWith".equals(op))?x+"%":("endsWith".equals(op)||"notEndsWith".equals(op))?"%"+x:"%"+x+"%");
+        return "COALESCE("+col+",'') "+(Arrays.asList("notContains","notStartsWith","notEndsWith").contains(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
     }
     static String numericOp(String s){switch(s){case "neq":return "<>";case "gt":return ">";case "gte":return ">=";case "lt":return "<";case "lte":return "<=";default:return "=";}}
     public String describe(){return error==null?description(match,not,conditions,groups):"规则错误："+error;}
@@ -212,7 +216,7 @@ public class SmartRule {
         return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
     }
     static String fieldLabel(String f){for(int i=0;i<FIELD_KEYS.length;i++)if(FIELD_KEYS[i].equals(f))return FIELD_LABELS[i];return f;}
-    public static String opLabel(String o){for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
+    public static String opLabel(String o){if("lastDays".equals(o))return "最近若干天";if("lastMonths".equals(o))return "最近若干月";if("lastYears".equals(o))return "最近若干年";if("notStartsWith".equals(o))return "开头不是";if("notEndsWith".equals(o))return "结尾不是";for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
     public static String fieldLabelAt(int i){return FIELD_LABELS[i];}
     public static String fieldKeyAt(int i){return FIELD_KEYS[i];}
     public static String opLabelAt(int i){return OP_LABELS[i];}

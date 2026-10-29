@@ -1,0 +1,32 @@
+package com.animeshelf.app;
+import android.content.*;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.*;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk=34,qualifiers="w320dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class AlbumBrowserUiTest {
+    Context c;AppDatabase db;long parent,child;
+    @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);parent=db.createAlbum("作品",null,false,null);child=db.createAlbum("角色子相册",parent,false,null);SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("rating","gte","4"));db.createAlbum("高评分",null,true,r.toJson());}
+    AlbumBrowser browser(MainActivity a)throws Exception{java.lang.reflect.Field f=MainActivity.class.getDeclaredField("albumBrowser");f.setAccessible(true);return (AlbumBrowser)f.get(a);}
+    void settle(MainActivity a)throws Exception{AlbumBrowser b=browser(a);b.header.input.setCursorVisible(false);b.header.input.clearFocus();TagDraftTest.drain();}
+    @Test public void inlineSearchFindsNestedAlbumsAndRecoversWithoutLosingHierarchy()throws Exception{
+        Bundle state=new Bundle();try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
+            MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertEquals(2,b.adapter.getCount());a.findViewById(R.id.btnSearch).performClick();b.header.input.setText("角色");settle(a);assertEquals(1,b.adapter.getCount());assertEquals(child,b.adapter.getItem(0).id);ViewGroup bar=(ViewGroup)b.header.input.getParent();GalleryInteractionTest.layout(bar,320,56);assertTrue(b.header.input.getWidth()>=48);b.header.input.setText("不存在");settle(a);assertEquals(0,b.adapter.getCount());assertFalse(a.isFinishing());host.saveInstanceState(state);
+        }
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class).create(state).start().resume().visible()){
+            MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertTrue(b.header.expanded);assertEquals("不存在",b.header.input.getText().toString());a.onBackPressed();settle(a);assertEquals(2,b.adapter.getCount());assertFalse(a.isFinishing());EditText old=b.header.input;a.showSection(3);assertNull(old.getParent());assertEquals("排序",a.findViewById(R.id.btnSort).getContentDescription());
+        }
+    }
+    @Test public void dedicatedCreationAndViewMenusDoNotChangeFiles()throws Exception{
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
+            MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertEquals("新建相册",a.findViewById(R.id.btnSort).getContentDescription());a.findViewById(R.id.btnSort).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(2,menu.getMenu().size());menu.getMenu().performIdentifierAction(1,0);assertEquals(SmartAlbumActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());assertEquals(3,db.getAlbums().size());menu=b.more();assertEquals(3,menu.getMenu().getItem(0).getSubMenu().size());menu.getMenu().performIdentifierAction(11,0);settle(a);assertEquals(1,b.grid.getNumColumns());assertEquals(3,db.getAlbums().size());
+        }
+    }
+}
