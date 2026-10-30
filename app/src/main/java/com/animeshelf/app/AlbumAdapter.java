@@ -45,7 +45,7 @@ public class AlbumAdapter extends BaseAdapter {
         return items.get(position).id;
     }
 
-    int mode;
+    int mode;AlbumSelection selection;
     public void presentation(int value){mode=value;}
-    @Override public View getView(int position,View recycled,ViewGroup parent){return CoverCards.album(context,recycled,parent,mode,getItem(position));}
+    @Override public View getView(int position,View recycled,ViewGroup parent){View v=CoverCards.album(context,recycled,parent,mode,getItem(position));AlbumSelection.mark(v,selection!=null&&selection.selected.contains(getItem(position).id));return v;}
 }

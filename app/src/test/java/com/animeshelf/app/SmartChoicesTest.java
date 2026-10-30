@@ -28,7 +28,7 @@ public class SmartChoicesTest {
     @Test public void sourceScopeCannotBeAccidentallySelectedAsAnEmptyJsonField(){
         LibraryQuery q=new LibraryQuery();q.filename="abc";
         try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class,new Intent(f.c,SmartAlbumActivity.class).putExtra("sourceQuery",q.json())).setup()){
-            SmartAlbumActivity a=host.get();assertEquals(SmartRule.FIELD_KEYS.length-2,a.new ConditionForm(new SmartRule.Condition("rating","gte","4")).field.getCount());assertEquals("queryScope",a.collect().conditions.get(0).field);LibraryQuery result=new LibraryQuery();result.mode="smart";result.rule=a.collect().toJson();assertEquals(q.ids(f.db),result.ids(f.db));
+            SmartAlbumActivity a=host.get();SmartAlbumActivity.ConditionForm form=a.new ConditionForm(new SmartRule.Condition("rating","gte","4"));assertEquals(12,form.field.getCount());assertFalse(Arrays.asList(form.keys).contains("queryScope"));assertFalse(Arrays.asList(form.keys).contains("unavailable"));assertEquals("queryScope",a.collect().conditions.get(0).field);LibraryQuery result=new LibraryQuery();result.mode="smart";result.rule=a.collect().toJson();assertEquals(q.ids(f.db),result.ids(f.db));
         }
     }
 }
