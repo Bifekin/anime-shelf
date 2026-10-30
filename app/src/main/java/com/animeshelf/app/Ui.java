@@ -82,13 +82,14 @@ public final class Ui {
     }
 
     /** Paint the status inset as well as the toolbar on Android's edge-to-edge windows. */
-    public static void blueChrome(Activity a,View root){
-        a.getWindow().setStatusBarColor(a.getColor(R.color.toolbar));a.getWindow().setNavigationBarColor(a.getColor(R.color.ink));
-        a.getWindow().getDecorView().setSystemUiVisibility(a.getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+    public static void blueChrome(Activity a,View root){blueChrome(a,a.getWindow(),root);}
+    static void blueChrome(Activity a,android.view.Window window,View root){
+        window.setStatusBarColor(a.getColor(R.color.toolbar));window.setNavigationBarColor(a.getColor(R.color.ink));
+        window.getDecorView().setSystemUiVisibility(window.getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
-            a.getWindow().setBackgroundDrawable(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
+            window.setBackgroundDrawable(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
             root.setBackground(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
         };
         paint.accept(height[0]);
