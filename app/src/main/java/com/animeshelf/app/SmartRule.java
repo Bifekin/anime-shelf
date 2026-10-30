@@ -49,7 +49,8 @@ public class SmartRule {
         if("hasGps".equals(field))return new String[]{"eq","neq","isEmpty","isNotEmpty"};
         if("folder".equals(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
-        if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef","orientation").contains(field))return new String[]{"eq","neq"};
+        if("orientation".equals(field))return new String[]{"eq","neq","in","notIn"};
+        if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef").contains(field))return new String[]{"eq","neq"};
         if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
         if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
@@ -139,11 +140,14 @@ public class SmartRule {
                 throw new IllegalArgumentException("是／否请填 1 或 0");
             if(Arrays.asList("tagId","albumId","albumRef").contains(c.field)&&!v.matches("[1-9]\\d{0,18}"))throw new IllegalArgumentException("ID 必须是正整数");
             if(Arrays.asList("tagId","albumId","albumRef").contains(c.field))try{Long.parseLong(v);}catch(Exception e){throw new IllegalArgumentException("引用编号超出范围");}
-            if("orientation".equals(c.field)&&!Arrays.asList("portrait","landscape","square","竖图","横图","方图").contains(v))throw new IllegalArgumentException("方向填：竖图、横图、方图");
+            if("orientation".equals(c.field))orientationValues(c);
         }
         for(Group g:gs)validateNode(g.match,g.conditions,g.groups,depth+1,count);
     }
     private static double number(String s){try{double n=Double.parseDouble(s);if(!Double.isFinite(n))throw new Exception();return n;}catch(Exception e){throw new IllegalArgumentException("需要有限数字："+s);}}
+    static LinkedHashSet<String> orientationValues(Condition c){
+        LinkedHashSet<String> values=new LinkedHashSet<>();try{JSONArray array=Arrays.asList("in","notIn").contains(c.op)?new JSONArray(c.value):new JSONArray().put(c.value);if(array.length()<1||array.length()>3)throw new Exception();for(int n=0;n<array.length();n++){Object item=array.get(n);if(!(item instanceof String))throw new Exception();String value=(String)item;value="竖图".equals(value)?"portrait":"横图".equals(value)?"landscape":"方图".equals(value)?"square":value;if(!Arrays.asList("portrait","landscape","square").contains(value))throw new Exception();values.add(value);}return values;}catch(Exception e){throw new IllegalArgumentException("请选择横向、纵向或方形");}
+    }
     public String toJson(){
         try{JSONObject json=node(match,not,conditions,groups).put("version",2);if(parentOnly)json.put("parentOnly",true);return json.toString();}catch(Exception e){throw new IllegalArgumentException(e);}
     }
@@ -181,8 +185,8 @@ public class SmartRule {
         }
         if("albumId".equals(f)){a.add(v);return ("neq".equals(op)?"NOT ":"")+"EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";}
         if("orientation".equals(f)){
-            String sign=Arrays.asList("portrait","竖图").contains(v)?"<":Arrays.asList("landscape","横图").contains(v)?">":"=";
-            return ("neq".equals(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND m.width"+sign+"m.height)";
+            List<String> comparisons=new ArrayList<>();for(String direction:orientationValues(c))comparisons.add("m.width"+("portrait".equals(direction)?"<":"landscape".equals(direction)?">":"=")+"m.height");
+            return (Arrays.asList("neq","notIn").contains(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND ("+String.join(" OR ",comparisons)+"))";
         }
         if(TEXT.containsKey(f)){
             if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+TEXT.get(f)+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
