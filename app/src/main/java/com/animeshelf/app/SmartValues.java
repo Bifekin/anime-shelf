@@ -39,6 +39,7 @@ final class SmartValues {
     static String display(SmartRule.Condition c){
         if("hasGps".equals(c.field)){if("isEmpty".equals(c.op))return "尚未确认";if("isNotEmpty".equals(c.op))return "已确认";if(c.value==null||c.value.isEmpty())return "";return "1".equals(c.value)||"true".equalsIgnoreCase(c.value)?"带有 GPS 信息":"不带 GPS 信息";}
         String v=c.value;if(v==null||v.isEmpty())return "";try{
+            if(SmartTagRules.matches(c))return SmartTagRules.ids(c.value).size()+" 个标签";
             if("folder".equals(c.field)){List<String> names=new ArrayList<>();for(String path:paths(v))names.add(folderLabel(path));return String.join("、",names)+(descendants(v)?"（含子目录）":"（仅此目录）");}
             if(c.field.startsWith("date")&&"between".equals(c.op)){JSONArray range=new JSONArray(v);ZoneId zone=ZoneId.systemDefault();return Instant.ofEpochMilli(range.getLong(0)).atZone(zone).toLocalDate()+" 至 "+Instant.ofEpochMilli(range.getLong(1)).atZone(zone).toLocalDate();}
             if("orientation".equals(c.field)){List<String> labels=new ArrayList<>();for(String direction:SmartRule.orientationValues(c))labels.add("portrait".equals(direction)?"纵向":"landscape".equals(direction)?"横向":"方形");return String.join("、",labels);}
@@ -68,12 +69,17 @@ final class SmartValues {
         });
     }
     static void flatten(List<Models.FolderNode> nodes,Map<String,String> out){for(Models.FolderNode n:nodes){out.put(n.path,n.path.replace('|',':'));flatten(n.children,out);}}
-    static void chooseDate(Activity a,String op,String original,Consumer<String> selected){
-        if(op.startsWith("last")){TagUi.input(a,SmartRule.opLabel(op),"数量（1–9999）",original,selected);return;}
-        LocalDate today=LocalDate.now();if(!"between".equals(op)){try{today=LocalDate.parse(original);}catch(Exception ignored){}LocalDate seed=today;new DatePickerDialog(a,(p,y,m,d)->selected.accept(LocalDate.of(y,m+1,d).toString()),seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth()).show();return;}
+    static void chooseDate(Activity a,String op,String original,Consumer<String> selected){chooseDate(a,op,original,()->true,selected,dialog->{});}
+    static void calendar(Activity a,LocalDate seed,java.util.function.BooleanSupplier active,Consumer<LocalDate> selected,Consumer<Dialog> register){
+        DatePickerDialog dialog=new DatePickerDialog(a,(p,y,m,d)->{if(active.getAsBoolean())selected.accept(LocalDate.of(y,m+1,d));},seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth());register.accept(dialog);dialog.show();
+    }
+    static void chooseDate(Activity a,String op,String original,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
+        if(op.startsWith("last")){TagUi.input(a,SmartRule.opLabel(op),"数量（1–9999）",original,value->{if(active.getAsBoolean())selected.accept(value);});return;}
+        LocalDate today=LocalDate.now();if(!"between".equals(op)){try{today=LocalDate.parse(original);}catch(Exception ignored){}calendar(a,today,active,date->selected.accept(date.toString()),register);return;}
         LocalDate[] range={today,today};try{JSONArray array=new JSONArray(original);for(int n=0;n<2;n++)range[n]=Instant.ofEpochMilli(array.getLong(n)).atZone(ZoneId.systemDefault()).toLocalDate();}catch(Exception ignored){}
-        LinearLayout form=new LinearLayout(a);form.setOrientation(LinearLayout.VERTICAL);Button from=Ui.button(a,"开始日期 · "+range[0]),to=Ui.button(a,"结束日期 · "+range[1]);form.addView(from);form.addView(to);Button[] buttons={from,to};for(int n=0;n<2;n++){int index=n;buttons[n].setOnClickListener(v->new DatePickerDialog(a,(p,y,m,d)->{range[index]=LocalDate.of(y,m+1,d);buttons[index].setText((index==0?"开始日期 · ":"结束日期 · ")+range[index]);},range[index].getYear(),range[index].getMonthValue()-1,range[index].getDayOfMonth()).show());}
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("日期范围（包含首尾两天）").setView(form).setPositiveButton("应用",null).setNegativeButton("取消",null).create();dialog.show();dialog.getButton(-1).setOnClickListener(v->{try{selected.accept(dateRange(range[0],range[1]));dialog.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});
+        LinearLayout form=new LinearLayout(a);form.setOrientation(LinearLayout.VERTICAL);Button from=Ui.button(a,"开始日期 · "+range[0]),to=Ui.button(a,"结束日期 · "+range[1]);form.addView(from);form.addView(to);
+        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("日期范围（包含首尾两天）").setView(form).setPositiveButton("应用",null).setNegativeButton("取消",null).create();register.accept(dialog);Button[] buttons={from,to};for(int n=0;n<2;n++){int index=n;buttons[n].setOnClickListener(v->calendar(a,range[index],()->active.getAsBoolean()&&dialog.isShowing(),date->{range[index]=date;buttons[index].setText((index==0?"开始日期 · ":"结束日期 · ")+date);},register));}
+        dialog.show();dialog.getButton(-1).setOnClickListener(v->{if(!active.getAsBoolean()){dialog.dismiss();return;}try{selected.accept(dateRange(range[0],range[1]));dialog.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});
     }
     static void chooseNumber(Activity a,String field,String op,String original,Consumer<String> selected){
         boolean range="between".equals(op);LinearLayout form=new LinearLayout(a);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(a,20),0,Ui.dp(a,20),0);EditText low=new EditText(a),high=new EditText(a);for(EditText input:new EditText[]{low,high}){input.setSingleLine(true);input.setTextColor(a.getColor(R.color.text));input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);}low.setHint(range?"下限":"数值");high.setHint("上限");form.addView(low);if(range)form.addView(high);Spinner units=new Spinner(a);long[] factors="size".equals(field)?new long[]{1,1024,1048576,1073741824}:"duration".equals(field)?new long[]{1,1000,60000}:new long[]{1};String[] labels="size".equals(field)?new String[]{"B","KB","MB","GB"}:"duration".equals(field)?new String[]{"毫秒","秒","分钟"}:new String[]{"megapixels".equals(field)?"MP":"数值"};units.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_spinner_dropdown_item,labels));form.addView(units);

@@ -48,7 +48,7 @@ public class SmartRule {
         if("unavailable".equals(field))return new String[]{"eq"};
         if("hasGps".equals(field))return new String[]{"eq","neq","isEmpty","isNotEmpty"};
         if("folder".equals(field))return new String[]{"in","notIn"};
-        if("tag".equals(field))return new String[]{"has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
+        if("tag".equals(field))return new String[]{"allTags","anyTags","noTags","has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if("orientation".equals(field))return new String[]{"eq","neq","in","notIn"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef").contains(field))return new String[]{"eq","neq"};
         if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
@@ -109,7 +109,7 @@ public class SmartRule {
         int[] count={0};validateNode(match,conditions,groups,0,count);
         if(bindings(conditions,groups)>900)throw new IllegalArgumentException("条件值过多（最多 900 个），请减少目录或数值列表");
     }
-    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.parse(c.value).where().args.size();else if("folder".equals(c.field))count+=SmartValues.folderSql(c.value,false).args.size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
+    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.parse(c.value).where().args.size();else if("folder".equals(c.field))count+=SmartValues.folderSql(c.value,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
     private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
         if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
         if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
@@ -120,6 +120,7 @@ public class SmartRule {
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
             if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
             if("folder".equals(c.field)){SmartValues.paths(c.value);continue;}
+            if(SmartTagRules.matches(c)){SmartTagRules.ids(c.value);continue;}
             String v=c.value==null?"":c.value.trim();
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
             if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
@@ -174,6 +175,7 @@ public class SmartRule {
         if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
         if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
         if("folder".equals(f)){Sql folders=SmartValues.folderSql(c.value,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
+        if(SmartTagRules.matches(c)){Sql tags=SmartTagRules.sql(c);a.addAll(tags.args);return tags.where;}
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
             boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
@@ -239,7 +241,7 @@ public class SmartRule {
         return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
     }
     static String fieldLabel(String f){for(int i=0;i<FIELD_KEYS.length;i++)if(FIELD_KEYS[i].equals(f))return FIELD_LABELS[i];return f;}
-    public static String opLabel(String o){if("lastDays".equals(o))return "最近若干天";if("lastMonths".equals(o))return "最近若干月";if("lastYears".equals(o))return "最近若干年";if("notStartsWith".equals(o))return "开头不是";if("notEndsWith".equals(o))return "结尾不是";for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
+    public static String opLabel(String o){if("allTags".equals(o))return "全部包括";if("anyTags".equals(o))return "至少包括一个";if("noTags".equals(o))return "全部不包括";if("lastDays".equals(o))return "最近若干天";if("lastMonths".equals(o))return "最近若干月";if("lastYears".equals(o))return "最近若干年";if("notStartsWith".equals(o))return "开头不是";if("notEndsWith".equals(o))return "结尾不是";for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
     public static String fieldLabelAt(int i){return FIELD_LABELS[i];}
     public static String fieldKeyAt(int i){return FIELD_KEYS[i];}
     public static String opLabelAt(int i){return OP_LABELS[i];}
