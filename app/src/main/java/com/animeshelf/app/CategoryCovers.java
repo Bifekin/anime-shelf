@@ -7,13 +7,13 @@ import java.util.*;
 
 /** Cover references are library data; changing them never writes or copies image files. */
 final class CategoryCovers {
-    static LibraryQuery folderQuery(String key){LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=key;q.descendants=true;q.filter="images";return q;}
+    static LibraryQuery folderQuery(String key){LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=key;q.descendants=false;q.filter="images";return q;}
     static boolean available(AppDatabase db,long media){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media})){return c.moveToFirst();}}
     static void folder(AppDatabase db,String key,long media){
         if(key==null||!key.contains("|"))throw new IllegalArgumentException("文件夹位置无效");
         if(media==0){db.getWritableDatabase().delete("folder_covers","folder=?",new String[]{key});return;}
         LibraryQuery q=folderQuery(key);SmartRule.Sql where=q.where();List<String> args=new ArrayList<>(where.args);args.add(""+media);
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE "+where.where+" AND m.id=?",args.toArray(new String[0]))){if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹或子文件夹中的可用图片");}
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE "+where.where+" AND m.id=?",args.toArray(new String[0]))){if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹直属的可用图片");}
         ContentValues values=new ContentValues();values.put("folder",key);values.put("media_id",media);db.getWritableDatabase().insertWithOnConflict("folder_covers",null,values,android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
     }
     static void album(AppDatabase db,long album,long media){
@@ -26,7 +26,7 @@ final class CategoryCovers {
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){while(c.moveToNext()){
             String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
             int split=key.indexOf('|');if(split<0)continue;String path=key.substring(split+1),actual=c.getString(3);
-            if(key.substring(0,split).equalsIgnoreCase(c.getString(2))&&(path.isEmpty()||path.equals(actual)||(actual!=null&&actual.startsWith(path+"/"))))node.coverUri=c.getString(1);
+            if(key.substring(0,split).equalsIgnoreCase(c.getString(2))&&path.equals(actual))node.coverUri=c.getString(1);
         }}
     }
     static void folderMenu(Activity a,String key,String name,Runnable done){
@@ -41,8 +41,10 @@ final class CategoryCovers {
         menu(a,tag.name,q,id->TagCatalog.cover(AppDatabase.get(a),tag.id,id),done);
     }
     interface Save {void set(long id);}
+    static void rating(AppDatabase db,int bucket,long media){if(bucket<0||bucket>5)throw new IllegalArgumentException("评级无效");try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND rating=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media,""+bucket})){if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前评级中的可用图片");}db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{"ratingCover:"+bucket,""+media});}
     static String currentAction(LibraryQuery q){
-        if(q==null||!q.categoryCover||"pending".equals(q.filter))return null;
+        if(q==null||(!q.categoryCover&&!"folder".equals(q.mode))||"pending".equals(q.filter)||"trash".equals(q.filter)||"offline".equals(q.filter))return null;
+        if(q.ratingBucket>=0&&q.ratingBucket<=5)return "设为当前评级缩略图";
         if("folder".equals(q.mode)&&q.folder.contains("|"))return "设为当前文件夹缩略图";
         if("tag".equals(q.mode)&&q.id>0)return "设为当前标签缩略图";
         if(("album".equals(q.mode)||"smart".equals(q.mode))&&q.id>0)return "设为当前相册缩略图";
@@ -51,7 +53,8 @@ final class CategoryCovers {
     static void current(Activity a,LibraryQuery query,long media,Runnable done){
         if(currentAction(query)==null)return;
         apply(a,id->{AppDatabase db=AppDatabase.get(a);
-            if("folder".equals(query.mode))folder(db,query.folder,id);
+            if(query.ratingBucket>=0)rating(db,query.ratingBucket,id);
+            else if("folder".equals(query.mode))folder(db,query.folder,id);
             else if("tag".equals(query.mode))TagCatalog.cover(db,query.id,id);
             else album(db,query.id,id);
         },media,done);

@@ -25,7 +25,7 @@ public class TagBrowserUiTest {
     }
     @Test public void rootMenuMovesBothCreationActionsIntoManagement()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
-            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"标签管理","标签组管理","待确认标签","隐藏无标签入口","多选标签"};assertEquals(5,menu.getMenu().size());for(int i=0;i<5;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();
+            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"标签管理","标签组管理","隐藏无标签入口","多选标签"};assertEquals(4,menu.getMenu().size());for(int i=0;i<4;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();
         }
     }
     @Test public void managementRowsDimUnusedNamesButKeepTheirEditButtonsEnabled()throws Exception{

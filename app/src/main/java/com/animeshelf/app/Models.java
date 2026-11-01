@@ -26,7 +26,7 @@ public final class Models {
         public boolean video;
         public boolean favorite;
         public int rating;
-        public boolean analyzed;
+        public boolean analyzed,metadataRead;
         public boolean hasTags,metadataPending;
         public String metadataSaveState="SAVED";
     }
@@ -68,22 +68,11 @@ public final class Models {
         public final List<FolderNode> children = new ArrayList<>();
     }
 
-    public static class Suggestion {
-        public long id;
-        public long mediaId;
-        public String tagName = "";
-        public double confidence;
-        public String reason = "";
-        public String status = "PENDING";
-        public MediaItem media;
-    }
-
     public static class Stats {
         public int photos;
         public int videos;
         public int albums;
         public int tags;
-        public int suggestions;
         public int favorites;
     }
 

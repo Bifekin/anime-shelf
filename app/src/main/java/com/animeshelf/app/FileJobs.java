@@ -53,6 +53,10 @@ final class FileJobs extends SQLiteOpenHelper {
     synchronized void cancel(String id){getWritableDatabase().execSQL("UPDATE tasks SET cancelled=1 WHERE id=?",new Object[]{id});TaskUi.Progress p=active.get(id);if(p!=null)p.cancelled=true;}
     void itemState(String id,String state,String error){getWritableDatabase().execSQL("UPDATE items SET status=?,error=? WHERE id=?",new Object[]{state,error,id});}
     void state(String id,String state){getWritableDatabase().execSQL("UPDATE tasks SET status=?,updated=? WHERE id=?",new Object[]{state,System.currentTimeMillis(),id});}
+    void startFailed(String id,String reason){SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
+        sql.execSQL("UPDATE items SET status='FAILED',error=? WHERE task_id=? AND status='PENDING' AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND status='PENDING')",new Object[]{reason,id,id});
+        sql.execSQL("UPDATE tasks SET status='PARTIAL',updated=? WHERE id=? AND status='PENDING'",new Object[]{System.currentTimeMillis(),id});sql.setTransactionSuccessful();
+    }finally{sql.endTransaction();}}
     boolean completedJournal(Item item,FileOperations files,TaskUi.Progress p)throws Exception{
         boolean found=false;try(Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery("SELECT status,payload FROM file_journal WHERE media_id=? ORDER BY id",new String[]{""+item.media})){
             while(c.moveToNext()){JSONObject payload=new JSONObject(c.getString(1));if(!item.id.equals(payload.optString("taskItem")))continue;

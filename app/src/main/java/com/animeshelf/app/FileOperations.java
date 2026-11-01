@@ -102,20 +102,23 @@ public final class FileOperations {
         try(Cursor conflicts=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE sidecar_key=? AND offline=0",new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name)})){
             conflicts.moveToFirst();ambiguous=conflicts.getInt(0)>1;
         }
-        if(!archive&&!ambiguous&&!new SidecarManager(context,db).exportById(m.id))throw new IOException(m.name+"：元数据尚未成功保存，请先处理保存队列");
         StorageAccess.Ref source=storage.directory(m);Map<String,StorageAccess.Ref> from=storage.list(source),to=storage.list(dest);
+        for(String sidecar:new String[]{SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"}){
+            String key=StorageAccess.hash((source.token()+"/"+sidecar).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if(new File(storage.journalDir(),key+".json").isFile())throw new IOException("此图片上次元数据保存尚未完成，请先恢复保存后再操作文件");
+        }
         requireUnique(to,name);
-        StorageAccess.Ref image=StorageAccess.named(from,m.name),xmp=ambiguous?null:StorageAccess.named(from,SidecarManager.baseName(m.name)+".xmp");
-        boolean legacy=false;
-        if(archive&&!ambiguous){StorageAccess.Ref old=StorageAccess.named(from,m.name+".xmp");if(xmp!=null&&old!=null)throw new IOException("两种 XMP 命名同时存在，请先在元数据工具中核对，文件尚未移动");if(xmp==null&&old!=null){xmp=old;legacy=true;}}
-        if(image==null||(!archive&&!ambiguous&&xmp==null))throw new IOException("图片或 XMP 不可读取");
+        StorageAccess.Ref image=StorageAccess.named(from,m.name),canonical=StorageAccess.named(from,SidecarManager.baseName(m.name)+".xmp"),full=StorageAccess.named(from,m.name+".xmp");
+        if(!ambiguous&&canonical!=null&&full!=null)throw new IOException("两种 XMP 命名同时存在，请先选择保留的数据，文件未改动");
+        StorageAccess.Ref xmp=full!=null?full:ambiguous?null:canonical;boolean legacy=full!=null;boolean detached=ambiguous&&canonical!=null&&full==null;
+        if(image==null)throw new IOException("图片或 XMP 不可读取");
         long sourceModified=image.file!=null?image.file.lastModified():image.modified;
         long keepModified=archive&&!trash&&m.dateModified>0?m.dateModified:sourceModified;
         if(keepModified<=0)throw new IOException("无法核实图片修改时间，已保留原文件，未执行操作");
         JSONObject payload=new JSONObject().put("oldUri",m.uri).put("oldPath",m.path).put("oldVolume",m.volume)
             .put("oldRelative",m.relativePath).put("oldName",m.name).put("oldParent",m.documentParent==null?"":m.documentParent)
             .put("sourceImage",image.token()).put("sourceXmp",xmp==null?JSONObject.NULL:xmp.token()).put("destName",name).put("archive",archive)
-            .put("sourceImageProof",proof(image)).put("taskItem",taskItem).put("oldModified",keepModified);
+            .put("xmpAbsent",xmp==null).put("sourceImageProof",proof(image)).put("taskItem",taskItem).put("oldModified",keepModified);
         if(xmp!=null)payload.put("sourceXmpProof",proof(xmp));
         long job=journal(m.id,trash?"TRASH":move?"MOVE":"COPY",source,dest,payload);
         StorageAccess.Ref newImage=null,newXmp=null;boolean committed=false;
@@ -125,15 +128,13 @@ public final class FileOperations {
             Models.MediaItem destination=location(m,dest,newImage,name);
             preserveModified(newImage,destination.path,keepModified);
             payload.put("destImageProof",proof(newImage));updatePayload(job,payload);checkpoint.reached("IMAGE_COPIED",job);
-            newXmp=storage.create(dest,legacy?name+".xmp":SidecarManager.baseName(name)+".xmp","application/rdf+xml");
-            payload.put("destXmp",newXmp.token()).put("destXmpProof",proof(newXmp));updatePayload(job,payload);checkpoint.reached("XMP_CREATED",job);
-            if(xmp!=null)copy(xmp,newXmp,p);
-            else{
-                List<String> tags=new ArrayList<>();for(Models.Tag tag:db.getTagsForMedia(m.id))tags.add(tag.name);
-                byte[] data=XmpCodec.write(null,tags,m.rating,m.favorite);
-                try(OutputStream out=output(newXmp)){if(out==null)throw new IOException("无法写入新 XMP");out.write(data);out.flush();if(out instanceof FileOutputStream)((FileOutputStream)out).getFD().sync();}
+            if(xmp!=null){
+                newXmp=storage.create(dest,legacy?name+".xmp":SidecarManager.baseName(name)+".xmp","application/rdf+xml");
+                payload.put("destXmp",newXmp.token()).put("destXmpProof",proof(newXmp));updatePayload(job,payload);
             }
-            payload.put("destXmpProof",proof(newXmp)).put("imageHash",digest(newImage)).put("xmpHash",digest(newXmp));updatePayload(job,payload);checkpoint.reached("PAIR_VERIFIED",job);
+            checkpoint.reached("XMP_CREATED",job);
+            if(xmp!=null){copy(xmp,newXmp,p);payload.put("destXmpProof",proof(newXmp)).put("xmpHash",digest(newXmp));}
+            payload.put("imageHash",digest(newImage));updatePayload(job,payload);checkpoint.reached("PAIR_VERIFIED",job);
             checkProof(image,payload.getJSONObject("sourceImageProof"));if(xmp!=null)checkProof(xmp,payload.getJSONObject("sourceXmpProof"));
             Models.MediaItem next=location(m,dest,newImage,name);
             next.dateModified=keepModified;
@@ -147,24 +148,30 @@ public final class FileOperations {
                     values.put("date_modified",keepModified);
                     values.put("deleted",trash?1:0);values.put("trashed_at",trash?System.currentTimeMillis():0);
                     sql.update("media",values,"id=?",new String[]{""+m.id});
-                    sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{m.id});
-                    if(!archive)sql.execSQL("UPDATE sidecar_jobs SET baseline_hash=?,status='PENDING',error=NULL WHERE media_id=?",new Object[]{payload.getString("xmpHash"),m.id});
-                    else if(!trash)sql.execSQL("UPDATE sidecar_jobs SET status='PENDING',error=NULL WHERE media_id=?",new Object[]{m.id});
                 }else{
-                    next.id=db.upsertMedia(next);
+                    // Clone the current library snapshot, including technical metadata,
+                    // without re-importing an older or externally changed XMP.
+                    ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");
+                    cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("created_at",System.currentTimeMillis());
+                    try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
                     sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-                    XmpCodec.Data copied=XmpCodec.read(storage.read(newXmp,16*1024*1024));
-                    db.setRating(next.id,copied.rating==null?m.rating:copied.rating);db.setFavorite(next.id,copied.favorite==null?m.favorite:copied.favorite);
-                    for(String tag:copied.tags)db.addTagToMedia(next.id,new LibraryOps(context).resolveTag(tag),"IMPORT",1);
+                    sql.execSQL("INSERT INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT ?,tag_id,source,confidence,confirmed FROM media_tags WHERE media_id=?",new Object[]{next.id,m.id});
                     sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
-                    sql.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,status,baseline_hash) VALUES(?,'PENDING',?)",new Object[]{next.id,StorageAccess.hash(storage.read(newXmp,16*1024*1024))});
+                    ContentValues jobState=row(sql,"sidecar_jobs","media_id",m.id);if(jobState==null)jobState=new ContentValues();jobState.put("media_id",next.id);sql.insertOrThrow("sidecar_jobs",null,jobState);
+                }
+                if(detached){sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{next.id});sql.execSQL("UPDATE sidecar_jobs SET status='PENDING',baseline_hash=NULL,file_modified=0,file_size=0,error=NULL WHERE media_id=?",new Object[]{next.id});}
+                // A receipt is transferable only when it proves these exact bytes.
+                ContentValues receipt=row(sql,"sidecar_receipts","media_id",m.id);
+                if(receipt!=null&&xmp!=null&&payload.getString("xmpHash").equals(receipt.getAsString("expected_hash"))&&(xmp.token().equals(receipt.getAsString("target"))||(source.token()+"/"+SidecarManager.baseName(m.name)+".xmp").equals(receipt.getAsString("target")))){
+                    receipt.put("media_id",next.id);receipt.put("target",newXmp.token());sql.insertWithOnConflict("sidecar_receipts",null,receipt,SQLiteDatabase.CONFLICT_REPLACE);
                 }
                 state(job,"COMMITTED");sql.setTransactionSuccessful();committed=true;
             }finally{sql.endTransaction();}
+            SidecarManager.locationGeneration++;
             checkpoint.reached("COMMITTED",job);
             if(move)removeVerifiedSources(payload);
             checkpoint.reached("SOURCE_REMOVED",job);
-            state(job,"COMPLETE");return next;
+            state(job,"COMPLETE");return db.getMedia(next.id);
         }catch(Exception e){
             if(!committed){
                 try{rollback(payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
@@ -172,6 +179,7 @@ public final class FileOperations {
             throw e;
         }
     }
+    static ContentValues row(SQLiteDatabase sql,String table,String key,long id){try(Cursor c=sql.query(table,null,key+"=?",new String[]{""+id},null,null,null)){if(!c.moveToFirst())return null;ContentValues values=new ContentValues();android.database.DatabaseUtils.cursorRowToContentValues(c,values);return values;}}
     void updatePayload(long job,JSONObject p){db.getWritableDatabase().execSQL("UPDATE file_journal SET payload=? WHERE id=?",new Object[]{p.toString(),job});}
     void preserveModified(StorageAccess.Ref target,String localPath,long expected)throws Exception{
         StorageAccess.Ref actual=storage.resolved(target);File file=actual.file!=null?actual.file:new File(localPath);
@@ -238,13 +246,17 @@ public final class FileOperations {
                 state((Long)row[0],"ROLLED_BACK");
             }else{
                 // Only remove originals when both verified destination members still exist.
-                StorageAccess.Ref image=storage.fromToken(data.getString("destImage")),xmp=storage.fromToken(data.getString("destXmp"));
-                if(data.has("destImageProof"))checkProof(image,data.getJSONObject("destImageProof"));if(data.has("destXmpProof"))checkProof(xmp,data.getJSONObject("destXmpProof"));
-                if(!digest(image).equals(data.optString("imageHash"))||!digest(xmp).equals(data.optString("xmpHash")))throw new IOException("目标文件已变化，保留原文件并等待处理");if(!data.optBoolean("archive"))XmpCodec.read(storage.read(xmp,16*1024*1024));
+                StorageAccess.Ref image=storage.fromToken(data.getString("destImage"));
+                if(data.has("destImageProof"))checkProof(image,data.getJSONObject("destImageProof"));
+                if(!digest(image).equals(data.optString("imageHash")))throw new IOException("目标文件已变化，保留原文件并等待处理");
+                if(!data.optBoolean("xmpAbsent",false)){
+                    StorageAccess.Ref xmp=storage.fromToken(data.getString("destXmp"));if(data.has("destXmpProof"))checkProof(xmp,data.getJSONObject("destXmpProof"));
+                    if(!digest(xmp).equals(data.optString("xmpHash")))throw new IOException("目标 XMP 已变化，保留原文件并等待处理");
+                }
                 if(!"COPY".equals(operation)){
                     removeVerifiedSources(data);
                 }state((Long)row[0],"COMPLETE");
-            }recovered++;
+            }SidecarManager.locationGeneration++;recovered++;
         }return recovered;
         }
     }

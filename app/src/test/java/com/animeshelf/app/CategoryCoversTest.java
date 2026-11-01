@@ -26,7 +26,7 @@ public class CategoryCoversTest {
     long scalar(String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){c.moveToFirst();return c.getLong(0);}}
     @Test public void folderCoverScopesChildrenAndStorageVolumesAndCanReset(){
         Models.MediaItem first=image("first.jpg","Pictures/Test"),child=image("child.jpg","Pictures/Test/Sub"),other=image("other.jpg","Pictures/Other");
-        String parentAutomatic=folderCover("primary|Pictures");CategoryCovers.folder(db,"primary|Pictures/Test",child.id);assertEquals(child.uri,folderCover("primary|Pictures/Test"));
+        String parentAutomatic=folderCover("primary|Pictures");try{CategoryCovers.folder(db,"primary|Pictures/Test",child.id);fail();}catch(IllegalArgumentException expected){}CategoryCovers.folder(db,"primary|Pictures/Test",first.id);assertEquals(first.uri,folderCover("primary|Pictures/Test"));
         assertEquals(parentAutomatic,folderCover("primary|Pictures"));
         try{CategoryCovers.folder(db,"primary|Pictures/Test",other.id);fail();}catch(IllegalArgumentException expected){}
         try{CategoryCovers.folder(db,"sdcard|Pictures/Test",child.id);fail();}catch(IllegalArgumentException expected){}
@@ -75,7 +75,7 @@ public class CategoryCoversTest {
             q.mode="album";q.id=album;menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为相册的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,db.getAlbumCoverUri(album));assertEquals(a.uri,folderCover("primary|Pictures/Test"));
             q=CategoryCovers.folderQuery("primary|Pictures/Test");menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为文件夹的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,folderCover("primary|Pictures/Test"));
             q.mode="smart";q.id=album;assertEquals("设置为相册的缩略图",SelectionActions.coverLabel(q));
-            for(String mode:Arrays.asList("filter","folder","tag")){q=new LibraryQuery();q.mode=mode;q.folder="primary|Pictures/Test";q.id=tag;if(mode.equals("folder"))q.categoryCover=false;if(mode.equals("tag"))q.filter="pending";menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertFalse(menu.getMenu().findItem(6).isEnabled());menu.dismiss();}
+            for(String mode:Arrays.asList("filter","folder","tag")){q=new LibraryQuery();q.mode=mode;q.folder="primary|Pictures/Test";q.id=tag;if(mode.equals("folder"))q.categoryCover=false;if(mode.equals("tag"))q.filter="pending";menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals(mode.equals("folder"),menu.getMenu().findItem(6).isEnabled());menu.dismiss();}
             q=CategoryCovers.folderQuery("primary|Pictures/Test");String originalScope=CustomOrder.scope(q);q.categoryCover=false;assertFalse(LibraryQuery.parse(q.json()).categoryCover);assertEquals(originalScope,CustomOrder.scope(q));
         }
     }

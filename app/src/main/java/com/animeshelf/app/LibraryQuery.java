@@ -6,6 +6,7 @@ import java.util.*;
 
 /** One query contract for browsing, counts, bulk selection and viewer navigation. */
 public final class LibraryQuery {
+    public int ratingBucket=-1;
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
     public String filename="";
     public long id;
@@ -15,7 +16,7 @@ public final class LibraryQuery {
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{o.put("ratingBucket",ratingBucket);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -23,7 +24,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     SmartRule.Sql where(){return where(null);}
@@ -32,6 +33,7 @@ public final class LibraryQuery {
         String w="m.deleted="+("trash".equals(filter)?"1":"0");
         if(!"excluded".equals(filter)&&!"trash".equals(filter))w+=" AND m.excluded=0";
         else if("excluded".equals(filter))w+=" AND m.excluded=1";
+        if(!"offline".equals(filter)&&!"trash".equals(filter))w+=" AND m.offline=0";
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "album":w+=" AND EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";a.add(""+id);break;
@@ -68,13 +70,13 @@ public final class LibraryQuery {
     String order(){
         boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
         switch(sort){
-            case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.id ASC";
+            case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.date_modified DESC,m.id DESC";
             case "name":expr=("none".equals(grouping)?"":"substr(m.name,1,"+Math.max(1,Math.min(8,namePrefixChars))+") COLLATE NOCASE"+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
             case "takenModified":expr="CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";break;
             case "path":expr="m.volume COLLATE NOCASE"+direction+",m.relative_path COLLATE NOCASE"+direction+",m.sort_name COLLATE BINARY";break;
-            case "manual":expr="album".equals(mode)?"(SELECT position FROM album_items WHERE album_id="+id+" AND media_id=m.id)":"m.date_added";break;
-            default:expr="m.date_added";
+            case "manual":expr="album".equals(mode)?"(SELECT position FROM album_items WHERE album_id="+id+" AND media_id=m.id)":"m.date_modified";break;
+            default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
@@ -85,9 +87,11 @@ public final class LibraryQuery {
         SmartRule.Sql s=where(db);
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
     }
-    public List<Long> ids(AppDatabase db){
+    public List<Long> imageIds(AppDatabase db){return ids(db,true);}
+    public List<Long> ids(AppDatabase db){return ids(db,false);}
+    private List<Long> ids(AppDatabase db,boolean images){
         SmartRule.Sql s=where(db);List<Long> ids=new ArrayList<>();
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE "+s.where+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
         return ids;
     }
     public static String escape(String s){return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");}

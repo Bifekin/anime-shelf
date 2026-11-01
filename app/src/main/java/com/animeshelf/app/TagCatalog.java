@@ -19,7 +19,7 @@ public final class TagCatalog {
         };rows.sort(comparator);
         if(untagged&&group==TagGroups.ALL&&(search==null||search.isEmpty()||"无标签".contains(search)||"未标注".contains(search))){
             Models.Tag t=new Models.Tag();t.id=0;t.name="无标签";
-            String where="m.deleted=0 AND m.excluded=0 AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+            String where="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
             try(Cursor q=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+where,null)){q.moveToFirst();t.count=q.getInt(0);}
             try(Cursor q=db.getReadableDatabase().rawQuery("SELECT m.uri FROM media m WHERE "+where+" AND m.offline=0 ORDER BY m.date_added DESC,m.id DESC LIMIT 1",null)){if(q.moveToFirst())t.coverUri=q.getString(0);}rows.add(t);
         }return rows;

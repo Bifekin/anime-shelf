@@ -44,10 +44,6 @@
             android:theme="@style/AppTheme" />
 
         <activity
-            android:name=".SuggestionsActivity"
-            android:exported="false" />
-
-        <activity
             android:name=".SmartAlbumActivity"
             android:exported="false" />
 
@@ -61,12 +57,15 @@
         <activity android:name=".AlbumArchiveActivity" android:exported="false" />
         <activity android:name=".ToolsActivity" android:exported="false" />
         <activity android:name=".MetadataStatusActivity" android:exported="false" />
-        <activity android:name=".TrashActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".TagEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
-        <activity android:name=".FileTaskActivity" android:exported="false" />
+        <activity android:name=".CustomOrderActivity" android:exported="false"/>
+        <activity android:name=".AppGuideActivity" android:exported="false"/>
+        <activity android:name=".BatchRenameActivity" android:exported="false"/>
+        <activity android:name=".DestinationPickerActivity" android:exported="false" />
         <activity android:name=".FileJobsActivity" android:exported="false" />
         <activity android:name=".EditorActivity" android:exported="false" />
         <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".MetadataWriteService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".FileJobService" android:exported="false" android:foregroundServiceType="dataSync" />
         <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="true" />
     </application>

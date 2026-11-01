@@ -38,13 +38,12 @@ public class TagDraftTest {
         TagDraft d=draft();assertEquals(TagDraft.SOME,d.state(some));d.toggle(some,false);assertEquals(TagDraft.ALL,d.state(some));assertFalse(new TagChipAdapter.Chip(d,some).dashed);d.toggle(some,false);assertEquals(TagDraft.NONE,d.state(some));assertTrue(d.current(some));assertFalse(new TagChipAdapter.Chip(d,some).dashed);d.toggle(some,false);assertEquals(TagDraft.SOME,d.state(some));assertFalse(d.dirty());d.toggle(all,false);assertEquals(TagDraft.NONE,d.state(all));assertFalse(new TagChipAdapter.Chip(d,all).dashed);assertTrue(d.current(all));d.toggle(all,false);assertEquals(TagDraft.ALL,d.state(all));assertFalse(d.dirty());
     }
     @Test public void newTagsAndAliasesAreDraftOnlyUntilSaveAndSurviveRecreation()throws Exception{
-        new LibraryOps(context).alias(some,"character");TagDraft d=draft();assertEquals(some,d.add("character"));long created=d.add("新草稿");assertTrue(created<0);assertEquals(3,scalar("SELECT COUNT(*) FROM tags"));assertEquals(Collections.singletonList(some),d.candidates(TagGroups.ALL,"character"));
+        SearchNameFixture.put(context,some,"character");TagDraft d=draft();assertEquals(some,d.add("character"));long created=d.add("新草稿");assertTrue(created<0);assertEquals(3,scalar("SELECT COUNT(*) FROM tags"));assertEquals(Collections.singletonList(some),d.candidates(TagGroups.ALL,"character"));
         TagDraft restored=draft();restored.restore(d.json());assertEquals(d.changes,restored.changes);assertEquals("新草稿",restored.tags.get(created).name);assertEquals(TagDraft.ALL,restored.state(created));assertEquals(3,scalar("SELECT COUNT(*) FROM tags"));assertFalse(tags(second).contains(some));
     }
-    @Test public void savingOnlyChangesChosenTagsAndCanBeUndoneAsOneOperation()throws Exception{
+    @Test public void savingOnlyChangesChosenTagsAndPreservesUnrelatedState()throws Exception{
         TagDraft d=draft();d.toggle(some,false);d.add("新草稿");db.addTagToMedia(second,unrelated,"MANUAL",1);assertEquals(2,d.commit(context,null));
-        assertTrue(tags(second).containsAll(Arrays.asList(all,some,unrelated)));assertEquals(4,db.getMedia(first).rating);assertTrue(db.getMedia(first).favorite);assertEquals(2,scalar("SELECT COUNT(*) FROM edit_history"));assertEquals(1,scalar("SELECT COUNT(DISTINCT kind) FROM edit_history"));
-        new LibraryOps(context).undo(new TaskUi.Progress(null,null));assertEquals(new HashSet<>(Arrays.asList(all,some)),tags(first));assertEquals(new HashSet<>(Arrays.asList(all,unrelated)),tags(second));assertEquals(4,db.getMedia(first).rating);
+        assertTrue(tags(second).containsAll(Arrays.asList(all,some,unrelated)));assertEquals(4,db.getMedia(first).rating);assertTrue(db.getMedia(first).favorite);assertEquals(0,scalar("SELECT COUNT(*) FROM edit_history"));assertEquals(2,scalar("SELECT COUNT(*) FROM sidecar_jobs WHERE status='PENDING'"));
     }
     @Test public void cancellationAndStaleSelectionRollBackNewTagsAndAllAnnotations()throws Exception{
         TagDraft d=draft();d.add("不能残留");d.set(unrelated,TagDraft.ADD);db.deleteTag(unrelated);
@@ -53,7 +52,7 @@ public class TagDraftTest {
         TagDraft deleted=draft();deleted.add("已删除图片不应修改");db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{second});try{deleted.commit(context,null);fail("Trashed images must reject the complete save");}catch(IllegalArgumentException expected){}assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE name='已删除图片不应修改'"));
     }
     @Test public void candidatesHaveNoTwoHundredLimitAndCanFilterByAliasAndGroups(){
-        TagGroups groups=new TagGroups(db);long group=groups.create("角色组");groups.add(group,some);new LibraryOps(context).alias(some,"character");db.getWritableDatabase().beginTransaction();try{for(int i=0;i<320;i++)db.createTag("候选"+i);db.getWritableDatabase().setTransactionSuccessful();}finally{db.getWritableDatabase().endTransaction();}
+        TagGroups groups=new TagGroups(db);long group=groups.create("角色组");groups.add(group,some);SearchNameFixture.put(context,some,"character");db.getWritableDatabase().beginTransaction();try{for(int i=0;i<320;i++)db.createTag("候选"+i);db.getWritableDatabase().setTransactionSuccessful();}finally{db.getWritableDatabase().endTransaction();}
         TagDraft d=draft();assertEquals(323,d.candidates(TagGroups.ALL,"").size());assertEquals(320,d.candidates(TagGroups.ALL,"候选").size());assertEquals(Collections.singletonList(some),d.candidates(group,"character"));assertFalse(d.candidates(TagGroups.UNGROUPED,"").contains(some));
     }
     @Test public void removeModeNeverAddsLabelsAndLeavesOtherImagesAlone()throws Exception{

@@ -54,7 +54,7 @@ public final class PhotoPager extends FrameLayout {
         if(e.getPointerCount()>1||e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN){multiTouch=true;dragging=false;settle(0);if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);return true;}
         if(multiTouch||!dragging)return true;
         if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){float dx=e.getX()-downX;if((dx>0&&!canPrevious)||(dx<0&&!canNext))dx*=.25f;position(Math.max(-getWidth(),Math.min(getWidth(),dx)));return true;}
-        if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL){velocity.computeCurrentVelocity(1000);int delta=e.getActionMasked()==MotionEvent.ACTION_CANCEL?0:PageSwipe.destination(offset,velocity.getXVelocity(),getWidth(),canPrevious,canNext,Ui.dp(getContext(),600));settle(delta);dragging=false;getParent().requestDisallowInterceptTouchEvent(false);return true;}return true;
+        if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL){velocity.computeCurrentVelocity(1000);int delta=e.getActionMasked()==MotionEvent.ACTION_CANCEL?0:PageSwipe.destination(offset,velocity.getXVelocity(),getWidth(),canPrevious,canNext,Ui.dp(getContext(),450));settle(delta);dragging=false;getParent().requestDisallowInterceptTouchEvent(false);return true;}return true;
     }
     public void go(int delta){if(animator!=null||dragging||delta==0||delta<0&&!canPrevious||delta>0&&!canNext)return;settle(delta<0?-1:1);}
     void settle(int delta){

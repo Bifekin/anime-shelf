@@ -19,7 +19,7 @@ public final class StorageAccess {
     public StorageAccess(Context c){context=c.getApplicationContext();}
     public static String hash(byte[] data)throws Exception{
         byte[] h=MessageDigest.getInstance("SHA-256").digest(data);
-        StringBuilder s=new StringBuilder();for(byte b:h)s.append(String.format(Locale.ROOT,"%02x",b&255));return s.toString();
+        char[] hex=new char[h.length*2];final char[] digits="0123456789abcdef".toCharArray();for(int i=0;i<h.length;i++){hex[i*2]=digits[(h[i]&255)>>>4];hex[i*2+1]=digits[h[i]&15];}return new String(hex);
     }
     public static byte[] bytes(InputStream in,int max)throws IOException{
         try(InputStream input=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -173,11 +173,18 @@ public final class StorageAccess {
         }
     }
     public synchronized Ref save(Ref dir,String name,Ref existing,byte[] data)throws Exception{
+        return saveInternal(dir,name,existing,data,null,false);
+    }
+    synchronized Ref saveChecked(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal)throws Exception{
+        return saveInternal(dir,name,existing,data,expectedOriginal,true);
+    }
+    private Ref saveInternal(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,boolean checkOriginal)throws Exception{
         String id=hash((dir.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         File meta=new File(journalDir(),id+".json"), backup=new File(journalDir(),id+".bak");
         if(meta.exists())throw new IOException("上次保存尚未恢复，请先重试保存队列");
         Ref target=existing;
         byte[] old=existing==null?null:read(existing,16*1024*1024);
+        if(checkOriginal&&!Arrays.equals(old,expectedOriginal))throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
         if(old!=null)try(FileOutputStream out=new FileOutputStream(backup)){out.write(old);out.getFD().sync();}
         // For new documents, persist the allocated URI before writing any content.
         if(target==null)target=create(dir,name,"application/rdf+xml");
@@ -200,7 +207,9 @@ public final class StorageAccess {
     }
     public synchronized int recoverFor(Ref directory,String name)throws Exception{return recoverOnly(hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
     private int recoverOnly(String id){
-        int unresolved=0;File[] files=journalDir().listFiles((d,n)->n.endsWith(".json")&&(id==null||n.equals(id+".json")));
+        int unresolved=0;File[] files;
+        if(id==null)files=journalDir().listFiles((d,n)->n.endsWith(".json"));
+        else{File intent=new File(journalDir(),id+".json");files=intent.isFile()?new File[]{intent}:new File[0];}
         if(files==null)return 0;
         for(File f:files)try{
             JSONObject j=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));

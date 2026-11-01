@@ -1,0 +1,61 @@
+package com.animeshelf.app;
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.*;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class SettingsLayoutTest {
+    LibraryDatabaseTest f;
+    @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();MetadataWriteService.running=false;}
+    static void settle()throws Exception{for(int n=0;n<4;n++){TaskUi.worker.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
+    static View text(View root,String label){if(root instanceof TextView&&label.contentEquals(((TextView)root).getText()))return root;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++){View found=text(((ViewGroup)root).getChildAt(n),label);if(found!=null)return found;}return null;}
+    static int images(View root){int count=root instanceof ImageView?1:0;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)count+=images(((ViewGroup)root).getChildAt(n));return count;}
+    static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}
+    @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
+        try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();assertEquals(12,actions(a.body).size());assertEquals(0,images(a.body));
+            for(String removed:new String[]{"仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
+            for(String retained:new String[]{"统一文件授权","待保存与冲突处理","文件任务与未完成项目","文件夹包含／排除","查找完全相同的文件","大文件（20MB 以上）","恢复未完成的文件操作","导出本地图库备份","预览并恢复备份","主题","清理缩略图缓存"})assertNotNull(retained,text(a.body,retained));
+            ((View)text(a.body,"待保存与冲突处理").getParent()).performClick();assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+            ((View)text(a.body,"统一文件授权").getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
+        }
+    }
+    @Test public void removedDedicatedApisAreAbsentWhileSharedManagementRemains()throws Exception{
+        for(String method:new String[]{"tree","grants","cleanTags"})for(java.lang.reflect.Method declared:ToolsActivity.class.getDeclaredMethods())assertNotEquals(method,declared.getName());
+        for(java.lang.reflect.Method method:TagAndAlbumTools.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("tags","groups").contains(method.getName()));
+        for(java.lang.reflect.Method method:LibraryOps.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("alias","mergeTag").contains(method.getName()));
+        TagGroupUi.class.getDeclaredMethod("manage",Activity.class,Runnable.class);TagAndAlbumTools.class.getDeclaredMethod("albums",Activity.class,Runnable.class);
+        long tag=f.db.createTag("保留的标签");try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){TagGroupUi.tagMenu(host.get(),f.db.getTag(tag),()->{});AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(3,dialog.getListView().getAdapter().getCount());}
+    }
+    @Test public void savingFromOverflowStillCoversAllPendingRecordsAndUsesBackgroundBatch()throws Exception{
+        for(int n=0;n<205;n++){Models.MediaItem m=new Models.MediaItem();m.uri="content://settings-test/"+n;m.name="pending-"+n+".jpg";m.relativePath="Test/";long id=f.db.upsertMedia(m);f.db.setRating(id,3);}
+        try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
+            MetadataStatusActivity a=host.get();settle();View root=a.getWindow().getDecorView();assertNull(text(root,"查看失败原因"));assertNull(text(root,"授权文件写入"));assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"继续保存"));assertEquals(0,images(a.body));assertEquals(205,a.pending);
+            PopupMenu menu=a.menu();assertEquals("保存全部未保存改动",menu.getMenu().findItem(0).getTitle());assertEquals(1,menu.getMenu().size());assertTrue(menu.getMenu().performIdentifierAction(0,0));settle();MetadataWriteBatch.Run run=new MetadataWriteBatch(f.context).latest();assertNotNull(run);assertEquals(205,run.total);assertEquals(205,f.scalar("SELECT COUNT(*) FROM metadata_save_items"));Intent service=Shadows.shadowOf(a).getNextStartedService();assertEquals(MetadataWriteService.class.getName(),service.getComponent().getClassName());assertEquals(run.id,service.getLongExtra("run",0));
+        }
+    }
+    @Test public void pausedBatchMenuResumesSameRunAndEndingItPreservesPendingChanges()throws Exception{
+        Models.MediaItem m=f.media("paused.jpg");f.db.setRating(m.id,4);MetadataWriteBatch batch=new MetadataWriteBatch(f.context);long id=batch.create(null,false).id;batch.finish(id,"PAUSED",null);
+        try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
+            MetadataStatusActivity a=host.get();settle();PopupMenu menu=a.menu();assertFalse(menu.getMenu().findItem(0).isEnabled());assertNotNull(menu.getMenu().findItem(1));menu.getMenu().performIdentifierAction(1,0);settle();assertEquals(id,Shadows.shadowOf(a).getNextStartedService().getLongExtra("run",0));
+            menu=a.menu();menu.getMenu().performIdentifierAction(3,0);AlertDialog confirmation=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();confirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();assertEquals("CANCELLED",batch.get(id).status);assertEquals("PENDING",f.state(m.id));assertNotNull(f.db.getMedia(m.id));
+        }
+    }
+    @Test public void failureRowsOpenExistingConflictResolutionAndEmptyPageHasNoExtraControls()throws Exception{
+        Models.MediaItem m=f.media("conflict.jpg");f.db.setRating(m.id,4);f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='CONFLICT',error='外部文件与图库同时有修改' WHERE media_id=?",new Object[]{m.id});
+        try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
+            MetadataStatusActivity a=host.get();settle();assertNotNull(text(a.body,m.name));((View)text(a.body,m.name).getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED'");a.reload();settle();assertEquals(0,a.pending);assertEquals(0,actions(a.body).size());assertNull(text(a.body,"上一页"));assertNull(text(a.body,"下一页"));
+        }
+    }
+}

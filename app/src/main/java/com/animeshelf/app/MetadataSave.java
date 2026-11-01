@@ -2,7 +2,6 @@ package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
 import android.database.Cursor;
-import android.widget.*;
 import java.util.*;
 
 /** Explicit save-all covers the library, not the currently loaded thumbnail page. */
@@ -13,9 +12,13 @@ final class MetadataSave {
     }
     static final class Result {int total,saved,unfinished;final List<String> errors=new ArrayList<>();String message(){return "已写入文件 "+saved+" / "+total+" 张"+(unfinished==0?"。":"；未完成 "+unfinished+" 张。\n\n"+String.join("\n",errors));}}
     static Result saveAll(Context c,TaskUi.Progress progress)throws Exception{
-        List<Row> snapshot=rows(c,0,Integer.MAX_VALUE);Result result=new Result();result.total=snapshot.size();SidecarManager sidecar=new SidecarManager(c,AppDatabase.get(c));
-        for(Row row:snapshot){if(progress!=null){progress.check();progress.set((result.saved+result.unfinished+1)+" / "+result.total+" · "+row.name);}if(sidecar.exportById(row.id))result.saved++;else{result.unfinished++;if(result.errors.size()<10){String error="记录已变化，请刷新";try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery("SELECT status,error FROM sidecar_jobs WHERE media_id=?",new String[]{""+row.id})){if(q.moveToFirst())error=q.isNull(1)?"PENDING".equals(q.getString(0))?"保存期间又有新改动，请再次保存":"文件任务未完成或图片暂不可访问":q.getString(1);}result.errors.add(row.name+"："+error);}}}return result;
+        MetadataWriteBatch batch=new MetadataWriteBatch(c);MetadataWriteBatch.Run run=batch.create(null,false);
+        run=batch.run(run.id,new MetadataWriteBatch.Progress(){public boolean stopped(){return progress!=null&&progress.cancelled;}public void update(MetadataWriteBatch.Run r){if(progress!=null)progress.set(r.processed+" / "+r.total);}});
+        Result result=new Result();if(run==null)return result;result.total=run.total;result.saved=run.saved;result.unfinished=run.total-run.saved;
+        try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery("SELECT COALESCE(m.name,'图片 '||i.media_id),i.error FROM metadata_save_items i LEFT JOIN media m ON m.id=i.media_id WHERE i.run_id=? AND i.status='FAILED' ORDER BY i.media_id LIMIT 10",new String[]{""+run.id})){while(q.moveToNext())result.errors.add(q.getString(0)+"："+q.getString(1));}return result;
     }
-    static void show(Activity a,Runnable refresh){TaskUi.result(a,"保存全部未保存改动",p->saveAll(a,p),result->{if(refresh!=null)refresh.run();a.sendBroadcast(new Intent(a.getPackageName()+".FILES_CHANGED").setPackage(a.getPackageName()));new AlertDialog.Builder(a).setTitle("元数据保存结果").setMessage(result.message()).setPositiveButton("查看完整保存状态",(d,n)->a.startActivity(new Intent(a,MetadataStatusActivity.class))).setNegativeButton("关闭",null).show();});}
-    static LinearLayout bar(Activity a,Runnable refresh){LinearLayout box=new LinearLayout(a);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(Ui.dp(a,12),Ui.dp(a,6),Ui.dp(a,12),Ui.dp(a,6));LinearLayout actions=new LinearLayout(a);Button save=Ui.button(a,"保存全部未保存改动"),status=Ui.button(a,"查看失败原因");save.setTextColor(a.getColor(R.color.accent));actions.addView(save,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));actions.addView(status,new LinearLayout.LayoutParams(-2,Ui.dp(a,48)));save.setOnClickListener(v->show(a,refresh));status.setOnClickListener(v->a.startActivity(new Intent(a,MetadataStatusActivity.class)));box.addView(actions);box.addView(Ui.muted(a,"处理图库全部未保存改动；外部冲突保留，单独核对。"));return box;}
+    static void confirm(Activity a){if(MetadataWriteService.running){Ui.toast(a,"正在保存元数据");return;}TaskUi.load(a,"读取保存状态",()->new MetadataWriteBatch(a).latest(),run->confirm(a,run));}
+    static void confirm(Activity a,MetadataWriteBatch.Run run){if(MetadataWriteService.running){Ui.toast(a,"正在保存元数据");return;}String message=run!=null&&run.active()?"先继续当前未完成的保存批次；其他新改动可在之后再次保存。"+(run.force?"该批次采用图库数据，将覆盖对应 XMP 字段。":"外部冲突会保留供核对。"):"确认保存图库中全部未保存的元数据到 XMP？外部冲突会保留供核对。";Ui.confirm(a,"保存全部元数据",message,()->show(a,null));}
+    static void show(Activity a,Runnable refresh){start(a,null,false);}
+    static void start(Activity a,List<Long> ids,boolean force){TaskUi.load(a,"准备保存元数据",()->new MetadataWriteBatch(a).create(ids,force),run->{MetadataWriteService.start(a,run.id);if(a instanceof MetadataStatusActivity)((MetadataStatusActivity)a).reload();else a.startActivity(new Intent(a,MetadataStatusActivity.class));});}
 }

@@ -24,6 +24,7 @@ final class LibrarySchema {
         for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
             db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_metadata_scan ON media(volume,folder_key,id) WHERE deleted=0 AND excluded=0 AND offline=0");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
@@ -31,6 +32,10 @@ final class LibrarySchema {
         db.execSQL("INSERT OR IGNORE INTO library_settings VALUES('sync_import','0')");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_jobs(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'SAVED',baseline_hash TEXT,file_modified INTEGER DEFAULT 0,file_size INTEGER DEFAULT 0,error TEXT,saved_at INTEGER DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_receipts(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL,expected_hash TEXT NOT NULL,target TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS metadata_save_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,status TEXT NOT NULL,total INTEGER DEFAULT 0,processed INTEGER DEFAULT 0,saved INTEGER DEFAULT 0,failed INTEGER DEFAULT 0,force_write INTEGER DEFAULT 0,epoch INTEGER NOT NULL,updated_at INTEGER NOT NULL,error TEXT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS metadata_save_items(run_id INTEGER REFERENCES metadata_save_runs(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,volume TEXT NOT NULL,folder TEXT NOT NULL,saved_before INTEGER DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDING',error TEXT,PRIMARY KEY(run_id,media_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_save_work ON metadata_save_items(run_id,status,volume,folder,media_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
         Set<String> groupColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tag_groups)",null)){while(q.moveToNext())groupColumns.add(q.getString(1));}
@@ -40,16 +45,12 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_usage_recent ON tag_usage(last_used DESC,tag_id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_usage_frequent ON tag_usage(use_count DESC,last_used DESC,tag_id DESC)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_group_items(group_id INTEGER REFERENCES tag_groups(id) ON DELETE CASCADE,tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE,PRIMARY KEY(group_id,tag_id))");
-        db.execSQL("CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,tags TEXT NOT NULL)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS import_profiles(name TEXT PRIMARY KEY,config TEXT NOT NULL)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS label_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,field TEXT NOT NULL,pattern TEXT NOT NULL,tags TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS folder_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,volume TEXT NOT NULL,path TEXT NOT NULL,mode TEXT NOT NULL,UNIQUE(volume,path))");
         db.execSQL("CREATE TABLE IF NOT EXISTS folder_covers(folder TEXT PRIMARY KEY,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS custom_media_order(scope TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,position INTEGER NOT NULL,PRIMARY KEY(scope,media_id))");
         db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,spec TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at INTEGER NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,undone INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS file_journal(id INTEGER PRIMARY KEY AUTOINCREMENT,media_id INTEGER,operation TEXT,status TEXT,source TEXT,destination TEXT,payload TEXT)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS import_staging(id INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT,media_id INTEGER REFERENCES media(id) ON DELETE CASCADE,source TEXT,data TEXT,UNIQUE(job,media_id))");
         db.execSQL("CREATE TABLE IF NOT EXISTS scan_state(volume TEXT PRIMARY KEY,version TEXT,generation INTEGER DEFAULT 0)");
         String guard="(SELECT value FROM library_settings WHERE key='sync_import')='0'";
         // Avoid a conflict entirely: SQLite propagates an outer REPLACE policy into triggers.

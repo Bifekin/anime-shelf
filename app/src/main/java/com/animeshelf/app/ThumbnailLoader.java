@@ -18,7 +18,7 @@ public final class ThumbnailLoader {
     final ThreadPoolExecutor workers;final Handler main=new Handler(Looper.getMainLooper());
     final Map<String,Request> requests=new HashMap<>();final File disk;
     int writes;final Object diskLock=new Object();
-    public static synchronized ThumbnailLoader get(Context c){if(INSTANCE==null)INSTANCE=new ThumbnailLoader(c.getApplicationContext());return INSTANCE;}
+    public static synchronized ThumbnailLoader get(Context c){Context app=c.getApplicationContext();if(INSTANCE==null||INSTANCE.context!=app){if(INSTANCE!=null)INSTANCE.workers.shutdownNow();INSTANCE=new ThumbnailLoader(app);}return INSTANCE;}
     private ThumbnailLoader(Context c){
         context=c;disk=new File(c.getCacheDir(),"thumbnails-v2");disk.mkdirs();
         memory=new LruCache<String,Bitmap>((int)Math.min(32*1024*1024,Runtime.getRuntime().maxMemory()/10)){

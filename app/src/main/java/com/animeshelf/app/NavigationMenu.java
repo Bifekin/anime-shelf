@@ -20,13 +20,13 @@ public final class NavigationMenu {
     }
     public static void show(Activity a,int selected,IntConsumer select){
         Dialog dialog=new Dialog(a);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);ScrollView scroll=new ScrollView(a);scroll.setFillViewport(true);scroll.setBackgroundColor(0xff383838);LinearLayout root=new LinearLayout(a);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(0,Ui.dp(a,8),0,Ui.dp(a,16));scroll.addView(root);
-        TextView heading=new TextView(a);heading.setText("次元相册");heading.setTextColor(0xffc2c2c2);heading.setTextSize(13);heading.setPadding(Ui.dp(a,20),Ui.dp(a,8),0,Ui.dp(a,8));root.addView(heading);Map<Integer,TextView> badges=new HashMap<>();
-        for(int i=0;i<LABELS.length;i++){
+        Map<Integer,TextView> badges=new HashMap<>();
+        for(int i=0;i<LABELS.length;i++){if(i==UNTAGGED)continue;
             if(i==IMPORT||i==SETTINGS){View line=new View(a);line.setBackgroundColor(0xff505050);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(a,1));lp.topMargin=Ui.dp(a,8);lp.bottomMargin=Ui.dp(a,8);root.addView(line,lp);}
             final int index=i;boolean active=i==selected;int color=active?0xffffd54f:0xffeeeeee;LinearLayout row=new LinearLayout(a);row.setId(IDS[i]);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(a,18),0,Ui.dp(a,18),0);row.setContentDescription(LABELS[i]);row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22ffffff),new android.graphics.drawable.ColorDrawable(active?0xff424242:0xff383838),null));
             ImageView icon=new ImageView(a);icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[i],active?color:0xffbdbdbd));row.addView(icon,new LinearLayout.LayoutParams(Ui.dp(a,24),Ui.dp(a,24)));TextView label=new TextView(a);label.setText(LABELS[i]);label.setTextSize(16);label.setTextColor(color);LinearLayout.LayoutParams textLp=new LinearLayout.LayoutParams(0,-2,1);textLp.leftMargin=Ui.dp(a,28);row.addView(label,textLp);TextView badge=new TextView(a);badge.setTextColor(active?color:0xffb0b0b0);badge.setTextSize(14);row.addView(badge);badges.put(i,badge);root.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(a,50)));row.setOnClickListener(v->{dialog.dismiss();select.accept(index);});
         }
         dialog.setContentView(scroll);dialog.show();Window w=dialog.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(Math.min(Ui.dp(a,304),a.getResources().getDisplayMetrics().widthPixels-Ui.dp(a,56)),-1);w.setGravity(Gravity.START);w.setDimAmount(.5f);}
-        TaskUi.worker.execute(()->{try{Map<Integer,Integer> values=counts(AppDatabase.get(a));a.runOnUiThread(()->{if(dialog.isShowing()&&!a.isFinishing())for(Map.Entry<Integer,Integer> entry:values.entrySet())badges.get(entry.getKey()).setText(java.text.NumberFormat.getIntegerInstance().format(entry.getValue()));});}catch(Exception ignored){}});
+        TaskUi.worker.execute(()->{try{Map<Integer,Integer> values=counts(AppDatabase.get(a));a.runOnUiThread(()->{if(dialog.isShowing()&&!a.isFinishing())for(Map.Entry<Integer,Integer> entry:values.entrySet())if(badges.containsKey(entry.getKey()))badges.get(entry.getKey()).setText(java.text.NumberFormat.getIntegerInstance().format(entry.getValue()));});}catch(Exception ignored){}});
     }
 }

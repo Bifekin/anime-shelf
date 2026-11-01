@@ -32,12 +32,10 @@ public final class TagGroupUi {
     }
     public static void tagMenu(Activity a,Models.Tag tag,Runnable changed){
         AppDatabase db=AppDatabase.get(a);
-        MenuUi.show(a,tag.name,"标签资料与整理",new MenuUi.Entry[]{MenuUi.entry("重命名","edit","图片中的标签名称会一起更新","资料"),MenuUi.entry("所属标签组","folder","一个标签可以属于多个组","资料"),MenuUi.entry("添加搜索别名","tag","用其他名称查找同一个标签","资料"),MenuUi.entry("合并到其他标签","copy","保留原名称作为搜索别名","整理"),MenuUi.danger("删除标签","trash","移除标签及其关联，保留图片","整理")},n->{
+        MenuUi.show(a,tag.name,"标签资料与整理",new MenuUi.Entry[]{MenuUi.entry("重命名","edit","图片中的标签名称会一起更新","资料"),MenuUi.entry("所属标签组","folder","一个标签可以属于多个组","资料"),MenuUi.danger("删除标签","trash","移除标签及其关联，保留图片","整理")},n->{
             if(n==0)TagUi.input(a,"重命名标签","新名称",tag.name,name->{if(!db.renameTag(tag.id,name))throw new IllegalArgumentException("名称重复或修改失败");changed.run();});
             if(n==1)membership(a,tag.id,changed);
-            if(n==2)TagUi.input(a,"添加别名","例如中文名、英文名或旧名称","",alias->{new LibraryOps(a).alias(tag.id,alias);changed.run();});
-            if(n==3)TagPicker.choose(a,target->TagUi.confirm(a,"合并标签",tag.name+" → "+target+"\n会更新图片标签并保留旧名称为别名。",()->TaskUi.run(a,"合并标签",p->{new LibraryOps(a).mergeTag(tag.id,new LibraryOps(a).resolveTag(target));MetadataQueue.changed(a);return "合并完成";},changed)));
-            if(n==4)TagUi.confirm(a,"删除标签","会从所有图片和标签组中移除此标签，不删除图片。",()->{db.deleteTag(tag.id);MetadataQueue.changed(a);changed.run();});
+            if(n==2)TagUi.confirm(a,"删除标签","会从所有图片和标签组中移除此标签，不删除图片。",()->{db.deleteTag(tag.id);MetadataQueue.changed(a);changed.run();});
         });
     }
     public static void membership(Activity a,long tag,Runnable changed){

@@ -5,9 +5,10 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class RenameSpec {
-    public String pattern="{name}";public long start=1,step=1,now=System.currentTimeMillis();public int digits=4;
+    public String literalStem;public String pattern="{name}";public long start=1,step=1,now=System.currentTimeMillis();public int digits=4;
     static String date(long time,String format){return time>0?new SimpleDateFormat(format,Locale.ROOT).format(new Date(time)):"";}
     public String name(Models.MediaItem m,int index){
+        if(literalStem!=null){int dot=m.name.lastIndexOf('.');String extension=dot>0?m.name.substring(dot):"";if(literalStem.trim().isEmpty()||literalStem.equals(".")||literalStem.equals("..")||literalStem.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*"))throw new IllegalArgumentException("请输入有效的文件名");String result=literalStem+extension;if(result.getBytes(StandardCharsets.UTF_8).length>255)throw new IllegalArgumentException("文件名超过 255 字节");return result;}
         if(start<0||step<1||digits<0||digits>12)throw new IllegalArgumentException("起点不能为负，步长至少 1，补零位数为 0–12");
         long number;try{number=Math.addExact(start,Math.multiplyExact((long)index,step));}catch(ArithmeticException e){throw new IllegalArgumentException("计数器超出范围");}
         String count=Long.toString(number);while(count.length()<digits)count="0"+count;

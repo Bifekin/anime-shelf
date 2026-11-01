@@ -5,7 +5,7 @@ import java.time.*;
 import static org.junit.Assert.*;
 
 public class MediaSectionsTest {
-    static Models.MediaItem media(long id,String name,String date){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name=name;m.dateAdded=Instant.parse(date).toEpochMilli();return m;}
+    static Models.MediaItem media(long id,String name,String date){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name=name;m.dateAdded=Instant.parse(date).toEpochMilli();m.dateModified=m.dateAdded;return m;}
     @Test public void fullWidthHeadingsDoNotFillBlankCellsWithTheNextDate(){
         List<Models.MediaItem> items=Arrays.asList(media(1,"a","2026-10-26T10:00:00Z"),media(2,"b","2026-10-26T09:00:00Z"),media(3,"c","2026-10-25T10:00:00Z"));
         List<MediaSections.Row> rows=MediaSections.rows(items,3,"day","date",1,Collections.singletonMap("2026-10-26",250),TimeZone.getTimeZone("UTC"));assertEquals(4,rows.size());assertTrue(rows.get(0).header);assertEquals(250,rows.get(0).count);assertEquals(2,rows.get(1).end);assertTrue(rows.get(2).header);assertEquals(2,rows.get(3).start);

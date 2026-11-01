@@ -121,15 +121,15 @@ public class MediaAdapter extends BaseAdapter {
         video.setText(item.offline?"离线":"视频");
         video.setVisibility(item.video||item.offline ? View.VISIBLE : View.GONE);
         fav.setVisibility(item.favorite ? View.VISIBLE : View.GONE);
-        if (item.rating > 0) {
+        boolean showFilename=context.getSharedPreferences("display",0).getBoolean("showFilenames",false);
+        if (item.rating > 0&&!showFilename) {
             rating.setText(String.join("",java.util.Collections.nCopies(Math.min(5,item.rating),"★")));rating.setContentDescription("评分："+item.rating+" 星");
             rating.setVisibility(View.VISIBLE);
         } else {
             rating.setVisibility(View.GONE);
         }
         TextView filename=v.findViewById(R.id.mediaFilename);filename.setText(item.name);
-        filename.setVisibility(context.getSharedPreferences("display",0).getBoolean("showFilenames",false)?View.VISIBLE:View.GONE);
-        ((android.widget.FrameLayout.LayoutParams)filename.getLayoutParams()).bottomMargin=Ui.dp(context,item.rating>0?18:0);
+        filename.setVisibility(showFilename?View.VISIBLE:View.GONE);
         boolean sel = selectionMode && selected.contains(item.id);
         overlay.setVisibility(sel ? View.VISIBLE : View.GONE);
         v.setSelected(sel);v.setActivated(sel);

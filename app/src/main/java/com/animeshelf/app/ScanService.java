@@ -33,8 +33,8 @@ public class ScanService extends Service {
         startForeground(18,notification(status),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         MediaScanner task=new MediaScanner(this,AppDatabase.get(this));scanner=task;
         worker.execute(()->{MediaScanner.Callback callback=new MediaScanner.Callback(){
-            public void onProgress(int done,int total){String progress=(gps?"GPS 已检查 ":"已处理 ")+done+" / "+total;main.post(()->{if(destroyed||scanner!=task)return;status=progress;if(android.os.Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)nm.notify(18,notification(status));});}
-            public void onDone(int n){main.post(()->{if(destroyed||scanner!=task)return;status=gps?"GPS 检查完成：确认 "+n+" 个，其他来源保持未知":"扫描完成："+n+" 个媒体";sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finishScan();});}
+            public void onProgress(int done,int total){String progress=(gps?"GPS 已检查 ":task.phase+" ")+done+" / "+total;main.post(()->{if(destroyed||scanner!=task)return;status=progress;if(android.os.Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)nm.notify(18,notification(status));});}
+            public void onDone(int n){main.post(()->{if(destroyed||scanner!=task)return;status=gps?"GPS 检查完成：确认 "+n+" 个，其他来源保持未知":"扫描完成："+n+" 个媒体\n"+task.metadataSummary();sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finishScan();});}
             public void onError(String s){main.post(()->{if(!destroyed&&scanner==task){status=s;finishScan();}});}
         };if(gps)task.scanGps(callback);else task.scan(callback);});
     }

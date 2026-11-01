@@ -34,7 +34,7 @@ public class TagGroupsTest {
     }
     @Test public void groupFilterMatchesAnyMemberWithoutDuplicateImagesAndAliasSearchIsScoped()throws Exception{
         long a=db.createTag("角色甲"),b=db.createTag("角色乙"),c=db.createTag("角色丙"),group=groups.create("作品");groups.setMembers(group,Arrays.asList(a,b));
-        new LibraryOps(context).alias(a,"character_a");long both=media("both.png"),other=media("other.png");db.addTagToMedia(both,a,"MANUAL",1);db.addTagToMedia(both,b,"MANUAL",1);db.addTagToMedia(other,c,"MANUAL",1);
+        SearchNameFixture.put(context,a,"character_a");long both=media("both.png"),other=media("other.png");db.addTagToMedia(both,a,"MANUAL",1);db.addTagToMedia(both,b,"MANUAL",1);db.addTagToMedia(other,c,"MANUAL",1);
         LibraryQuery q=new LibraryQuery();q.mode="tagGroup";q.id=group;assertEquals(Collections.singletonList(both),q.ids(db));assertEquals(1,q.count(db));assertEquals(1,q.page(db,0,240).size());
         assertEquals(a,groups.tags(group,"character_a",200).get(0).id);assertTrue(groups.tags(TagGroups.UNGROUPED,"character_a",200).isEmpty());
         groups.setMembers(group,Collections.singletonList(c));assertEquals(Collections.singletonList(other),q.ids(db));assertEquals(2,db.getTagsForMedia(both).size());
@@ -60,9 +60,9 @@ public class TagGroupsTest {
         bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));groups.delete(group);LibraryBackup.restore(context,inspected);
         assertEquals(2,groups.forTag(child).size());assertEquals(2,groups.groups().size());
     }
-    @Test public void mergingTagsUnionsTheirGroupsAndRemainsFlat()throws Exception{
+    @Test public void renamingTagsKeepsGroupsAndRejectsDuplicateGroupNames()throws Exception{
         long from=db.createTag("旧角色"),to=db.createTag("新角色"),a=groups.create("角色"),b=groups.create("作品");groups.setForTag(from,Arrays.asList(a,b));groups.add(a,to);
-        new LibraryOps(context).mergeTag(from,to);assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(to));assertEquals(1,scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));
+        assertTrue(db.renameTag(from,"重命名角色"));assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(from));assertEquals(Collections.singleton(a),groups.forTag(to));assertEquals(2,scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));
         try{groups.saveDefinition(b,"角色",Collections.singleton(to),0,0);fail();}catch(IllegalArgumentException expected){}assertEquals(b,groups.saveDefinition(b,"新作品",Collections.singleton(to),0,0));
     }
     @After public void close(){if(db!=null)db.close();}

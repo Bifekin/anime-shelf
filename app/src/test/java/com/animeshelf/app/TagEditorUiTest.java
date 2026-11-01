@@ -26,7 +26,7 @@ public class TagEditorUiTest {
         }
     }
     @Test public void aliasesSuppressDuplicateCreationAndClearNeverDiscardsDraft(){
-        new LibraryOps(c).alias(fixture.some,"character");
+        SearchNameFixture.put(c,fixture.some,"character");
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
             drain();TagEditorActivity a=host.get();a.stage("新的标签");a.search.setText("character");a.rebuild();drain();assertEquals(View.GONE,a.addTag.getVisibility());assertEquals(View.VISIBLE,a.clear.getVisibility());a.clear.performClick();drain();assertEquals("",a.search.getText().toString());assertTrue(a.draft.dirty());assertTrue(a.draft.names.containsKey("新的标签"));assertFalse(a.isFinishing());
         }

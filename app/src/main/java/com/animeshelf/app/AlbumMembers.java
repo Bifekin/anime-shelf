@@ -22,8 +22,4 @@ final class AlbumMembers {
             sql.setTransactionSuccessful();return remove?existing:ids.size()-existing;
         }finally{sql.endTransaction();}
     }
-    static int undoRemove(AppDatabase db,JSONObject entry)throws Exception{
-        long album=entry.getLong("album");if(AlbumOps.require(db,album).smart)throw new IllegalArgumentException("原相册已变为智能相册，不能恢复成员");int restored=0;JSONArray removed=entry.getJSONArray("removed");SQLiteDatabase sql=db.getWritableDatabase();
-        for(int n=0;n<removed.length();n++){JSONObject item=removed.getJSONObject(n);long id=item.getLong("id");if(db.getMedia(id)==null)continue;ContentValues value=new ContentValues();value.put("album_id",album);value.put("media_id",id);value.put("position",item.getLong("position"));value.put("added_at",item.getLong("addedAt"));if(sql.insertWithOnConflict("album_items",null,value,SQLiteDatabase.CONFLICT_IGNORE)>0)restored++;}return restored;
-    }
 }

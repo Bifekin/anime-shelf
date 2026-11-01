@@ -66,15 +66,15 @@ public class MediaBrowseTest {
     }
     @Test public void compactMenuHasOnlyFourActionsAndWorkingViewSubmenu(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
-            Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);int[] calls={0,0,0};PopupMenu menu=MediaBrowseUi.menu(a,anchor,new LibraryQuery(),()->calls[0]++,()->calls[1]++,()->calls[2]++);
-            assertEquals(5,menu.getMenu().size());String[] labels={"更改视图","切换文件名可见","设置自定义排序","对全部结果批量操作"};for(int i=0;i<4;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertEquals(3,menu.getMenu().getItem(0).getSubMenu().size());
-            menu.getMenu().performIdentifierAction(11,0);assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));menu.getMenu().performIdentifierAction(1,0);assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));menu.getMenu().performIdentifierAction(2,0);menu.getMenu().performIdentifierAction(3,0);assertArrayEquals(new int[]{2,1,1},calls);menu.dismiss();
+            Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);int[] calls={0,0};PopupMenu menu=MediaBrowseUi.menu(a,anchor,new LibraryQuery(),()->calls[0]++,()->calls[1]++);
+            assertEquals(4,menu.getMenu().size());String[] labels={"更改视图","切换文件名可见","设置自定义排序"};for(int i=0;i<3;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertEquals(3,menu.getMenu().getItem(0).getSubMenu().size());
+            menu.getMenu().performIdentifierAction(11,0);assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));menu.getMenu().performIdentifierAction(1,0);assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));menu.getMenu().performIdentifierAction(2,0);assertNull(menu.getMenu().findItem(3));assertArrayEquals(new int[]{2,1},calls);menu.dismiss();
         }
     }
     @Test public void pendingMenuAddsGlobalSaveAndStatusWithoutChangingOtherMenus(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);LibraryQuery q=new LibraryQuery();q.filter="pending";q.filename="no-match";
-            PopupMenu menu=MediaBrowseUi.menu(a,anchor,q,()->{},()->{},()->{});assertEquals(7,menu.getMenu().size());assertEquals("保存全部元数据",menu.getMenu().findItem(4).getTitle());assertEquals("元数据保存状态",menu.getMenu().findItem(5).getTitle());
+            PopupMenu menu=MediaBrowseUi.menu(a,anchor,q,()->{},()->{});assertEquals(5,menu.getMenu().size());assertNull(menu.getMenu().findItem(4));assertEquals("元数据保存状态",menu.getMenu().findItem(5).getTitle());
             menu.getMenu().performIdentifierAction(5,0);assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());menu.dismiss();
             assertFalse(MetadataSave.rows(a,0,100).isEmpty());assertEquals(0,q.count(db));
         }
@@ -98,12 +98,12 @@ public class MediaBrowseTest {
     @Test public void categoryMetadataPageHasNoDuplicateSaveBar()throws Exception{
         LibraryQuery q=new LibraryQuery();q.filter="pending";
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,new Intent(c,GalleryActivity.class).putExtra("query",q.json())).setup()){
-            GalleryActivity a=host.get();drain((PagedGrid)field(a,"pager"));assertNull(a.findViewById(R.id.metadataSaveBar));assertNull(ActivitySmokeTest.text(a.getWindow().getDecorView(),"保存全部未保存改动"));assertNull(ActivitySmokeTest.text(a.getWindow().getDecorView(),"查看失败原因"));a.findViewById(R.id.btnSelect).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(7,menu.getMenu().size());assertEquals("保存全部元数据",menu.getMenu().findItem(4).getTitle());menu.dismiss();
+            GalleryActivity a=host.get();drain((PagedGrid)field(a,"pager"));assertNull(a.findViewById(R.id.metadataSaveBar));assertNull(ActivitySmokeTest.text(a.getWindow().getDecorView(),"保存全部未保存改动"));assertNull(ActivitySmokeTest.text(a.getWindow().getDecorView(),"查看失败原因"));a.findViewById(R.id.btnSelect).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(5,menu.getMenu().size());assertNull(menu.getMenu().findItem(4));menu.dismiss();
         }
     }
-    @Test public void filenamePresentationKeepsStarsAndBadgesAndResetsOnRecycling(){
+    @Test public void filenamePresentationReplacesStarsKeepsBadgesAndResetsOnRecycling(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
-            MediaAdapter adapter=new MediaAdapter(host.get());adapter.setItems(new LibraryQuery().page(db,0,10));int position=adapter.getItem(0).id==first?0:1;GridView grid=new GridView(host.get());c.getSharedPreferences("display",0).edit().putBoolean("showFilenames",true).commit();View row=adapter.getView(position,null,grid);TextView filename=row.findViewById(R.id.mediaFilename);assertEquals("abc_100%.jpg",filename.getText().toString());assertEquals(View.VISIBLE,filename.getVisibility());assertEquals(Ui.dp(c,18),((FrameLayout.LayoutParams)filename.getLayoutParams()).bottomMargin);assertEquals("★★★★",((TextView)row.findViewById(R.id.badgeRating)).getText().toString());
+            MediaAdapter adapter=new MediaAdapter(host.get());adapter.setItems(new LibraryQuery().page(db,0,10));int position=adapter.getItem(0).id==first?0:1;GridView grid=new GridView(host.get());c.getSharedPreferences("display",0).edit().putBoolean("showFilenames",true).commit();View row=adapter.getView(position,null,grid);TextView filename=row.findViewById(R.id.mediaFilename);assertEquals("abc_100%.jpg",filename.getText().toString());assertEquals(View.VISIBLE,filename.getVisibility());assertEquals(0,((FrameLayout.LayoutParams)filename.getLayoutParams()).bottomMargin);assertEquals(View.GONE,row.findViewById(R.id.badgeRating).getVisibility());
             c.getSharedPreferences("display",0).edit().putBoolean("showFilenames",false).commit();adapter.getView(1-position,row,grid);assertEquals("other.jpg",filename.getText().toString());assertEquals(View.GONE,filename.getVisibility());assertEquals(0,((FrameLayout.LayoutParams)filename.getLayoutParams()).bottomMargin);
         }
     }

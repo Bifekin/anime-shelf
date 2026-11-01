@@ -20,6 +20,7 @@ public class TrashDeletionTest {
     Context context;AppDatabase db;File directory;
     @Before public void setup()throws Exception{
         context=RuntimeEnvironment.getApplication();
+        java.lang.reflect.Field jobs=FileJobs.class.getDeclaredField("instance");jobs.setAccessible(true);FileJobs previousJobs=(FileJobs)jobs.get(null);if(previousJobs!=null)previousJobs.close();jobs.set(null,null);context.deleteDatabase("file_tasks.db");
         java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);
         AppDatabase previous=(AppDatabase)field.get(null);if(previous!=null)previous.close();field.set(null,null);
         context.deleteDatabase("anime_shelf.db");db=AppDatabase.get(context);db.getWritableDatabase();
@@ -42,18 +43,15 @@ public class TrashDeletionTest {
         db.addTagToMedia(item.id,tag,"MANUAL",1);db.addTagToMedia(other.id,tag,"MANUAL",1);
         LibraryOps ops=new LibraryOps(context);ops.edit(Collections.singletonList(item.id),"评分",id->db.setRating(id,5),null);ops.addAlbum(album,Arrays.asList(item.id,other.id),null);
         db.getWritableDatabase().execSQL("UPDATE tags SET cover_media_id=? WHERE id=?",new Object[]{item.id,tag});
-        db.getWritableDatabase().execSQL("INSERT INTO suggestions(media_id,tag_name,confidence,status) VALUES(?,'旧建议',1,'ACCEPTED')",new Object[]{item.id});
-        db.getWritableDatabase().execSQL("INSERT INTO import_staging(job,media_id,data) VALUES('job',?,'{}')",new Object[]{item.id});
         new FileOperations(context).trash(item,null);File bucket=new File(db.getMedia(item.id).path).getParentFile();
         new TrashPurger(context).purge(item.id,null);
         assertFalse(bucket.exists());assertNull(db.getMedia(item.id));assertNotNull(db.getMedia(other.id));assertTrue(new File(other.path).isFile());
-        assertEquals(1,count("media_tags"));assertEquals(1,count("album_items"));assertEquals(0,count("suggestions"));assertEquals(0,count("import_staging"));assertEquals(1,count("sidecar_jobs"));assertEquals(0,count("file_journal"));
+        assertEquals(1,count("media_tags"));assertEquals(1,count("album_items"));assertEquals(1,count("sidecar_jobs"));assertEquals(0,count("file_journal"));
         assertNotNull(db.getTag(tag));assertNotNull(db.getAlbum(album));assertEquals(0,db.getAlbum(album).coverMediaId);
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT cover_media_id FROM tags WHERE id=?",new String[]{""+tag})){assertTrue(q.moveToFirst());assertEquals(0,q.getLong(0));}
         assertEquals(1,count("edit_history"));try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload FROM edit_history",null)){assertTrue(q.moveToFirst());JSONArray added=new JSONObject(q.getString(0)).getJSONArray("added");assertEquals(1,added.length());assertEquals(other.id,added.getLong(0));}
         assertFalse(new SidecarManager(context,db).exportById(item.id,true));assertFalse(new SidecarManager(context,db).importSidecar(item,true));
         XmpCodec.Data stale=new XmpCodec.Data();stale.tags.add("过期扫描");stale.tagsPresent=true;EmbeddedMetadata.apply(context,item,stale);assertEquals(1,count("tags"));
-        new LibraryOps(context).undo(new TaskUi.Progress(null,null));assertEquals(0,count("album_items"));
         try(Cursor q=db.getReadableDatabase().rawQuery("PRAGMA foreign_key_check",null)){assertFalse(q.moveToFirst());}
     }
     @Test public void purgeDeletesCanonicalAndLegacySidecarsWithoutParsingTheirContents()throws Exception{
@@ -125,23 +123,12 @@ public class TrashDeletionTest {
             Intent intent=FilePermissionUi.settings(controller.get());assertEquals(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,intent.getAction());assertEquals("package:"+controller.get().getPackageName(),intent.getData().toString());
         }finally{PermissionEnvironment.allowed=false;}
     }
-    @Test @Config(sdk=34,shadows=PermissionEnvironment.class) public void deniedUnifiedPermissionDoesNotDeleteOrAutomaticallyReopenSettings()throws Exception{
-        PermissionEnvironment.allowed=false;Models.MediaItem item=media("denied.png");String token=SelectionStore.save(context,Collections.singletonList(item.id));
-        Intent intent=new Intent(context,TrashActivity.class).putExtra("selection",token);android.os.Bundle saved=new android.os.Bundle();saved.putBoolean("waiting",true);
-        try(org.robolectric.android.controller.ActivityController<TrashActivity> controller=Robolectric.buildActivity(TrashActivity.class,intent).create(saved).start().resume().visible()){
-            TrashActivity activity=controller.get();activity.requestFolder(item);android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("一次授权本机文件",dialog.getButton(-1).getText().toString());
-            dialog.getButton(-1).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-            org.robolectric.shadows.ShadowActivity.IntentForResult started=Shadows.shadowOf(activity).getNextStartedActivityForResult();assertNotNull(started);assertEquals(FilePermissionUi.REQUEST,started.requestCode);assertEquals("package:"+activity.getPackageName(),started.intent.getData().toString());
-            activity.onActivityResult(FilePermissionUi.REQUEST,android.app.Activity.RESULT_CANCELED,null);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-            assertFalse(activity.waiting);assertTrue(activity.status.getText().toString().contains("没有改动"));assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());assertTrue(new File(item.path).exists());assertNotNull(db.getMedia(item.id));
-        }
-    }
-    @Test public void deleteFromTrashOffersPermanentConfirmationAndUsesThePermissionFlow()throws Exception{
+    @Test public void deleteFromTrashOffersPermanentConfirmationWithoutStartingAnotherPage()throws Exception{
         Models.MediaItem item=media("confirmation.png");new FileOperations(context).trash(item,null);
         try(org.robolectric.android.controller.ActivityController<android.app.Activity> controller=Robolectric.buildActivity(android.app.Activity.class).setup()){
             android.app.Activity activity=controller.get();TrashUi.confirm(activity,Collections.singletonList(item.id));android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(org.robolectric.Shadows.shadowOf(dialog).getTitle().toString().contains("永久删除"));assertTrue(new File(db.getMedia(item.id).path).exists());
-            dialog.getButton(-1).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Intent launched=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull(launched);assertEquals(TrashActivity.class.getName(),launched.getComponent().getClassName());assertTrue(launched.getBooleanExtra("purge",false));assertEquals(Collections.singletonList(item.id),SelectionStore.read(context,launched.getStringExtra("selection")));assertNotNull(db.getMedia(item.id));
+            dialog.getButton(-1).performClick();ActivitySmokeTest.drain();ActivitySmokeTest.drain();assertNull(Shadows.shadowOf(activity).getNextStartedActivity());assertEquals("PURGE",FileJobs.get(context).list().get(0).operation);assertNotNull(db.getMedia(item.id));
         }
     }
     @Test public void sidecarRecoveryIntentsAreRemovedSoTheQueueCannotRecreateDeletedXmp()throws Exception{

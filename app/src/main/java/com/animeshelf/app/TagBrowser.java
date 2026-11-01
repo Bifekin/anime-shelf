@@ -48,7 +48,7 @@ public final class TagBrowser extends LinearLayout {
     void restoreSelection(boolean active,long[] ids){adapter.selecting=active;if(ids!=null)for(long id:ids)if(id>0)adapter.selected.add(id);updateSelection();}
     long[] selectedIds(){return adapter.selected.stream().mapToLong(Long::longValue).toArray();}
     void selectedMore(){
-        if(adapter.selected.size()!=1){Ui.toast(activity,"选择一个标签后可编辑名称、别名和封面");return;}
+        if(adapter.selected.size()!=1){Ui.toast(activity,"选择一个标签后可编辑名称、所属组和封面");return;}
         Models.Tag t=db.getTag(adapter.selected.iterator().next());if(t==null){Ui.toast(activity,"标签已不存在，请刷新");return;}
         PopupMenu menu=new PopupMenu(activity,header.selectionMenu);String[] names={"编辑标签与所属组","更换缩略图","恢复自动缩略图"};for(int i=0;i<names.length;i++)menu.getMenu().add(0,i,i,names[i]);menu.setOnMenuItemClickListener(item->{int n=item.getItemId();
             if(n==0)TagGroupUi.tagMenu(activity,t,this::reload);
@@ -70,8 +70,8 @@ public final class TagBrowser extends LinearLayout {
         if(disposed)return;boolean found=group<=0;for(TagGroups.Group g:new TagGroups(db).groups())if(g.id==group)found=true;if(!found){group=TagGroups.ALL;groupChanged.accept(group);}if(header!=null)header.render();int token=++generation;long selected=group;String text=search.getText().toString(),sort=prefs.getString("tagSort","name");boolean asc=prefs.getBoolean("tagAscending",true),untagged=prefs.getBoolean("showUntaggedTag",true);
         int mode=prefs.getInt("tagView",0),columns=mode==0?prefs.getInt("tagColumns",2):1;grid.setNumColumns(columns);adapter.presentation(mode,columns);
         TaskUi.worker.execute(()->{
-            try{List<Models.Tag> rows=TagCatalog.load(db,selected,text,sort,asc,untagged);int pending=db.getPendingSuggestionCount();Set<Long> valid=new HashSet<>();try(android.database.Cursor c=db.getReadableDatabase().rawQuery("SELECT id FROM tags",null)){while(c.moveToNext())valid.add(c.getLong(0));}
-                activity.runOnUiThread(()->{if(disposed||generation!=token||activity.isFinishing())return;adapter.selected.retainAll(valid);adapter.setItems(rows);updateSelection();grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);empty.setVisibility(rows.isEmpty()?VISIBLE:GONE);empty.setText(!text.isEmpty()?"没有匹配的标签":selected==TagGroups.ALL?"还没有标签\n点右上角菜单进入标签管理新建":"当前标签组还没有标签\n可在标签组管理中添加成员");count.setText((rows.size()-(rows.stream().anyMatch(t->t.id==0)?1:0))+" 个标签"+(pending>0?" · "+pending+" 条导入／规则待确认":""));});
+            try{List<Models.Tag> rows=TagCatalog.load(db,selected,text,sort,asc,untagged);Set<Long> valid=new HashSet<>();try(android.database.Cursor c=db.getReadableDatabase().rawQuery("SELECT id FROM tags",null)){while(c.moveToNext())valid.add(c.getLong(0));}
+                activity.runOnUiThread(()->{if(disposed||generation!=token||activity.isFinishing())return;adapter.selected.retainAll(valid);adapter.setItems(rows);updateSelection();grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);empty.setVisibility(rows.isEmpty()?VISIBLE:GONE);empty.setText(!text.isEmpty()?"没有匹配的标签":selected==TagGroups.ALL?"还没有标签\n点右上角菜单进入标签管理新建":"当前标签组还没有标签\n可在标签组管理中添加成员");count.setText((rows.size()-(rows.stream().anyMatch(t->t.id==0)?1:0))+" 个标签");});
             }catch(Exception error){activity.runOnUiThread(()->{if(!disposed&&token==generation)Ui.toast(activity,SidecarManager.message(error));});}
         });
     }
@@ -87,14 +87,13 @@ public final class TagBrowser extends LinearLayout {
             .setNeutralButton("网格列数",(d,n)->MenuUi.polish(TagUi.dialog(activity,"标签网格列数","选择每行显示的标签").setItems(new String[]{"2 列","3 列","4 列"},(x,i)->{prefs.edit().putInt("tagColumns",i+2).apply();reload();}).show())).setNegativeButton("关闭",null).show());
     }
     PopupMenu more(){
-        PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));String[] names={"标签管理","标签组管理","待确认标签",prefs.getBoolean("showUntaggedTag",true)?"隐藏无标签入口":"显示无标签入口",adapter.selecting?"取消多选":"多选标签"};
+        PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));String[] names={"标签管理","标签组管理",prefs.getBoolean("showUntaggedTag",true)?"隐藏无标签入口":"显示无标签入口",adapter.selecting?"取消多选":"多选标签"};
         for(int i=0;i<names.length;i++)menu.getMenu().add(0,i,i,names[i]);
         menu.setOnMenuItemClickListener(item->{int n=item.getItemId();
             if(n==0)TagManagementActivity.open(activity,false);
             if(n==1)TagGroupUi.manage(activity,this::reload);
-            if(n==2)activity.startActivity(new Intent(activity,SuggestionsActivity.class));
-            if(n==3){prefs.edit().putBoolean("showUntaggedTag",!prefs.getBoolean("showUntaggedTag",true)).apply();reload();}
-            if(n==4){if(adapter.selecting)cancelSelection();else{adapter.selecting=true;updateSelection();}}return true;
+            if(n==2){prefs.edit().putBoolean("showUntaggedTag",!prefs.getBoolean("showUntaggedTag",true)).apply();reload();}
+            if(n==3){if(adapter.selecting)cancelSelection();else{adapter.selecting=true;updateSelection();}}return true;
         });menu.show();return menu;
     }
     @Override protected void onDetachedFromWindow(){detachHeader();disposed=true;generation++;handler.removeCallbacks(refresh);super.onDetachedFromWindow();}

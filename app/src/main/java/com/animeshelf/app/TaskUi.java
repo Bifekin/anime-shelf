@@ -14,6 +14,9 @@ public final class TaskUi {
         });
     }
     static final ExecutorService worker=Executors.newSingleThreadExecutor();
+    static void notice(Activity a,String title,Work work,Runnable refresh){worker.execute(()->{try{
+        String result=work.run(new Progress(null,null));a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();Ui.toast(a.getApplicationContext(),result);});
+    }catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed())android.widget.Toast.makeText(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG).show();});}});}
     public interface Work{String run(Progress p)throws Exception;}
     public interface ResultWork<T>{T run(Progress p)throws Exception;}
     public static <T> void result(Activity a,String title,ResultWork<T> work,java.util.function.Consumer<T> completed){

@@ -51,27 +51,31 @@ final class MediaBrowseUi {
     private InputMethodManager keyboard(){return (InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);}
     private void hideKeyboard(){keyboard().hideSoftInputFromWindow(input.getWindowToken(),0);}
     private void render(){
+        title.setVisibility(expanded&&!selecting?View.GONE:View.VISIBLE);
         input.setVisibility(expanded&&!selecting?View.VISIBLE:View.GONE);
         button.setVisibility(selecting?View.GONE:View.VISIBLE);
         button.setImageDrawable(new ToolbarIcons.Icon(expanded?"close":"filter",Color.WHITE));
         button.setContentDescription(expanded?"关闭文件名筛选":"筛选文件名");button.setTooltipText(button.getContentDescription());
     }
-    void close(){hideKeyboard();((ViewGroup)input.getParent()).removeView(input);}
+    void close(){hideKeyboard();title.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
 
-    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Runnable bulk){
-        return menu(a,anchor,query,presentation,customOrder,bulk,null);
+    static void saveAction(Activity a,boolean visible){
+        ImageButton save=a.findViewById(R.id.btnSaveMetadata);
+        if(save==null&&visible){save=ToolbarIcons.button(a,"save","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("save",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
+        if(save!=null)save.setVisibility(visible?View.VISIBLE:View.GONE);
     }
-    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Runnable bulk,Consumer<PopupMenu> customize){
+    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){
+        return menu(a,anchor,query,presentation,customOrder,null);
+    }
+    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Consumer<PopupMenu> customize){
         PopupMenu popup=new PopupMenu(a,anchor);
         android.view.SubMenu views=popup.getMenu().addSubMenu(0,0,0,"更改视图");
         String[] labels={"网格视图","大缩略图","紧凑网格"};int[] columns={3,2,5};
         int current=a.getSharedPreferences("display",0).getInt("columns",3);
         for(int i=0;i<labels.length;i++)views.add(1,10+i,i,labels[i]).setCheckable(true).setChecked(current==columns[i]);
-        popup.getMenu().add(0,1,1,"切换文件名可见").setCheckable(true).setChecked(a.getSharedPreferences("display",0).getBoolean("showFilenames",false));
+        popup.getMenu().add(0,1,1,"切换文件名可见");
         popup.getMenu().add(0,2,2,"设置自定义排序");
-        popup.getMenu().add(0,3,3,"对全部结果批量操作");
         if("pending".equals(query.filter)){
-            popup.getMenu().add(0,4,4,"保存全部元数据");
             popup.getMenu().add(0,5,5,"元数据保存状态");
         }
         popup.getMenu().add(0,6,6,"保存为智能相册").setEnabled(SmartSource.supported(query));
@@ -80,8 +84,6 @@ final class MediaBrowseUi {
             if(n>=10&&n<=12){a.getSharedPreferences("display",0).edit().putInt("columns",columns[n-10]).apply();presentation.run();}
             else if(n==1){boolean visible=a.getSharedPreferences("display",0).getBoolean("showFilenames",false);a.getSharedPreferences("display",0).edit().putBoolean("showFilenames",!visible).apply();presentation.run();}
             else if(n==2)customOrder.run();
-            else if(n==3)bulk.run();
-            else if(n==4)MetadataSave.show(a,null);
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
             return n!=0;

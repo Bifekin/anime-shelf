@@ -66,6 +66,7 @@ public class LibraryDatabaseTest {
         byte[] shared=XmpCodec.write(null,Collections.singleton("归属未定"),1,false);File sidecar=new File(directory,"shared.xmp");Files.write(sidecar.toPath(),shared);
         new FileOperations(context).transfer(png,new StorageAccess.Ref(null,directory),"resolved.png",true,false,null);
         assertArrayEquals(shared,Files.readAllBytes(sidecar.toPath()));assertTrue(new File(directory,"shared.jpg").exists());assertFalse(new File(directory,"shared.png").exists());
+        assertFalse(new File(directory,"resolved.xmp").exists());assertTrue(new SidecarManager(context,db).exportById(png.id));assertArrayEquals(shared,Files.readAllBytes(sidecar.toPath()));
         XmpCodec.Data resolved=XmpCodec.read(Files.readAllBytes(new File(directory,"resolved.xmp").toPath()));assertTrue(resolved.tags.contains("PNG独有"));assertFalse(resolved.tags.contains("归属未定"));assertEquals(Integer.valueOf(4),resolved.rating);
     }
     @Test public void recoveryRetainsSourceChangedAfterCopy()throws Exception{
@@ -109,15 +110,6 @@ public class LibraryDatabaseTest {
         LibraryQuery q=new LibraryQuery();assertEquals(5105,q.count(db));Set<Long> ids=new HashSet<>();for(int offset=0;offset<5105;offset+=240)for(Models.MediaItem m:q.page(db,offset,240))assertTrue(ids.add(m.id));assertEquals(5105,ids.size());
         media("100%_literal.png");q.text="%_";assertEquals(1,q.count(db));
     }
-    @Test public void importedTagsRemainSuggestionsUntilAccepted()throws Exception{
-        Models.MediaItem m=media("download.png");File source=new File(directory,"download.png.json");Files.write(source.toPath(),"{\"tags\":[\"角色\",\"作品\"]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        SourceImporter importer=new SourceImporter(context);TaskUi.Progress progress=new TaskUi.Progress(null,null);
-        // Progress UI is optional in background and test callers.
-        importer.stage(Collections.singletonList(Uri.fromFile(source)),new JSONObject().put("tags","tags"),progress);
-        String job;try(Cursor q=db.getReadableDatabase().rawQuery("SELECT value FROM library_settings WHERE key='last_import'",null)){q.moveToFirst();job=q.getString(0);}
-        importer.apply(job,true,progress);assertTrue(db.getTagsForMedia(m.id).isEmpty());assertEquals(2,db.getPendingSuggestionCount());
-        db.acceptSuggestion(db.getPendingSuggestions(10).get(0).id);assertEquals(1,db.getTagsForMedia(m.id).size());assertEquals("PENDING",state(m.id));
-    }
     @Test public void backupRestorePreservesOrganization()throws Exception{
         Models.MediaItem m=media("backup.png");db.addTagToMedia(m.id,"备份标签","MANUAL",1);long album=db.createAlbum("父相册",null,false,null);db.addToAlbum(album,Collections.singletonList(m.id));
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);File backup=new File(directory,"backup.zip");Files.write(backup.toPath(),bytes.toByteArray());
@@ -138,7 +130,7 @@ public class LibraryDatabaseTest {
         assertEquals(1,db.getFolderTree().size());assertEquals(2,db.getFolderTree().get(0).children.size());
     }
     @Test public void pairCopyRenameTrashAndRestorePreserveBytes()throws Exception{
-        Models.MediaItem source=media("pair.png");db.addTagToMedia(source.id,"成对数据","MANUAL",1);db.setRating(source.id,4);
+        Models.MediaItem source=media("pair.png");db.addTagToMedia(source.id,"成对数据","MANUAL",1);db.setRating(source.id,4);assertTrue(new SidecarManager(context,db).exportById(source.id));
         File target=new File(directory,"dest");assertTrue(target.mkdir());FileOperations ops=new FileOperations(context);
         Models.MediaItem copy=ops.transfer(source,new StorageAccess.Ref(null,target),"copy.png",false,false,null);
         assertArrayEquals(Files.readAllBytes(new File(directory,"pair.png").toPath()),Files.readAllBytes(new File(target,"copy.png").toPath()));
@@ -151,16 +143,16 @@ public class LibraryDatabaseTest {
         ops.restore(db.getMedia(renamed.id),null);assertArrayEquals(expected,Files.readAllBytes(new File(target,"renamed.png").toPath()));
         assertTrue(new File(target,"renamed.xmp").isFile());
     }
-    @Test public void aliasAndMergeKeepSmartRulesWorking()throws Exception{
+    @Test public void renamingTagKeepsSmartRulesAndPreviousSearchNameWorking()throws Exception{
         Models.MediaItem m=media("merge.png");long from=db.createTag("旧角色"),to=db.createTag("新角色");db.addTagToMedia(m.id,from,"MANUAL",1);
         SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("tagId","eq",""+from));long album=db.createAlbum("按角色",null,true,rule.toJson());
-        new LibraryOps(context).mergeTag(from,to);assertEquals(1,db.getAlbum(album).count);assertEquals(to,new LibraryOps(context).resolveTag("旧角色"));
+        assertTrue(db.renameTag(from,"角色新名称"));assertEquals(1,db.getAlbum(album).count);assertEquals(from,new LibraryOps(context).resolveTag("旧角色"));
         LibraryQuery q=new LibraryQuery();q.text="旧角色";assertEquals(1,q.count(db));
     }
-    @Test public void albumBatchUndoKeepsExistingMembership()throws Exception{
+    @Test public void albumBatchAddKeepsExistingMembership()throws Exception{
         Models.MediaItem a=media("albumA.png"),b=media("albumB.png");long album=db.createAlbum("相册",null,false,null);
         db.addToAlbum(album,Collections.singletonList(a.id));LibraryOps ops=new LibraryOps(context);ops.addAlbum(album,Arrays.asList(a.id,b.id),null);
-        assertEquals(2,db.getAlbum(album).count);ops.undo(new TaskUi.Progress(null,null));assertEquals(1,db.getAlbum(album).count);
+        assertEquals(2,db.getAlbum(album).count);db.removeFromAlbum(album,Collections.singletonList(b.id));assertEquals(1,db.getAlbum(album).count);
         assertEquals(a.id,db.getMediaByAlbum(album,10).get(0).id);
     }
     @Test public void embeddedXmpImportsAndNeverOverridesSidecarOrUnsavedEdits()throws Exception{
@@ -202,11 +194,6 @@ public class LibraryDatabaseTest {
         LibraryQuery q=new LibraryQuery();q.sort="name";q.ascending=false;assertEquals(Arrays.asList(b.id,a.id),q.ids(db));q.ascending=true;assertEquals(Arrays.asList(a.id,b.id),LibraryQuery.parse(q.json()).ids(db));
         q.sort="takenModified";q.ascending=false;assertEquals(Arrays.asList(a.id,b.id),q.ids(db));q.ascending=true;assertEquals(Arrays.asList(b.id,a.id),q.ids(db));
     }
-    @Test public void retirementOnlyRemovesUnacceptedLegacyGuesses()throws Exception{
-        Models.MediaItem m=media("old-guesses.png");db.insertSuggestion(m.id,"旧像素标签",0.8,"平均饱和度 0.70");db.insertSuggestion(m.id,"导入标签",1,"来源导入：test.json");db.insertSuggestion(m.id,"规则标签",1,"规则：作品目录");db.insertSuggestion(m.id,"已接受",0.8,"主色相 80°");
-        db.getWritableDatabase().execSQL("UPDATE suggestions SET status='ACCEPTED' WHERE tag_name='已接受'");db.addTagToMedia(m.id,"已接受","SUGGESTED",0.8);
-        RetiredSuggestions.removePending(db.getWritableDatabase());assertEquals(2,db.getPendingSuggestionCount());assertEquals(3,scalar("SELECT COUNT(*) FROM suggestions"));assertEquals("已接受",db.getTagsForMedia(m.id).get(0).name);
-    }
     @Test public void renamePreviewChecksTheWholeBatchBeforeTouchingAnySource()throws Exception{
         Models.MediaItem a=media("renameA.png"),b=media("renameB.png");File collision=new File(directory,"rename_0002.png");Files.write(collision.toPath(),new byte[]{7});
         RenameSpec spec=new RenameSpec();spec.pattern="rename_{n}";try{RenamePlan.preview(context,Arrays.asList(a.id,b.id),spec);fail("collision");}catch(IOException expected){}
@@ -214,7 +201,7 @@ public class LibraryDatabaseTest {
         Files.delete(collision.toPath());RenamePlan plan=RenamePlan.preview(context,Arrays.asList(a.id,b.id),spec);assertEquals("rename_0001.png",plan.entries.get(0).after);assertEquals("rename_0002.png",plan.entries.get(1).after);
     }
     @Test public void batchTagSummaryShowsMixedMembershipAndStagingDoesNotCreateNewTags()throws Exception{
-        Models.MediaItem a=media("mixedA.png"),b=media("mixedB.png");long mixed=db.createTag("初音"),common=db.createTag("作品");db.addTagToMedia(a.id,mixed,"MANUAL",1);db.addTagToMedia(a.id,common,"MANUAL",1);db.addTagToMedia(b.id,common,"MANUAL",1);new LibraryOps(context).alias(mixed,"Miku");
+        Models.MediaItem a=media("mixedA.png"),b=media("mixedB.png");long mixed=db.createTag("初音"),common=db.createTag("作品");db.addTagToMedia(a.id,mixed,"MANUAL",1);db.addTagToMedia(a.id,common,"MANUAL",1);db.addTagToMedia(b.id,common,"MANUAL",1);SearchNameFixture.put(context,mixed,"Miku");
         Map<Long,Integer> counts=BatchTagEditor.counts(db,Arrays.asList(a.id,b.id));assertEquals(Integer.valueOf(1),counts.get(mixed));assertEquals(Integer.valueOf(2),counts.get(common));
         Set<String> staged=BatchTagEditor.parse(db,"Miku\n初音\n新作品");assertEquals(new LinkedHashSet<>(Arrays.asList("初音","新作品")),staged);assertEquals(2,db.getTags().size());assertEquals(2,db.getTagsForMedia(a.id).size());
     }

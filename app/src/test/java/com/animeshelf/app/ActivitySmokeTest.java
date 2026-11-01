@@ -71,20 +71,11 @@ public class ActivitySmokeTest {
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){main.pause().stop().start().resume();choose(main.get(),R.id.navigationPending);assertNull(text(main.get().getWindow().getDecorView(),"保存全部未保存改动"));LibraryQuery pending=new LibraryQuery();pending.filter="pending";assertEquals(java.util.Collections.singletonList(id),pending.ids(AppDatabase.get(c)));assertFalse(xmp.exists());assertEquals("待手动写入",AppDatabase.get(c).getTagsForMedia(id).get(0).name);}
     }
     @Test public void pendingMetadataHasSaveAllAndFailureDetailsOnlyInMenu(){
-        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){choose(main.get(),R.id.navigationPending);View root=main.get().getWindow().getDecorView();assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"查看失败原因"));main.get().findViewById(R.id.topBadge).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals("保存全部元数据",menu.getMenu().findItem(4).getTitle());menu.getMenu().performIdentifierAction(5,0);Intent intent=Shadows.shadowOf(main.get()).getNextStartedActivity();assertEquals(MetadataStatusActivity.class.getName(),intent.getComponent().getClassName());}
-    }
-    @Test public void styledBatchMenuKeepsFileActionsAndDeleteConfirmationDistinct(){
-        try(ActivityController<Activity> controller=Robolectric.buildActivity(Activity.class).setup()){
-            Activity a=controller.get();java.util.List<Long> ids=java.util.Collections.singletonList(123L);BatchMenu.show(a,ids,null);AlertDialog menu=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(12,menu.getListView().getAdapter().getCount());
-            android.widget.ListAdapter adapter=menu.getListView().getAdapter();View fileRow=adapter.getView(6,null,menu.getListView());assertNotNull(text(fileRow,"移动／复制／批量重命名"));assertNotNull(text(fileRow,"文件整理"));menu.getListView().performItemClick(null,6,6);Intent launched=org.robolectric.Shadows.shadowOf(a).getNextStartedActivity();assertEquals(FileTaskActivity.class.getName(),launched.getComponent().getClassName());assertEquals(ids,readSelection(a,launched));
-            BatchMenu.show(a,ids,null);menu=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();menu.getListView().performItemClick(null,7,7);AlertDialog confirmation=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(confirmation).getTitle());assertNull(confirmation.getListView());confirmation.dismiss();
-        }
+        try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){choose(main.get(),R.id.navigationPending);View root=main.get().getWindow().getDecorView();assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"查看失败原因"));main.get().findViewById(R.id.topBadge).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(4));menu.getMenu().performIdentifierAction(5,0);Intent intent=Shadows.shadowOf(main.get()).getNextStartedActivity();assertEquals(MetadataStatusActivity.class.getName(),intent.getComponent().getClassName());}
     }
     static java.util.List<Long> readSelection(Context c,Intent intent){try{return SelectionStore.read(c,intent.getStringExtra("selection"));}catch(Exception error){throw new AssertionError(error);}}
-    @Test public void fileMoveSelectionSurvivesActivityRecreation(){
-        Context c=RuntimeEnvironment.getApplication();String selection=SelectionStore.save(c,java.util.Collections.singletonList(123L));Intent intent=new Intent(c,FileTaskActivity.class).putExtra("selection",selection);android.os.Bundle saved=new android.os.Bundle();
-        try(ActivityController<FileTaskActivity> activity=Robolectric.buildActivity(FileTaskActivity.class,intent).setup()){activity.get().move=true;activity.saveInstanceState(saved);}
-        try(ActivityController<FileTaskActivity> activity=Robolectric.buildActivity(FileTaskActivity.class,intent).create(saved).start().resume().visible()){assertTrue(activity.get().move);assertEquals(java.util.Collections.singletonList(123L),activity.get().ids);}
+    @Test public void filePickerSelectionSurvivesActivityRecreation(){
+        try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();FileActionUi.perform(a,java.util.Collections.singletonList(123L),"move");Intent picker=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(DestinationPickerActivity.class.getName(),picker.getComponent().getClassName());h.recreate();FileActionUi controller=FileActionUi.get(h.get());assertEquals("move",controller.action);assertEquals(java.util.Collections.singletonList(123L),controller.ids);assertTrue(controller.pending);controller.onActivityResult(FileActionUi.DIRECTORY,Activity.RESULT_CANCELED,null);assertFalse(controller.pending);assertNull(Shadows.shadowOf(h.get()).getNextStartedActivity());}
     }
     @Test public void deleteButtonsOpenOnlyTheTrashConfirmation()throws Exception{
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
@@ -96,15 +87,11 @@ public class ActivitySmokeTest {
         }
     }
     static void drain(){try{TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}catch(Exception e){throw new AssertionError(e);}}
-    @Test public void trashScreenRecordsTheTaskAndReportsSuccessOnlyAfterItCompletes()throws Exception{
-        Context c=RuntimeEnvironment.getApplication();java.io.File image=new java.io.File(c.getFilesDir(),"trash-screen.png");byte[] bytes={1,2,3};java.nio.file.Files.write(image.toPath(),bytes);AppDatabase db=AppDatabase.get(c);Models.MediaItem media=new Models.MediaItem();media.name=image.getName();media.path=image.getAbsolutePath();media.uri=android.net.Uri.fromFile(image).toString();media.mime="image/png";media.relativePath="Test/";long id=db.upsertMedia(media);String token=SelectionStore.save(c,java.util.Collections.singletonList(id));
-        Intent intent=new Intent(c,TrashActivity.class).putExtra("selection",token);
-        try(ActivityController<TrashActivity> screen=Robolectric.buildActivity(TrashActivity.class,intent).setup()){
-            drain();drain();assertTrue("Recording a task is not completion",image.exists());assertFalse(screen.get().isFinishing());assertNotEquals(Activity.RESULT_OK,org.robolectric.Shadows.shadowOf(screen.get()).getResultCode());
-            Intent launched=org.robolectric.Shadows.shadowOf(screen.get()).getNextStartedActivity();assertEquals(FileJobsActivity.class.getName(),launched.getComponent().getClassName());String task=launched.getStringExtra("task");assertNotNull(task);FileJobs.get(c).run(task,text->{});assertFalse("Original path must be removed",image.exists());
-            assertTrue("Archived image must exist",new java.io.File(db.getMedia(id).path).isFile());assertFalse(screen.get().isFinishing());
-            screen.get().onActivityResult(TrashActivity.JOB,Activity.RESULT_CANCELED,null);
-            assertTrue(screen.get().isFinishing());assertEquals(Activity.RESULT_OK,org.robolectric.Shadows.shadowOf(screen.get()).getResultCode());
+    @Test public void trashRecordsWithoutOpeningAnyScreenAndReportsOnlyRealCompletion()throws Exception{
+        Context c=RuntimeEnvironment.getApplication();java.io.File image=new java.io.File(c.getFilesDir(),"trash-screen.png");byte[] bytes={1,2,3};java.nio.file.Files.write(image.toPath(),bytes);AppDatabase db=AppDatabase.get(c);Models.MediaItem media=new Models.MediaItem();media.name=image.getName();media.path=image.getAbsolutePath();media.uri=android.net.Uri.fromFile(image).toString();media.mime="image/png";media.relativePath="Test/";long id=db.upsertMedia(media);
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity a=host.get();TrashUi.confirm(a,java.util.Collections.singletonList(id));org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();drain();assertTrue("Recording a task is not completion",image.exists());assertFalse(a.isFinishing());assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            String task=FileJobs.get(c).list().get(0).id;FileJobs.get(c).run(task,text->{});FileJobService.resultNotice(c,task);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("删除成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());assertFalse(image.exists());assertTrue(new java.io.File(db.getMedia(id).path).isFile());
         }
         new FileOperations(c).restore(db.getMedia(id),null);assertArrayEquals(bytes,java.nio.file.Files.readAllBytes(image.toPath()));
     }

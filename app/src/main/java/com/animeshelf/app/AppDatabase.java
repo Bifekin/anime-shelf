@@ -13,7 +13,7 @@ import java.util.List;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 12;
+    static final int DB_VERSION = 14;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -116,19 +116,6 @@ public class AppDatabase extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX idx_media_tags_tag ON media_tags(tag_id)");
         db.execSQL("CREATE INDEX idx_media_tags_media ON media_tags(media_id)");
 
-        db.execSQL("CREATE TABLE suggestions (" +
-                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
-                "media_id INTEGER NOT NULL," +
-                "tag_name TEXT NOT NULL," +
-                "confidence REAL NOT NULL," +
-                "reason TEXT," +
-                "status TEXT NOT NULL DEFAULT 'PENDING'," +
-                "created_at INTEGER DEFAULT 0," +
-                "FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE," +
-                "UNIQUE(media_id, tag_name, status))");
-
-        db.execSQL("CREATE INDEX idx_suggestions_status ON suggestions(status, confidence)");
-        db.execSQL("CREATE INDEX idx_suggestions_media ON suggestions(media_id)");
         LibrarySchema.install(db);
         TagGroups.migrateLegacy(db);
     }
@@ -150,12 +137,14 @@ public class AppDatabase extends SQLiteOpenHelper {
             db.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id,status) SELECT id,'PENDING' FROM media WHERE favorite<>0 OR rating<>0 OR EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=media.id)");
         }
         if(oldVersion<6)TagGroups.migrateLegacy(db);
-        if(oldVersion<7){LibrarySchema.install(db);RetiredSuggestions.removePending(db);}
+        if(oldVersion<7){LibrarySchema.install(db);}
         if(oldVersion<8)LibrarySchema.install(db);
         if(oldVersion<9)LibrarySchema.install(db);
         if(oldVersion<10)LibrarySchema.install(db);
         if(oldVersion<11)LibrarySchema.install(db);
         if(oldVersion<12)LibrarySchema.install(db);
+        if(oldVersion<13){LibrarySchema.install(db);for(String retired:new String[]{"suggestions","templates","import_profiles","label_rules","import_staging"})db.execSQL("DROP TABLE IF EXISTS "+retired);}
+        if(oldVersion<14)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -167,6 +156,13 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(m.uri!=null&&m.uri.startsWith("content://media/")){
             try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
                 if(known.moveToFirst()){String uri=known.getString(0),parent=known.getString(1);if(!known.moveToNext()){m.uri=uri;m.documentParent=parent;}}
+            }
+        }
+        // A restore may receive a new MediaStore ID. Rebind only an unambiguous
+        // matching offline identity, keeping annotations and album references.
+        try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
+            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id FROM media WHERE deleted=0 AND offline=1 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND date_modified=? LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified})){
+                if(old.moveToFirst()){long restored=old.getLong(0);if(!old.moveToNext())db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});}
             }
         }
         ContentValues v = new ContentValues();
@@ -274,7 +270,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.MediaItem> getMediaBySmart(SmartRule rule, int limit) {
         SmartRule.Sql sql = AlbumRules.sql(this,rule);
-        String where = "m.deleted=0 AND m.excluded=0 AND " + sql.where;
+        String where = "m.deleted=0 AND m.excluded=0 AND m.offline=0 AND " + sql.where;
         return queryMedia(where, sql.args.toArray(new String[0]),
                 "m.date_added DESC, m.id DESC", limit);
     }
@@ -340,7 +336,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.FolderNode> getFolderTree() {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT g.volume,g.folder_key,g.n,m.uri,g.modified FROM (SELECT volume,folder_key,COUNT(*) n,MAX(date_modified) modified,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
+        String sql="SELECT g.volume,g.folder_key,g.n,m.uri,g.modified FROM (SELECT volume,folder_key,COUNT(*) n,MAX(date_modified) modified,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 AND offline=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null||path.isEmpty())path="未分类";
@@ -353,11 +349,12 @@ public class AppDatabase extends SQLiteOpenHelper {
                     if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;nodes.put(key,node);parent.children.add(node);}
                     node.modified=Math.max(node.modified,c.getLong(4));node.totalCount+=count;if(node.coverUri==null)node.coverUri=uri;parent=node;key+="/";
                 }
-                parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(4));
+                parent.coverUri=uri;parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(4));
             }
-        }CategoryCovers.applyFolders(this,nodes);sortFolderTree(roots);return roots;
+        }sortFolderTree(roots);CategoryCovers.applyFolders(this,nodes);CategoryOrder.folders(context,roots);for(Models.FolderNode root:roots)folderFallback(root);return roots;
     }
 
+    private void folderFallback(Models.FolderNode node){for(Models.FolderNode child:node.children)folderFallback(child);if(node.directCount==0&&!node.children.isEmpty())node.coverUri=node.children.get(0).coverUri;}
     private void sortFolderTree(List<Models.FolderNode> nodes) {
         nodes.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
         for (Models.FolderNode n : nodes) sortFolderTree(n.children);
@@ -388,8 +385,8 @@ public class AppDatabase extends SQLiteOpenHelper {
     public List<Models.Album> getAlbums() {
         String sql = "SELECT a.*, " +
                 "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
-                "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified, " +
+                " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt, " +
+                "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified, " +
                 "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                 "FROM albums a ORDER BY a.sort_order ASC, a.name COLLATE NOCASE ASC";
         List<Models.Album> out = new ArrayList<>();
@@ -413,8 +410,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT a.*, " +
                         "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                        " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt, " +
-                        "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified, " +
+                        " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt, " +
+                        "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified, " +
                 "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
                         "FROM albums a WHERE a.id=?",
                 new String[]{String.valueOf(id)});
@@ -481,10 +478,10 @@ public class AppDatabase extends SQLiteOpenHelper {
     private int countSmart(SmartRule rule) {
         return countSmartSql(AlbumRules.sql(this,rule));
     }
-    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
+    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
     private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND " + sql.where,
+                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND " + sql.where,
                 sql.args.toArray(new String[0]));
         int n = c.moveToFirst() ? c.getInt(0) : 0;
         c.close();
@@ -497,7 +494,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.Album> getChildAlbums(long parentId) {
         List<Models.Album> out=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS cnt,(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0) AS modified,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)smartAlbumStats(a);out.add(a);}}return out;
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt,(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)smartAlbumStats(a);out.add(a);}}return out;
     }
 
     // ------------------------------------------------------------
@@ -610,76 +607,8 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     // ------------------------------------------------------------
-    // suggestions
+    // retired auxiliary APIs removed
     // ------------------------------------------------------------
-
-    public void insertSuggestion(long mediaId, String tagName, double confidence, String reason) {
-        try(Cursor current=getReadableDatabase().rawQuery("SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=? AND (t.name=? OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias=?)) LIMIT 1",new String[]{""+mediaId,tagName,tagName})){if(current.moveToFirst())return;}
-        try(Cursor existing=getReadableDatabase().rawQuery("SELECT 1 FROM suggestions WHERE media_id=? AND tag_name=? LIMIT 1",new String[]{""+mediaId,tagName})){if(existing.moveToFirst())return;}
-        ContentValues v = new ContentValues();
-        v.put("media_id", mediaId);
-        v.put("tag_name", tagName);
-        v.put("confidence", confidence);
-        v.put("reason", reason);
-        v.put("status", "PENDING");
-        v.put("created_at", System.currentTimeMillis());
-        getWritableDatabase().insertWithOnConflict("suggestions", null, v,
-                SQLiteDatabase.CONFLICT_IGNORE);
-    }
-
-    public int getPendingSuggestionCount() {
-        Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM suggestions s JOIN media m ON m.id=s.media_id " +
-                        "WHERE s.status='PENDING' AND m.deleted=0", null);
-        int n = c.moveToFirst() ? c.getInt(0) : 0;
-        c.close();
-        return n;
-    }
-
-    public List<Models.Suggestion> getPendingSuggestions(int limit) {
-        List<Models.Suggestion> out = new ArrayList<>();
-        Cursor c = getReadableDatabase().rawQuery(
-                "SELECT s.* FROM suggestions s JOIN media m ON m.id=s.media_id " +
-                        "WHERE s.status='PENDING' AND m.deleted=0 " +
-                        "ORDER BY s.confidence DESC, s.id DESC LIMIT ?",
-                new String[]{String.valueOf(limit)});
-        while (c.moveToNext()) {
-            Models.Suggestion s = new Models.Suggestion();
-            s.id = c.getLong(c.getColumnIndexOrThrow("id"));
-            s.mediaId = c.getLong(c.getColumnIndexOrThrow("media_id"));
-            s.tagName = c.getString(c.getColumnIndexOrThrow("tag_name"));
-            s.confidence = c.getDouble(c.getColumnIndexOrThrow("confidence"));
-            s.reason = c.getString(c.getColumnIndexOrThrow("reason"));
-            s.status = c.getString(c.getColumnIndexOrThrow("status"));
-            s.media = getMedia(s.mediaId);
-            if (s.media != null) out.add(s);
-        }
-        c.close();
-        return out;
-    }
-
-    public void acceptSuggestion(long suggestionId) {
-        SQLiteDatabase db = getWritableDatabase();
-        Cursor c = db.query("suggestions", new String[]{"media_id", "tag_name", "confidence"},
-                "id=?", new String[]{String.valueOf(suggestionId)}, null, null, null);
-        if (c.moveToFirst()) {
-            long mediaId = c.getLong(0);
-            String tag = c.getString(1);
-            double conf = c.getDouble(2);
-            addTagToMedia(mediaId, tag, "RULE", conf);
-            ContentValues v = new ContentValues();
-            v.put("status", "ACCEPTED");
-            db.update("suggestions", v, "id=?", new String[]{String.valueOf(suggestionId)});
-        }
-        c.close();
-    }
-
-    public void rejectSuggestion(long suggestionId) {
-        ContentValues v = new ContentValues();
-        v.put("status", "REJECTED");
-        getWritableDatabase().update("suggestions", v, "id=?",
-                new String[]{String.valueOf(suggestionId)});
-    }
 
     // ------------------------------------------------------------
     // stats
@@ -692,7 +621,6 @@ public class AppDatabase extends SQLiteOpenHelper {
         s.videos = count(db, "SELECT COUNT(*) FROM media WHERE deleted=0 AND is_video=1");
         s.albums = count(db, "SELECT COUNT(*) FROM albums");
         s.tags = count(db, "SELECT COUNT(*) FROM tags");
-        s.suggestions = count(db, "SELECT COUNT(*) FROM suggestions WHERE status='PENDING'");
         s.favorites = count(db, "SELECT COUNT(*) FROM media WHERE deleted=0 AND favorite=1");
         return s;
     }
@@ -739,6 +667,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
         m.dateTaken=c.getLong(c.getColumnIndexOrThrow("date_taken"));
         m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
+        m.metadataRead=c.getInt(c.getColumnIndexOrThrow("metadata_done"))!=0;
         String p = c.getString(c.getColumnIndexOrThrow("path"));
         m.path = p == null ? "" : p;
         m.name = c.getString(c.getColumnIndexOrThrow("name"));

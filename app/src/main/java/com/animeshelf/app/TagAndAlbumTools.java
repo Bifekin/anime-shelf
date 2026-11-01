@@ -9,10 +9,6 @@ import java.util.function.Consumer;
 
 public final class TagAndAlbumTools {
     static String indent(int n){StringBuilder s=new StringBuilder();for(int i=0;i<Math.min(10,n);i++)s.append("  ");return s.toString();}
-    public static void tags(Activity a){
-        TagPicker.choose(a,name->{long id=new LibraryOps(a).resolveTag(name);TagGroupUi.tagMenu(a,AppDatabase.get(a).getTag(id),()->{});});
-    }
-    public static void groups(Activity a){TagGroupUi.manage(a,()->{});}
     static void chooseAlbum(Activity a,long except,Consumer<Models.Album> selected){
         List<Models.Album> albums=new ArrayList<>();for(Models.Album x:Models.flattenAlbums(AppDatabase.get(a).getAlbums()))if(!x.smart&&x.id!=except)albums.add(x);
         String[] names=new String[albums.size()+1];names[0]="顶层（没有父相册）";for(int i=0;i<albums.size();i++)names[i+1]=indent(albums.get(i).depth)+albums.get(i).name;

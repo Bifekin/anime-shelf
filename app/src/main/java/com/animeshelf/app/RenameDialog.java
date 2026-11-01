@@ -1,29 +1,10 @@
 package com.animeshelf.app;
 import android.app.*;
+import android.content.Intent;
 import android.text.InputType;
 import android.widget.*;
 import java.util.*;
-
 public final class RenameDialog {
-    static EditText field(Activity a,LinearLayout body,String label,String value,boolean numeric){
-        body.addView(Ui.muted(a,label));EditText input=new EditText(a);input.setTextColor(a.getColor(R.color.text));input.setSingleLine(true);input.setText(value);if(numeric)input.setInputType(InputType.TYPE_CLASS_NUMBER);body.addView(input,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));return input;
-    }
-    public static void show(Activity a,List<Long> ids){
-        ScrollView scroll=new ScrollView(a);LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(a,20),Ui.dp(a,12),Ui.dp(a,20),Ui.dp(a,12));scroll.addView(body);
-        EditText pattern=field(a,body,"名称模板（自动保留文件后缀）","{name}",false);Button insert=Ui.button(a,"插入变量");body.addView(insert);
-        String[] labels={"原文件名","计数器","当前日期","当前时间","拍摄日期（缺失用修改日期）","图片宽度","图片高度","所属文件夹","评分"};String[] keys={"{name}","{n}","{date}","{time}","{takenDate}","{width}","{height}","{folder}","{rating}"};
-        insert.setOnClickListener(v->new AlertDialog.Builder(a).setTitle("插入变量").setItems(labels,(d,n)->{int position=Math.max(0,pattern.getSelectionStart());pattern.getText().insert(position,keys[n]);}).show());
-        EditText start=field(a,body,"计数起点","1",true),step=field(a,body,"计数步长","1",true),digits=field(a,body,"补零位数（0–12）","4",true);
-        body.addView(Ui.muted(a,"例如：作品_{n}_{name}\n先检查全部目标名称和冲突，再开始逐张处理。"));
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("批量重命名 · "+ids.size()+" 张").setView(scroll).setPositiveButton("预览",null).setNegativeButton("取消",null).create();
-        dialog.setOnShowListener(ignored->dialog.getButton(-1).setOnClickListener(v->{
-            try{
-                RenameSpec spec=new RenameSpec();spec.pattern=pattern.getText().toString();spec.start=Long.parseLong(start.getText().toString());spec.step=Long.parseLong(step.getText().toString());spec.digits=Integer.parseInt(digits.getText().toString());if(spec.start<0||spec.step<1||spec.digits<0||spec.digits>12)throw new IllegalArgumentException("请检查起点、步长和补零位数");
-                dialog.dismiss();TaskUi.load(a,"检查重命名冲突",()->RenamePlan.preview(a,ids,spec),plan->{
-                    String[] names=new String[plan.entries.size()];for(int i=0;i<names.length;i++){RenamePlan.Entry row=plan.entries.get(i);names[i]=row.before+"\n→ "+row.after+(row.changed?"":"（不变）");}
-                    new AlertDialog.Builder(a).setTitle("重命名预览 · "+names.length+" 张").setItems(names,null).setPositiveButton("开始重命名",(d,n)->TaskUi.load(a,"记录重命名任务",()->FileJobs.get(a).createRename(plan),id->FileJobsActivity.open(a,id,true))).setNegativeButton("取消",null).show();
-                });
-            }catch(Exception error){Ui.toast(a,"请输入有效的计数参数");}
-        }));dialog.show();
-    }
+ static EditText field(Activity a,LinearLayout body,String label,String value,boolean numeric){body.addView(Ui.muted(a,label));EditText input=new EditText(a);input.setTextColor(a.getColor(R.color.text));input.setSingleLine(true);input.setText(value);if(numeric)input.setInputType(InputType.TYPE_CLASS_NUMBER);body.addView(input,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));return input;}
+ public static void show(Activity a,List<Long> selected){List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selected));if(ids.size()!=1){a.startActivity(new Intent(a,BatchRenameActivity.class).putExtra("selection",SelectionStore.save(a,ids)));return;}TaskUi.load(a,"读取文件名",()->AppDatabase.get(a).getMedia(ids.get(0)),m->{if(m==null){Ui.toast(a,"图片记录已变化");return;}LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(a,20),Ui.dp(a,8),Ui.dp(a,20),0);EditText name=field(a,body,"新文件名（保留原扩展名）",SidecarManager.baseName(m.name),false);name.selectAll();AlertDialog d=DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("重命名").setView(body).setPositiveButton("确定",null).setNegativeButton("取消",null).show());d.getButton(-1).setOnClickListener(v->{RenameSpec spec=new RenameSpec();spec.literalStem=name.getText().toString();d.getButton(-1).setEnabled(false);TaskUi.worker.execute(()->{try{RenamePlan plan=RenamePlan.preview(a,ids,spec);a.runOnUiThread(()->{if(a.isDestroyed())return;d.dismiss();FileWorkUi.submit(a,"重命名",()->FileJobs.get(a).createRename(plan),null);});}catch(Exception e){a.runOnUiThread(()->{if(!a.isDestroyed()){d.getButton(-1).setEnabled(true);name.setError(SidecarManager.message(e));}});}});});});}
 }

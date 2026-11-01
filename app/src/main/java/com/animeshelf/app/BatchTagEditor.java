@@ -16,7 +16,7 @@ public final class BatchTagEditor {
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT t.name FROM tags t LEFT JOIN tag_aliases a ON a.tag_id=t.id WHERE t.name=? OR a.alias=? LIMIT 1",new String[]{name,name})){if(q.moveToFirst())return q.getString(0);}return name;
     }
     static LinkedHashSet<String> parse(AppDatabase db,String text)throws Exception{
-        LinkedHashSet<String> raw=new LinkedHashSet<>(),out=new LinkedHashSet<>();SourceImporter.addTags(raw,text,"line");for(String tag:raw)out.add(canonical(db,tag));return out;
+        LinkedHashSet<String> raw=new LinkedHashSet<>(),out=new LinkedHashSet<>();for(String line:text.split("\\r?\\n")){String tag=line.trim();if(!tag.isEmpty()){if(tag.length()>4096)throw new IllegalArgumentException("标签内容过长");raw.add(tag);}}for(String tag:raw)out.add(canonical(db,tag));return out;
     }
     static EditText input(Activity a,LinearLayout body,String title){
         body.addView(Ui.muted(a,title));EditText value=new EditText(a);value.setTextColor(a.getColor(R.color.text));value.setHint("每行一个标签");value.setMinLines(2);value.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);body.addView(value);return value;
@@ -39,7 +39,7 @@ public final class BatchTagEditor {
                     Ui.confirm(a,"批量标签预览",preview,()->{dialog.dismiss();TaskUi.run(a,"批量编辑标签",p->{
                         LibraryOps ops=new LibraryOps(a);List<Long> addIds=new ArrayList<>(),removeIds=new ArrayList<>();for(String name:add)addIds.add(ops.resolveTag(name));
                         for(String name:remove)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{name})){if(q.moveToFirst())removeIds.add(q.getLong(0));}
-                        try{int count=ops.edit(ids,"批量编辑标签",id->{for(long tag:removeIds)db.removeTagFromMedia(id,tag);for(long tag:addIds)db.addTagToMedia(id,tag,"MANUAL",1);},p);return "已处理 "+count+" 张，可在工具中撤销本次标注";}finally{MetadataQueue.changed(a);}
+                        try{int count; synchronized(SidecarManager.LOCK){count=BulkMetadataEdit.tags(db,ids,addIds,removeIds,p);}return "已更新 "+count+" 张的图库标签；可继续保存到 XMP";}finally{MetadataQueue.changed(a);}
                     },refresh);});
                 }catch(Exception error){Ui.toast(a,SidecarManager.message(error));}});
             });dialog.show();

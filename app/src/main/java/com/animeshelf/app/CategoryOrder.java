@@ -18,6 +18,9 @@ public final class CategoryOrder {
         return (x,y)->{int c=number?Integer.compare(count.applyAsInt(x),count.applyAsInt(y)):0;if(c==0)c=collator.compare(name.apply(x),name.apply(y));return asc?c:-c;};
     }
     static Comparator<Models.FolderNode> folderComparator(Context a,boolean nested){
+        Set<String> pins=new HashSet<>();try(android.database.Cursor q=AppDatabase.get(a).getReadableDatabase().rawQuery("SELECT key FROM library_settings WHERE key LIKE 'folderPin:%'",null)){while(q.moveToNext())pins.add(q.getString(0).substring(10));}Comparator<Models.FolderNode> normal=folderBaseComparator(a,nested);return (x,y)->{boolean px=pins.contains(x.path),py=pins.contains(y.path);return px==py?normal.compare(x,y):px?-1:1;};
+    }
+    static Comparator<Models.FolderNode> folderBaseComparator(Context a,boolean nested){
         SharedPreferences p=a.getSharedPreferences("display",0);if(!"modified".equals(p.getString("folderSort","name")))return comparator(a,"folder",x->x.name,x->nested?x.totalCount:x.directCount);
         boolean asc=p.getBoolean("folderAscending",true);Comparator<Models.FolderNode> names=comparator(a,"folder",x->x.name,x->0);return (x,y)->{int c=Long.compare(nested?x.modified:x.directModified,nested?y.modified:y.directModified);return c==0?names.compare(x,y):asc?c:-c;};
     }

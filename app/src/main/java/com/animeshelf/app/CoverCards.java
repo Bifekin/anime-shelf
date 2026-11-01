@@ -8,7 +8,9 @@ import android.widget.*;
 /** Shared collection presentation. */
 public final class CoverCards {
     static final class Holder{int mode;ImageView image,badge;TextView name,detail;}
-    static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
+    // Keep the final column width: singleLine's horizontal scrolling can retain
+    // the first GridView probe's scroll offset and move its caption out of view.
+    static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setMaxLines(1);t.setHorizontallyScrolling(false);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
     public static View bind(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
         Holder h=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():null;View root=recycled;
         if(h==null||h.mode!=mode){h=new Holder();h.mode=mode;h.image=new ImageView(c);h.image.setScaleType(ImageView.ScaleType.CENTER_CROP);LinearLayout caption=new LinearLayout(c);caption.setOrientation(LinearLayout.VERTICAL);caption.setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));

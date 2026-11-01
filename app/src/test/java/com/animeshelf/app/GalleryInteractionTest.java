@@ -18,7 +18,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34}) @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class GalleryInteractionTest {
-    static Models.MediaItem media(long id,int day){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name="image"+id+".png";m.uri="content://test/"+id;m.dateAdded=Instant.parse("2026-10-"+day+"T12:00:00Z").toEpochMilli();return m;}
+    static Models.MediaItem media(long id,int day){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name="image"+id+".png";m.uri="content://test/"+id;m.dateAdded=Instant.parse("2026-10-"+day+"T12:00:00Z").toEpochMilli();m.dateModified=m.dateAdded;return m;}
     static void layout(View v,int w,int h){v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h);Shadows.shadowOf(Looper.getMainLooper()).idle();}
     @Test public void headersAndBlankCellsNeverOpenPicturesAndClicksUseMediaIndices(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){

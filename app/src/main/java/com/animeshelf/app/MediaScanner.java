@@ -15,6 +15,11 @@ public final class MediaScanner {
     public interface Callback{void onProgress(int done,int total);void onDone(int found);void onError(String message);}
     final Context context;final AppDatabase db;
     public volatile boolean cancelled;
+    boolean verifyAllMetadata;long metadataDirectoryListings,metadataSidecarReads;
+    public volatile String phase="扫描媒体";
+    final java.util.EnumMap<SidecarManager.ScanImport,Integer> metadata=new java.util.EnumMap<>(SidecarManager.ScanImport.class);
+    String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0);}
+
     public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;}
     void check()throws InterruptedIOException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("扫描已暂停，已有进度已保存");}
     public void scan(Callback cb){
@@ -42,16 +47,23 @@ public final class MediaScanner {
             for(Uri tree:new StorageAccess(context).roots())if(DocumentsContract.isTreeUri(tree)){
                 check();found+=scanTree(tree,DocumentsContract.getTreeDocumentId(tree),cb,new HashSet<>(),0);
             }
-            // Metadata is a separate pass: changes to a sidecar need not touch the image mtime.
-            SidecarManager sidecar=new SidecarManager(context,db);long after=0;int processed=0;
-            while(true){
-                check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after});
-                if(rows.isEmpty())break;
-                for(Models.MediaItem m:rows){check();sidecar.importSidecar(m);readExif(m);GpsPresence.scanOne(context,db,m);after=m.id;processed++;}
-                cb.onProgress(processed,Math.max(processed,found));
-            }
+            scanMetadata(cb);
             MetadataQueue.changed(context);cb.onDone(found);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
+    }
+    // Revisit every indexed available record, including unchanged images and
+    // later pages. Sidecar changes need not alter the image modification time.
+    void scanMetadata(Callback cb)throws Exception{
+        phase="读取 XMP 元数据";metadata.clear();boolean readGps=GpsPresence.allowed(context);int total=new LibraryQuery().count(db);
+            SidecarManager sidecar=new SidecarManager(context,db,true);long after=0;String lastVolume="",lastFolder="";int processed=0;
+            while(true){
+                check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume});
+                if(rows.isEmpty())break;
+                sidecar.prepareScanBatch(rows);
+                for(Models.MediaItem m:rows){check();SidecarManager.ScanImport result=sidecar.importForScan(m,verifyAllMetadata);metadata.merge(result,1,Integer::sum);readExif(m);if(readGps)GpsPresence.scanOne(context,db,m);after=m.id;lastVolume=m.volume;lastFolder=FolderUtils.normalize(m.relativePath);processed++;}
+                cb.onProgress(processed,Math.max(processed,total));
+            }
+        metadataDirectoryListings=sidecar.directoryListings;metadataSidecarReads=sidecar.sidecarReads;
     }
     /** Only reads presence flags; never imports sidecars or edits media annotations. */
     public void scanGps(Callback cb){
@@ -183,7 +195,7 @@ public final class MediaScanner {
         String path=FolderUtils.normalize(m.relativePath);boolean hasIncludes=false,included=false,excluded=false;
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT path,mode FROM folder_rules WHERE volume=? COLLATE NOCASE",new String[]{m.volume})){
             while(c.moveToNext()){
-                String p=c.getString(0),mode=c.getString(1);boolean matches=path.equals(p)||path.startsWith(p+"/");
+                String p=c.getString(0),mode=c.getString(1);boolean matches=p.isEmpty()||path.equals(p)||path.startsWith(p+"/");
                 if("include".equals(mode)){hasIncludes=true;if(matches)included=true;}else if(matches)excluded=true;
             }
         }
@@ -195,6 +207,7 @@ public final class MediaScanner {
         return context.getContentResolver().openInputStream(uri);
     }
     void readExif(Models.MediaItem m){
+        if(m.metadataRead)return;
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT metadata_done FROM media WHERE id=?",new String[]{""+m.id})){if(q.moveToFirst()&&q.getInt(0)==1)return;}
         ContentValues v=new ContentValues();v.put("metadata_done",1);
         if(m.video&&(m.width==0||m.height==0||m.duration==0)){

@@ -69,13 +69,13 @@ final class TagDraft {
     int commit(Context context,TaskUi.Progress progress)throws Exception{
         if(!dirty())return 0;AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();
         synchronized(SidecarManager.LOCK){sql.beginTransaction();try{
-            for(long id:media){if(progress!=null)progress.check();try(Cursor q=sql.rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+id})){if(!q.moveToFirst()||q.getInt(0)!=0)throw new IllegalArgumentException("所选图片已变化，请返回图库刷新后重试");}}
+            BulkMetadataEdit.validate(db,media,progress);
             List<Long> add=new ArrayList<>(),remove=new ArrayList<>();LibraryOps ops=new LibraryOps(context);
             for(Map.Entry<Long,Integer> e:changes.entrySet()){
                 if(progress!=null)progress.check();long id=e.getKey();if(id>0&&db.getTag(id)==null)throw new IllegalArgumentException("所选标签已变化，请重新打开标注页");
                 if(e.getValue()==ADD)add.add(id>0?id:ops.resolveTag(tags.get(id).name));else if(id>0)remove.add(id);
             }
-            int count=ops.edit(media,"可视化标签标注",id->{for(long tag:remove)db.removeTagFromMedia(id,tag);for(long tag:add)db.addTagToMedia(id,tag,"MANUAL",1);},progress);
+            int count=BulkMetadataEdit.tags(db,media,add,remove,progress);
             if(progress!=null)progress.check();sql.setTransactionSuccessful();return count;
         }finally{sql.endTransaction();}}
     }

@@ -14,16 +14,19 @@ public final class ViewerButton extends Button {
     static final class Glyph extends Drawable {
         final String type;final boolean selected;final Paint p=new Paint(3);int alpha=255;final Drawable delegate;
         Glyph(String type,boolean selected){this.type=type;this.selected=selected;delegate=("copy".equals(type)||"edit".equals(type))?new MenuUi.Glyph(type,Color.WHITE):new ToolbarIcons.Icon(type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
-        public void draw(Canvas c){int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(selected?0xffffd166:Color.WHITE);p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
+        public void draw(Canvas c){int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(("favoriteAction".equals(type)||"ratingAction".equals(type))?Color.WHITE:("quickHeart".equals(type)&&selected?0xff963e49:(selected?0xffffd166:(type.startsWith("quick")?0xff686868:Color.WHITE))));p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
             switch(type){
+                case "trash":p.setStyle(Paint.Style.FILL);c.drawRect(5,7,19,21,p);c.drawRect(3,4,21,6,p);c.drawRect(9,2,15,4,p);break;
                 case "share":c.drawCircle(5,12,2.5f,p);c.drawCircle(19,5,2.5f,p);c.drawCircle(19,19,2.5f,p);path(c,7.5f,10.7f,16.5f,6.3f);path(c,7.5f,13.3f,16.5f,17.7f);break;
                 case "back":path(c,19,12,5,12,11,6);path(c,5,12,11,18);break;
                 case "previous":path(c,15,5,8,12,15,19);break;case "next":path(c,9,5,16,12,9,19);break;
                 case "panel":c.drawRoundRect(3,3,21,15,1,1,p);path(c,5,12,10,7,14,12,18,8);for(int x=3;x<22;x+=7)c.drawRect(x,18,x+4,21,p);break;
                 case "info":c.drawCircle(12,12,9,p);c.drawCircle(12,7,.7f,p);path(c,12,11,12,17);break;
                 case "play":c.drawRoundRect(3,3,21,21,1,1,p);path(c,10,7,17,12,10,17,10,7);break;
-                case "heart":Path heart=new Path();heart.moveTo(12,21);heart.cubicTo(8,17,2,13,2,7);heart.cubicTo(2,1,9,1,12,6);heart.cubicTo(15,1,22,1,22,7);heart.cubicTo(22,13,16,17,12,21);if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(heart,p);break;
-                case "star":Path star=new Path();for(int n=0;n<10;n++){double a=n*Math.PI/5-Math.PI/2;float r=n%2==0?10:4.5f,x=12+(float)Math.cos(a)*r,y=12+(float)Math.sin(a)*r;if(n==0)star.moveTo(x,y);else star.lineTo(x,y);}star.close();if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(star,p);break;
+                case "videoPlay":p.setStyle(Paint.Style.FILL);Path triangle=new Path();triangle.moveTo(7,3);triangle.lineTo(21,12);triangle.lineTo(7,21);triangle.close();c.drawPath(triangle,p);break;
+                case "pause":p.setStyle(Paint.Style.FILL);c.drawRect(5,3,10,21,p);c.drawRect(14,3,19,21,p);break;
+                case "favoriteAction":case "quickHeart":case "heart":Path heart=new Path();heart.moveTo(12,21);heart.cubicTo(8,17,2,13,2,7);heart.cubicTo(2,1,9,1,12,6);heart.cubicTo(15,1,22,1,22,7);heart.cubicTo(22,13,16,17,12,21);if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(heart,p);break;
+                case "ratingAction":case "quickStar":case "star":Path star=new Path();for(int n=0;n<10;n++){double a=n*Math.PI/5-Math.PI/2;float r=n%2==0?10:4.5f,x=12+(float)Math.cos(a)*r,y=12+(float)Math.sin(a)*r;if(n==0)star.moveTo(x,y);else star.lineTo(x,y);}star.close();if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(star,p);break;
                 case "rename":p.setStyle(Paint.Style.FILL);p.setTextSize(10);p.setTypeface(Typeface.DEFAULT_BOLD);c.drawText("abc",3,16,p);break;
                 case "more":p.setStyle(Paint.Style.FILL);for(int y=4;y<23;y+=8)c.drawCircle(12,y,1.6f,p);break;
                 default:delegate.setAlpha(alpha);delegate.setBounds(0,0,24,24);delegate.draw(c);
