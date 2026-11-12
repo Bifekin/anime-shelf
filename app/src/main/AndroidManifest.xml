@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
 
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
@@ -55,10 +56,13 @@
         <activity android:name=".AlbumManagementActivity" android:exported="false" />
         <activity android:name=".AlbumMemberPickerActivity" android:exported="false" />
         <activity android:name=".AlbumArchiveActivity" android:exported="false" />
+        <activity android:name=".FileRecoveryActivity" android:exported="false" />
         <activity android:name=".ToolsActivity" android:exported="false" />
+        <activity android:name=".ExcludedFoldersActivity" android:exported="false" />
         <activity android:name=".MetadataStatusActivity" android:exported="false" />
         <activity android:name=".TagEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".CustomOrderActivity" android:exported="false"/>
+        <activity android:name=".VaultActivity" android:exported="false"/>
         <activity android:name=".AppGuideActivity" android:exported="false"/>
         <activity android:name=".BatchRenameActivity" android:exported="false"/>
         <activity android:name=".DestinationPickerActivity" android:exported="false" />

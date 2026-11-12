@@ -9,4 +9,11 @@
     <color name="accent2">#B4C2FF</color>
     <color name="line">#3A3A3A</color>
     <color name="toolbar">#3F51B5</color>
+
+    <color name="dialog_panel">#404040</color>
+    <color name="dialog_action">#80CBC4</color>
+    <color name="popup_panel">#363636</color>
+    <color name="settings_background">#2D2D2D</color>
+    <color name="settings_secondary">#BDBDBD</color>
+    <color name="tag_outline">#707070</color>
 </resources>

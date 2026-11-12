@@ -19,11 +19,17 @@ public class SelectionToolbarTest {
     void drain(PagedGrid pager)throws Exception{for(int i=0;i<2;i++){pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}}
     void check(Activity a,MediaAdapter adapter,PagedGrid pager,LinearLayout bar)throws Exception{
         drain(pager);assertEquals(301,pager.total);assertTrue(adapter.getCount()<301);adapter.setSelectionMode(true);adapter.toggle(adapter.getItem(0).id);
-        TextView title=a.findViewById(R.id.title);title.performClick();drain(pager);assertEquals(301,adapter.getSelected().size());assertEquals("301/301",title.getText().toString());title.performClick();drain(pager);assertEquals(0,adapter.getSelected().size());assertTrue(adapter.isSelectionMode());assertEquals("0/301",title.getText().toString());assertEquals(View.VISIBLE,bar.getVisibility());
-        title.performClick();title.performClick();drain(pager);assertTrue(adapter.isSelectionMode());assertTrue(adapter.getSelected().isEmpty());assertEquals("0/301",title.getText().toString());
-        a.onBackPressed();assertFalse(adapter.isSelectionMode());assertFalse(a.isFinishing());
+        TextView title=a.findViewById(R.id.title);
+        title.performClick();drain(pager);
+        assertEquals(301,adapter.getSelected().size());
+        assertEquals("301/301",title.getText().toString());
+        title.performClick();drain(pager);
+        assertTrue(adapter.getSelected().isEmpty());
+        assertFalse(adapter.isSelectionMode());
+        assertEquals(View.GONE,bar.getVisibility());
+        assertFalse(a.isFinishing());
     }
-    @Test public void folderCounterTogglesAcrossPagesAndStaysAtZero()throws Exception{
+    @Test public void folderCounterExitsSelectionAfterClearingAllPages()throws Exception{
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,new Intent(c,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath","primary|Pictures/Test").putExtra("title","Test")).setup()){
             drain();GalleryActivity a=host.get();check(a,(MediaAdapter)field(a,"adapter"),(PagedGrid)field(a,"pager"),(LinearLayout)a.findViewById(R.id.selectionBar));
         }

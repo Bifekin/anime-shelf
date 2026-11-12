@@ -11,11 +11,14 @@ import java.util.function.IntConsumer;
 /** Recycles complete grid rows, allowing real full-width date headings. */
 public final class MediaGridView extends GridView {
     private MediaAdapter media;private final Rows adapter=new Rows();private int columns=3,namePrefixChars=1;private String grouping="day",sort="date";private Map<String,Integer> totals=Collections.emptyMap();
-    private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;SelectionDrag drag;
+    private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;private java.util.function.BiConsumer<String,View> groupMenu;SelectionDrag drag;
     interface Prefix {int count();View view(int position,View recycled,ViewGroup parent);}
-    private Prefix prefix;private boolean prefixVisible=true;
+    private Prefix prefix;private boolean prefixVisible=true,firstWindow=true;
+    MediaFastScroll fastScroll;
+    private int touchRow=INVALID_POSITION,touchOffset;
+    private boolean touchAtEnd;
     void setPrefix(Prefix value){prefix=value;adapter.notifyDataSetChanged();}
-    int prefixCount(){return prefixVisible&&prefix!=null?prefix.count():0;}
+    int prefixCount(){return firstWindow&&prefixVisible&&prefix!=null?prefix.count():0;}
     boolean hasPrefix(){return prefixCount()>0;}
     public MediaGridView(Context c){this(c,null);}public MediaGridView(Context c,AttributeSet attrs){super(c,attrs);super.setNumColumns(1);setStretchMode(STRETCH_COLUMN_WIDTH);setVerticalSpacing(Ui.dp(c,2));setClipToPadding(false);}
     final DataSetObserver observer=new DataSetObserver(){@Override public void onChanged(){if(media!=null&&version!=media.dataVersion){version=media.dataVersion;rebuild();}else refreshSelection();}};
@@ -25,6 +28,7 @@ public final class MediaGridView extends GridView {
     public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);rebuild();restoreAnchor(anchor);}
     public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
     public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
+    void setGroupMenu(java.util.function.BiConsumer<String,View> menu){groupMenu=menu;}
     public void configure(LibraryQuery query){prefixVisible=query.filename==null||query.filename.isEmpty();namePrefixChars=query.namePrefixChars;grouping=query.grouping;sort=query.sort;totals=Collections.emptyMap();rebuild();}
     public void setSectionCounts(Map<String,Integer> value){totals=value;rebuild();}
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
@@ -37,7 +41,77 @@ public final class MediaGridView extends GridView {
     long[] scrollAnchor(){if(hasPrefix()&&getFirstVisiblePosition()<prefixCount()&&getChildCount()>0)return new long[]{Long.MIN_VALUE,getFirstVisiblePosition(),getChildAt(0).getTop()};for(int child=0;child<getChildCount();child++){int index=getFirstVisiblePosition()+child-prefixCount();if(index>=0&&index<rows.size()&&!rows.get(index).header)return new long[]{media.getItem(rows.get(index).start).id,getChildAt(child).getTop()};}return null;}
     void restoreAnchor(long[] anchor){if(anchor==null)return;if(anchor[0]==Long.MIN_VALUE){if(hasPrefix())setSelectionFromTop(Math.min((int)anchor[1],prefixCount()-1),(int)anchor[2]);return;}for(int row=0;row<rows.size();row++){MediaSections.Row value=rows.get(row);if(!value.header)for(int i=value.start;i<value.end;i++)if(media.getItem(i).id==anchor[0]){setSelectionFromTop(row+prefixCount(),(int)anchor[1]);return;}}}
     public int mediaPositionAt(float x,float y){int row=super.pointToPosition((int)x,(int)y)-prefixCount();if(row<0||row>=rows.size()||rows.get(row).header)return -1;MediaSections.Row value=rows.get(row);int col=Math.max(0,Math.min(columns-1,(int)((x-getPaddingLeft())*columns/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight()))));int index=value.start+col;return index<value.end?index:-1;}
+    void setFirstWindow(boolean value){
+        if(firstWindow==value)return;
+        firstWindow=value;
+        adapter.notifyDataSetChanged();
+    }
+    @Override public void setSelection(int position){
+        touchRow=INVALID_POSITION;
+        super.setSelection(position);
+    }
+
+    @Override public void setSelectionFromTop(int position,int offset){
+        if(position<0||position>=adapter.getCount())return;
+        if(isInTouchMode()){
+            // GridView lays out from its selected row in setSelectionFromTop, but
+            // there is no selected row in touch mode. GridView's own method uses
+            // the requested touch position and keeps it within the adapter.
+            touchRow=position;
+            touchOffset=offset;
+            touchAtEnd=false;
+            super.setSelection(position);
+        }else{
+            touchRow=INVALID_POSITION;
+            super.setSelectionFromTop(position,offset);
+        }
+    }
+
+    @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom){
+        super.onLayout(changed,left,top,right,bottom);
+        int position=touchRow;
+        touchRow=INVALID_POSITION;
+        if(position==INVALID_POSITION)return;
+        View row=getChildAt(position-getFirstVisiblePosition());
+        if(row==null&&position<adapter.getCount()){
+            // A replaced page can make GridView restore its old first row on
+            // the first layout. Retry after that data synchronization.
+            super.setSelection(position);
+            layoutChildren();
+            row=getChildAt(position-getFirstVisiblePosition());
+        }
+        if(row!=null){
+            int target=touchAtEnd?getHeight()-getListPaddingBottom()-row.getHeight()
+                    :getListPaddingTop()+touchOffset;
+            int delta=row.getTop()-target;
+            if(delta!=0)scrollListBy(delta);
+        }
+    }
+
+    int scrollToMedia(int position,boolean beginning,boolean end){
+        if(rows.isEmpty())return 0;
+        if(beginning){setSelectionFromTop(0,0);return 0;}
+        int low=0,high=rows.size()-1;
+        while(low<high){
+            int middle=(low+high+1)/2;
+            if(rows.get(middle).start<=position)low=middle;
+            else high=middle-1;
+        }
+        int offset=end?Math.max(0,getHeight()-getPaddingTop()-getPaddingBottom()-mediaSide()):0;
+        setSelectionFromTop(low+prefixCount(),offset);
+        touchAtEnd=end;
+        return rows.get(low).start;
+    }
+    private int mediaSide(){
+        int width=(getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels)-getPaddingLeft()-getPaddingRight();
+        return Math.max(Ui.dp(getContext(),40),(width-Ui.dp(getContext(),2)*(columns-1))/columns);
+    }
+    @Override protected void dispatchDraw(android.graphics.Canvas canvas){
+        super.dispatchDraw(canvas);
+        if(fastScroll!=null)fastScroll.draw(canvas);
+    }
     @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(fastScroll!=null&&fastScroll.touch(event))return true;
         if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
     }
     final class Rows extends BaseAdapter{
@@ -45,9 +119,9 @@ public final class MediaGridView extends GridView {
         public int getViewTypeCount(){return 3;}public int getItemViewType(int position){return position<prefixCount()?2:getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return position>=prefixCount()&&!getItem(position).header;}
         public View getView(int position,View recycled,ViewGroup parent){if(position<prefixCount())return prefix.view(position,recycled,parent);MediaSections.Row value=getItem(position);LinearLayout line=recycled instanceof LinearLayout?(LinearLayout)recycled:new LinearLayout(getContext());
             if(value.header){if(line.getChildCount()!=2){line.removeAllViews();line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(Ui.dp(getContext(),10),0,Ui.dp(getContext(),10),0);TextView title=new TextView(getContext());title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(16);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView count=new TextView(getContext());count.setTextColor(android.graphics.Color.WHITE);count.setTextSize(13);line.addView(count);}
-                line.setBackgroundColor(getContext().getColor(R.color.toolbar));((TextView)line.getChildAt(0)).setText(value.label);((TextView)line.getChildAt(1)).setText(""+value.count);line.setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(getContext(),36)));line.setContentDescription(value.label+"，"+value.count+" 张");return line;
+                line.setBackgroundColor(getContext().getColor(R.color.toolbar));((TextView)line.getChildAt(0)).setText(value.label);((TextView)line.getChildAt(1)).setText(""+value.count);line.setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(getContext(),36)));line.setContentDescription(value.label+"，"+value.count+" 项"+(groupMenu==null?"":"，组操作"));line.setOnClickListener(groupMenu==null?null:v->groupMenu.accept(value.key,v));line.setClickable(groupMenu!=null);return line;
             }
-            int gap=Ui.dp(getContext(),2),width=(MediaGridView.this.getWidth()>0?MediaGridView.this.getWidth():getResources().getDisplayMetrics().widthPixels)-getPaddingLeft()-getPaddingRight(),side=Math.max(Ui.dp(getContext(),40),(width-gap*(columns-1))/columns);line.setPadding(0,0,0,0);line.setBackgroundColor(android.graphics.Color.TRANSPARENT);line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
+            int gap=Ui.dp(getContext(),2),side=mediaSide();line.setPadding(0,0,0,0);line.setBackgroundColor(android.graphics.Color.TRANSPARENT);line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
             if(line.getChildCount()!=columns)line.removeAllViews();
             for(int col=0;col<columns;col++){int index=value.start+col;View old=line.getChildCount()>col?line.getChildAt(col):null;View cell;
                 if(index<value.end){cell=media.getView(index,old instanceof android.widget.FrameLayout?old:null,MediaGridView.this);final int mediaIndex=index;cell.setVisibility(VISIBLE);cell.setOnClickListener(v->{if(clicked!=null)clicked.accept(mediaIndex);});cell.setOnLongClickListener(v->{if(drag==null)return false;drag.begin(mediaIndex);return true;});}

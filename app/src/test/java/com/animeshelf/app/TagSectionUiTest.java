@@ -7,6 +7,9 @@ import org.robolectric.*;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowPopupMenu;
+import android.widget.PopupMenu;
+import android.widget.TextView;
 import java.util.*;
 import static org.junit.Assert.*;
 
@@ -19,12 +22,28 @@ public class TagSectionUiTest {
         long g=groups.saveDefinition(0,"组",Arrays.asList(f.all,f.some,f.unrelated),0,0);
         try(ActivityController<TagEditorActivity> h=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){
             drain();TagEditorActivity a=h.get();assertEquals(g,a.group);
-            for(int cols=1;cols<=4;cols++){a.sectionMenu("all",a.save).getMenu().performIdentifierAction(100+cols,0);drain();assertColumns(a,"全部标签",cols);assertColumns(a,"当前标签",0);assertColumns(a,"标签组",0);}
-            a.sectionMenu("group",a.save).getMenu().performIdentifierAction(102,0);drain();assertColumns(a,"标签组",2);assertColumns(a,"全部标签",4);assertColumns(a,"当前标签",0);assertFalse(a.draft.dirty());
-            android.widget.PopupMenu currentMenu=a.sectionMenu("current",a.save);assertEquals(1,currentMenu.getMenu().size());android.view.SubMenu choices=currentMenu.getMenu().findItem(50).getSubMenu();assertEquals(5,choices.size());String[] labels={"流","1列","2列","3列","4列"};for(int i=0;i<5;i++)assertEquals(labels[i],choices.getItem(i).getTitle());
-            for(int cols=0;cols<=4;cols++){a.sectionMenu("current",a.save).getMenu().performIdentifierAction(100+cols,0);drain();assertColumns(a,"当前标签",cols);assertColumns(a,"标签组",2);assertColumns(a,"全部标签",4);}assertFalse(a.draft.dirty());
+            for(int cols:new int[]{1,0,1,2,3,4}){chooseLayout(a,"all",cols);assertColumns(a,"全部标签",cols);assertColumns(a,"当前标签",0);assertColumns(a,"标签组",0);}
+            chooseLayout(a,"group",2);assertColumns(a,"标签组",2);assertColumns(a,"全部标签",4);assertColumns(a,"当前标签",0);assertFalse(a.draft.dirty());
+            for(int cols=0;cols<=4;cols++){chooseLayout(a,"current",cols);assertColumns(a,"当前标签",cols);assertColumns(a,"标签组",2);assertColumns(a,"全部标签",4);}assertFalse(a.draft.dirty());
         }
         try(ActivityController<TagEditorActivity> h=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){drain();assertColumns(h.get(),"当前标签",4);assertColumns(h.get(),"标签组",2);assertColumns(h.get(),"全部标签",4);}
+    }
+    void chooseLayout(TagEditorActivity activity,String section,int columns){
+        for(int i=0;i<activity.adapter.getCount();i++){
+            if(!section.equals(activity.adapter.getItem(i).menuKey))continue;
+            assertTrue(activity.adapter.isEnabled(i));
+            View header=activity.adapter.getView(i,null,activity.list);
+            ((TagChipAdapter.Header)header.getTag()).more.performClick();
+            PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();
+            assertNotNull(menu);
+            SubMenu options=menu.getMenu().findItem(50).getSubMenu();
+            assertEquals(5,options.size());
+            assertTrue(menu.getMenu().performIdentifierAction(100+columns,0));
+            assertNull(ShadowAlertDialog.getLatestAlertDialog());
+            menu.dismiss();
+            return;
+        }
+        fail("Missing header: "+section);
     }
     void assertColumns(TagEditorActivity a,String section,int columns){boolean active=false,found=false;for(TagChipAdapter.Row r:a.adapter.rows){if(r.header!=null){active=r.header.startsWith(section);continue;}if(active){found=true;assertEquals(columns,r.columns);if(columns>0){assertTrue(r.chips.size()<=columns);assertEquals(new HashSet<>(r.widths).size(),1);}}}assertTrue(section,found);}
     @Test public void groupDialogStagesOnlyFixedMembersAndSavingDoesNotTagPhotos(){
@@ -42,11 +61,43 @@ public class TagSectionUiTest {
             a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertEquals(0,a.group);assertEquals("",a.activeGroupName);assertFalse(a.hasGroups);assertFalse(a.sectionMenu("group",a.save).getMenu().findItem(1).isEnabled());assertEquals(3,f.scalar("SELECT COUNT(*) FROM tags"));assertFalse(a.draft.dirty());
         }
     }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void completeFixedRowsStretchToTheirLongestLabelAndPartialRowsDoNot(){
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        TagChipAdapter adapter=new TagChipAdapter(context,id->{});
+        String longLabel=String.join("",Collections.nCopies(12,"非常长的标签"));
+        List<TagChipAdapter.Chip> chips=new ArrayList<>();
+        for(String name:Arrays.asList("短",longLabel,"短","短","短",longLabel)){
+            chips.add(new TagChipAdapter.Chip(chips.size()+1,name,false,0));
+        }
+        List<TagChipAdapter.Row> rows=new ArrayList<>();
+        TagChipAdapter.section(rows,"全部标签",chips,342,new android.graphics.Paint(),24,6,4);
+        adapter.items(rows);
+        ViewGroup parent=new android.widget.ListView(context);
+        View row=adapter.getView(1,null,parent);
+        measureRow(row);
+        List<TextView> views=((TagChipAdapter.Holder)row.getTag()).chips;
+        assertTrue(views.get(1).getLineCount()>1);
+        int height=views.get(1).getMeasuredHeight();
+        for(TextView chip:views){
+            assertEquals(height,chip.getMeasuredHeight());
+            assertEquals(views.get(0).getMeasuredWidth(),chip.getMeasuredWidth());
+        }
+        adapter.getView(2,row,parent);
+        measureRow(row);
+        assertTrue(views.get(0).getMeasuredHeight()<views.get(1).getMeasuredHeight());
+        assertEquals(View.GONE,views.get(2).getVisibility());
+    }
+    private void measureRow(View row){
+        row.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+        row.layout(0,0,row.getMeasuredWidth(),row.getMeasuredHeight());
+    }
     @Test public void headerMenusAndColumnRowsRecycleWithoutLeakingActions(){
         groups.saveDefinition(0,"组",Arrays.asList(f.all,f.some),0,0);
         try(ActivityController<TagEditorActivity> h=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){
-            drain();TagEditorActivity a=h.get();int group=0,all=0;for(int i=0;i<a.adapter.getCount();i++){String key=a.adapter.getItem(i).menuKey;if("group".equals(key))group=i;if("all".equals(key))all=i;}View header=a.adapter.getView(group,null,a.list);TagChipAdapter.Header holder=(TagChipAdapter.Header)header.getTag();assertTrue(header.isClickable());assertEquals(View.VISIBLE,holder.more.getVisibility());a.adapter.getView(all,header,a.list);assertFalse(header.isClickable());assertEquals("全部标签视图",holder.more.getContentDescription());a.adapter.getView(0,header,a.list);assertEquals(View.VISIBLE,holder.more.getVisibility());assertEquals("当前标签视图",holder.more.getContentDescription());assertFalse(header.isClickable());holder.more.performClick();assertEquals(1,org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().size());
-            a.sectionMenu("all",a.save).getMenu().performIdentifierAction(104,0);drain();View row=null;for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).columns==4){row=a.adapter.getView(i,null,a.list);break;}assertNotNull(row);for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).header==null&&a.adapter.getItem(i).columns==0){a.adapter.getView(i,row,a.list);TagChipAdapter.Holder chips=(TagChipAdapter.Holder)row.getTag();assertEquals(Gravity.CENTER,chips.chips.get(0).getGravity());break;}
+            drain();TagEditorActivity a=h.get();int group=0,all=0;for(int i=0;i<a.adapter.getCount();i++){String key=a.adapter.getItem(i).menuKey;if("group".equals(key))group=i;if("all".equals(key))all=i;}View header=a.adapter.getView(group,null,a.list);TagChipAdapter.Header holder=(TagChipAdapter.Header)header.getTag();assertTrue(header.isClickable());assertEquals(View.VISIBLE,holder.more.getVisibility());a.adapter.getView(all,header,a.list);assertFalse(header.isClickable());assertEquals("全部标签视图",holder.more.getContentDescription());a.adapter.getView(0,header,a.list);assertEquals(View.VISIBLE,holder.more.getVisibility());assertEquals("当前标签视图",holder.more.getContentDescription());assertFalse(header.isClickable());holder.more.performClick();PopupMenu popup=ShadowPopupMenu.getLatestPopupMenu();assertNotNull(popup.getMenu().findItem(50).getSubMenu());popup.dismiss();
+            chooseLayout(a,"all",4);View row=null;for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).columns==4){row=a.adapter.getView(i,null,a.list);break;}assertNotNull(row);for(int i=0;i<a.adapter.getCount();i++)if(a.adapter.getItem(i).header==null&&a.adapter.getItem(i).columns==0){a.adapter.getView(i,row,a.list);TagChipAdapter.Holder chips=(TagChipAdapter.Holder)row.getTag();assertEquals(Gravity.CENTER,chips.chips.get(0).getGravity());break;}
         }
     }
 }

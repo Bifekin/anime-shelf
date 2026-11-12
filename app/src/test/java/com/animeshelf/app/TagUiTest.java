@@ -17,7 +17,7 @@ public class TagUiTest {
     @Before public void setup()throws Exception{new ActivitySmokeTest().setup();context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);}
     @Test public void filteredGroupSelectionIsStagedUntilSaveAndCancelKeepsMembership(){
         long tag=db.createTag("角色");TagGroups groups=new TagGroups(db);long a=groups.create("作品甲"),b=groups.create("作品乙");groups.add(a,tag);
-        List<TagUi.Choice> rows=Arrays.asList(new TagUi.Choice(a,"作品甲","","folder"),new TagUi.Choice(b,"作品乙","","folder"));Set<Long> original=groups.forTag(tag);
+        List<TagUi.Choice> rows=Arrays.asList(new TagUi.Choice(a,"作品甲",""),new TagUi.Choice(b,"作品乙",""));Set<Long> original=groups.forTag(tag);
         try(ActivityController<Activity> c=Robolectric.buildActivity(Activity.class).setup()){
             TagUi.Chooser choose=new TagUi.Chooser(c.get(),"所属标签组","可多选",rows,original,true,"保存",ids->groups.setForTag(tag,ids),null,null);choose.show();choose.search.setText("乙");assertEquals(1,choose.adapter.getCount());choose.list.performItemClick(null,0,b);assertEquals(new HashSet<>(Arrays.asList(a,b)),choose.selected);assertEquals(Collections.singleton(a),groups.forTag(tag));choose.dialog.getButton(-2).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(Collections.singleton(a),groups.forTag(tag));assertEquals(Collections.singleton(a),original);
             TagUi.Chooser save=new TagUi.Chooser(c.get(),"所属标签组","可多选",rows,original,true,"保存",ids->groups.setForTag(tag,ids),null,null);save.show();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();save.search.setText("乙");save.list.performItemClick(null,0,b);save.search.setText("不存在");assertEquals(0,save.adapter.getCount());save.dialog.getButton(-1).performClick();assertEquals(new HashSet<>(Arrays.asList(a,b)),groups.forTag(tag));
@@ -31,7 +31,7 @@ public class TagUiTest {
     }
     @Test public void recycledChoiceRowsResetSelectionAndOptionalSubtitles(){
         try(ActivityController<Activity> c=Robolectric.buildActivity(Activity.class).setup()){
-            TagUi.Choice first=new TagUi.Choice(1,"作品甲","标签组","folder"),second=new TagUi.Choice(2,"角色乙","","tag");View row=TagUi.choiceRow(c.get(),first,true,true);TagUi.ChoiceViews holder=(TagUi.ChoiceViews)row.getTag();assertTrue(holder.check.isChecked());assertEquals(View.VISIBLE,holder.hint.getVisibility());assertSame(row,TagUi.choiceRow(c.get(),second,false,true,row));assertFalse(holder.check.isChecked());assertEquals(View.GONE,holder.hint.getVisibility());assertEquals("角色乙",holder.name.getText().toString());assertFalse(row.isActivated());
+            TagUi.Choice first=new TagUi.Choice(1,"作品甲","标签组"),second=new TagUi.Choice(2,"角色乙","");View row=TagUi.choiceRow(c.get(),first,true,true);TagUi.ChoiceViews holder=(TagUi.ChoiceViews)row.getTag();assertTrue(holder.check.isChecked());assertEquals(View.VISIBLE,holder.hint.getVisibility());assertSame(row,TagUi.choiceRow(c.get(),second,false,true,row));assertFalse(holder.check.isChecked());assertEquals(View.GONE,holder.hint.getVisibility());assertEquals("角色乙",holder.name.getText().toString());assertFalse(row.isActivated());
         }
     }
 }

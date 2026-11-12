@@ -7,36 +7,109 @@ import java.util.*;
 
 public final class DisplayOptions {
     public static void apply(Context c,LibraryQuery q){SharedPreferences p=c.getSharedPreferences("display",0);q.namePrefixChars=Math.max(1,Math.min(4,p.getInt("namePrefixChars",1)));q.grouping=p.getString("dateGrouping","day");q.sort=withoutCaptureSort(p);q.ascending=p.contains("sortAscending")?p.getBoolean("sortAscending",false):null;if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";}
-    public static void show(Activity a,Runnable reload){
-        SharedPreferences prefs=a.getSharedPreferences("display",0);String[] keys={"modified","name","rating","size","path","manual","custom"};
-        String old=withoutCaptureSort(prefs);int index=Arrays.asList(keys).indexOf(old);final int[] selected={Math.max(0,index)};
-        LinearLayout options=new LinearLayout(a);options.setOrientation(LinearLayout.VERTICAL);options.setPadding(Ui.dp(a,20),0,Ui.dp(a,12),0);
-        final boolean[] asc={prefs.getBoolean("sortAscending","name".equals(old)||"manual".equals(old))},groups={!"none".equals(prefs.getString("dateGrouping","day"))};
-        LinearLayout direction=SettingsUi.row(a,"排列方向",asc[0]?"升序":"降序",()->choose(a,"排列方向",new String[]{"升序","降序"},asc[0]?0:1,n->{asc[0]=n==0;((TextView)((LinearLayout)options.getChildAt(0)).getChildAt(1)).setText(asc[0]?"升序":"降序");}));options.addView(direction);SettingsUi.divider(options);
-        options.addView(SettingsUi.row(a,"分组标题",groups[0]?"显示":"隐藏",()->choose(a,"分组标题",new String[]{"显示","隐藏"},groups[0]?0:1,n->{groups[0]=n==0;((TextView)((LinearLayout)options.getChildAt(2)).getChildAt(1)).setText(groups[0]?"显示":"隐藏");})));
-        plain(new AlertDialog.Builder(a).setTitle("媒体排序").setSingleChoiceItems(new String[]{"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"},selected[0],(d,n)->selected[0]=n).setView(options)
-            .setPositiveButton("应用",(d,n)->{prefs.edit().putString("sort",keys[selected[0]]).putBoolean("sortAscending",asc[0]).putString("dateGrouping",groups[0]?prefs.getString("dateGroupUnit","day"):"none").apply();reload.run();})
-            .setNeutralButton("显示方式",(d,n)->layout(a,reload)).setNegativeButton("取消",null).show());
+    public static PopupWindow show(Activity a,Runnable reload){return show(a,a.findViewById(R.id.btnSort),reload);}
+    static PopupWindow show(Activity a,View anchor,Runnable reload){
+        SharedPreferences prefs=a.getSharedPreferences("display",0);
+        String[] keys={"modified","name","rating","size","path","manual","custom"};
+        String[] labels={"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"};
+        String[] units={"day","week","month","year"};
+        String[] intervals={"按日分组","按周分组","按月分组","按年分组"};
+        String[] prefixes={"首字符","前 2 个字符","前 3 个字符","前 4 个字符"};
+        LinearLayout body=TagUi.column(a);
+        ScrollView scroll=new ScrollView(a);
+        scroll.addView(body);
+        PopupWindow popup=ToolbarChoices.panel(a,scroll,Ui.dp(a,248));
+        TextView heading=ToolbarChoices.row(a,"媒体排序");
+        heading.setTextSize(14);
+        heading.setTextColor(a.getColor(R.color.muted));
+        heading.setBackground(null);
+        heading.setFocusable(false);
+        body.addView(heading,new LinearLayout.LayoutParams(-1,Ui.dp(a,36)));
+        SettingsUi.divider(body);
+        TextView[] fields=new TextView[keys.length],directions=new TextView[2];
+        LinearLayout groupRow=new LinearLayout(a);
+        groupRow.setGravity(Gravity.CENTER_VERTICAL);
+        CheckBox grouping=new CheckBox(a);
+        grouping.setText("显示分组");
+        grouping.setPadding(Ui.dp(a,8),0,0,0);
+        grouping.setChecked(!"none".equals(prefs.getString("dateGrouping","day")));
+        TextView groupMode=ToolbarChoices.row(a,"");
+        ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",a.getColor(R.color.muted));
+        arrow.setBounds(0,0,Ui.dp(a,14),Ui.dp(a,14));
+        groupMode.setCompoundDrawablesRelative(null,null,arrow,null);
+        Runnable render=()->{
+            String sort=withoutCaptureSort(prefs);
+            for(int n=0;n<keys.length;n++)ToolbarChoices.underline(fields[n],keys[n].equals(sort));
+            boolean ascending=prefs.getBoolean("sortAscending","name".equals(sort)||"manual".equals(sort));
+            for(int n=0;n<2;n++)ToolbarChoices.styleDirection(a,directions[n],ascending==(n==0));
+            boolean date=MediaSections.chronological(sort),name="name".equals(sort);
+            int unit=Math.max(0,Arrays.asList(units).indexOf(prefs.getString("dateGroupUnit","day")));
+            int prefix=Math.max(0,Math.min(3,prefs.getInt("namePrefixChars",1)-1));
+            groupMode.setText(date?intervals[unit]:prefixes[prefix]);
+            groupMode.setVisibility(date||name?View.VISIBLE:View.GONE);
+            groupMode.setEnabled(grouping.isChecked());
+            groupMode.setAlpha(grouping.isChecked()?1f:.45f);
+        };
+        for(int n=0;n<keys.length;n++){
+            String key=keys[n];
+            TextView field=fields[n]=ToolbarChoices.row(a,labels[n]);
+            body.addView(field,new LinearLayout.LayoutParams(-1,Ui.dp(a,42)));
+            field.setOnClickListener(v->{prefs.edit().putString("sort",key).apply();render.run();reload.run();});
+        }
+        SettingsUi.divider(body);
+        groupRow.addView(grouping,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));
+        groupRow.addView(groupMode,new LinearLayout.LayoutParams(-2,Ui.dp(a,48)));
+        body.addView(groupRow);
+        grouping.setOnCheckedChangeListener((button,checked)->{
+            prefs.edit().putString("dateGrouping",checked?prefs.getString("dateGroupUnit","day"):"none").apply();
+            render.run();reload.run();
+        });
+        PopupWindow[] groupPopup={null};
+        groupMode.setOnClickListener(v->{
+            boolean date=MediaSections.chronological(withoutCaptureSort(prefs));
+            int current=date?Math.max(0,Arrays.asList(units).indexOf(prefs.getString("dateGroupUnit","day")))
+                    :Math.max(0,Math.min(3,prefs.getInt("namePrefixChars",1)-1));
+            groupPopup[0]=ToolbarChoices.choose(a,groupMode,date?intervals:prefixes,current,Gravity.END,null,n->{
+                SharedPreferences.Editor edit=prefs.edit();
+                if(date)edit.putString("dateGroupUnit",units[n]).putString("dateGrouping",units[n]);
+                else edit.putInt("namePrefixChars",n+1);
+                edit.apply();render.run();reload.run();
+            });
+        });
+        popup.setOnDismissListener(()->{if(groupPopup[0]!=null)groupPopup[0].dismiss();});
+        CheckBox fit=new CheckBox(a);
+        fit.setPadding(Ui.dp(a,8),0,0,0);
+        fit.setText("保留缩略图原始比例");
+        fit.setChecked(prefs.getBoolean("fit",false));
+        fit.setOnCheckedChangeListener((button,checked)->{prefs.edit().putBoolean("fit",checked).apply();reload.run();});
+        body.addView(fit,new LinearLayout.LayoutParams(-1,Ui.dp(a,44)));
+        LinearLayout directionRow=new LinearLayout(a);
+        directionRow.setPadding(Ui.dp(a,8),Ui.dp(a,4),Ui.dp(a,8),Ui.dp(a,8));
+        body.addView(directionRow);
+        for(int n=0;n<2;n++){
+            boolean asc=n==0;
+            TextView direction=directions[n]=ToolbarChoices.row(a,asc?"升序":"降序");
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,Ui.dp(a,40),1);
+            if(asc)size.rightMargin=Ui.dp(a,6);
+            directionRow.addView(direction,size);
+            direction.setOnClickListener(v->{prefs.edit().putBoolean("sortAscending",asc).apply();reload.run();popup.dismiss();});
+        }
+        render.run();
+        int maxHeight=Ui.dp(a,Math.max(88,a.getResources().getConfiguration().screenHeightDp-112));
+        if(Ui.dp(a,476)>maxHeight)popup.setHeight(maxHeight);
+        popup.showAsDropDown(anchor,0,0,Gravity.END);
+        return popup;
     }
     static String withoutCaptureSort(SharedPreferences prefs){String sort=prefs.getString("sort","date");if("date".equals(sort)||"oldest".equals(sort)||"taken".equals(sort)||"takenModified".equals(sort)){sort="modified";prefs.edit().putString("sort",sort).apply();}return sort;}
-    static void layout(Activity a,Runnable reload){
+    static PopupWindow views(Activity a,View anchor,Runnable reload){
         SharedPreferences p=a.getSharedPreferences("display",0);
-        String[] labels={"网格列数","缩略图比例","分组标题"};String[] hints={p.getInt("columns",3)+" 列",p.getBoolean("fit",false)?"保留图片比例":"填满方格","none".equals(p.getString("dateGrouping","day"))?"不显示":"按当前排序方式分组"};
-        BaseAdapter adapter=new BaseAdapter(){public int getCount(){return labels.length;}public Object getItem(int n){return labels[n];}public long getItemId(int n){return n;}public View getView(int n,View recycled,ViewGroup parent){LinearLayout row=SettingsUi.row(a,labels[n],hints[n],()->{});row.setClickable(false);row.setFocusable(false);return row;}};
-        AlertDialog dialog=plain(new AlertDialog.Builder(a).setTitle("媒体显示方式").setAdapter(adapter,(d,n)->{
-            if(n==0)choose(a,"网格列数",new String[]{"2 列","3 列","4 列","5 列","6 列"},Math.max(0,Math.min(4,p.getInt("columns",3)-2)),value->{p.edit().putInt("columns",value+2).apply();a.recreate();});
-            else if(n==1)choose(a,"缩略图比例",new String[]{"填满方格","保留图片比例"},p.getBoolean("fit",false)?1:0,value->{p.edit().putBoolean("fit",value==1).apply();a.recreate();});
-            else grouping(a);
-        }).setNegativeButton("关闭",null).show());
-        dialog.getListView().setDivider(new android.graphics.drawable.ColorDrawable(a.getColor(R.color.line)));dialog.getListView().setDividerHeight(Ui.dp(a,1));
+        int columns=p.getInt("columns",3);
+        ToolbarChoices.Submenu grid=new ToolbarChoices.Submenu(0,new String[]{"2 列","3 列","4 列","5 列","6 列"},
+                columns>=2&&columns<=6?columns-2:-1,choice->{p.edit().putInt("columns",choice+2).apply();reload.run();});
+        return ToolbarChoices.choose(a,anchor,"更改视图",new String[]{"网格视图","大缩略图"},columns==1?1:0,
+                Gravity.END,grid,choice->{p.edit().putInt("columns",1).apply();reload.run();});
     }
-    static AlertDialog plain(AlertDialog dialog){android.content.Context c=dialog.getContext();Window window=dialog.getWindow();if(window!=null){window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(c.getColor(R.color.surface)));window.setLayout(Math.min(c.getResources().getDisplayMetrics().widthPixels-Ui.dp(c,32),Ui.dp(c,480)),ViewGroup.LayoutParams.WRAP_CONTENT);}return dialog;}
+    static AlertDialog plain(AlertDialog dialog){android.content.Context c=dialog.getContext();Window window=dialog.getWindow();if(window!=null){window.setBackgroundDrawableResource(R.drawable.bg_dialog_panel);window.setLayout(Math.min(c.getResources().getDisplayMetrics().widthPixels-Ui.dp(c,32),Ui.dp(c,480)),ViewGroup.LayoutParams.WRAP_CONTENT);}return dialog;}
     static void choose(Activity a,String title,String[] labels,int current,java.util.function.IntConsumer applied){int[] choice={current};plain(new AlertDialog.Builder(a).setTitle(title).setSingleChoiceItems(labels,current,(d,n)->choice[0]=n).setPositiveButton("应用",(d,n)->applied.accept(choice[0])).setNegativeButton("取消",null).show());}
     static Spinner choices(Activity a,String[] labels){Spinner spinner=new Spinner(a);ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_spinner_item,labels);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);spinner.setAdapter(adapter);return spinner;}
-    static void grouping(Activity a){
-        SharedPreferences prefs=a.getSharedPreferences("display",0);LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(a,20),Ui.dp(a,8),Ui.dp(a,20),Ui.dp(a,12));
-        CheckBox enabled=new CheckBox(a);enabled.setText("显示分组标题");enabled.setChecked(!"none".equals(prefs.getString("dateGrouping","day")));body.addView(enabled);body.addView(Ui.muted(a,"日期排序"));Spinner date=choices(a,new String[]{"按天分组","按月分组"});date.setSelection("month".equals(prefs.getString("dateGroupUnit","day"))?1:0);body.addView(date,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));
-        body.addView(Ui.muted(a,"名称排序"));Spinner name=choices(a,new String[]{"首字符","前 2 个字符","前 3 个字符","前 4 个字符"});name.setSelection(Math.max(0,Math.min(3,prefs.getInt("namePrefixChars",1)-1)));body.addView(name,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));body.addView(Ui.muted(a,"按评分排序时，自动按星级分组；按大小或路径排序时，显示对应分组。"));
-        plain(new AlertDialog.Builder(a).setTitle("分组标题").setView(body).setPositiveButton("应用",(d,n)->{String unit=date.getSelectedItemPosition()==1?"month":"day";prefs.edit().putString("dateGroupUnit",unit).putString("dateGrouping",enabled.isChecked()?unit:"none").putInt("namePrefixChars",name.getSelectedItemPosition()+1).apply();a.recreate();}).setNegativeButton("取消",null).show());
-    }
 }

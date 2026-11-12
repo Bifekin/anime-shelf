@@ -9,17 +9,29 @@ import java.util.concurrent.*;
 /** File work outlives its screen. After process death it resumes only on user request. */
 public final class FileJobService extends Service {
     final ExecutorService worker=Executors.newSingleThreadExecutor();final Set<String> queued=new HashSet<>();
-    static void start(Context c,String task){c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task));}
+    static void start(Context c,String task){start(c,task,false);}
+    static void start(Context c,String task,boolean numberConflicts){
+        c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task).putExtra("numberConflicts",numberConflicts));
+    }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String task=intent==null?null:intent.getStringExtra("task");if(task==null){stopSelf(startId);return START_NOT_STICKY;}
+        boolean numberConflicts=intent.getBooleanExtra("numberConflicts",false);
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("files","文件任务",NotificationManager.IMPORTANCE_LOW));
         startForeground(29,notification(task,"正在准备文件任务"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         synchronized(queued){if(!queued.add(task))return START_NOT_STICKY;}
         worker.execute(()->{
-            try{FileJobs.get(this).run(task,text->{if(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)nm.notify(29,notification(task,text));});MetadataQueue.changed(this);}catch(Exception ignored){}
+            final long[] lastNotification={-1000};
+            try{FileJobs.get(this).run(task,text->{
+                long now=SystemClock.elapsedRealtime();
+                if(now-lastNotification[0]<750)return;
+                if(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED){
+                    lastNotification[0]=now;
+                    nm.notify(29,notification(task,text));
+                }
+            },numberConflicts);MetadataQueue.changed(this);}catch(Exception ignored){}
             resultNotice(this,task);
-            sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+            sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()).putExtra("finishedFileTask",task));
             synchronized(queued){queued.remove(task);if(queued.isEmpty()){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}}
         });return START_NOT_STICKY;
     }

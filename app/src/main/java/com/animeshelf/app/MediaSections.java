@@ -11,13 +11,23 @@ public final class MediaSections {
         Row(boolean h,int s,int e,String k,String l,int n){header=h;start=s;end=e;key=k;label=l;count=n;}
     }
     public static boolean chronological(String sort){return Arrays.asList("date","oldest","taken","modified","takenModified").contains(sort);}
-    public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path").contains(sort);}
+    public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path","duplicates").contains(sort);}
     public static long timestamp(Models.MediaItem item,String sort){switch(sort){case "taken":return item.dateTaken;case "modified":return item.dateModified;case "takenModified":return item.dateTaken>0?item.dateTaken:item.dateModified;default:return item.dateModified;}}
     static String expression(String sort){switch(sort){case "taken":return "m.date_taken";case "modified":return "m.date_modified";case "takenModified":return "CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";default:return "m.date_modified";}}
     public static String prefix(String name,int chars){if(name==null||name.isEmpty())return "";int end=name.offsetByCodePoints(0,Math.min(Math.max(1,Math.min(8,chars)),name.codePointCount(0,name.length())));return name.substring(0,end).toLowerCase(Locale.ROOT);}
     static int bucket(long size){return size<102400?0:size<1048576?1:size<5242880?2:size<20971520?3:4;}
     public static String key(Models.MediaItem item,String unit,String sort,int chars,SimpleDateFormat format){
-        switch(sort){case "name":return prefix(item.name,chars);case "rating":return ""+item.rating;case "size":return ""+bucket(item.size);case "path":return item.volume+"|"+FolderUtils.normalize(item.relativePath);default:long time=timestamp(item,sort);return time>0?format.format(new Date(time)):"";}
+        switch(sort){case "duplicates":return item.hash==null?"":item.hash;case "name":return prefix(item.name,chars);case "rating":return ""+item.rating;case "size":return ""+bucket(item.size);case "path":return item.volume+"|"+FolderUtils.normalize(item.relativePath);default:
+            long time=timestamp(item,sort);
+            if(time<=0)return "";
+            if("week".equals(unit)){
+                Calendar day=format.getCalendar();
+                day.setTimeInMillis(time);
+                day.add(Calendar.DAY_OF_MONTH,-((day.get(Calendar.DAY_OF_WEEK)+5)%7));
+                time=day.getTimeInMillis();
+            }
+            return format.format(new Date(time));
+        }
     }
     public static String label(String key,String sort){
         if("name".equals(sort))return key.trim().isEmpty()?"名称未知":key.toUpperCase(Locale.ROOT);
@@ -27,21 +37,26 @@ public final class MediaSections {
         return key.isEmpty()?"日期未知":key.replace('-','/');
     }
     public static List<Row> rows(List<Models.MediaItem> items,int columns,String unit,String sort,int chars,Map<String,Integer> totals,TimeZone zone){
-        SimpleDateFormat format=new SimpleDateFormat("month".equals(unit)?"yyyy-MM":"yyyy-MM-dd",Locale.ROOT);format.setTimeZone(zone);columns=Math.max(1,columns);boolean grouped=!"none".equals(unit)&&supported(sort);List<Row> rows=new ArrayList<>();
+        SimpleDateFormat format=new SimpleDateFormat("year".equals(unit)?"yyyy":"month".equals(unit)?"yyyy-MM":"yyyy-MM-dd",Locale.ROOT);format.setTimeZone(zone);columns=Math.max(1,columns);boolean grouped=!"none".equals(unit)&&supported(sort);List<Row> rows=new ArrayList<>();
         for(int start=0;start<items.size();){int end=items.size();String key=grouped?key(items.get(start),unit,sort,chars,format):"";
-            if(grouped){end=start+1;while(end<items.size()&&key.equals(key(items.get(end),unit,sort,chars,format)))end++;rows.add(new Row(true,start,end,key,label(key,sort),totals.getOrDefault(key,end-start)));}
+            if(grouped){end=start+1;while(end<items.size()&&key.equals(key(items.get(end),unit,sort,chars,format)))end++;String label="duplicates".equals(sort)?items.get(start).name:label(key,sort);if("week".equals(unit)&&chronological(sort)&&!key.isEmpty())label+=" 起的一周";rows.add(new Row(true,start,end,key,label,totals.getOrDefault(key,end-start)));}
             for(int offset=start;offset<end;offset+=columns)rows.add(new Row(false,offset,Math.min(end,offset+columns),key,"",0));start=end;
         }return rows;
     }
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
         Map<String,Integer> out=new HashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where(db);String key;
         switch(query.sort){
+            case "duplicates":key="d.hash";break;
             case "name":key="substr(m.name,1,"+Math.max(1,Math.min(8,query.namePrefixChars))+")";break;
             case "rating":key="m.rating";break;
             case "size":key="CASE WHEN m.size<102400 THEN 0 WHEN m.size<1048576 THEN 1 WHEN m.size<5242880 THEN 2 WHEN m.size<20971520 THEN 3 ELSE 4 END";break;
             case "path":key="m.volume||'|'||m.folder_key";break;
-            default:String timestamp=expression(query.sort),format="month".equals(query.grouping)?"%Y-%m":"%Y-%m-%d";key="CASE WHEN ("+timestamp+")>0 THEN strftime('"+format+"',("+timestamp+")/1000,'unixepoch','localtime') ELSE '' END";
+            default:
+                String timestamp=expression(query.sort),format="year".equals(query.grouping)?"%Y":"month".equals(query.grouping)?"%Y-%m":"%Y-%m-%d";
+                String time="("+timestamp+")/1000,'unixepoch','localtime'";
+                String group="week".equals(query.grouping)?"date("+time+",'weekday 0','-6 days')":"strftime('"+format+"',"+time+")";
+                key="CASE WHEN ("+timestamp+")>0 THEN "+group+" ELSE '' END";
         }
-        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM media m WHERE "+filter.where+" GROUP BY 1",filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if("name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
+        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1",filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if("name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
     }
 }

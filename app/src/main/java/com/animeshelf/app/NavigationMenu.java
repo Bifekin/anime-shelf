@@ -1,6 +1,10 @@
 package com.animeshelf.app;
 import android.app.*;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -8,25 +12,172 @@ import java.util.function.IntConsumer;
 
 /** Primary navigation; counters use the same predicates as destination galleries. */
 public final class NavigationMenu {
-    public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15;
-    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","扫描图库","设置与工具"};
-    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings"};
-    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings};
+    public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18;
+    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务"};
+    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks"};
+    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
     public static Map<Integer,Integer> counts(AppDatabase db){
         Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED};
         for(int i=0;i<filters.length;i++){LibraryQuery q=new LibraryQuery();q.filter=filters[i];result.put(destinations[i],q.count(db));}
-        result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums"));result.put(TAGS,scalar(db,"SELECT COUNT(*) FROM tags"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,scalar(db,"SELECT COUNT(*) FROM bookmarks"));return result;
+        result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,scalar(db,"SELECT COUNT(*) FROM bookmarks"));return result;
     }
-    public static void show(Activity a,int selected,IntConsumer select){
-        Dialog dialog=new Dialog(a);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);ScrollView scroll=new ScrollView(a);scroll.setFillViewport(true);scroll.setBackgroundColor(0xff383838);LinearLayout root=new LinearLayout(a);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(0,Ui.dp(a,8),0,Ui.dp(a,16));scroll.addView(root);
+    private static final int BACKGROUND=0xff383838, DIVIDER=0xff505050;
+    private static final int[] COLLECTIONS={ALBUMS,FOLDERS,TAGS,RATINGS,FAVORITES,NESTED};
+    private static final int[] BROWSE={ALL,PENDING,TRASH,OFFLINE,VIDEOS};
+    private static final int[] TOOLS={SEARCH,IMPORT,PROTECTION};
+    private static final int[] TASKS={METADATA_TASKS,FILE_TASKS};
+
+    public static void show(Activity activity,int selected,IntConsumer select){
+        Dialog dialog=new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll=new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BACKGROUND);
+        LinearLayout root=TagUi.column(activity);
+        root.setPadding(Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,16));
+        scroll.addView(root);
+
+        int screenWidth=activity.getResources().getDisplayMetrics().widthPixels;
+        int drawerWidth=Math.min(Ui.dp(activity,316),screenWidth-Ui.dp(activity,36));
+        int columns=drawerWidth>=Ui.dp(activity,282)
+                &&activity.getResources().getConfiguration().fontScale<=1.2f?3:2;
         Map<Integer,TextView> badges=new HashMap<>();
-        for(int i=0;i<LABELS.length;i++){if(i==UNTAGGED)continue;
-            if(i==IMPORT||i==SETTINGS){View line=new View(a);line.setBackgroundColor(0xff505050);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(a,1));lp.topMargin=Ui.dp(a,8);lp.bottomMargin=Ui.dp(a,8);root.addView(line,lp);}
-            final int index=i;boolean active=i==selected;int color=active?0xffffd54f:0xffeeeeee;LinearLayout row=new LinearLayout(a);row.setId(IDS[i]);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(a,18),0,Ui.dp(a,18),0);row.setContentDescription(LABELS[i]);row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22ffffff),new android.graphics.drawable.ColorDrawable(active?0xff424242:0xff383838),null));
-            ImageView icon=new ImageView(a);icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[i],active?color:0xffbdbdbd));row.addView(icon,new LinearLayout.LayoutParams(Ui.dp(a,24),Ui.dp(a,24)));TextView label=new TextView(a);label.setText(LABELS[i]);label.setTextSize(16);label.setTextColor(color);LinearLayout.LayoutParams textLp=new LinearLayout.LayoutParams(0,-2,1);textLp.leftMargin=Ui.dp(a,28);row.addView(label,textLp);TextView badge=new TextView(a);badge.setTextColor(active?color:0xffb0b0b0);badge.setTextSize(14);row.addView(badge);badges.put(i,badge);root.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(a,50)));row.setOnClickListener(v->{dialog.dismiss();select.accept(index);});
+        IntConsumer open=index->{dialog.dismiss();select.accept(index);};
+        root.addView(button(activity,BOOKMARKS,selected,false,badges,open));
+        section(activity,root,"集合",COLLECTIONS,columns,selected,badges,open);
+        section(activity,root,"浏览",BROWSE,columns,selected,badges,open);
+        section(activity,root,"工具",TOOLS,columns,selected,badges,open);
+        section(activity,root,"任务",TASKS,columns,selected,badges,open);
+        divider(activity,root);
+        root.addView(button(activity,SETTINGS,selected,false,badges,open));
+
+        dialog.setContentView(scroll);
+        Window window=dialog.getWindow();
+        if(window!=null){
+            window.setWindowAnimations(R.style.NavigationSlide);
+            window.setBackgroundDrawableResource(android.R.color.transparent);
+            window.setGravity(Gravity.START);
+            window.setDimAmount(.5f);
         }
-        dialog.setContentView(scroll);dialog.show();Window w=dialog.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(Math.min(Ui.dp(a,304),a.getResources().getDisplayMetrics().widthPixels-Ui.dp(a,56)),-1);w.setGravity(Gravity.START);w.setDimAmount(.5f);}
-        TaskUi.worker.execute(()->{try{Map<Integer,Integer> values=counts(AppDatabase.get(a));a.runOnUiThread(()->{if(dialog.isShowing()&&!a.isFinishing())for(Map.Entry<Integer,Integer> entry:values.entrySet())if(badges.containsKey(entry.getKey()))badges.get(entry.getKey()).setText(java.text.NumberFormat.getIntegerInstance().format(entry.getValue()));});}catch(Exception ignored){}});
+        dialog.show();
+        if(window!=null)window.setLayout(drawerWidth,-1);
+
+        TaskUi.worker.execute(()->{
+            try{
+                Map<Integer,Integer> values=counts(AppDatabase.get(activity));
+                values.put(FILE_TASKS,FileJobs.get(activity).countLogs(true));
+                activity.runOnUiThread(()->{
+                    if(!dialog.isShowing()||activity.isFinishing())return;
+                    java.text.NumberFormat format=java.text.NumberFormat.getIntegerInstance();
+                    for(Map.Entry<Integer,TextView> item:badges.entrySet()){
+                        Integer count=values.get(item.getKey());
+                        if(count==null)continue;
+                        TextView badge=item.getValue();
+                        String value=format.format(count);
+                        badge.setText(value);
+                        dialog.findViewById(IDS[item.getKey()]).setContentDescription(LABELS[item.getKey()]+"，"+value+(item.getKey()==FILE_TASKS?" 项未完成":""));
+                    }
+                });
+            }catch(Exception ignored){}
+        });
+    }
+
+    private static void section(Activity activity,LinearLayout root,String title,int[] destinations,int columns,
+                                int selected,Map<Integer,TextView> badges,IntConsumer open){
+        divider(activity,root);
+        TextView heading=Ui.muted(activity,title);
+        heading.setTextColor(0xffd5d5d5);
+        heading.setTextSize(12);
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(Ui.dp(activity,3),0,0,Ui.dp(activity,7));
+        root.addView(heading);
+        int gap=Ui.dp(activity,7);
+        for(int offset=0;offset<destinations.length;offset+=columns){
+            LinearLayout row=new LinearLayout(activity);
+            LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,-2);
+            if(offset>0)rowSize.topMargin=gap;
+            root.addView(row,rowSize);
+            for(int column=0;column<columns;column++){
+                int position=offset+column;
+                View cell=position<destinations.length
+                        ?button(activity,destinations[position],selected,true,badges,open):new Space(activity);
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-1,1);
+                if(column>0)size.setMarginStart(gap);
+                row.addView(cell,size);
+            }
+        }
+    }
+
+    private static void divider(Activity activity,LinearLayout root){
+        View line=new View(activity);
+        line.setBackgroundColor(DIVIDER);
+        LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,Ui.dp(activity,1));
+        size.topMargin=Ui.dp(activity,10);
+        size.bottomMargin=Ui.dp(activity,9);
+        root.addView(line,size);
+    }
+
+    private static LinearLayout button(Activity activity,int index,int selected,boolean tile,
+                                       Map<Integer,TextView> badges,IntConsumer open){
+        boolean active=index==selected;
+        int textColor=active?0xffffd54f:0xffeeeeee;
+        LinearLayout button=new LinearLayout(activity);
+        button.setId(IDS[index]);
+        button.setOrientation(tile?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        button.setGravity(tile?Gravity.TOP:Gravity.CENTER_VERTICAL);
+        button.setPadding(Ui.dp(activity,tile?8:12),Ui.dp(activity,8),Ui.dp(activity,tile?8:12),Ui.dp(activity,8));
+        button.setMinimumHeight(Ui.dp(activity,tile?61:48));
+        button.setFocusable(true);
+        button.setSelected(active);
+        button.setContentDescription(LABELS[index]);
+        button.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(host,info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+
+        GradientDrawable fill=new GradientDrawable();
+        fill.setColor(active?0xff4a4538:0xff424242);
+        fill.setCornerRadius(Ui.dp(activity,6));
+        if(active)fill.setStroke(Ui.dp(activity,1),0xff8a7442);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22ffffff),fill,null));
+
+        LinearLayout iconRow=new LinearLayout(activity);
+        iconRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon=new ImageView(activity);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[index],active?textColor:0xffd0d0d0));
+        int iconSize=Ui.dp(activity,tile?20:22);
+        iconRow.addView(icon,new LinearLayout.LayoutParams(iconSize,iconSize));
+        button.addView(iconRow,new LinearLayout.LayoutParams(tile?-1:-2,-2));
+        TextView label=new TextView(activity);
+        label.setText(LABELS[index]);
+        label.setTextColor(textColor);
+        label.setTextSize(tile?12:15);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams labelSize=new LinearLayout.LayoutParams(tile?-1:0,-2,tile?0:1);
+        if(tile)labelSize.topMargin=Ui.dp(activity,5);
+        else labelSize.setMarginStart(Ui.dp(activity,12));
+        button.addView(label,labelSize);
+
+        TextView count=new TextView(activity);
+        count.setTextColor(active?textColor:0xffc4c4c4);
+        count.setTextSize(tile?10:13);
+        count.setSingleLine(true);
+        count.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        count.setGravity(Gravity.END);
+        count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if(tile)iconRow.addView(count,new LinearLayout.LayoutParams(0,-2,1));
+        else {
+            // Keep the count in the right column of the full-width bookmark row.
+            LinearLayout.LayoutParams countSize=new LinearLayout.LayoutParams(-2,-2);
+            countSize.setMarginStart(Ui.dp(activity,8));
+            button.addView(count,countSize);
+        }
+        badges.put(index,count);
+        button.setOnClickListener(view->open.accept(index));
+        return button;
     }
 }

@@ -15,10 +15,9 @@ public final class TagGroupUi {
     public static void chooseFilter(Activity a,long current,Consumer<Long> selected){
         chooseFilter(a,a.findViewById(R.id.title)==null?a.getWindow().getDecorView():a.findViewById(R.id.title),current,selected);
     }
-    public static android.widget.PopupMenu chooseFilter(Activity a,android.view.View anchor,long current,Consumer<Long> selected){
+    public static android.widget.PopupWindow chooseFilter(Activity a,android.view.View anchor,long current,Consumer<Long> selected){
         List<Long> ids=new ArrayList<>();List<String> names=new ArrayList<>();ids.add(TagGroups.ALL);names.add("全部标签");ids.add(TagGroups.UNGROUPED);names.add("未分组标签");for(TagGroups.Group g:store(a).groups()){ids.add(g.id);names.add(g.name);}
-        android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);for(int i=0;i<ids.size();i++)menu.getMenu().add(0,i,i,names.get(i)).setCheckable(true).setChecked(ids.get(i)==current);
-        menu.setOnMenuItemClickListener(item->{selected.accept(ids.get(item.getItemId()));return true;});menu.show();return menu;
+        return ToolbarChoices.choose(a,anchor,names.toArray(new String[0]),ids.indexOf(current),index->selected.accept(ids.get(index)));
     }
     /** Annotation shortcuts contain only real groups and do not reserve space for check marks. */
     static android.widget.PopupMenu chooseAnnotationGroup(Activity a,android.view.View anchor,Consumer<TagGroups.Group> selected){
@@ -30,22 +29,28 @@ public final class TagGroupUi {
     public static void newGroup(Activity a,Consumer<Long> created){
         TagUi.input(a,"新建标签组","例如：角色、作品、画师","",name->created.accept(store(a).create(name)));
     }
-    public static void tagMenu(Activity a,Models.Tag tag,Runnable changed){
+    public static void tagMenu(Activity a,android.view.View anchor,Models.Tag tag,Runnable changed){
         AppDatabase db=AppDatabase.get(a);
-        MenuUi.show(a,tag.name,"标签资料与整理",new MenuUi.Entry[]{MenuUi.entry("重命名","edit","图片中的标签名称会一起更新","资料"),MenuUi.entry("所属标签组","folder","一个标签可以属于多个组","资料"),MenuUi.danger("删除标签","trash","移除标签及其关联，保留图片","整理")},n->{
+        android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);
+        String[] labels={"重命名","所属标签组","删除标签"};
+        for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
+        menu.setOnMenuItemClickListener(item->{
+            int n=item.getItemId();
             if(n==0)TagUi.input(a,"重命名标签","新名称",tag.name,name->{if(!db.renameTag(tag.id,name))throw new IllegalArgumentException("名称重复或修改失败");changed.run();});
             if(n==1)membership(a,tag.id,changed);
             if(n==2)TagUi.confirm(a,"删除标签","会从所有图片和标签组中移除此标签，不删除图片。",()->{db.deleteTag(tag.id);MetadataQueue.changed(a);changed.run();});
+            return true;
         });
+        menu.show();
     }
     public static void membership(Activity a,long tag,Runnable changed){
-        TagGroups data=store(a);List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:data.groups())rows.add(new TagUi.Choice(g.id,g.name,"标签组","folder"));
+        TagGroups data=store(a);List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:data.groups())rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
         new TagUi.Chooser(a,"所属标签组","可多选；搜索不会清除已选项目",rows,data.forTag(tag),true,"保存",ids->{data.setForTag(tag,ids);changed.run();},"新建标签组",ids->newGroup(a,id->{ids.add(id);data.setForTag(tag,ids);changed.run();})).show();
     }
     public static void batchMembership(Activity a,Collection<Long> tags,boolean add,Runnable changed){
         List<Long> ids=new ArrayList<>(tags);if(ids.isEmpty()){Ui.toast(a,"请先选择标签");return;}
         List<TagGroups.Group> groups=store(a).groups();if(groups.isEmpty()){if(add)newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed));else Ui.toast(a,"还没有标签组");return;}
-        List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组","folder"));
+        List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
         new TagUi.Chooser(a,add?"加入标签组":"移出标签组","处理所选标签，其他组关系保持不变",rows,Collections.emptySet(),true,"应用",selected->{if(selected.isEmpty())throw new IllegalArgumentException("请选择标签组");applyMembership(a,ids,selected,add,changed);},add?"新建标签组":null,selected->newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed))).show();
     }
     static void applyMembership(Activity a,List<Long> tags,Collection<Long> groups,boolean add,Runnable changed){
@@ -53,7 +58,7 @@ public final class TagGroupUi {
     }
     public static void deleteTags(Activity a,Collection<Long> tags,Runnable changed){
         List<Long> ids=new ArrayList<>(tags);if(ids.isEmpty()){Ui.toast(a,"请先选择标签");return;}
-        TagUi.confirm(a,"删除 "+ids.size()+" 个标签","会从所有图片和标签组中移除这些标签，图片保留。",()->TaskUi.run(a,"删除标签",p->{int count=store(a).deleteTags(ids);MetadataQueue.changed(a);return "已删除 "+count+" 个标签";},changed));
+        DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("删除标签").setMessage("删除选中的 "+ids.size()+" 个标签？会从所有图片和标签组中移除，图片保留。").setPositiveButton("删除",(d,n)->TaskUi.notice(a,"删除标签",p->{int count=store(a).deleteTags(ids);MetadataQueue.changed(a);return "已删除 "+count+" 个标签";},changed)).setNegativeButton("取消",null).show());
     }
     public static void manage(Activity a,Runnable changed){TagManagementActivity.open(a,true);}
 }

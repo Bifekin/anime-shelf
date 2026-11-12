@@ -17,6 +17,47 @@ public class MetadataWriteBatchTest {
     @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();sql=f.db.getWritableDatabase();MetadataWriteService.running=false;}
     List<Long> images(int count)throws Exception{List<Long> ids=new ArrayList<>();sql.beginTransaction();try{for(int n=0;n<count;n++)ids.add(f.media("write-"+n+".png").id);sql.setTransactionSuccessful();}finally{sql.endTransaction();}return ids;}
     File xmp(long id){return new File(f.directory,SidecarManager.baseName(f.db.getMedia(id).name)+".xmp");}
+    @Test public void externalConflictBatchCoversEveryPageAndLeavesOrdinaryPendingItems()throws Exception{
+        List<Long> ids=images(MetadataWriteBatch.PAGE+2);
+        long pending=ids.remove(ids.size()-1);
+        byte[] external=XmpCodec.write(null,Collections.singletonList("外部"),2,true);
+        for(long id:ids){
+            f.db.setRating(id,5);
+            if(id!=ids.get(0))Files.write(xmp(id).toPath(),external);
+            sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{id});
+        }
+        f.db.setRating(pending,4);
+        MetadataWriteBatch batch=new MetadataWriteBatch(f.context);
+        MetadataWriteBatch.Run run=batch.createConflicts(true);
+        assertTrue(run.external());
+        assertEquals(ids.size(),run.total);
+        run=batch.run(run.id,null);
+        assertEquals(ids.size(),run.saved);
+        assertEquals(1,batch.directoryListings);
+        assertEquals(0,f.db.getMedia(ids.get(0)).rating);
+        assertEquals(2,f.db.getMedia(ids.get(ids.size()-1)).rating);
+        assertEquals("PENDING",f.state(pending));
+        assertFalse(xmp(pending).exists());
+        assertArrayEquals(external,Files.readAllBytes(xmp(ids.get(1)).toPath()));
+    }
+    @Test public void libraryConflictBatchLeavesDisagreeingSharedSidecarsForIndividualReview()throws Exception{
+        long sharedA=f.media("same.jpg").id,sharedB=f.media("same.png").id;
+        long normal=f.media("independent.png").id;
+        byte[] external=XmpCodec.write(null,Collections.emptyList(),1,false);
+        for(long id:new long[]{sharedA,sharedB,normal}){
+            f.db.setRating(id,id==sharedA?3:4);
+            Files.write(xmp(id).toPath(),external);
+            sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{id});
+        }
+        MetadataWriteBatch batch=new MetadataWriteBatch(f.context);
+        MetadataWriteBatch.Run run=batch.run(batch.createConflicts(false).id,null);
+        assertEquals(1,run.saved);
+        assertEquals(2,run.failed);
+        assertEquals("CONFLICT",f.state(sharedA));
+        assertEquals("CONFLICT",f.state(sharedB));
+        assertArrayEquals(external,Files.readAllBytes(xmp(sharedA).toPath()));
+        assertEquals(Integer.valueOf(4),XmpCodec.read(Files.readAllBytes(xmp(normal).toPath())).rating);
+    }
     @Test public void moreThanTwoPagesSaveOnceWithOneDirectoryListingAndWarmScanSkipsContents()throws Exception{
         List<Long> ids=images(260);BulkMetadataEdit.value(f.db,ids,4,null,null);TagDraft draft=TagDraft.load(f.db,ids);draft.add("批量角色");assertEquals(260,draft.commit(f.context,null));
         MetadataWriteBatch batch=new MetadataWriteBatch(f.context);MetadataWriteBatch.Run run=batch.run(batch.create(null,false).id,null);assertEquals("COMPLETED",run.status);assertEquals(260,run.saved);assertEquals(0,run.failed);assertEquals(1,batch.directoryListings);

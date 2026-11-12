@@ -15,7 +15,7 @@ public final class PhotoPager extends FrameLayout {
     ValueAnimator animator;int settling;boolean fingerDown;VelocityTracker velocity;long eventTime=-1;IntConsumer selected;private Drawable arriving;
     public PhotoPager(Context c){this(c,null);}public PhotoPager(Context c,AttributeSet attrs){
         super(c,attrs);setClipChildren(true);slop=ViewConfiguration.get(c).getScaledTouchSlop();
-        previous=new ImageView(c);next=new ImageView(c);previous.setScaleType(ImageView.ScaleType.FIT_CENTER);next.setScaleType(ImageView.ScaleType.FIT_CENTER);image=new ZoomImageView(c);image.setId(R.id.image);image.setContentDescription("图片，轻点显示或隐藏操作栏");
+        previous=new ImageView(c);next=new ImageView(c);previous.setScaleType(ImageView.ScaleType.FIT_CENTER);next.setScaleType(ImageView.ScaleType.FIT_CENTER);image=new ZoomImageView(c);image.setId(R.id.image);image.setContentDescription("图片，轻点切换上下工具栏，长按切换全部信息");
         addView(previous,new LayoutParams(-1,-1));addView(next,new LayoutParams(-1,-1));addView(image,new LayoutParams(-1,-1));
     }
     public void setOnPageSelected(IntConsumer listener){selected=listener;}

@@ -30,13 +30,29 @@ public class BrowseControls44Test {
    MediaAdapter adapter=((MediaGridView)a.findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);java.lang.reflect.Method update=GalleryActivity.class.getDeclaredMethod("updateSelection");update.setAccessible(true);update.invoke(a);assertEquals(View.GONE,a.findViewById(R.id.btnSaveMetadata).getVisibility());a.onBackPressed();assertEquals(View.VISIBLE,a.findViewById(R.id.btnSaveMetadata).getVisibility());
   }
  }
- @Test public void sortAndLayoutChoicesPreserveCancellationAndApplyOnlyConfirmedValues()throws Exception{
+ @Test public void sortChoicesApplyImmediatelyAndLayoutOpensColumnMenu()throws Exception{
   try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){
    Activity a=h.get();Ui.prepare(a);a.setContentView(new LinearLayout(a));int[] reloads={0};f.c.getSharedPreferences("display",0).edit().putString("sort","date").commit();
-   DisplayOptions.show(a,()->reloads[0]++);AlertDialog sort=latest();sort.getListView().performItemClick(null,1,1);sort.getButton(-2).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("modified",f.c.getSharedPreferences("display",0).getString("sort",""));assertEquals(0,reloads[0]);
-   DisplayOptions.show(a,()->reloads[0]++);sort=latest();sort.getListView().performItemClick(null,1,1);sort.getButton(-1).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("name",f.c.getSharedPreferences("display",0).getString("sort",""));assertEquals(1,reloads[0]);
-   DisplayOptions.show(a,()->{});latest().getButton(-3).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog layout=latest();assertEquals("媒体显示方式",Shadows.shadowOf(layout).getTitle());for(int n=0;n<3;n++)assertEquals(0,SettingsLayoutTest.images(layout.getListView().getAdapter().getView(n,null,layout.getListView())));
-   layout.getListView().performItemClick(null,0,0);AlertDialog columns=latest();assertEquals(5,columns.getListView().getCount());columns.getListView().performItemClick(null,3,3);columns.getButton(-2).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(3,f.c.getSharedPreferences("display",0).getInt("columns",3));
+   PopupWindow sort=DisplayOptions.show(a,a.findViewById(android.R.id.content),()->reloads[0]++);
+   View panel=sort.getContentView();
+   assertTrue(sort.isShowing());
+   assertNotNull(ActivitySmokeTest.text(panel,"媒体排序"));
+   assertNull(ActivitySmokeTest.text(panel,"应用"));
+   assertNull(ActivitySmokeTest.text(panel,"取消"));
+   ActivitySmokeTest.text(panel,"文件名").performClick();
+   assertEquals("name",f.c.getSharedPreferences("display",0).getString("sort",""));
+   assertEquals(1,reloads[0]);
+   ActivitySmokeTest.text(panel,"显示分组").performClick();
+   assertEquals("none",f.c.getSharedPreferences("display",0).getString("dateGrouping",""));
+   ActivitySmokeTest.text(panel,"升序").performClick();
+   assertFalse(sort.isShowing());
+   assertTrue(f.c.getSharedPreferences("display",0).getBoolean("sortAscending",false));
+   PopupWindow modes=DisplayOptions.views(a,a.findViewById(android.R.id.content),()->{});
+   ActivitySmokeTest.text(modes.getContentView(),"网格视图").performClick();
+   PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+   assertFalse(modes.isShowing());assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"6 列"));
+   ActivitySmokeTest.text(columns.getContentView(),"5 列").performClick();
+   assertEquals(5,f.c.getSharedPreferences("display",0).getInt("columns",3));
   }
  }
 }

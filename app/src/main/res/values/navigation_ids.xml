@@ -1,3 +1,7 @@
 <resources>
     <item type="id" name="navigationSearch"/><item type="id" name="navigationBookmarks"/><item type="id" name="navigationAlbums"/><item type="id" name="navigationFolders"/><item type="id" name="navigationNested"/><item type="id" name="navigationTags"/><item type="id" name="navigationAll"/><item type="id" name="navigationPending"/><item type="id" name="navigationTrash"/><item type="id" name="navigationRatings"/><item type="id" name="navigationOffline"/><item type="id" name="navigationVideos"/><item type="id" name="navigationFavorites"/><item type="id" name="navigationUntagged"/><item type="id" name="navigationImport"/><item type="id" name="navigationSettings"/>
+    <item type="id" name="navigationProtection"/>
+    <item type="id" name="navigationMetadataTasks"/>
+    <item type="id" name="navigationFileTasks"/>
+    <item type="id" name="orderHandle"/>
 </resources>

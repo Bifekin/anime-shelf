@@ -21,6 +21,68 @@ public class ReliabilityRegressionTest {
     Models.MediaItem media(String name)throws Exception{File file=new File(dir,name);Files.write(file.toPath(),("image:"+name).getBytes());Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getAbsolutePath();m.uri=Uri.fromFile(file).toString();m.mime="image/png";m.volume="primary";m.relativePath="Test/";m.width=2000;m.height=1000;m.size=file.length();m.id=db.upsertMedia(m);return db.getMedia(m.id);}
     int scalar(String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){assertTrue(c.moveToFirst());return c.getInt(0);}}
     static final class Death extends Error{}
+    @Test public void copyStreamsEachSourceAndReadsBackEachDestinationOnce()throws Exception{
+        Models.MediaItem item=media("verify-once.png");
+        File sidecar=new File(dir,"verify-once.xmp");
+        Files.write(sidecar.toPath(),XmpCodec.write(null,Collections.singletonList("标签"),3,false));
+        File target=new File(dir,"verify-destination");
+        assertTrue(target.mkdir());
+        Map<String,Integer> reads=new HashMap<>();
+        FileOperations files=new FileOperations(context){
+            @Override InputStream input(StorageAccess.Ref ref)throws Exception{
+                reads.merge(ref.token(),1,Integer::sum);
+                return super.input(ref);
+            }
+        };
+        files.transfer(item,new StorageAccess.Ref(null,target),item.name,false,false,null);
+        assertEquals(4,reads.size());
+        for(int count:reads.values())assertEquals(1,count);
+        assertArrayEquals(Files.readAllBytes(sidecar.toPath()),Files.readAllBytes(new File(target,sidecar.getName()).toPath()));
+    }
+    @Test public void localMoveHashesThePairOnceAtEachCheckpoint()throws Exception{
+        Models.MediaItem item=media("move-once.png");
+        File image=new File(item.path),sidecar=new File(dir,"move-once.xmp");
+        Files.write(sidecar.toPath(),XmpCodec.write(null,Collections.singletonList("标签"),3,false));
+        File target=new File(dir,"move-once-destination");
+        assertTrue(target.mkdir());
+        Map<File,Integer> reads=new HashMap<>();
+        FileOperations files=new FileOperations(context){
+            @Override InputStream input(StorageAccess.Ref ref)throws Exception{
+                reads.merge(ref.file,1,Integer::sum);
+                return super.input(ref);
+            }
+        };
+        files.transfer(item,new StorageAccess.Ref(null,target),item.name,true,false,null);
+        assertEquals(Integer.valueOf(2),reads.get(image));
+        assertEquals(Integer.valueOf(2),reads.get(sidecar));
+        assertEquals(Integer.valueOf(1),reads.get(new File(target,item.name)));
+        assertEquals(Integer.valueOf(1),reads.get(new File(target,sidecar.getName())));
+        assertFalse(image.exists());assertFalse(sidecar.exists());
+    }
+    @Test public void numberedRetryKeepsExistingMediaAndSidecarAndRenamesThePair()throws Exception{
+        Models.MediaItem item=media("retry.png");
+        File original=new File(item.path),sidecar=new File(dir,"retry.xmp");
+        byte[] sourceXmp=XmpCodec.write(null,Collections.singletonList("源"),3,false);
+        Files.write(sidecar.toPath(),sourceXmp);
+        File target=new File(dir,"numbered-destination");
+        assertTrue(target.mkdir());
+        Files.write(new File(target,"retry.png").toPath(),new byte[]{7});
+        Files.write(new File(target,"retry (1).xmp").toPath(),new byte[]{8});
+        context.deleteDatabase("file_tasks.db");
+        try(FileJobs jobs=new FileJobs(context)){
+            String task=jobs.create("MOVE",Collections.singletonList(item.id),new StorageAccess.Ref(null,target));
+            jobs.run(task,text->{});
+            assertEquals("FAILED",jobs.items(task).get(0).status);
+            jobs.run(task,text->{},true);
+            assertEquals("DONE",jobs.items(task).get(0).status);
+            assertEquals("retry (2).png",db.getMedia(item.id).name);
+            assertFalse(original.exists());
+            assertFalse(sidecar.exists());
+            assertArrayEquals(new byte[]{7},Files.readAllBytes(new File(target,"retry.png").toPath()));
+            assertArrayEquals(new byte[]{8},Files.readAllBytes(new File(target,"retry (1).xmp").toPath()));
+            assertArrayEquals(sourceXmp,Files.readAllBytes(new File(target,"retry (2).xmp").toPath()));
+        }
+    }
     @Test public void interruptionAtEveryTransferBoundaryKeepsARecoverablePair()throws Exception{
         for(String point:new String[]{"IMAGE_CREATED","IMAGE_COPIED","XMP_CREATED","PAIR_VERIFIED","COMMITTED","SOURCE_REMOVED"}){
             Models.MediaItem m=media(point+".png");byte[] bytes=Files.readAllBytes(new File(m.path).toPath());File target=new File(dir,"to-"+point);assertTrue(target.mkdir());FileOperations files=new FileOperations(context);files.checkpoint=(p,id)->{if(point.equals(p))throw new Death();};
@@ -71,6 +133,31 @@ public class ReliabilityRegressionTest {
         Models.MediaItem a=media("copy-a.png"),b=media("copy-b.png");File destination=new File(dir,"dest");assertTrue(destination.mkdir());File conflict=new File(destination,b.name);Files.write(conflict.toPath(),new byte[]{99});context.deleteDatabase("file_tasks.db");FileJobs jobs=new FileJobs(context);String id=jobs.create("COPY",Arrays.asList(a.id,b.id),new StorageAccess.Ref(null,destination));jobs.run(id,text->{});List<FileJobs.Item> items=jobs.items(id);assertEquals("DONE",items.get(0).status);assertEquals("FAILED",items.get(1).status);jobs.close();assertTrue(conflict.delete());
         jobs=new FileJobs(context);assertEquals("COPY",jobs.list().get(0).operation);jobs.run(id,text->{});assertEquals("COMPLETE",jobs.list().get(0).status);assertEquals(2,jobs.list().get(0).done);assertTrue(new File(destination,a.name).isFile());assertTrue(new File(destination,b.name).isFile());assertTrue(new File(a.path).isFile());jobs.close();
     }
+    @Test public void removingAnUnfinishedLogKeepsFilesAndItsRecoveryJournal()throws Exception{
+        Models.MediaItem media=media("unfinished.png");
+        File target=new File(dir,"unfinished-destination");
+        assertTrue(target.mkdir());
+        context.deleteDatabase("file_tasks.db");
+        try(FileJobs jobs=new FileJobs(context)){
+            String task=jobs.create("MOVE",Collections.singletonList(media.id),new StorageAccess.Ref(null,target));
+            FileJobs.Item item=jobs.items(task).get(0);
+            FileJobs.Summary summary=jobs.summary(task);
+            assertEquals(media.path,jobs.sourceLocation(summary,item));
+            assertEquals(new File(target,media.name).getPath(),FileJobs.targetLocation(item));
+
+            FileOperations files=new FileOperations(context);
+            files.taskItem=item.id;
+            files.checkpoint=(point,id)->{if("COMMITTED".equals(point))throw new Death();};
+            try{files.transfer(media,new StorageAccess.Ref(null,target),media.name,true,false,null);fail();}
+            catch(Death expected){}
+            jobs.itemState(item.id,"FAILED","任务中断");jobs.state(task,"PARTIAL");
+            assertTrue(jobs.deleteLog(task));
+            assertNull(jobs.summary(task));assertTrue(jobs.items(task).isEmpty());
+            assertTrue(new File(media.path).isFile());assertTrue(new File(target,media.name).isFile());
+            assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE status='COMMITTED'"));
+            assertEquals(1,new FileOperations(context).recoverFor(media.id,null));
+        }
+    }
     @Test public void durableTaskReconcilesAnAlreadyCommittedAttemptWithoutRepeatingCopy()throws Exception{
         Models.MediaItem m=media("once.png");File target=new File(dir,"once-dest");assertTrue(target.mkdir());context.deleteDatabase("file_tasks.db");try(FileJobs jobs=new FileJobs(context)){
             String id=jobs.create("COPY",Collections.singletonList(m.id),new StorageAccess.Ref(null,target));FileJobs.Item item=jobs.items(id).get(0);jobs.itemState(item.id,"RUNNING","");FileOperations files=new FileOperations(context);files.taskItem=item.id;files.transfer(m,new StorageAccess.Ref(null,target),m.name,false,false,null);jobs.run(id,text->{});assertEquals("DONE",jobs.items(id).get(0).status);assertEquals(2,scalar("SELECT COUNT(*) FROM media"));assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE operation='COPY'"));
@@ -87,8 +174,57 @@ public class ReliabilityRegressionTest {
         Models.MediaItem m=media("metadata-wait.png");assertTrue(new SidecarManager(context,db).exportById(m.id));File target=new File(dir,"metadata-dest");assertTrue(target.mkdir());FileOperations files=new FileOperations(context);files.checkpoint=(p,id)->{if(p.equals("COMMITTED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}
         File xmp=new File(target,"metadata-wait.xmp");byte[] before=Files.readAllBytes(xmp.toPath());db.addTagToMedia(m.id,"新修改","MANUAL",1);assertFalse(new SidecarManager(context,db).exportById(m.id));assertArrayEquals(before,Files.readAllBytes(xmp.toPath()));assertEquals(1,new FileOperations(context).recoverFor(m.id,null));assertTrue(new SidecarManager(context,db).exportById(m.id));assertTrue(XmpCodec.read(Files.readAllBytes(xmp.toPath())).tags.contains("新修改"));
     }
-    @Test public void backupTrashHistoryAllowsExplicitRestoreButIsNeverReplayed()throws Exception{
-        Models.MediaItem m=media("backup-trash.png");new FileOperations(context).trash(m,null);ByteArrayOutputStream out=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),out);File archive=new File(dir,"trash.zip");Files.write(archive.toPath(),out.toByteArray());LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(archive)));assertEquals(0,new FileOperations(context).recover(null));new FileOperations(context).restore(db.getMedia(m.id),null);assertTrue(new File(m.path).isFile());
+    @Test public void backupSkipsPrivateTrashAndItsJournal()throws Exception{
+        Models.MediaItem m=media("backup-trash.png");
+        new FileOperations(context).trash(m,null);
+        Models.MediaItem trashed=db.getMedia(m.id);
+        String name=ThumbnailLoader.cacheName(trashed.uri,trashed.uri+"@320@"+trashed.dateModified+":"+trashed.size);
+        Files.write(new File(ThumbnailLoader.get(context).disk,name).toPath(),new byte[]{1});
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        LibraryBackup.write(db.getReadableDatabase(),out,context,true);
+        try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new ByteArrayInputStream(out.toByteArray()))){
+            assertEquals("library.json",zip.getNextEntry().getName());
+            String json=new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            assertFalse(json.contains("backup-trash.png"));
+            assertFalse(json.contains(".animeshelf-trash"));
+            assertNull(zip.getNextEntry());
+        }
+    }
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void restoredMediaAndUncachedThumbnailSurviveLibraryBackup()throws Exception{
+        Models.MediaItem m=media("restored-photo.png");
+        android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(48,32,android.graphics.Bitmap.Config.ARGB_8888);
+        image.eraseColor(android.graphics.Color.BLUE);
+        try(OutputStream out=new FileOutputStream(m.path)){
+            assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out));
+        }finally{image.recycle();}
+        db.addTagToMedia(m.id,"归档标签","MANUAL",1);
+        db.setRating(m.id,4);
+        long album=db.createAlbum("保留相册",null,false,null);
+        db.addToAlbum(album,Collections.singletonList(m.id));
+        FileOperations files=new FileOperations(context);
+        files.trash(db.getMedia(m.id),null);
+        files.restore(db.getMedia(m.id),null);
+        Models.MediaItem restored=db.getMedia(m.id);
+        String name=ThumbnailLoader.cacheName(restored.uri,restored.uri+"@320@"+restored.dateModified+":"+restored.size);
+        File cached=new File(ThumbnailLoader.get(context).disk,name);
+        assertFalse(cached.exists());
+
+        File backup=new File(dir,"restored-library.zip");
+        LibraryBackup.export(context,Uri.fromFile(backup),true);
+        JSONObject archive=LibraryBackup.inspect(context,Uri.fromFile(backup));
+        assertEquals(1,archive.getInt("thumbnailCount"));
+        db.getWritableDatabase().delete("media","id=?",new String[]{Long.toString(m.id)});
+        LibraryBackup.restore(context,archive);
+
+        assertEquals(m.path,db.getMedia(m.id).path);
+        assertEquals(4,db.getMedia(m.id).rating);
+        assertEquals("归档标签",db.getTagsForMedia(m.id).get(0).name);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM album_items WHERE album_id="+album+" AND media_id="+m.id));
+        android.graphics.Bitmap thumb=android.graphics.BitmapFactory.decodeFile(cached.getPath());
+        assertNotNull(thumb);
+        assertEquals(48,thumb.getWidth());
+        thumb.recycle();
     }
     @Test public void recordingTheSameRequestTwiceDoesNotDuplicateItsItems()throws Exception{
         Models.MediaItem m=media("request.png");context.deleteDatabase("file_tasks.db");try(FileJobs jobs=new FileJobs(context)){String request=UUID.randomUUID().toString();assertEquals(request,jobs.create("TRASH",Collections.singletonList(m.id),null,request));assertEquals(request,jobs.create("TRASH",Collections.singletonList(m.id),null,request));assertEquals(1,jobs.list().size());assertEquals(1,jobs.items(request).size());}

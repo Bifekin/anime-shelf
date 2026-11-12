@@ -16,7 +16,31 @@ public final class FileActionUi extends Fragment {
     @Override public void onStop(){getActivity().unregisterReceiver(completion);super.onStop();}
     @Override public void onResume(){super.onResume();checkCompletion();}
     void track(String id){task=id;checkCompletion();}
-    void checkCompletion(){Activity a=getActivity();String id=task;if(a==null||id==null)return;TaskUi.worker.execute(()->{boolean complete=false;try(android.database.Cursor q=FileJobs.get(a).getReadableDatabase().rawQuery("SELECT status FROM tasks WHERE id=?",new String[]{id})){complete=q.moveToFirst()&&"COMPLETE".equals(q.getString(0));}if(complete)a.runOnUiThread(()->{if(id.equals(task)&&!a.isDestroyed()){task=null;if(a instanceof GalleryActivity)((GalleryActivity)a).completeFileSelection();else if(a instanceof MainActivity)((MainActivity)a).completeFileSelection();}});});}
+    void checkCompletion(){
+        Activity a=getActivity();String id=task;
+        if(!(a instanceof BaseGalleryActivity)||id==null)return;
+        TaskUi.worker.execute(()->{
+            Set<Long> submitted=new HashSet<>();
+            boolean move=false;
+            try(android.database.Cursor q=FileJobs.get(a).getReadableDatabase().rawQuery(
+                    "SELECT i.media_id,t.operation FROM tasks t JOIN items i ON i.task_id=t.id WHERE t.id=? "
+                    +"AND i.status='DONE' AND (t.status='COMPLETE' "
+                    +"OR (t.operation='MOVE' AND t.status IN('PARTIAL','PAUSED')))",new String[]{id})){
+                while(q.moveToNext()){
+                    submitted.add(q.getLong(0));
+                    move="MOVE".equals(q.getString(1));
+                }
+            }
+            boolean moved=move;
+            if(!submitted.isEmpty())a.runOnUiThread(()->{
+                if(!id.equals(task)||getActivity()!=a||a.isDestroyed())return;
+                task=null;
+                BaseGalleryActivity gallery=(BaseGalleryActivity)a;
+                if(moved)gallery.fileMoveCompleted(submitted);
+                else gallery.fileSelectionCompleted(submitted);
+            });
+        });
+    }
     public FileActionUi(){}
     static FileActionUi get(Activity a){Fragment old=a.getFragmentManager().findFragmentByTag(TAG);if(old instanceof FileActionUi)return (FileActionUi)old;FileActionUi next=new FileActionUi();a.getFragmentManager().beginTransaction().add(next,TAG).commitNow();return next;}
     static void show(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("文件操作").setItems(new String[]{"复制到其他目录","移动到其他目录","批量重命名","新建文件夹"},(d,n)->perform(a,ids,new String[]{"copy","move","rename","directory"}[n])).setNegativeButton("取消",null).show());}

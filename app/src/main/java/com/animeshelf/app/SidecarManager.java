@@ -20,6 +20,8 @@ public final class SidecarManager {
     }
     static StorageAccess.Ref named(Map<String,StorageAccess.Ref> files,String name)throws java.io.IOException{return files instanceof IndexedSidecars?((IndexedSidecars)files).named(name):StorageAccess.named(files,name);}
     StorageAccess.Ref tokenDirectory;String directoryToken;
+    private String externalDirectoryToken;
+    private java.nio.file.attribute.FileTime externalDirectoryModified;
     final boolean scanSnapshot;
     long directoryListings,sidecarReads;
     private final Map<String,Map<String,StorageAccess.Ref>> listing=new LinkedHashMap<String,Map<String,StorageAccess.Ref>>(16,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Map<String,StorageAccess.Ref>> entry){return size()>8;}};
@@ -55,18 +57,86 @@ public final class SidecarManager {
         db.getWritableDatabase().execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{id});
         db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status=CASE WHEN revision=? THEN 'SAVED' ELSE 'PENDING' END,baseline_hash=?,error=NULL,saved_at=MAX(saved_at+1,?) WHERE media_id=?",new Object[]{revision,hash,System.currentTimeMillis(),id});
     }
-    private void checkOwnership(Models.MediaItem m)throws Exception{
-        String key=LibrarySchema.key(m.volume,m.relativePath,m.name);
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE sidecar_key=? AND offline=0",new String[]{key})){
-            c.moveToFirst();if(c.getInt(0)>1)throw new Conflict("同目录有主文件名相同的多张图片，请改名后保存");
-        }
-    }
-    private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m,boolean writing)throws Exception{
+    private void checkOwnership(Models.MediaItem m){} // Same stem formats intentionally share one XMP.
+    private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m)throws Exception{
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
         if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){files=new IndexedSidecars(access.list(dir));directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());}
         StorageAccess.Ref a=named(files,baseName(m.name)+".xmp"),b=named(files,m.name+".xmp");
         if(a!=null&&b!=null)throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
         return a==null?b:a;
+    }
+    StorageAccess.Ref findSidecar(Models.MediaItem media)throws Exception{
+        return existing(directory(media),media);
+    }
+    boolean acceptExternal(long id,String comparedHash)throws Exception{
+        return acceptExternal(id,comparedHash,true);
+    }
+    void acceptCurrentExternal(long id)throws Exception{
+        acceptExternal(id,null,false);
+    }
+    private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison)throws Exception{
+        synchronized(LOCK){
+            refreshLocations();
+            Models.MediaItem media=db.getMedia(id);
+            if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
+                throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
+            Job previous=job(id);
+            StorageAccess.Ref dir=directory(media);
+            if(access.hasPendingWrite(dir,baseName(media.name)+".xmp")||access.hasPendingWrite(dir,media.name+".xmp"))
+                throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
+            String token=dir.token();
+            java.nio.file.Path localDirectory=!verifyComparison&&dir.file!=null?dir.file.toPath():null;
+            java.nio.file.attribute.FileTime directoryModified=localDirectory==null?null
+                    :java.nio.file.Files.getLastModifiedTime(localDirectory);
+            if(localDirectory==null||!token.equals(externalDirectoryToken)||!directoryModified.equals(externalDirectoryModified))
+                listing.remove(token);
+            StorageAccess.Ref ref=existing(dir,media);
+            java.nio.file.Path localSidecar=ref==null||ref.file==null?null:ref.file.toPath();
+            java.nio.file.attribute.FileTime before=localSidecar==null?null:java.nio.file.Files.getLastModifiedTime(localSidecar);
+            byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
+            String hash=raw==null?null:StorageAccess.hash(raw);
+            if(verifyComparison&&!Objects.equals(hash,comparedHash))throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+            XmpCodec.Data data;
+            if(raw==null){
+                data=new XmpCodec.Data();
+                data.tagsPresent=true;
+                data.rating=0;
+                data.favorite=false;
+            }else data=XmpCodec.read(raw);
+            if(localDirectory!=null&&!directoryModified.equals(java.nio.file.Files.getLastModifiedTime(localDirectory))){
+                listing.remove(token);
+                throw new Conflict("读取期间目录发生变化，请重新核对外部 XMP");
+            }
+            if(localSidecar!=null&&(!before.equals(java.nio.file.Files.getLastModifiedTime(localSidecar))
+                    ||raw.length!=java.nio.file.Files.size(localSidecar)))
+                throw new Conflict("读取期间外部 XMP 发生变化，请重新核对");
+            externalDirectoryToken=token;
+            externalDirectoryModified=directoryModified;
+            applyExternal(id,previous,data,hash,ref,false);
+            return raw!=null;
+        }
+    }
+    void checkBatchLibraryChoice(long id)throws Exception{
+        refreshLocations();
+        Models.MediaItem media=db.getMedia(id);
+        if(media==null||media.offline||fileTaskPending(id))return;
+        List<Models.MediaItem> peers=db.rawMedia("SELECT m.* FROM media m JOIN sidecar_jobs j ON j.media_id=m.id "
+                +"WHERE m.sidecar_key=? AND m.id<>? AND m.deleted=0 AND m.offline=0 AND j.status<>'SAVED'",
+                new String[]{LibrarySchema.key(media.volume,media.relativePath,media.name),Long.toString(id)});
+        if(peers.isEmpty())return;
+        StorageAccess.Ref target=findSidecar(media);
+        Set<String> tags=tagNames(id);
+        for(Models.MediaItem peer:peers){
+            StorageAccess.Ref other=findSidecar(peer);
+            boolean shared=target==null?other==null:other!=null&&target.token().equals(other.token());
+            if(shared&&(media.rating!=peer.rating||media.favorite!=peer.favorite||!tags.equals(tagNames(peer.id))))
+                throw new Conflict("同名图片共享一个 XMP，但图库标注不同，请逐张核对");
+        }
+    }
+    private Set<String> tagNames(long id){
+        Set<String> names=new HashSet<>();
+        for(Models.Tag tag:db.getTagsForMedia(id))names.add(tag.name);
+        return names;
     }
     public void importSidecar(Models.MediaItem m){importSidecar(m,false);}
     public enum ScanImport { NO_FILE, UNCHANGED, IMPORTED, CONFLICT, FAILED, SKIPPED }
@@ -80,7 +150,7 @@ public final class SidecarManager {
             // queries until a sidecar is present. The read path rechecks under LOCK.
             if(!scanSnapshot){if(fileTaskPending(m.id))return ScanImport.SKIPPED;try(android.database.Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(!flags.moveToFirst()||flags.getInt(0)!=0)return ScanImport.SKIPPED;}}
             try{
-                StorageAccess.Ref dir=directory(m),ref=existing(dir,m,false);if(ref==null)return ScanImport.NO_FILE;
+                StorageAccess.Ref dir=directory(m),ref=existing(dir,m);if(ref==null)return ScanImport.NO_FILE;
                 Job previous=scanSnapshot?scanJobs.get(m.id):job(m.id);if(previous==null)previous=new Job();
                 if(!verifyContents&&unchanged(ref,previous))return ScanImport.UNCHANGED;
                 if(fileTaskPending(m.id))return ScanImport.SKIPPED;
@@ -100,7 +170,7 @@ public final class SidecarManager {
             m=db.getMedia(m.id);if(m==null)return false;
             try(Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(!flags.moveToFirst()||flags.getInt(0)!=0)return false;}
             try{
-                StorageAccess.Ref dir=directory(m),ref=existing(dir,m,false);if(ref==null)return true;
+                StorageAccess.Ref dir=directory(m),ref=existing(dir,m);if(ref==null)return true;
                 StorageAccess.Ref full=named(listing.get(dir.token()),m.name+".xmp");if(full==null||!full.token().equals(ref.token()))checkOwnership(m);
                 Job j=job(m.id);
                 if(!verifyContents&&!force&&j.baseline!=null&&"SAVED".equals(j.status)&&ref.modified()>0&&ref.modified()==j.fileModified&&ref.size()==j.fileSize)return true;
@@ -109,21 +179,36 @@ public final class SidecarManager {
                     db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",new Object[]{ref.modified(),ref.size(),m.id});return true;
                 }
                 if(!force&&!"SAVED".equals(j.status)){state(m.id,"CONFLICT","外部 XMP 已改变，本地也有未保存修改");return false;}
-                XmpCodec.Data data=XmpCodec.read(raw);SQLiteDatabase s=db.getWritableDatabase();s.beginTransaction();
-                try{
-                    if(!force){Job latest=job(m.id);if(latest.revision!=j.revision||!"SAVED".equals(latest.status))throw new Conflict("读取期间发生本地修改，已保留两边数据");}
-                    s.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-                    if(data.tagsPresent)s.delete("media_tags","media_id=?",new String[]{""+m.id});
-                    for(String tag:data.tags){long tagId=db.createMetadataTag(tag);if(tagId>0)db.addTagToMedia(m.id,tagId,"IMPORT",1);}
-                    if(data.rating!=null)db.setRating(m.id,data.rating);
-                    if(data.favorite!=null)db.setFavorite(m.id,data.favorite);
-                    s.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
-                    saved(m.id,j.revision,hash);s.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",new Object[]{ref.modified(),ref.size(),m.id});s.setTransactionSuccessful();
-                }finally{s.endTransaction();}return true;
+                applyExternal(m.id,j,XmpCodec.read(raw),hash,ref,!force);
+                return true;
             }catch(Conflict e){state(m.id,"CONFLICT",e.getMessage());}
             catch(Exception e){if(!"SAVED".equals(job(m.id).status))state(m.id,"FAILED",message(e));}
             return false;
         }
+    }
+    private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,boolean requireClean)throws Conflict{
+        SQLiteDatabase sql=db.getWritableDatabase();
+        String[] args={Long.toString(id)};
+        sql.beginTransaction();
+        try{
+            Job latest=job(id);
+            if(latest.revision!=previous.revision||(requireClean&&!"SAVED".equals(latest.status)))
+                throw new Conflict("读取期间发生本地修改，已保留两边数据");
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            if(data.tagsPresent)sql.delete("media_tags","media_id=?",args);
+            for(String tag:data.tags){
+                long tagId=db.createMetadataTag(tag);
+                if(tagId>0)db.addTagToMedia(id,tagId,"IMPORT",1);
+            }
+            if(data.rating!=null)db.setRating(id,data.rating);
+            if(data.favorite!=null)db.setFavorite(id,data.favorite);
+            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            saved(id,previous.revision,hash);
+            sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",
+                    new Object[]{ref==null?0:ref.modified(),ref==null?0:ref.size(),id});
+            sql.delete("sidecar_receipts","media_id=?",args);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
     public boolean export(Models.MediaItem m){return m!=null&&exportById(m.id);}
     public boolean exportById(long id){return exportById(id,false);}
@@ -134,12 +219,14 @@ public final class SidecarManager {
             Models.MediaItem m=db.getMedia(id);if(m==null)return false;
             if(fileTaskPending(id)){state(id,"WAITING_FILE","文件任务尚未完成，处理后会继续保存标注");return false;}
             // A queue batch may have been read just before trash acquired this lock.
-            try(Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+id})){if(flags.moveToFirst()&&flags.getInt(0)!=0)return false;}
+            if(db.mediaState(id)!=0)return false;
             if(m.offline){state(id,"FAILED","文件暂不可访问，请授权并扫描后保存");return false;}
             try{
                 checkOwnership(m);StorageAccess.Ref dir=directory(m);
                 if(access.recoverFor(dir,baseName(m.name)+".xmp")+access.recoverFor(dir,m.name+".xmp")>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
-                StorageAccess.Ref ref=existing(dir,m,true);String writeName=ref!=null&&named(listing.get(dir.token()),m.name+".xmp")!=null?m.name+".xmp":baseName(m.name)+".xmp";byte[] original=ref==null?null:access.read(ref,16*1024*1024);
+                StorageAccess.Ref ref=existing(dir,m);String writeName=ref!=null&&named(listing.get(dir.token()),m.name+".xmp")!=null?m.name+".xmp":baseName(m.name)+".xmp";
+
+                byte[] original=ref==null?null:access.read(ref,16*1024*1024);
                 // The file can be verified just before process death, before the
                 // database commits SAVED. Recognize only our exact durable receipt.
                 boolean recovered=reconcileReceipt(id,ref,original);j=job(id);if(recovered&&"SAVED".equals(j.status))return true;
@@ -151,7 +238,8 @@ public final class SidecarManager {
                     }
                     if(!force&&(j.baseline==null||!j.baseline.equals(hash)))throw new Conflict("外部数据与本地版本不同，请先比较后选择");
                 }else if(j.baseline!=null&&!force)throw new Conflict("原有 XMP 已从外部删除，请确认是否重新创建");
-                List<String> names=new ArrayList<>();for(Models.Tag t:db.getTagsForMedia(id))names.add(t.name);
+                List<String> names=new ArrayList<>();
+                for(Models.Tag t:db.getTagsForMedia(id))names.add(t.name);
                 byte[] data=XmpCodec.write(original,names,m.rating,m.favorite);
                 String hash=StorageAccess.hash(data),target=ref==null?dir.token()+"/"+baseName(m.name)+".xmp":ref.token();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",new Object[]{id,j.revision,hash,target});
@@ -163,6 +251,12 @@ public final class SidecarManager {
                     sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",new Object[]{written.file==null?0:written.modified(),data.length,id});
                     sql.delete("sidecar_receipts","media_id=?",new String[]{""+id});sql.setTransactionSuccessful();
                 }finally{sql.endTransaction();}
+                // Refresh saved siblings; preserve unsaved sibling edits as explicit conflicts.
+                List<Models.MediaItem> peers=db.rawMedia("SELECT * FROM media WHERE sidecar_key=? AND id<>? AND offline=0 AND deleted=0",new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name),""+id});
+                for(Models.MediaItem peer:peers){Set<String> local=new LinkedHashSet<>();for(Models.Tag t:db.getTagsForMedia(peer.id))local.add(t.name);
+                    if("SAVED".equals(job(peer.id).status))readSidecar(peer,false,true);
+                    else if(local.equals(new LinkedHashSet<>(names))&&peer.rating==m.rating&&peer.favorite==m.favorite)readSidecar(peer,true,true);
+                    else state(peer.id,"CONFLICT","同名图片共享的 XMP 已保存；本地改动保留，请核对");}
                 return "SAVED".equals(job(id).status);
             }catch(Conflict e){state(id,"CONFLICT",e.getMessage());}
             catch(Exception e){state(id,"FAILED",message(e));}return false;

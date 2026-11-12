@@ -15,4 +15,36 @@ import static org.junit.Assert.*;
 public class Feedback52RenderTest {
  void draw(View root,String name,int w,int h)throws Exception{GalleryInteractionTest.layout(root,w,h);SettingsLayoutTest.settle();GalleryInteractionTest.layout(root,w,h);Bitmap image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);root.draw(new Canvas(image));File dir=new File("build/reports/feedback52-previews");dir.mkdirs();try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,out);}image.recycle();}
  @Test public void drawMultiSelectionAndNavigationWithoutExtraEntries()throws Exception{MediaBrowseTest f=new MediaBrowseTest();f.setup();try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class).setup()){GalleryActivity a=h.get();SettingsLayoutTest.settle();MediaAdapter adapter=ReflectionHelpers.getField(a,"adapter");adapter.setSelectionMode(true);adapter.toggle(f.first);ReflectionHelpers.callInstanceMethod(a,"updateSelection");draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),"selection-bar",360,800);a.findViewById(R.id.btnRating).performClick();PopupMenu p=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(6,p.getMenu().size());p.dismiss();NavigationMenu.show(a,NavigationMenu.ALL,n->{});Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();assertNull(drawer.findViewById(R.id.navigationUntagged));assertNull(SettingsLayoutTest.text(drawer.getWindow().getDecorView(),"次元相册"));draw(drawer.getWindow().getDecorView(),"navigation",304,800);drawer.dismiss();}}
+ @Test public void navigationGroupsUseEqualColumnsAndKeepStandaloneRows()throws Exception{
+  MediaBrowseTest fixture=new MediaBrowseTest();
+  fixture.setup();
+  try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+   int[] opened={-1};
+   NavigationMenu.show(host.get(),NavigationMenu.TAGS,index->opened[0]=index);
+   Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   View root=drawer.getWindow().getDecorView();
+   draw(root,"navigation-groups",316,800);
+   View albums=drawer.findViewById(R.id.navigationAlbums),tags=drawer.findViewById(R.id.navigationTags);
+   View folders=drawer.findViewById(R.id.navigationFolders),bookmarks=drawer.findViewById(R.id.navigationBookmarks);
+   View settings=drawer.findViewById(R.id.navigationSettings),scan=drawer.findViewById(R.id.navigationImport);
+   assertSame(albums.getParent(),folders.getParent());
+   assertSame(folders.getParent(),tags.getParent());
+   assertTrue(Math.abs(albums.getWidth()-tags.getWidth())<=1);
+   assertTrue(tags.isSelected());
+   assertEquals(bookmarks.getWidth(),settings.getWidth());
+   assertTrue(bookmarks.getWidth()>albums.getWidth());
+   for(String title:new String[]{"集合","浏览","工具","任务"})assertNotNull(SettingsLayoutTest.text(root,title));
+   View metadata=drawer.findViewById(R.id.navigationMetadataTasks);
+   View files=drawer.findViewById(R.id.navigationFileTasks);
+   assertSame(metadata.getParent(),files.getParent());
+   assertEquals(albums.getWidth(),metadata.getWidth());
+   View taskRow=(View)metadata.getParent();
+   assertTrue(taskRow.getTop()>((View)scan.getParent()).getBottom());
+   assertTrue(settings.getTop()>taskRow.getBottom());
+   assertSame(drawer.findViewById(R.id.navigationSearch).getParent(),scan.getParent());
+   scan.performClick();
+   assertEquals(NavigationMenu.IMPORT,opened[0]);
+   assertFalse(drawer.isShowing());
+  }
+ }
 }

@@ -22,6 +22,15 @@ public class MediaSectionsTest {
         rows=MediaSections.rows(items,3,"day","rating",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));assertEquals("5 星",rows.get(0).label);assertEquals("4 星",rows.get(2).label);assertEquals("未评分",rows.get(4).label);
         rows=MediaSections.rows(items,2,"none","date",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));assertEquals(2,rows.size());assertFalse(rows.get(0).header);assertEquals(3,rows.get(1).end);
     }
+    @Test public void weeksBeginOnMondayAcrossYearBoundaries(){
+        List<Models.MediaItem> items=Arrays.asList(media(1,"sun","2027-01-03T12:00:00Z"),
+                media(2,"mon","2026-12-28T12:00:00Z"),media(3,"prev","2026-12-27T12:00:00Z"));
+        List<MediaSections.Row> rows=MediaSections.rows(items,3,"week","modified",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));
+        assertEquals("2026-12-28",rows.get(0).key);
+        assertEquals(2,rows.get(0).count);
+        assertEquals("2026-12-21",rows.get(2).key);
+        assertEquals("2027",MediaSections.rows(items,3,"year","modified",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC")).get(0).key);
+    }
     @Test public void fallbackDatesAndAdditionalSortGroupsAreDeterministic(){
         Models.MediaItem item=new Models.MediaItem();item.dateModified=1700000000000L;assertEquals(item.dateModified,MediaSections.timestamp(item,"takenModified"));item.dateTaken=1600000000000L;assertEquals(item.dateTaken,MediaSections.timestamp(item,"takenModified"));assertFalse(MediaSections.supported("manual"));assertEquals("内部存储 / Pictures/Anime",MediaSections.label("primary|Pictures/Anime","path"));
     }

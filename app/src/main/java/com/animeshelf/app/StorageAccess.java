@@ -18,7 +18,9 @@ public final class StorageAccess {
     public String recoveryError="";
     public StorageAccess(Context c){context=c.getApplicationContext();}
     public static String hash(byte[] data)throws Exception{
-        byte[] h=MessageDigest.getInstance("SHA-256").digest(data);
+        return hex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+    static String hex(byte[] h){
         char[] hex=new char[h.length*2];final char[] digits="0123456789abcdef".toCharArray();for(int i=0;i<h.length;i++){hex[i*2]=digits[(h[i]&255)>>>4];hex[i*2+1]=digits[h[i]&15];}return new String(hex);
     }
     public static byte[] bytes(InputStream in,int max)throws IOException{
@@ -71,6 +73,10 @@ public final class StorageAccess {
     public Ref directory(Models.MediaItem m)throws Exception{
         // A SAF parent can outlive its grant. With unified access use the actual local
         // directory, rather than prompting once for every stale tree permission.
+        if(allFilesAccess()&&m.uri!=null&&m.uri.startsWith("content://media/")&&m.relativePath!=null){
+            File directory=new File(StoragePaths.root(m.volume==null||m.volume.isEmpty()?"primary":m.volume),m.relativePath);
+            return new Ref(null,directory);
+        }
         if(allFilesAccess()&&m.path!=null&&!m.path.isEmpty()){
             File parent=new File(m.path).getParentFile();
             if(parent!=null&&parent.isDirectory()&&parent.canRead()&&parent.canWrite())return new Ref(null,parent);
@@ -134,6 +140,18 @@ public final class StorageAccess {
             }
         }
         return out;
+    }
+    Map<String,Ref> matchingFiles(Ref directory,String... names)throws Exception{
+        Ref dir=resolved(directory);
+        if(dir.file==null)return list(dir);
+        String[] entries=dir.file.list((parent,name)->{
+            for(String candidate:names)if(candidate.equalsIgnoreCase(name))return true;
+            return false;
+        });
+        if(entries==null)throw new IOException("目录不可读取");
+        Map<String,Ref> matches=new LinkedHashMap<>();
+        for(String name:entries)matches.put(name,new Ref(null,new File(dir.file,name)));
+        return matches;
     }
     public Ref create(Ref dir,String name,String mime)throws Exception{
         dir=resolved(dir);
@@ -206,6 +224,10 @@ public final class StorageAccess {
         return recoverOnly(null);
     }
     public synchronized int recoverFor(Ref directory,String name)throws Exception{return recoverOnly(hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
+    boolean hasPendingWrite(Ref directory,String name)throws Exception{
+        String id=hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new File(journalDir(),id+".json").exists();
+    }
     private int recoverOnly(String id){
         int unresolved=0;File[] files;
         if(id==null)files=journalDir().listFiles((d,n)->n.endsWith(".json"));

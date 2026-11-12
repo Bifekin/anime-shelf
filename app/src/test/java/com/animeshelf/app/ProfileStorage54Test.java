@@ -1,0 +1,24 @@
+package com.animeshelf.app;
+import android.content.*;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.Environment;
+import java.io.*;
+import java.nio.file.Files;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import org.robolectric.shadows.ShadowEnvironment;
+import org.robolectric.shadows.ShadowContentResolver;
+import static org.junit.Assert.*;
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},shadows={Feedback38Test.FolderEnvironment.class}) @GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class ProfileStorage54Test {
+ LibraryDatabaseTest f;File root,dir;byte[] raw;
+ @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();root=new File(f.context.getFilesDir(),"emulated-user-999");dir=new File(root,"Pictures/Test");assertTrue(dir.mkdirs());ShadowEnvironment.setExternalStorageDirectory(root.toPath());try(InputStream in=getClass().getResourceAsStream("/fstop54-sample.xmp")){raw=StorageAccess.bytes(in,16384);}}
+ @Test public void scannerIndexesCurrentUserAndImportsOriginalFstopSidecar()throws Exception{File image=new File(dir,"sample.jpg");Files.write(image.toPath(),new byte[]{1,2,3});File sidecar=new File(dir,"sample.xmp");Files.write(sidecar.toPath(),raw);Uri collection=android.provider.MediaStore.Images.Media.getContentUri("external_primary");ShadowContentResolver.registerProviderInternal("media",new ContentProvider(){public boolean onCreate(){return true;}public android.database.Cursor query(Uri uri,String[] projection,String where,String[] args,String sort){MatrixCursor data=new MatrixCursor(projection);if(projection.length==1)data.addRow(new Object[]{42});else data.addRow(new Object[]{42,"sample.jpg","image/jpeg",3,1000,1000,1,1,"Pictures/Test/",0});return data;}public String getType(Uri u){return "image/jpeg";}public Uri insert(Uri u,ContentValues v){return null;}public int delete(Uri u,String w,String[] a){return 0;}public int update(Uri u,ContentValues v,String w,String[] a){return 0;}});MediaScanner scan=new MediaScanner(f.context,f.db);scan.scanCollection(collection,false,"primary",0,1000,new MediaScanner.Callback(){public void onProgress(int n,int total){}public void onDone(int n){}public void onError(String s){fail(s);}});List<Models.MediaItem> rows=f.db.rawMedia("SELECT * FROM media",null);assertEquals(1,rows.size());Models.MediaItem m=rows.get(0);assertEquals(image.getAbsolutePath(),m.path);assertEquals(SidecarManager.ScanImport.IMPORTED,new SidecarManager(f.context,f.db).importForScan(m));assertEquals(2,f.db.getTagsForMedia(m.id).size());assertEquals(5,f.db.getMedia(m.id).rating);assertTrue(f.db.getMedia(m.id).favorite);assertArrayEquals(raw,Files.readAllBytes(sidecar.toPath()));}
+ @Test public void oldMainUserIndexCannotDirectReadsAwayFromTheCurrentUser()throws Exception{if(android.os.Build.VERSION.SDK_INT<30)return;File actual=new File(dir,"test.jpg");Files.write(actual.toPath(),new byte[]{1});Files.write(new File(dir,"test.xmp").toPath(),raw);Models.MediaItem m=new Models.MediaItem();m.uri="content://media/external_primary/images/media/99";m.path="/storage/emulated/0/Pictures/Test/test.jpg";m.relativePath="Pictures/Test/";m.name="test.jpg";m.id=f.db.upsertMedia(m);assertEquals(dir.getAbsolutePath(),new StorageAccess(f.context).directory(m).file.getAbsolutePath());assertEquals(SidecarManager.ScanImport.IMPORTED,new SidecarManager(f.context,f.db).importForScan(m));assertEquals(2,f.db.getTagsForMedia(m.id).size());}
+ @Test public void transferKeepsProfileRelativeFolderAndXmpAtDestination()throws Exception{File source=new File(dir,"before.jpg");Files.write(source.toPath(),new byte[]{1,4,2});long modified=1600000000000L;assertTrue(source.setLastModified(modified));Models.MediaItem m=new Models.MediaItem();m.uri=Uri.fromFile(source).toString();m.path=source.getAbsolutePath();m.relativePath="Pictures/Test/";m.name="before.jpg";m.mime="image/jpeg";m.dateModified=modified;m.id=f.db.upsertMedia(m);Files.write(new File(dir,"before.xmp").toPath(),raw);File dest=new File(root,"Pictures/Moved");assertTrue(dest.mkdirs());Models.MediaItem moved=new FileOperations(f.context).transfer(f.db.getMedia(m.id),new StorageAccess.Ref(null,dest),"after.jpg",true,false,null);assertEquals("Pictures/Moved/",moved.relativePath);assertEquals(new File(dest,"after.jpg").getAbsolutePath(),moved.path);assertEquals(modified,new File(moved.path).lastModified());assertArrayEquals(raw,Files.readAllBytes(new File(dest,"after.xmp").toPath()));}
+ @Test public void primaryRootAndVolumeRootAreSeparate(){assertEquals(root.getAbsolutePath(),StoragePaths.root("primary").getAbsolutePath());assertEquals(new File("/storage/ABCD").getAbsolutePath(),StoragePaths.root("ABCD").getAbsolutePath());assertEquals("",StoragePaths.relativeDirectory("primary",root));}
+}

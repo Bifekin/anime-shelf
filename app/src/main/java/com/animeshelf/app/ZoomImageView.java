@@ -70,6 +70,7 @@ public class ZoomImageView extends ImageView {
         });
         gestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onSingleTapConfirmed(MotionEvent e){return performClick();}
+            @Override public void onLongPress(MotionEvent e){performLongClick();}
             @Override
             public boolean onDown(MotionEvent e) {
                 return true;
@@ -213,6 +214,8 @@ public class ZoomImageView extends ImageView {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (!ready) return super.onTouchEvent(event);
+        if(event.getActionMasked()==MotionEvent.ACTION_DOWN)gestureDetector.setIsLongpressEnabled(true);
+        if(event.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)gestureDetector.setIsLongpressEnabled(false);
         scaleDetector.onTouchEvent(event);
         gestureDetector.onTouchEvent(event);
         if(event.getActionMasked()==MotionEvent.ACTION_UP)remember();

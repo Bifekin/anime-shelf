@@ -4,7 +4,6 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
-import android.provider.DocumentsContract;
 import org.json.*;
 import java.io.*;
 import java.util.*;
@@ -15,35 +14,31 @@ import java.util.*;
 final class TrashPurger {
     final Context context;final AppDatabase db;final FileOperations files;final StorageAccess storage;
     TrashPurger(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);files=new FileOperations(c);storage=files.storage;}
+    static File root(Context context){return new File(context.getFilesDir(),".animeshelf-trash");}
     static boolean trashPath(String path){
         if(path==null)return false;
         for(String part:path.replace('\\','/').split("/"))if(part.equals(".animeshelf-trash"))return true;
         return false;
     }
-    static void requireBucket(Models.MediaItem m)throws IOException{
-        String relative=m.relativePath==null?"":m.relativePath.replace('\\','/');
-        while(relative.endsWith("/"))relative=relative.substring(0,relative.length()-1);
-        String[] parts=relative.split("/");
-        if(parts.length<2||!parts[parts.length-2].equals(".animeshelf-trash")||!parts[parts.length-1].matches(m.id+"-[0-9]+"))
-            throw new IOException("该记录没有可核实的回收站位置；请先恢复，再移入回收站。原目录中的图片不会被直接清理");
+    static StorageAccess.Ref privateDirectory(Context context,Models.MediaItem media)throws IOException{
+        File root=root(context);
+        File image=new File(media.path==null?"":media.path);
+        File bucket=image.getParentFile();
+        if(bucket==null||!root.equals(bucket.getParentFile())||!bucket.getName().matches(media.id+"-[0-9]+")
+                ||!image.getName().equals(media.name)||!Uri.fromFile(image).toString().equals(media.uri)
+                ||java.nio.file.Files.isSymbolicLink(root.toPath())||java.nio.file.Files.isSymbolicLink(bucket.toPath())
+                ||java.nio.file.Files.isSymbolicLink(image.toPath())||!bucket.isDirectory()
+                ||!root.getCanonicalFile().equals(bucket.getCanonicalFile().getParentFile()))
+            throw new IOException("该记录没有可核实的私有回收站位置，文件已保留");
+        return new StorageAccess.Ref(null,bucket);
     }
     void requireDeleted(long id)throws IOException{
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+id})){
-            if(!q.moveToFirst()||q.getInt(0)==0)throw new IOException("图片已恢复或记录不存在，未执行永久删除");
+            if(!q.moveToFirst()||q.getInt(0)!=1)throw new IOException("图片已恢复或记录不存在，未执行永久删除");
         }
     }
     StorageAccess.Ref checkedDirectory(Models.MediaItem m)throws Exception{
-        requireBucket(m);StorageAccess.Ref dir=storage.writableDirectory(m);
-        if(dir.file!=null){
-            File canonical=dir.file.getCanonicalFile();
-            if(java.nio.file.Files.isSymbolicLink(dir.file.toPath())||java.nio.file.Files.isSymbolicLink(dir.file.getParentFile().toPath())||!canonical.getName().matches(m.id+"-[0-9]+")||canonical.getParentFile()==null||!canonical.getParentFile().getName().equals(".animeshelf-trash"))
-                throw new IOException("回收站目录不匹配或包含符号链接，未删除文件");
-        }else{
-            String expected=m.volume+":"+m.relativePath;
-            while(expected.endsWith("/"))expected=expected.substring(0,expected.length()-1);
-            if(!expected.equals(DocumentsContract.getDocumentId(dir.uri)))throw new IOException("回收站授权目录与记录不匹配");
-        }
-        return dir;
+        return privateDirectory(context,m);
     }
     public void purge(long id,TaskUi.Progress progress)throws Exception{
         synchronized(SidecarManager.LOCK){
@@ -56,13 +51,14 @@ final class TrashPurger {
             try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED') LIMIT 1",new String[]{""+id})){
                 if(q.moveToFirst())throw new IOException("该图片还有未完成的移动操作，请先恢复文件操作，防止留下原文件副本");
             }
-            if(manifest==null){
+            boolean fresh=manifest==null;
+            if(fresh){
                 manifest=prepare(m,dir);
                 // Ensure history can be detached before starting irreversible file work.
                 history(id,false);
                 job=files.journal(id,"PURGE",dir,dir,manifest);files.state(job,"PURGING");
             }
-            finish(m,dir,manifest,progress);
+            finish(m,dir,manifest,progress,fresh);
         }
     }
     JSONObject prepare(Models.MediaItem m,StorageAccess.Ref dir)throws Exception{
@@ -73,7 +69,8 @@ final class TrashPurger {
             if(!allowed)throw new IOException("回收站目录含有其他文件，已停止清理："+name);
             StorageAccess.Ref ref=member.getValue();
             if(ref.file!=null&&(!ref.file.isFile()||java.nio.file.Files.isSymbolicLink(ref.file.toPath())||!ref.file.getCanonicalFile().getParentFile().equals(dir.file.getCanonicalFile())))throw new IOException("回收站文件类型异常，未删除");
-            entries.put(new JSONObject().put("name",name).put("hash",files.digest(ref)));
+            JSONObject proof=files.proof(ref);
+            entries.put(new JSONObject().put("name",name).put("hash",proof.getString("sha256")).put("proof",proof));
         }
         Set<String> uris=new LinkedHashSet<>();uris.add(m.uri);uris.add(Uri.fromFile(new File(m.path)).toString());JSONArray histories=new JSONArray();
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload,operation,source FROM file_journal WHERE media_id=? AND operation<>'PURGE'",new String[]{""+m.id})){
@@ -94,35 +91,48 @@ final class TrashPurger {
         }
         return new JSONObject().put("directory",dir.token()).put("members",entries).put("uris",new JSONArray(uris)).put("histories",histories);
     }
-    void finish(Models.MediaItem m,StorageAccess.Ref dir,JSONObject manifest,TaskUi.Progress progress)throws Exception{
-        if(!manifest.getString("directory").equals(dir.token())){
-            // A new broad permission may replace SAF with direct access. Names and
-            // hashes are rechecked in the validated bucket, never old URI deletion.
-            StorageAccess.Ref prior=storage.fromToken(manifest.getString("directory"));
-            if(prior.file!=null&&dir.file!=null&&!prior.file.getCanonicalFile().equals(dir.file.getCanonicalFile()))throw new IOException("回收站位置已变化，未继续删除");
-        }
+    void finish(Models.MediaItem m,StorageAccess.Ref dir,JSONObject manifest,TaskUi.Progress progress,boolean fresh)throws Exception{
+        if(!manifest.getString("directory").equals(dir.token()))
+            throw new IOException("回收站位置已变化，未继续删除");
         JSONArray expected=manifest.getJSONArray("members");
         Map<String,StorageAccess.Ref> actual=storage.list(dir);
-        // Verify the complete remaining set BEFORE deleting any further member.
+        Map<String,JSONObject> members=new LinkedHashMap<>(),checked=new HashMap<>();
+        for(int i=0;i<expected.length();i++){
+            JSONObject member=expected.getJSONObject(i);
+            members.put(member.getString("name"),member);
+        }
+        // Rehash the remaining set after a restart. The current attempt already
+        // hashed each private file before saving the manifest.
         for(Map.Entry<String,StorageAccess.Ref> entry:actual.entrySet()){
-            if(entry.getValue().file!=null&&(!entry.getValue().file.isFile()||java.nio.file.Files.isSymbolicLink(entry.getValue().file.toPath())))throw new IOException("回收站文件类型已变化，保留剩余文件");
-            JSONObject match=null;for(int i=0;i<expected.length();i++)if(expected.getJSONObject(i).getString("name").equals(entry.getKey()))match=expected.getJSONObject(i);
-            if(match==null||!match.getString("hash").equals(files.digest(entry.getValue())))throw new IOException("回收站文件已变化，保留剩余文件，请核对后处理："+entry.getKey());
+            if(progress!=null)progress.check();
+            String name=entry.getKey();
+            JSONObject member=members.get(name);
+            if(member==null)throw new IOException("回收站文件已变化，保留剩余文件，请核对后处理："+name);
+            JSONObject saved=member.optJSONObject("proof");
+            if(fresh){
+                files.checkFileState(entry.getValue(),saved);
+                checked.put(name,saved);
+            }else{
+                JSONObject proof=files.proof(entry.getValue());
+                if(!member.getString("hash").equals(proof.getString("sha256")))
+                    throw new IOException("回收站文件已变化，保留剩余文件，请核对后处理："+name);
+                if(saved!=null)FileOperations.compareProof(saved,proof);
+                checked.put(name,proof);
+            }
         }
         // Recovery backups must not recreate deleted sidecars on the next queue run.
         storage.forgetSidecarHistory(dir,Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
-        storage.forgetSidecarHistory(storage.fromToken(manifest.getString("directory")),Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
         if(m.documentParent!=null&&!m.documentParent.isEmpty())storage.forgetSidecarHistory(storage.fromToken(m.documentParent),Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
         JSONArray histories=manifest.optJSONArray("histories");if(histories!=null)for(int i=0;i<histories.length();i++){
             JSONObject entry=histories.getJSONObject(i);String name=entry.getString("name");
             storage.forgetSidecarHistory(storage.fromToken(entry.getString("directory")),Arrays.asList(SidecarManager.baseName(name)+".xmp",name+".xmp"));
         }
-        for(int i=0;i<expected.length();i++){
-            if(progress!=null)progress.check();JSONObject entry=expected.getJSONObject(i);String name=entry.getString("name");
-            StorageAccess.Ref ref=storage.list(dir).get(name);if(ref==null)continue;
-            if(!entry.getString("hash").equals(files.digest(ref)))throw new IOException("文件在删除前发生变化，保留剩余文件："+name);
+        for(String name:members.keySet()){
+            if(progress!=null)progress.check();
+            StorageAccess.Ref ref=actual.get(name);
+            if(ref==null)continue;
+            files.checkFileState(ref,checked.get(name));
             storage.delete(ref);
-            if(storage.list(dir).containsKey(name))throw new IOException("系统没有完成文件删除，保留记录以便重试："+name);
         }
         if(!storage.list(dir).isEmpty())throw new IOException("回收站目录仍有文件，未移除图片记录");
         if(progress!=null)progress.check();

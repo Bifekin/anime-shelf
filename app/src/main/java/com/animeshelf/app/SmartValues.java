@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.app.*;
+import android.content.DialogInterface;
 import android.database.Cursor;
 import android.text.InputType;
 import android.widget.*;
@@ -57,8 +58,8 @@ final class SmartValues {
         if("megapixels".equals(field))return value+" MP";return value;
     }
     static void chooseFolders(Activity a,String original,java.util.function.BooleanSupplier active,Consumer<String> selected){chooseFolders(a,original,active,selected,dialog->{});}
-    static String folderLabel(String key){int split=key.indexOf('|');if(split<0)return key;String volume=key.substring(0,split),path=key.substring(split+1);return ("primary".equalsIgnoreCase(volume)?"/storage/emulated/0":"/storage/"+volume)+(path.isEmpty()?"":"/"+path);}
-    static String folderKey(String input){String path=input.trim().replace('\\','/');String volume,relative;if(path.equals("/sdcard")||path.startsWith("/sdcard/")){volume="primary";relative=path.substring(7);}else if(path.equals("/storage/emulated/0")||path.startsWith("/storage/emulated/0/")){volume="primary";relative=path.substring(19);}else if(path.startsWith("/storage/")){String rest=path.substring(9);int slash=rest.indexOf('/');volume=slash<0?rest:rest.substring(0,slash);relative=slash<0?"":rest.substring(slash);if(volume.isEmpty()||".".equals(volume)||"..".equals(volume)||"emulated".equals(volume))throw new IllegalArgumentException("请输入本机或存储卡的完整目录路径");}else throw new IllegalArgumentException("请输入 /storage/ 或 /sdcard/ 下的完整目录路径");
+    static String folderLabel(String key){int split=key.indexOf('|');if(split<0)return key;String volume=key.substring(0,split),path=key.substring(split+1);return StoragePaths.root(volume).getAbsolutePath()+(path.isEmpty()?"":"/"+path);}
+    static String folderKey(String input){String path=input.trim().replace('\\','/');String volume,relative;if(path.equals("/sdcard")||path.startsWith("/sdcard/")){volume="primary";relative=path.substring(7);}else if(path.equals(StoragePaths.root("primary").getAbsolutePath().replace('\\','/'))||path.startsWith(StoragePaths.root("primary").getAbsolutePath().replace('\\','/')+"/")){volume="primary";relative=path.substring(StoragePaths.root("primary").getAbsolutePath().replace('\\','/').length());}else if(path.startsWith("/storage/")){String rest=path.substring(9);int slash=rest.indexOf('/');volume=slash<0?rest:rest.substring(0,slash);relative=slash<0?"":rest.substring(slash);if(volume.isEmpty()||".".equals(volume)||"..".equals(volume)||"emulated".equals(volume))throw new IllegalArgumentException("请输入本机或存储卡的完整目录路径");}else throw new IllegalArgumentException("请输入 /storage/ 或 /sdcard/ 下的完整目录路径");
         if(path.length()>4096||path.indexOf('*')>=0||path.indexOf('?')>=0||path.indexOf('\n')>=0||path.indexOf('\r')>=0)throw new IllegalArgumentException("请选择明确目录，是否包含子目录由复选项控制");for(String component:relative.split("/"))if("..".equals(component)||".".equals(component))throw new IllegalArgumentException("目录不能包含 . 或 ..");return volume+"|"+(relative.replace("/","").isEmpty()?"":FolderUtils.normalize(relative));
     }
     static void chooseFolders(Activity a,String original,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<android.app.Dialog> register){
@@ -71,7 +72,12 @@ final class SmartValues {
     static void flatten(List<Models.FolderNode> nodes,Map<String,String> out){for(Models.FolderNode n:nodes){out.put(n.path,n.path.replace('|',':'));flatten(n.children,out);}}
     static void chooseDate(Activity a,String op,String original,Consumer<String> selected){chooseDate(a,op,original,()->true,selected,dialog->{});}
     static void calendar(Activity a,LocalDate seed,java.util.function.BooleanSupplier active,Consumer<LocalDate> selected,Consumer<Dialog> register){
-        DatePickerDialog dialog=new DatePickerDialog(a,(p,y,m,d)->{if(active.getAsBoolean())selected.accept(LocalDate.of(y,m+1,d));},seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth());register.accept(dialog);dialog.show();
+        DatePickerDialog dialog=new DatePickerDialog(a,(p,y,m,d)->{if(active.getAsBoolean())selected.accept(LocalDate.of(y,m+1,d));},seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth());
+        register.accept(dialog);
+        dialog.show();
+        DisplayOptions.plain(dialog);
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(a.getColor(R.color.dialog_action));
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(a.getColor(R.color.dialog_action));
     }
     static void chooseDate(Activity a,String op,String original,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
         if(op.startsWith("last")){TagUi.input(a,SmartRule.opLabel(op),"数量（1–9999）",original,value->{if(active.getAsBoolean())selected.accept(value);});return;}

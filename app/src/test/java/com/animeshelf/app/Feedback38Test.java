@@ -61,10 +61,10 @@ public class Feedback38Test {
  assertTrue(FolderOps.pinned(a,folder.path));a.getSharedPreferences("display",0).edit().putBoolean("folderAscending",false).apply();b.reload();settle();
  assertEquals(folder.path,b.adapter.getItem(0).path);a.onBackPressed();
  assertFalse(b.selection.active());}}
- @Test public void nestedFolderCoverUsesOnlyDirectMediaAndParentFallsBackToChild(){Models.MediaItem child=f.db.getMedia(f.first);
- assertNull(CategoryCovers.currentAction(RatingBrowser.query(4)));LibraryQuery folder=CategoryCovers.folderQuery("primary|Pictures/Test");
- assertNotNull(CategoryCovers.currentAction(folder));CategoryCovers.folder(f.db,folder.folder,child.id);try{CategoryCovers.folder(f.db,"primary|Pictures",child.id);fail();}catch(IllegalArgumentException expected){}Models.FolderNode root=f.db.getChildFolders("primary|Pictures").get(0);
- assertEquals(root.coverUri,f.db.getChildFolders("primary|").get(0).coverUri);}
+ @Test public void nestedFolderCoverUsesOnlyDirectMedia(){Models.MediaItem child=f.db.getMedia(f.first);
+ LibraryQuery folder=CategoryCovers.folderQuery("primary|Pictures/Test");
+ assertNotNull(CategoryCovers.currentAction(folder));CategoryCovers.folder(f.db,folder.folder,child.id);try{CategoryCovers.folder(f.db,"primary|Pictures",child.id);fail();}catch(IllegalArgumentException expected){}Models.FolderNode root=f.db.getChildFolders("primary|Pictures").stream().filter(node->folder.folder.equals(node.path)).findFirst().get();
+ assertEquals(child.uri,root.coverUri);assertNull(f.db.getChildFolders("primary|").get(0).coverUri);}
  @Test public void ratingHomeHasSixCoversAndOnlySortAndView()throws Exception{try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",5)).setup()){MainActivity a=h.get();settle();RatingBrowser ratings=(RatingBrowser)f.field(a,"ratingBrowser");
  assertEquals(6,ratings.rows.size());
  assertEquals(5,ratings.rows.get(0).id);
@@ -78,7 +78,7 @@ public class Feedback38Test {
  @Implements(Environment.class) public static class FolderEnvironment extends org.robolectric.shadows.ShadowEnvironment {@Implementation(minSdk=30) protected static boolean isExternalStorageManager(){return true;}}
  @Test @Config(shadows=FolderEnvironment.class) public void directoryRenameKeepsBytesMtimeAndReferences()throws Exception{File root=Environment.getExternalStorageDirectory();root.mkdirs();String name="Rename38_"+System.nanoTime();File dir=new File(root,name),sub=new File(dir,"子目录");
  assertTrue(sub.mkdirs());File image=new File(sub,"照片.jpg"),xmp=new File(sub,"照片.xmp");Files.write(image.toPath(),new byte[]{1,2,3});Files.write(xmp.toPath(),new byte[]{4,5});
- assertTrue(image.setLastModified(123456000));Models.MediaItem m=new Models.MediaItem();m.name=image.getName();m.uri=Uri.fromFile(image).toString();m.path=image.getAbsolutePath();m.relativePath=name+"/子目录/";m.size=3;m.dateModified=image.lastModified();m.id=f.db.upsertMedia(m);long tag=f.db.createTag("keep");f.db.addTagToMedia(m.id,tag,"MANUAL",1);String key="primary|"+name;FolderOps.pin(f.c,key,true);CategoryCovers.folder(f.db,key+"/子目录",m.id);SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(Collections.singletonList(key),true)));long album=f.db.createAlbum("路径",null,true,r.toJson());ContentValues bookmark=new ContentValues();bookmark.put("name",name);bookmark.put("spec",FolderSelection.query(key).json());f.db.getWritableDatabase().insertOrThrow("bookmarks",null,bookmark);FolderOps.rename(f.c,key,name+"_new");Models.MediaItem changed=f.db.getMedia(m.id);File actual=new File(changed.path);
+ assertTrue(image.setLastModified(123456000));Models.MediaItem m=new Models.MediaItem();m.name=image.getName();m.uri=Uri.fromFile(image).toString();m.path=image.getAbsolutePath();m.relativePath=name+"/子目录/";m.size=3;m.dateModified=image.lastModified();m.id=f.db.upsertMedia(m);long tag=f.db.createTag("keep");f.db.addTagToMedia(m.id,tag,"MANUAL",1);String key="primary|"+name;FolderOps.pin(f.c,key,true);CategoryCovers.folder(f.db,key+"/子目录",m.id);SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(Collections.singletonList(key),true)));long album=f.db.createAlbum("路径",null,true,r.toJson());ContentValues bookmark=new ContentValues();bookmark.put("name",name);bookmark.put("spec",FolderSelection.query(key,true).json());f.db.getWritableDatabase().insertOrThrow("bookmarks",null,bookmark);FolderOps.rename(f.c,key,name+"_new");Models.MediaItem changed=f.db.getMedia(m.id);File actual=new File(changed.path);
  assertTrue(actual.isFile());
  assertEquals(123456000,actual.lastModified());
  assertEquals(m.dateModified,changed.dateModified);

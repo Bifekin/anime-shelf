@@ -48,27 +48,23 @@ public final class ThumbnailLoader {
             view.setTag(key);Bitmap cached=memory.get(key);
             if(cached!=null&&!cached.isRecycled()){view.setImageBitmap(cached);return;}
             view.setImageDrawable(new ColorDrawable(0xff202431));
-            Request r=requests.get(key);if(r==null){r=new Request(key,uri,size);requests.put(key,r);r.views.add(new WeakReference<>(view));workers.execute(r);}
+            Request r=requests.get(key);if(r==null){r=new Request(key,uri,size,video);requests.put(key,r);r.views.add(new WeakReference<>(view));workers.execute(r);}
             else{boolean has=false;for(WeakReference<ImageView> ref:r.views)if(ref.get()==view)has=true;if(!has)r.views.add(new WeakReference<>(view));}
         }
     }
     class Request implements Runnable {
         final String key,uri;final int size;final CancellationSignal cancel=new CancellationSignal();
         final List<WeakReference<ImageView>> views=new ArrayList<>();
-        Request(String k,String u,int s){key=k;uri=u;size=s;}
+        final boolean video;
+        Request(String k,String u,int s){this(k,u,s,false);}
+        Request(String k,String u,int s,boolean v){key=k;uri=u;size=s;video=v;}
         public void run(){
             Bitmap bitmap=null;
             try{
-                File file=new File(disk,StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"+StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".webp");
+                File file=new File(disk,cacheName(uri,key));
                 if(file.isFile()){bitmap=BitmapFactory.decodeFile(file.getAbsolutePath());file.setLastModified(System.currentTimeMillis());}
                 if(bitmap==null&&!cancel.isCanceled()){
-                    try{bitmap=context.getContentResolver().loadThumbnail(Uri.parse(uri),new Size(size,size),cancel);}
-                    catch(Exception ignored){
-                        if(!cancel.isCanceled())bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(),Uri.parse(uri)),(decoder,info,source)->{
-                            int w=info.getSize().getWidth(),h=info.getSize().getHeight();float r=Math.min(1f,(float)size/Math.max(w,h));
-                            decoder.setTargetSize(Math.max(1,Math.round(w*r)),Math.max(1,Math.round(h*r)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                        });
-                    }
+                    bitmap=decode(uri,size,cancel,video);
                     if(bitmap!=null&&!cancel.isCanceled())try{writeDisk(this,bitmap,file);}catch(Exception ignored){}
                 }
                 synchronized(requests){if(bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this)memory.put(key,bitmap);}
@@ -79,6 +75,37 @@ public final class ThumbnailLoader {
                 ImageView view=ref.get();if(view!=null&&key.equals(view.getTag())&&result!=null&&!result.isRecycled()&&!cancel.isCanceled())view.setImageBitmap(result);
             }if(requests.get(key)==this)requests.remove(key);}});
         }
+    }
+    static String cacheName(String uri,String key)throws Exception{
+        return StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"
+                +StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".webp";
+    }
+    Bitmap decode(String value,int size,CancellationSignal cancel,boolean video)throws Exception{
+        Uri uri=Uri.parse(value);
+        try{
+            Bitmap bitmap=context.getContentResolver().loadThumbnail(uri,new Size(size,size),cancel);
+            if(bitmap!=null)return bitmap;
+        }catch(Exception ignored){}
+        cancel.throwIfCanceled();
+        if(!video)try{
+            String mime="file".equals(uri.getScheme())?android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(NaturalNames.extension(uri.getLastPathSegment())):context.getContentResolver().getType(uri);
+            video=mime!=null&&mime.startsWith("video/");
+        }catch(RuntimeException ignored){}
+        if(video){
+            try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
+                reader.setDataSource(context,uri);
+                return reader.getScaledFrameAtTime(-1,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
+            }
+        }
+        ImageDecoder.Source source="file".equals(uri.getScheme())
+                ?ImageDecoder.createSource(new File(uri.getPath())):ImageDecoder.createSource(context.getContentResolver(),uri);
+        return ImageDecoder.decodeBitmap(source,(decoder,info,ignored)->{
+            int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+            float ratio=Math.min(1f,(float)size/Math.max(w,h));
+            decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
     }
     void writeDisk(Request request,Bitmap bitmap,File file)throws IOException{
         synchronized(diskLock){
@@ -98,6 +125,7 @@ public final class ThumbnailLoader {
     public void clearMemory(){memory.evictAll();}
     public void clearDisk(){workers.execute(()->{synchronized(diskLock){File[] files=disk.listFiles();if(files!=null)for(File f:files)f.delete();}});}
     public static void trim(){if(INSTANCE!=null)INSTANCE.clearMemory();}
+    private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
     static void invalidate(Context context,Collection<String> uris)throws Exception{
         ThumbnailLoader loader=get(context);Set<String> prefixes=new HashSet<>();
         for(String uri:uris)prefixes.add(StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-");
@@ -108,7 +136,7 @@ public final class ThumbnailLoader {
         }
         synchronized(loader.diskLock){
             File[] cached=loader.disk.listFiles();if(cached!=null)for(File file:cached){
-                String name=file.getName();boolean remove=name.matches("[0-9a-f]{64}\\.webp(\\.tmp)?"); // Old opaque keys cannot be assigned safely to a URI.
+                String name=file.getName();boolean remove=(name.length()==69||name.length()==73)&&LEGACY_CACHE.matcher(name).matches(); // Old opaque keys cannot be assigned safely to a URI.
                 for(String prefix:prefixes)if(name.startsWith(prefix))remove=true;
                 if(remove&&file.exists()&&!file.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
             }

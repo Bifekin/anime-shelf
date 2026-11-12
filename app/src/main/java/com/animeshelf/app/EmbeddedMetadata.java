@@ -34,8 +34,9 @@ public final class EmbeddedMetadata {
         AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
         try{
             try(Cursor q=sql.rawQuery("SELECT 1 FROM media WHERE id=? AND deleted=0",new String[]{""+m.id})){if(!q.moveToFirst())return;}
-            try(Cursor q=sql.rawQuery("SELECT status,baseline_hash FROM sidecar_jobs WHERE media_id=?",new String[]{""+m.id})){
-                if(q.moveToFirst()&&(!"SAVED".equals(q.getString(0))||!q.isNull(1)))return;
+            try(Cursor q=sql.rawQuery("SELECT status,baseline_hash,saved_at FROM sidecar_jobs WHERE media_id=?",new String[]{""+m.id})){
+                // An explicitly accepted XMP deletion has a save time but no file hash.
+                if(q.moveToFirst()&&(!"SAVED".equals(q.getString(0))||!q.isNull(1)||q.getLong(2)>0))return;
             }
             try(Cursor q=sql.rawQuery("SELECT 1 FROM media_tags WHERE media_id=? AND source<>'EMBEDDED' LIMIT 1",new String[]{""+m.id})){if(q.moveToFirst())return;}
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");

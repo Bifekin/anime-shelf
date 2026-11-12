@@ -84,13 +84,17 @@ public final class Ui {
     /** Paint the status inset as well as the toolbar on Android's edge-to-edge windows. */
     public static void blueChrome(Activity a,View root){blueChrome(a,a.getWindow(),root);}
     static void blueChrome(Activity a,android.view.Window window,View root){
-        window.setStatusBarColor(a.getColor(R.color.toolbar));window.setNavigationBarColor(a.getColor(R.color.ink));
+        blueChrome(a,window,root,R.color.ink);
+    }
+    static void blueChrome(Activity a,android.view.Window window,View root,int background){
+        int base=a.getColor(background);
+        window.setStatusBarColor(a.getColor(R.color.toolbar));window.setNavigationBarColor(base);
         window.getDecorView().setSystemUiVisibility(window.getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
-            window.setBackgroundDrawable(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
-            root.setBackground(new SystemBarBackground(a.getColor(R.color.ink),a.getColor(R.color.toolbar),top));
+            window.setBackgroundDrawable(new SystemBarBackground(base,a.getColor(R.color.toolbar),top));
+            root.setBackground(new SystemBarBackground(base,a.getColor(R.color.toolbar),top));
         };
         paint.accept(height[0]);
         root.setOnApplyWindowInsetsListener((v,insets)->{
@@ -129,6 +133,9 @@ public final class Ui {
         return String.format(Locale.ROOT, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
     }
 
+    static String operationTime(long ms){
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.ROOT).format(new java.util.Date(ms));
+    }
     public static String date(long ms) {
         if (ms <= 0) return "未知";
         return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(ms));

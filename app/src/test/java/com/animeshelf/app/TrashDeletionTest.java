@@ -17,6 +17,18 @@ import static org.junit.Assert.*;
 @Config(sdk={29,34})
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class TrashDeletionTest {
+    @Test public void copyUsesRealFileSizeWhenTheSourceIndexIsEmpty()throws Exception{
+        Models.MediaItem item=media("zero-index.png");
+        File original=new File(item.path);
+        File destination=new File(original.getParentFile(),"destination");
+        assertTrue(destination.mkdir());
+        db.getWritableDatabase().execSQL("UPDATE media SET size=0 WHERE id=?",new Object[]{item.id});
+        Models.MediaItem stale=db.getMedia(item.id);
+        Models.MediaItem copy=new FileOperations(context).transfer(stale,new StorageAccess.Ref(null,destination),
+                item.name,false,false,null);
+        assertEquals(original.length(),copy.size);
+        assertEquals(original.length(),MediaDetails.repairSize(context,db,stale));
+    }
     Context context;AppDatabase db;File directory;
     @Before public void setup()throws Exception{
         context=RuntimeEnvironment.getApplication();
@@ -44,6 +56,9 @@ public class TrashDeletionTest {
         LibraryOps ops=new LibraryOps(context);ops.edit(Collections.singletonList(item.id),"评分",id->db.setRating(id,5),null);ops.addAlbum(album,Arrays.asList(item.id,other.id),null);
         db.getWritableDatabase().execSQL("UPDATE tags SET cover_media_id=? WHERE id=?",new Object[]{item.id,tag});
         new FileOperations(context).trash(item,null);File bucket=new File(db.getMedia(item.id).path).getParentFile();
+        assertEquals(new File(context.getFilesDir(),".animeshelf-trash").getCanonicalFile(),bucket.getParentFile().getCanonicalFile());
+        assertFalse(new File(item.path).exists());
+        assertFalse(new File(directory,".nomedia").exists());
         new TrashPurger(context).purge(item.id,null);
         assertFalse(bucket.exists());assertNull(db.getMedia(item.id));assertNotNull(db.getMedia(other.id));assertTrue(new File(other.path).isFile());
         assertEquals(1,count("media_tags"));assertEquals(1,count("album_items"));assertEquals(1,count("sidecar_jobs"));assertEquals(0,count("file_journal"));

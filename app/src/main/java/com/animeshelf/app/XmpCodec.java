@@ -36,6 +36,16 @@ public final class XmpCodec {
             @Override public void fatalError(org.xml.sax.SAXParseException e)throws org.xml.sax.SAXException{throw e;}
         });
         Document d=b.parse(new ByteArrayInputStream(bytes));
+        int depth=0;
+        for(Node node=d.getDocumentElement();node!=null;){
+            if(node.hasChildNodes()){
+                if(++depth>128)throw new IOException("XMP 嵌套层级过深");
+                node=node.getFirstChild();
+            }else{
+                while(node!=null&&node.getNextSibling()==null){node=node.getParentNode();depth--;}
+                if(node!=null)node=node.getNextSibling();
+            }
+        }
         if(d.getElementsByTagNameNS(RDF,"RDF").getLength()==0)
             throw new IOException("文件不是有效的 XMP，已保留原文件");
         return d;
@@ -91,7 +101,7 @@ public final class XmpCodec {
         remove(d,XMP,"Rating");
         for(String ns:new String[]{FSTOP,"http://www.fstopapp.com/","http://ns.fstopapp.com/"})remove(d,ns,"favorite");
         desc.setAttributeNS(XMP,"xmp:Rating",Integer.toString(Math.max(0,Math.min(5,rating))));
-        desc.setAttributeNS(FSTOP,"fstop:favorite",favorite?"True":"False");
+        desc.setAttributeNS(FSTOP,"fstop:favorite",favorite?"1":"0");
         Element subject=d.createElementNS(DC,"dc:subject"), bag=d.createElementNS(RDF,"rdf:Bag");
         subject.appendChild(bag);desc.appendChild(subject);
         for(String tag:new LinkedHashSet<>(tags)){
@@ -100,6 +110,16 @@ public final class XmpCodec {
         }
         Transformer t=TransformerFactory.newInstance().newTransformer();
         t.setOutputProperty(OutputKeys.ENCODING,"UTF-8");
+        t.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION,"yes");
+        t.setOutputProperty(OutputKeys.INDENT,"yes");
+        // Match the packet envelope emitted by F-Stop/Exiv2. Rebuild only packet PIs.
+        for(Node n=d.getFirstChild();n!=null;){Node next=n.getNextSibling();if(n.getNodeType()==Node.PROCESSING_INSTRUCTION_NODE&&"xpacket".equals(n.getNodeName()))d.removeChild(n);n=next;}
+        d.insertBefore(d.createProcessingInstruction("xpacket","begin=\"\ufeff\" id=\"W5M0MpCehiHzreSzNTczkc9d\""),d.getDocumentElement());
+        d.appendChild(d.createProcessingInstruction("xpacket","end=\"w\""));
+        d.getDocumentElement().setAttributeNS("adobe:ns:meta/","x:xmptk","XMP Core 4.4.0-Exiv2");
+        desc.setAttributeNS("http://www.w3.org/2000/xmlns/","xmlns:dc",DC);
+        desc.setAttributeNS("http://www.w3.org/2000/xmlns/","xmlns:xmp",XMP);
+        desc.setAttributeNS("http://www.w3.org/2000/xmlns/","xmlns:fstop",FSTOP);
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         t.transform(new DOMSource(d),new StreamResult(out));
         byte[] result=out.toByteArray();read(result);return result;

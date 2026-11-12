@@ -8,15 +8,15 @@ import java.util.*;
 public final class TagGroups {
     public static final long ALL=-1,UNGROUPED=0;
     public static final class Group {
-        public long id;public String name;public int count,recentCount,frequentCount;
+        public long id;public String name;public int count,recentCount,frequentCount,chipColor;
         public String label(){return name+" · "+count+" 个标签";}
     }
     final AppDatabase db;
     public TagGroups(AppDatabase database){db=database;}
     public List<Group> groups(){
         List<Group> rows=new ArrayList<>();
-        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT g.id,g.name,COUNT(gi.tag_id),g.recent_count,g.frequent_count FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE,g.id",null)){
-            while(q.moveToNext()){Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);g.recentCount=q.getInt(3);g.frequentCount=q.getInt(4);rows.add(g);}
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT g.id,g.name,COUNT(gi.tag_id),g.recent_count,g.frequent_count,g.chip_color FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE,g.id",null)){
+            while(q.moveToNext()){Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);g.recentCount=q.getInt(3);g.frequentCount=q.getInt(4);g.chipColor=q.getInt(5);rows.add(g);}
         }return rows;
     }
     public long create(String name){
@@ -28,10 +28,13 @@ public final class TagGroups {
     public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
     public Group get(long id){for(Group g:groups())if(g.id==id)return g;return null;}
     public long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent){
+        return saveDefinition(id,name,members,recent,frequent,null);
+    }
+    long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent,Integer chipColor){
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入组名称");
         if(recent<0||recent>50||frequent<0||frequent>50)throw new IllegalArgumentException("动态标签数量应为 0 到 50");
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-        try{validate(sql,"tags",new LinkedHashSet<>(members));ContentValues v=new ContentValues();v.put("name",clean);v.put("recent_count",recent);v.put("frequent_count",frequent);
+        try{validate(sql,"tags",new LinkedHashSet<>(members));ContentValues v=new ContentValues();v.put("name",clean);v.put("recent_count",recent);v.put("frequent_count",frequent);if(chipColor!=null)v.put("chip_color",chipColor==0?0:chipColor|0xff000000);
             if(id==0)id=sql.insertOrThrow("tag_groups",null,v);else if(sql.update("tag_groups",v,"id=?",new String[]{""+id})!=1)throw new IllegalArgumentException("标签组已不存在，请刷新");
             setMembers(id,members);sql.setTransactionSuccessful();return id;
         }catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IllegalArgumentException("组名称重复，或标签已变化");}finally{sql.endTransaction();}
@@ -94,6 +97,9 @@ public final class TagGroups {
         }finally{sql.endTransaction();}
     }
     public List<Models.Tag> tags(long group,String text,int limit){
+        return tags(group,text,limit,false);
+    }
+    List<Models.Tag> tags(long group,String text,int limit,boolean onlineOnly){
         String where="1=1";List<String> args=new ArrayList<>();
         if(group==UNGROUPED)where="NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
         else if(group>0){where="EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id AND gi.group_id=?)";args.add(""+group);}
@@ -101,7 +107,7 @@ public final class TagGroups {
             where+=" AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias LIKE ? ESCAPE '\\'))";
             args.add("%"+LibraryQuery.escape(text.trim())+"%");args.add(args.get(args.size()-1));
         }
-        String sql="SELECT t.id,t.name,(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE mt.tag_id=t.id AND m.deleted=0 AND m.excluded=0) AS cnt FROM tags t WHERE "+where+" ORDER BY t.name COLLATE NOCASE,t.id";
+        String sql="SELECT t.id,t.name,(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE mt.tag_id=t.id AND m.deleted=0 AND m.excluded=0"+(onlineOnly?" AND m.offline=0":"")+") AS cnt FROM tags t WHERE "+where+" ORDER BY t.name COLLATE NOCASE,t.id";
         if(limit>0){sql+=" LIMIT ?";args.add(""+limit);}List<Models.Tag> rows=new ArrayList<>();
         try(Cursor q=db.getReadableDatabase().rawQuery(sql,args.toArray(new String[0]))){while(q.moveToNext()){Models.Tag t=new Models.Tag();t.id=q.getLong(0);t.name=q.getString(1);t.count=q.getInt(2);rows.add(t);}}return rows;
     }

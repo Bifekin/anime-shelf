@@ -9,6 +9,27 @@ import java.util.*;
 
 /** Read-only availability checks. Missing records retain all library relationships. */
 final class OfflineMedia {
+ static final java.util.concurrent.ExecutorService executor=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private static boolean checking;
+ private static long lastCompleted=-60_000;
+ static void request(Context context){
+  if(checking||SystemClock.elapsedRealtime()-lastCompleted<60_000)return;
+  checking=true;
+  Context app=context.getApplicationContext();
+  executor.execute(()->{
+   int changed=0;
+   try{changed=reconcile(app);}
+   catch(Exception error){android.util.Log.w("OfflineMedia","Availability check failed",error);}
+   finally{
+    int updated=changed;
+    new Handler(Looper.getMainLooper()).post(()->{
+     checking=false;
+     lastCompleted=SystemClock.elapsedRealtime();
+     if(updated>0)app.sendBroadcast(new Intent(app.getPackageName()+".FILES_CHANGED").setPackage(app.getPackageName()));
+    });
+   }
+  });
+ }
  static boolean available(Context c,Models.MediaItem m)throws Exception{
   Uri uri=Uri.parse(m.uri);
   if("content".equals(uri.getScheme())&&"media".equals(uri.getAuthority())&&Build.VERSION.SDK_INT>=30){

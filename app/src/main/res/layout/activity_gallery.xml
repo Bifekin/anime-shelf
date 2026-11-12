@@ -10,7 +10,7 @@
         <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="←"/>
         <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="18sp" android:ellipsize="end" android:singleLine="true"/>
         <TextView android:id="@+id/subtitle" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"/>
-        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="筛选文件名"/>
+        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="搜索文件名"/>
         <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="排序"/>
         <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="⋮" android:contentDescription="更多操作"/>
     </LinearLayout>
@@ -32,7 +32,7 @@
             android:paddingBottom="8dp" />
     </HorizontalScrollView>
 
-    <FrameLayout
+    <com.animeshelf.app.PullScanLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
@@ -60,7 +60,6 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="这里还没有图片"
                 android:textColor="@color/text"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -75,7 +74,7 @@
                 android:textColor="@color/muted"
                 android:textSize="13sp" />
         </LinearLayout>
-    </FrameLayout>
+    </com.animeshelf.app.PullScanLayout>
 
     <LinearLayout
         android:id="@+id/selectionBar"

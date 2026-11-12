@@ -17,8 +17,12 @@ public class BrowseControls44RenderTest {
   MediaBrowseTest f=new MediaBrowseTest();f.setup();for(String theme:new String[]{"dark","light"}){f.c.getSharedPreferences("display",0).edit().putString("theme",theme).commit();try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class).setup()){
    MainActivity a=h.get();ActivitySmokeTest.choose(a,R.id.navigationPending);f.drain((PagedGrid)f.field(a,"photosPager"));draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),theme+"-pending",false);
    a.findViewById(R.id.btnSaveMetadata).performClick();SettingsLayoutTest.settle();draw(latest().getWindow().getDecorView(),theme+"-save-confirm",true);latest().getButton(-2).performClick();SettingsLayoutTest.settle();
-   a.findViewById(R.id.btnSort).performClick();draw(latest().getWindow().getDecorView(),theme+"-sort",true);latest().getButton(-3).performClick();SettingsLayoutTest.settle();draw(latest().getWindow().getDecorView(),theme+"-layout",true);
-   latest().getListView().performItemClick(null,0,0);draw(latest().getWindow().getDecorView(),theme+"-columns",true);latest().dismiss();DisplayOptions.grouping(a);draw(latest().getWindow().getDecorView(),theme+"-grouping",true);latest().dismiss();
+   a.findViewById(R.id.btnSort).performClick();draw(latest().getWindow().getDecorView(),theme+"-sort",true);latest().dismiss();
+   android.widget.PopupWindow modes=DisplayOptions.views(a,a.findViewById(R.id.topBadge),()->{});
+   draw(modes.getContentView(),theme+"-layout",true);
+   ActivitySmokeTest.text(modes.getContentView(),"网格视图").performClick();
+   android.widget.PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+   draw(columns.getContentView(),theme+"-columns",true);columns.dismiss();
    a.findViewById(R.id.btnSearch).performClick();draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),theme+"-filter",false);assertEquals(View.GONE,a.findViewById(R.id.title).getVisibility());
   }}
  }

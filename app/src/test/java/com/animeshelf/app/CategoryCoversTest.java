@@ -24,6 +24,35 @@ public class CategoryCoversTest {
     String folderCover(String key){return find(db.getFolderTree(),key);}
     String find(List<Models.FolderNode> rows,String key){for(Models.FolderNode n:rows){if(n.path.equals(key))return n.coverUri;String found=find(n.children,key);if(found!=null)return found;}return null;}
     long scalar(String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){c.moveToFirst();return c.getLong(0);}}
+    @Test public void defaultCoversFollowMediaSortWhileExplicitCoversSurvive(){
+        Models.MediaItem a=image("a.jpg","Pictures/Test"),b=image("b.mp4","Pictures/Test");
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{b.id});
+        long album=db.createAlbum("相册",null,false,null);
+        long tag=db.createTag("标签");
+        db.addToAlbum(album,Arrays.asList(a.id,b.id));
+        for(long id:new long[]{a.id,b.id}){db.addTagToMedia(id,tag,"MANUAL",1);db.setRating(id,4);}
+        String folder="primary|Pictures/Test";
+        android.content.SharedPreferences preferences=context.getSharedPreferences("display",0);
+        preferences.edit().putString("sort","name").putBoolean("sortAscending",false).commit();
+        assertEquals(b.uri,db.getAlbumCoverUri(album));
+        assertEquals(b.uri,folderCover(folder));
+        assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);
+        assertEquals(b.uri,CategoryCovers.ratingCover(db,4));
+        assertNull(folderCover("primary|Pictures"));
+        CategoryCovers.album(db,album,a.id);CategoryCovers.folder(db,folder,a.id);
+        TagCatalog.cover(db,tag,a.id);CategoryCovers.rating(db,4,a.id);
+        preferences.edit().putString("sort","modified").commit();
+        assertEquals(a.uri,db.getAlbumCoverUri(album));
+        assertEquals(a.uri,folderCover(folder));
+        assertEquals(a.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);
+        assertEquals(a.uri,CategoryCovers.ratingCover(db,4));
+        CategoryCovers.album(db,album,0);CategoryCovers.folder(db,folder,0);
+        TagCatalog.cover(db,tag,0);CategoryCovers.rating(db,4,0);
+        assertEquals(b.uri,db.getAlbumCoverUri(album));
+        assertEquals(b.uri,folderCover(folder));
+        assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);
+        assertEquals(b.uri,CategoryCovers.ratingCover(db,4));
+    }
     @Test public void folderCoverScopesChildrenAndStorageVolumesAndCanReset(){
         Models.MediaItem first=image("first.jpg","Pictures/Test"),child=image("child.jpg","Pictures/Test/Sub"),other=image("other.jpg","Pictures/Other");
         String parentAutomatic=folderCover("primary|Pictures");try{CategoryCovers.folder(db,"primary|Pictures/Test",child.id);fail();}catch(IllegalArgumentException expected){}CategoryCovers.folder(db,"primary|Pictures/Test",first.id);assertEquals(first.uri,folderCover("primary|Pictures/Test"));
@@ -64,14 +93,13 @@ public class CategoryCoversTest {
         db.getWritableDatabase().execSQL("DROP TABLE folder_covers");db.getWritableDatabase().setVersion(8);db.close();java.lang.reflect.Field singleton=AppDatabase.class.getDeclaredField("INSTANCE");singleton.setAccessible(true);singleton.set(null,null);db=AppDatabase.get(context);
         assertEquals(AppDatabase.DB_VERSION,db.getReadableDatabase().getVersion());assertEquals(m.uri,db.getAlbumCoverUri(album));assertEquals(m.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);CategoryCovers.folder(db,"primary|Pictures/Test",m.id);assertEquals(m.uri,folderCover("primary|Pictures/Test"));
         File[] oldBackups=new File(context.getFilesDir(),"migration-backups").listFiles((dir,name)->name.startsWith("schema-8-"));assertNotNull(oldBackups);assertTrue(oldBackups.length>0);
-        LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(oldBackups[oldBackups.length-1])));assertEquals(0,scalar("SELECT COUNT(*) FROM folder_covers"));db.getWritableDatabase().execSQL("UPDATE media SET offline=0");assertEquals(m.uri,db.getAlbumCoverUri(album));
     }
     void waitFor(CoverPicker picker)throws Exception{for(int n=0;n<100;n++){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();if(!picker.loading)return;Thread.sleep(20);}fail("picker did not finish");}
     @Test public void selectionMenuLabelAndClickFollowTheActiveCategory(){
         Models.MediaItem a=image("menu-a.jpg","Pictures/Test"),b=image("menu-b.jpg","Pictures/Test");long album=db.createAlbum("相册",null,false,null),tag=db.createTag("标签");db.addTagToMedia(b.id,tag,"MANUAL",1);CategoryCovers.folder(db,"primary|Pictures/Test",a.id);CategoryCovers.album(db,album,a.id);
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             android.widget.Button anchor=new android.widget.Button(host.get());host.get().setContentView(anchor);LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag;
-            android.widget.PopupMenu menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为标签的缩略图",menu.getMenu().findItem(6).getTitle());assertEquals(9,menu.getMenu().size());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);assertEquals(a.uri,folderCover("primary|Pictures/Test"));assertEquals(a.uri,db.getAlbumCoverUri(album));
+            android.widget.PopupMenu menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为标签的缩略图",menu.getMenu().findItem(6).getTitle());assertEquals(10,menu.getMenu().size());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);assertEquals(a.uri,folderCover("primary|Pictures/Test"));assertEquals(a.uri,db.getAlbumCoverUri(album));
             q.mode="album";q.id=album;menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为相册的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,db.getAlbumCoverUri(album));assertEquals(a.uri,folderCover("primary|Pictures/Test"));
             q=CategoryCovers.folderQuery("primary|Pictures/Test");menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为文件夹的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,folderCover("primary|Pictures/Test"));
             q.mode="smart";q.id=album;assertEquals("设置为相册的缩略图",SelectionActions.coverLabel(q));

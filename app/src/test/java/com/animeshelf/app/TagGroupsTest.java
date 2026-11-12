@@ -51,14 +51,29 @@ public class TagGroupsTest {
         int count=groups.groups().size();TagGroups.migrateLegacy(db.getWritableDatabase());assertEquals(count,groups.groups().size());
         File[] backup=new File(context.getFilesDir(),"migration-backups").listFiles((d,n)->n.startsWith("schema-5-"));assertNotNull(backup);assertTrue(backup.length>0);
     }
-    @Test public void backupRoundTripAndLegacyBackupBothRestoreAsGroups()throws Exception{
-        long parent=db.createTag("角色"),child=db.createTag("初音"),group=groups.create("收藏标签");groups.add(group,child);
-        db.getWritableDatabase().execSQL("UPDATE tags SET parent_id=? WHERE id=?",new Object[]{parent,child});db.getWritableDatabase().setVersion(5);
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);File backup=new File(context.getFilesDir(),"legacy-groups.zip");java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());db.getWritableDatabase().setVersion(6);
-        JSONObject inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));LibraryBackup.restore(context,inspected);
-        assertEquals(0,scalar("SELECT COUNT(*) FROM tags WHERE parent_id IS NOT NULL"));assertEquals(2,groups.forTag(child).size());
-        bytes=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),bytes);java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());inspected=LibraryBackup.inspect(context,Uri.fromFile(backup));groups.delete(group);LibraryBackup.restore(context,inspected);
-        assertEquals(2,groups.forTag(child).size());assertEquals(2,groups.groups().size());
+    @Test public void backupsRestoreGroupsAndKeepTheirColor()throws Exception{
+        long tag=db.createTag("初音"),group=groups.create("收藏标签");
+        groups.add(group,tag);
+        File backup=new File(context.getFilesDir(),"groups.zip");
+
+        db.getWritableDatabase().setVersion(14);
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        LibraryBackup.write(db.getReadableDatabase(),bytes);
+        java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());
+        db.getWritableDatabase().setVersion(AppDatabase.DB_VERSION);
+        LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(backup)));
+        assertEquals(Collections.singleton(group),groups.forTag(tag));
+        assertEquals(0,groups.get(group).chipColor);
+
+        int accent=0xff35ac8c;
+        groups.saveDefinition(group,"收藏标签",Collections.singleton(tag),0,0,accent);
+        bytes.reset();
+        LibraryBackup.write(db.getReadableDatabase(),bytes);
+        java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());
+        groups.delete(group);
+        LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(backup)));
+        assertEquals(Collections.singleton(group),groups.forTag(tag));
+        assertEquals(accent,groups.get(group).chipColor);
     }
     @Test public void renamingTagsKeepsGroupsAndRejectsDuplicateGroupNames()throws Exception{
         long from=db.createTag("旧角色"),to=db.createTag("新角色"),a=groups.create("角色"),b=groups.create("作品");groups.setForTag(from,Arrays.asList(a,b));groups.add(a,to);

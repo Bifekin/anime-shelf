@@ -43,9 +43,63 @@ public class LibraryDatabaseTest {
         db.addTagToMedia(m.id,"本地新标签","MANUAL",1);File file=new File(directory,"two.xmp");byte[] external=XmpCodec.write(Files.readAllBytes(file.toPath()),Collections.singleton("外部标签"),3,true);Files.write(file.toPath(),external);
         assertFalse(manager.exportById(m.id));assertEquals("CONFLICT",state(m.id));assertArrayEquals(external,Files.readAllBytes(file.toPath()));assertEquals(2,db.getTagsForMedia(m.id).size());
     }
-    @Test public void damagedAndAmbiguousXmpArePreserved()throws Exception{
+    @Test public void acceptingDeletedSidecarClearsPendingAndDoesNotRecreateFile()throws Exception{
+        Models.MediaItem m=media("removed.jpg");
+        SidecarManager manager=new SidecarManager(context,db);
+        db.addTagToMedia(m.id,"旧标注","MANUAL",1);
+        db.setRating(m.id,5);
+        db.setFavorite(m.id,true);
+        assertTrue(manager.exportById(m.id));
+        File sidecar=new File(directory,"removed.xmp");
+        assertEquals(sidecar.getAbsolutePath(),MediaDetails.sidecarPath(context,db,m));
+        assertTrue(sidecar.delete());
+        db.setRating(m.id,3);
+        manager=new SidecarManager(context,db);
+        assertFalse(manager.exportById(m.id));
+        assertEquals("CONFLICT",state(m.id));
+        assertFalse(MetadataSave.rows(context,0,10).isEmpty());
+
+        assertFalse(manager.acceptExternal(m.id,null));
+        assertEquals("SAVED",state(m.id));
+        assertTrue(MetadataSave.rows(context,0,10).isEmpty());
+        assertEquals("无",MediaDetails.sidecarPath(context,db,m));
+        assertEquals(SidecarManager.ScanImport.NO_FILE,manager.importForScan(m));
+        XmpCodec.Data embedded=new XmpCodec.Data();
+        embedded.tagsPresent=true;
+        embedded.tags.add("嵌入标签");
+        embedded.rating=5;
+        EmbeddedMetadata.apply(context,m,embedded);
+        assertTrue(db.getTagsForMedia(m.id).isEmpty());
+        assertEquals(0,db.getMedia(m.id).rating);
+        assertFalse(db.getMedia(m.id).favorite);
+        assertEquals(1000,db.getMedia(m.id).dateModified);
+        assertFalse(sidecar.exists());
+
+        db.setRating(m.id,2);
+        assertEquals("PENDING",state(m.id));
+        assertTrue(manager.exportById(m.id));
+        assertEquals(Integer.valueOf(2),XmpCodec.read(Files.readAllBytes(sidecar.toPath())).rating);
+    }
+    @Test public void conflictChoiceRechecksSidecarAndUsesLegacyPath()throws Exception{
+        Models.MediaItem m=media("returned.jpg");
+        SidecarManager manager=new SidecarManager(context,db);
+        db.setRating(m.id,5);
+        assertNull(manager.findSidecar(m));
+        File legacy=new File(directory,"returned.jpg.xmp");
+        byte[] raw=XmpCodec.write(null,Collections.singleton("外部标签"),2,true);
+        Files.write(legacy.toPath(),raw);
+        assertThrows(SidecarManager.Conflict.class,()->manager.acceptExternal(m.id,null));
+        assertEquals(5,db.getMedia(m.id).rating);
+        assertEquals("PENDING",state(m.id));
+        assertEquals(legacy.getAbsolutePath(),MediaDetails.sidecarPath(context,db,m));
+        assertTrue(manager.acceptExternal(m.id,StorageAccess.hash(raw)));
+        assertEquals("SAVED",state(m.id));
+        assertEquals(2,db.getMedia(m.id).rating);
+        assertArrayEquals(raw,Files.readAllBytes(legacy.toPath()));
+    }
+    @Test public void damagedXmpIsPreservedAndSameStemSharesMetadata()throws Exception{
         Models.MediaItem m=media("same.png");media("same.jpg");db.addTagToMedia(m.id,"标签","MANUAL",1);
-        assertFalse(new SidecarManager(context,db).exportById(m.id));assertEquals("CONFLICT",state(m.id));assertFalse(new File(directory,"same.xmp").exists());
+        assertTrue(new SidecarManager(context,db).exportById(m.id));assertEquals("SAVED",state(m.id));assertTrue(new File(directory,"same.xmp").exists());
         Models.MediaItem other=media("broken.png");File sidecar=new File(directory,"broken.xmp");Files.write(sidecar.toPath(),"<broken>".getBytes());db.setRating(other.id,4);
         assertFalse(new SidecarManager(context,db).exportById(other.id,true));assertEquals("<broken>",new String(Files.readAllBytes(sidecar.toPath())));
     }
@@ -66,7 +120,7 @@ public class LibraryDatabaseTest {
         byte[] shared=XmpCodec.write(null,Collections.singleton("归属未定"),1,false);File sidecar=new File(directory,"shared.xmp");Files.write(sidecar.toPath(),shared);
         new FileOperations(context).transfer(png,new StorageAccess.Ref(null,directory),"resolved.png",true,false,null);
         assertArrayEquals(shared,Files.readAllBytes(sidecar.toPath()));assertTrue(new File(directory,"shared.jpg").exists());assertFalse(new File(directory,"shared.png").exists());
-        assertFalse(new File(directory,"resolved.xmp").exists());assertTrue(new SidecarManager(context,db).exportById(png.id));assertArrayEquals(shared,Files.readAllBytes(sidecar.toPath()));
+        assertArrayEquals(shared,Files.readAllBytes(new File(directory,"resolved.xmp").toPath()));assertFalse(new SidecarManager(context,db).exportById(png.id));assertTrue(new SidecarManager(context,db).exportById(png.id,true));assertArrayEquals(shared,Files.readAllBytes(sidecar.toPath()));
         XmpCodec.Data resolved=XmpCodec.read(Files.readAllBytes(new File(directory,"resolved.xmp").toPath()));assertTrue(resolved.tags.contains("PNG独有"));assertFalse(resolved.tags.contains("归属未定"));assertEquals(Integer.valueOf(4),resolved.rating);
     }
     @Test public void recoveryRetainsSourceChangedAfterCopy()throws Exception{

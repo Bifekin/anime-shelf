@@ -16,16 +16,105 @@ public class TagBrowserUiTest {
     @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);}
     Object field(Object owner,String name)throws Exception{java.lang.reflect.Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(owner);}
     void drain(){for(int i=0;i<4;i++)ActivitySmokeTest.drain();}
-    @Test public void groupDropdownHasFullNamesAndNoSearchWhileInlineFilterKeepsGroupVisible()throws Exception{
+    @Test public void groupDropdownUnderlinesSelectionAndInlineFilterReplacesTitle()throws Exception{
         String full="这是一个非常长的标签组名称";long group=new TagGroups(db).create(full);
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
-            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");drain();assertSame(a.findViewById(R.id.title).getParent(),browser.groupButton.getParent());assertTrue(browser.groupButton.getText().toString().contains("全部标签"));browser.groupButton.performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(full,menu.getMenu().getItem(2).getTitle());menu.getMenu().performIdentifierAction(2,0);drain();assertEquals(group,browser.group);assertTrue(browser.groupButton.getText().toString().contains("这是一个非常长的"));assertFalse(browser.groupButton.getText().toString().contains("标签组名称"));assertEquals(((TextView)a.findViewById(R.id.title)).getTextSize(),browser.groupButton.getTextSize(),.01f);assertFalse(browser.groupButton.getText().toString().contains("▾"));
-            a.findViewById(R.id.btnSearch).performClick();assertSame(browser.groupButton.getParent(),browser.search.getParent());assertEquals(View.VISIBLE,browser.groupButton.getVisibility());assertEquals(View.VISIBLE,browser.search.getVisibility());browser.search.setText("没有匹配");drain();assertEquals(0,browser.adapter.getCount());assertFalse(a.isFinishing());assertEquals(group,browser.group);a.onBackPressed();assertFalse(browser.searchVisible());assertEquals("",browser.search.getText().toString());a.showSection(0);assertNull(browser.groupButton.getParent());assertEquals(View.VISIBLE,a.findViewById(R.id.title).getVisibility());
+            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");drain();
+            assertSame(a.findViewById(R.id.title).getParent(),browser.groupButton.getParent());
+            assertEquals("全部标签",browser.groupButton.getText().toString());
+            assertNotNull(browser.groupButton.getCompoundDrawablesRelative()[2]);
+            PopupWindow menu=browser.chooseGroup();
+            LinearLayout rows=(LinearLayout)((ScrollView)menu.getContentView()).getChildAt(0);
+            assertTrue(((TextView)rows.getChildAt(0)).isSelected());
+            assertFalse(rows.getChildAt(0) instanceof CompoundButton);
+            assertEquals(full,((TextView)rows.getChildAt(2)).getText());
+            rows.getChildAt(2).performClick();drain();
+            assertEquals(group,browser.group);
+            assertEquals(full,browser.groupButton.getText().toString());
+            int sortWidth=a.findViewById(R.id.btnSort).getLayoutParams().width;
+            a.findViewById(R.id.btnSearch).performClick();
+            assertEquals(sortWidth,a.findViewById(R.id.btnSort).getLayoutParams().width);
+            assertSame(browser.groupButton.getParent(),browser.search.getParent());
+            assertEquals(View.GONE,browser.groupButton.getVisibility());
+            assertEquals(View.VISIBLE,browser.search.getVisibility());
+            browser.search.setText("没有匹配");drain();
+            assertEquals(0,browser.adapter.getCount());assertFalse(a.isFinishing());assertEquals(group,browser.group);
+            a.onBackPressed();assertFalse(browser.searchVisible());assertEquals("",browser.search.getText().toString());
+            a.showSection(0);assertNull(browser.groupButton.getParent());assertEquals(View.VISIBLE,a.findViewById(R.id.title).getVisibility());
+        }
+    }
+    private long sampleMedia(String name){
+        Models.MediaItem media=new Models.MediaItem();
+        media.name=name;
+        media.uri="content://tag-browser/"+name;
+        return db.upsertMedia(media);
+    }
+    @Test public void ratingSortSharesTheCompactPanelAndDirectionControls(){
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
+                new Intent(c,MainActivity.class).putExtra("section",5)).setup()){
+            MainActivity a=host.get();
+            RatingBrowser rating=(RatingBrowser)field(a,"ratingBrowser");
+            PopupWindow popup=rating.sort();
+            LinearLayout body=(LinearLayout)popup.getContentView();
+            LinearLayout fields=(LinearLayout)body.getChildAt(0),directions=(LinearLayout)body.getChildAt(1);
+            assertFalse(fields.getChildAt(0) instanceof CompoundButton);
+            assertTrue(fields.getChildAt(0).isSelected());
+            assertTrue(directions.getChildAt(1).isSelected());
+            assertEquals(14,((TextView)directions.getChildAt(0)).getTextSize(),0.01);
+            assertTrue(directions.getChildAt(0).getBackground() instanceof android.graphics.drawable.RippleDrawable);
+            fields.getChildAt(1).performClick();
+            assertTrue(fields.getChildAt(1).isSelected());
+            directions.getChildAt(0).performClick();
+            assertTrue(a.getSharedPreferences("display",0).getBoolean("ratingAscending",false));
+            assertFalse(popup.isShowing());
+        }catch(Exception e){throw new AssertionError(e);}
+    }
+    @Test public void onlyBrowseableTagsHaveCardsButEmptyTagsRemainInManagement(){
+        long empty=db.createTag("空标签"),shared=db.createTag("共享"),offline=db.createTag("离线");
+        long availableMedia=sampleMedia("online.jpg"),missing=sampleMedia("missing.jpg");
+        db.addTagToMedia(availableMedia,shared,"MANUAL",1);
+        db.addTagToMedia(missing,shared,"MANUAL",1);
+        db.addTagToMedia(missing,offline,"MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{missing});
+        java.util.List<Models.Tag> cards=TagCatalog.load(db,TagGroups.ALL,"","count",false,true);
+        assertEquals(1,cards.size());
+        assertEquals(shared,cards.get(0).id);
+        assertEquals(1,cards.get(0).count);
+        assertEquals(3,new TagGroups(db).tags(TagGroups.ALL,"",0).size());
+        assertNotNull(db.getTag(empty));
+        assertNotNull(db.getTag(offline));
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=0 WHERE id=?",new Object[]{missing});
+        assertEquals(2,TagCatalog.load(db,TagGroups.ALL,"","count",false,true).size());
+    }
+    @Test public void filtering180TagsUpdatesOnInputAndPreservesSelection()throws Exception{
+        long media=sampleMedia("tagged.jpg");
+        sampleMedia("untagged.jpg");
+        for(int i=0;i<180;i++)db.addTagToMedia(media,db.createTag("tag_"+i),"MANUAL",1);
+        long target=db.createTag("目标");
+        db.addTagToMedia(media,target,"MANUAL",1);
+        db.getWritableDatabase().execSQL("INSERT INTO tag_aliases(tag_id,alias) VALUES(?,?)",
+                new Object[]{target,"Special 100%"});
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
+                new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
+            TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
+            drain();
+            int total=browser.adapter.getCount();
+            assertEquals(182,total);
+            browser.search.setText(" tag_179 ");
+            assertEquals(1,browser.adapter.getCount());
+            long other=browser.adapter.getItemId(0);
+            browser.toggle(other);
+            browser.search.setText("SPECIAL 100%");
+            assertEquals(1,browser.adapter.getCount());
+            assertEquals(target,browser.adapter.getItemId(0));
+            assertTrue(browser.adapter.selected.contains(other));
+            browser.search.setText("");
+            assertEquals(total,browser.adapter.getCount());
         }
     }
     @Test public void rootMenuMovesBothCreationActionsIntoManagement()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
-            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"标签管理","标签组管理","隐藏无标签入口","多选标签"};assertEquals(4,menu.getMenu().size());for(int i=0;i<4;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();
+            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"更改视图","设置自定义排序","标签管理","标签组管理","隐藏无标签入口"};assertEquals(labels.length,menu.getMenu().size());for(int i=0;i<labels.length;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();menu=browser.more();menu.getMenu().performIdentifierAction(11,0);assertEquals("tag",Shadows.shadowOf(a).getNextStartedActivity().getStringExtra("category"));menu.dismiss();
         }
     }
     @Test public void managementRowsDimUnusedNamesButKeepTheirEditButtonsEnabled()throws Exception{
@@ -45,20 +134,34 @@ public class TagBrowserUiTest {
             index=0;while(a.rows.get(index).id!=group)index++;row=a.adapter.getView(index,row,a.list);holder=(TagManagementActivity.Holder)row.getTag();assertEquals("新作品",holder.name.getText().toString());row.performClick();groupDialog().getButton(-2).performClick();holder.delete.performClick();dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"删除标签组"));dialog.getButton(-2).performClick();assertNotNull(groups.get(group));holder.delete.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertNull(groups.get(group));assertNotNull(groups.get(other));assertNotNull(db.getTag(kept));assertEquals(shared,db.getTagsForMedia(media).get(0).id);
         }
     }
-    @Test public void selectingTagsUsesOnlyItsOwnMenuAndDeleteStillRequiresConfirmation()throws Exception{
+    @Test public void selectingTagsKeepsOnlyCoverPinAndSingleRename()throws Exception{
         long a=db.createTag("甲"),b=db.createTag("乙");
+        long media=sampleMedia("selection.jpg");
+        db.addTagToMedia(media,a,"MANUAL",1);
+        db.addTagToMedia(media,b,"MANUAL",1);
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
             MainActivity main=host.get();TagBrowser browser=(TagBrowser)field(main,"tagBrowser");drain();browser.adapter.selecting=true;browser.toggle(a);
             for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge})assertEquals(View.GONE,main.findViewById(id).getVisibility());assertEquals(View.VISIBLE,main.findViewById(R.id.btnTagSelectionMenu).getVisibility());assertEquals(View.GONE,browser.groupButton.getVisibility());
-            main.findViewById(R.id.btnTagSelectionMenu).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();String[] names={"全选标签","加入组","移出组","删除标签","更多","缩略图"};assertEquals(6,menu.getMenu().size());for(int i=0;i<6;i++)assertEquals(names[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);assertEquals(2,browser.adapter.selected.size());
-            menu=browser.selectedMenu();assertFalse(menu.getMenu().getItem(5).isEnabled());menu.getMenu().performIdentifierAction(3,0);AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(confirm.getWindow().getDecorView(),"删除 2 个标签"));assertNotNull(db.getTag(a));assertNotNull(db.getTag(b));confirm.getButton(-2).performClick();assertNotNull(db.getTag(a));main.onBackPressed();
-            for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge})assertEquals(View.VISIBLE,main.findViewById(id).getVisibility());assertEquals(View.GONE,main.findViewById(R.id.btnTagSelectionMenu).getVisibility());
+            main.findViewById(R.id.btnTagSelectionMenu).performClick();
+            PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            String[] names={"恢复默认缩略图","置顶","重命名标签"};
+            assertEquals(3,menu.getMenu().size());
+            for(int i=0;i<names.length;i++)assertEquals(names[i],menu.getMenu().getItem(i).getTitle());
+            assertTrue(menu.getMenu().getItem(2).isEnabled());
+            menu.dismiss();
+            browser.selectVisible();
+            menu=browser.selectedMenu();
+            assertFalse(menu.getMenu().getItem(2).isEnabled());
+            menu.getMenu().performIdentifierAction(1,0);drain();
+            assertTrue(CategoryOrderEditor.tagPins(db).containsAll(java.util.Arrays.asList(a,b)));
+            main.onBackPressed();
+            for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})assertEquals(View.VISIBLE,main.findViewById(id).getVisibility());assertEquals(View.GONE,main.findViewById(R.id.btnTagSelectionMenu).getVisibility());
         }
     }
-    @Test public void narrowHeaderNeverPlacesSearchOverSelectedGroup()throws Exception{
+    @Test public void narrowHeaderUsesTitleSpaceForSearch()throws Exception{
         RuntimeEnvironment.setQualifiers("w320dp-h800dp-mdpi");
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
-            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");a.findViewById(R.id.btnSearch).performClick();ViewGroup toolbar=(ViewGroup)browser.groupButton.getParent();toolbar.measure(View.MeasureSpec.makeMeasureSpec(320,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(56,View.MeasureSpec.EXACTLY));toolbar.layout(0,0,320,56);assertTrue(browser.search.getWidth()>=40);assertTrue(browser.groupButton.getRight()<=browser.search.getLeft());assertTrue(browser.search.getRight()<=a.findViewById(R.id.btnSearch).getLeft());
+            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");a.findViewById(R.id.btnSearch).performClick();ViewGroup toolbar=(ViewGroup)browser.groupButton.getParent();toolbar.measure(View.MeasureSpec.makeMeasureSpec(320,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(56,View.MeasureSpec.EXACTLY));toolbar.layout(0,0,320,56);assertTrue(browser.search.getWidth()>=80);assertEquals(View.GONE,browser.groupButton.getVisibility());assertTrue(browser.search.getRight()<=a.findViewById(R.id.btnSearch).getLeft());
         }
     }
 }

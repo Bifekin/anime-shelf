@@ -15,24 +15,35 @@ public final class TiledDrawable extends Drawable implements AutoCloseable {
     final BitmapRegionDecoder decoder;final ParcelFileDescriptor descriptor;final Bitmap overview;
     final Matrix orientation=new Matrix();final int width,height,rawWidth,rawHeight;
     volatile boolean closed;Bitmap tile;Rect tileRect;String requested="";Future<?> future;
+    private static File localFile(Uri uri){
+        return "file".equals(uri.getScheme())&&uri.getPath()!=null?new File(uri.getPath()):null;
+    }
+    static ImageDecoder.Source source(Context context,Uri uri){
+        File local=localFile(uri);
+        return local==null?ImageDecoder.createSource(context.getContentResolver(),uri):ImageDecoder.createSource(local);
+    }
     public static Drawable open(Context c,Uri uri)throws Exception{
-        String mime=c.getContentResolver().getType(uri);
+        File local=localFile(uri);
+        String mime=local==null?c.getContentResolver().getType(uri):
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(NaturalNames.extension(local.getName()));
         if("image/gif".equals(mime)||"image/webp".equals(mime)){
-            Drawable d=ImageDecoder.decodeDrawable(ImageDecoder.createSource(c.getContentResolver(),uri),(decoder,info,source)->{
+            Drawable d=ImageDecoder.decodeDrawable(source(c,uri),(decoder,info,source)->{
                 {int w=info.getSize().getWidth(),h=info.getSize().getHeight();double ratio=Math.min(1,2048.0/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));}
             });
             if(d instanceof AnimatedImageDrawable)return d;
         }
-        ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(uri,"r");if(fd==null)throw new IOException("图片无法读取");
+        ParcelFileDescriptor fd=local==null?c.getContentResolver().openFileDescriptor(uri,"r"):
+                ParcelFileDescriptor.open(local,ParcelFileDescriptor.MODE_READ_ONLY);
+        if(fd==null)throw new IOException("图片无法读取");
         BitmapRegionDecoder region=null;
         try{
             region=BitmapRegionDecoder.newInstance(fd.getFileDescriptor(),false);
             int o=1;
-            try(InputStream in=c.getContentResolver().openInputStream(uri)){o=new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);}catch(Exception ignored){}
+            try(InputStream in=local==null?c.getContentResolver().openInputStream(uri):new FileInputStream(local)){o=new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);}catch(Exception ignored){}
             return new TiledDrawable(region,fd,o);
         }catch(Exception e){
             if(region!=null)region.recycle();fd.close();
-            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(c.getContentResolver(),uri),(decoder,info,source)->{
+            return ImageDecoder.decodeDrawable(source(c,uri),(decoder,info,source)->{
                 int w=info.getSize().getWidth(),h=info.getSize().getHeight();double ratio=Math.min(1,2048.0/Math.max(w,h));
                 decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));
             });

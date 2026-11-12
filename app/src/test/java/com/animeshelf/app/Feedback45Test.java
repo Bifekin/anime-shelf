@@ -18,14 +18,38 @@ public class Feedback45Test {
  @Test public void ratingsHaveStarsAndTextForUnrated()throws Exception{assertEquals("未评级",RatingBrowser.label(0));assertEquals("★",RatingBrowser.label(1));assertEquals("★★★★★",RatingBrowser.label(5));try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",5)).setup()){SettingsLayoutTest.settle();RatingBrowser b=(RatingBrowser)f.field(h.get(),"ratingBrowser");assertEquals(6,b.rows.size());View first=b.adapter.getView(0,null,b);CoverCards.Holder holder=(CoverCards.Holder)first.getTag();assertEquals("★★★★★",holder.name.getText().toString());assertTrue(first.getContentDescription().toString().contains("0 张"));}}
  @Test public void folderExclusionIsRecursiveVolumeScopedAndPersistsForNewFiles()throws Exception{
   Models.MediaItem child=new Models.MediaItem();child.uri="content://folder/sub";child.volume="primary";child.relativePath="Pictures/Test/sub/";child.name="a.jpg";long nested=f.db.upsertMedia(child);child.uri="content://folder/prefix";child.relativePath="Pictures/Test2/";long prefix=f.db.upsertMedia(child);child.uri="content://folder/card";child.volume="CARD";child.relativePath="Pictures/Test/";long other=f.db.upsertMedia(child);
-  FolderOps.exclude(f.c,Arrays.asList("primary|Pictures/Test"));LibraryQuery q=new LibraryQuery();assertFalse(q.ids(f.db).contains(f.first));assertFalse(q.ids(f.db).contains(nested));assertTrue(q.ids(f.db).contains(prefix));assertTrue(q.ids(f.db).contains(other));assertTrue(q.ids(f.db).contains(f.second));
+  FolderOps.exclude(f.c,Arrays.asList("primary|Pictures/Test"),true);LibraryQuery q=new LibraryQuery();assertFalse(q.ids(f.db).contains(f.first));assertFalse(q.ids(f.db).contains(nested));assertTrue(q.ids(f.db).contains(prefix));assertTrue(q.ids(f.db).contains(other));assertTrue(q.ids(f.db).contains(f.second));
   Models.MediaItem added=f.db.getMedia(nested);added.uri="content://folder/new";added.name="new.jpg";added.id=f.db.upsertMedia(added);new MediaScanner(f.c,f.db).applyFolderRules(added);assertFalse(q.ids(f.db).contains(added.id));
-  FolderOps.exclude(f.c,Collections.singletonList("CARD|"));new MediaScanner(f.c,f.db).applyFolderRules(f.db.getMedia(other));assertFalse(q.ids(f.db).contains(other));
+  FolderOps.exclude(f.c,Collections.singletonList("CARD|"),true);new MediaScanner(f.c,f.db).applyFolderRules(f.db.getMedia(other));assertFalse(q.ids(f.db).contains(other));
  }
  @Test public void selectedFoldersMenuOffersConfirmableExclusion()throws Exception{try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",3)).setup()){SettingsLayoutTest.settle();FolderBrowser b=(FolderBrowser)f.field(h.get(),"folderBrowser");b.selection.toggle(b.adapter.getItem(0));PopupMenu menu=b.selection.menu();assertEquals("排除文件夹",menu.getMenu().findItem(5).getTitle());menu.getMenu().performIdentifierAction(5,0);AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("排除文件夹",Shadows.shadowOf(dialog).getTitle());dialog.getButton(-2).performClick();assertEquals(2,new LibraryQuery().count(f.db));}}
  @Test public void fileTasksUseRowsAndBackReturnsToListWithoutFinishing()throws Exception{
   String id=FileJobs.get(f.c).create("COPY",Arrays.asList(f.first,f.second),null);List<FileJobs.Item> items=FileJobs.get(f.c).items(id);FileJobs.get(f.c).itemState(items.get(0).id,"DONE","");FileJobs.get(f.c).itemState(items.get(1).id,"FAILED","没有写入权限");FileJobs.get(f.c).state(id,"PARTIAL");
-  try(ActivityController<FileJobsActivity> h=Robolectric.buildActivity(FileJobsActivity.class).setup()){FileJobsActivity a=h.get();SettingsLayoutTest.settle();View task=SettingsLayoutTest.text(a.body,"复制文件");assertNotNull(task);assertFalse(task instanceof Button);((View)task.getParent()).performClick();SettingsLayoutTest.settle();assertEquals(id,a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"未完成：没有写入权限"));View filter=SettingsLayoutTest.text(a.body,"只看未完成项目");((View)filter.getParent()).performClick();SettingsLayoutTest.settle();assertNull(SettingsLayoutTest.text(a.body,"abc_100%.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));a.onBackPressed();SettingsLayoutTest.settle();assertFalse(a.isFinishing());assertNull(a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"复制文件"));}
+  try(ActivityController<FileJobsActivity> h=Robolectric.buildActivity(FileJobsActivity.class).setup()){FileJobsActivity a=h.get();SettingsLayoutTest.settle();View task=SettingsLayoutTest.text(a.body,"复制文件");assertNotNull(task);assertFalse(task instanceof Button);((View)task.getParent()).performClick();SettingsLayoutTest.settle();assertEquals(id,a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"未完成：没有写入权限\n查看文件位置和处理建议"));View filter=SettingsLayoutTest.text(a.body,"只看未完成项目");((View)filter.getParent()).performClick();SettingsLayoutTest.settle();assertNull(SettingsLayoutTest.text(a.body,"abc_100%.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));a.onBackPressed();SettingsLayoutTest.settle();assertFalse(a.isFinishing());assertNull(a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"复制文件"));}
+ }
+ @Test public void reopeningShowsInterruptedWorkAndDrawerCountsUnfinishedTasks()throws Exception{
+  FileJobs jobs=FileJobs.get(f.c);
+  String interrupted=jobs.create("MOVE",Collections.singletonList(f.first),null);
+  jobs.state(interrupted,"RUNNING");
+  String paused=jobs.create("COPY",Collections.singletonList(f.second),null);
+  jobs.state(paused,"PAUSED");
+  String completed=jobs.create("COPY",Collections.singletonList(f.second),null);
+  jobs.state(completed,"COMPLETE");
+  assertEquals(1,jobs.interruptedCount());
+  try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class).setup()){
+   SettingsLayoutTest.settle();
+   AlertDialog reminder=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertEquals("有未完成的文件任务",Shadows.shadowOf(reminder).getTitle());
+   reminder.getButton(-1).performClick();
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   Intent open=Shadows.shadowOf(host.get()).getNextStartedActivity();
+   assertTrue(open.getBooleanExtra("onlyUnfinished",false));
+   NavigationMenu.show(host.get(),NavigationMenu.FOLDERS,index->{});
+   Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   SettingsLayoutTest.settle();
+   assertEquals("文件任务，2 项未完成",drawer.findViewById(R.id.navigationFileTasks).getContentDescription());
+   drawer.dismiss();
+  }
  }
  @Test public void videoStartsOnlyAfterClickPausesInPlaceAndCentersInBothOrientations()throws Exception{
   Models.MediaItem item=f.db.getMedia(f.first);item.uri="content://test/video";item.video=true;item.mime="video/mp4";item.name="movie.mp4";item.width=1920;item.height=1080;long id=f.db.upsertMedia(item);

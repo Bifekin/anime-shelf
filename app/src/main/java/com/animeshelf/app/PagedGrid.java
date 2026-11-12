@@ -1,107 +1,313 @@
 package com.animeshelf.app;
+
 import android.app.Activity;
-import android.widget.*;
+import android.database.Cursor;
+import android.widget.AbsListView;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.IntConsumer;
 
 public final class PagedGrid implements AutoCloseable {
-    final Activity activity;final AppDatabase db;final MediaAdapter adapter;final MediaGridView grid;
+    private static final int PAGE=240;
+    final Activity activity;
+    final AppDatabase db;
+    final MediaAdapter adapter;
+    final MediaGridView grid;
     final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new LinkedBlockingQueue<>());
     final IntConsumer changed;
+    final MediaFastScroll fastScroll;
     public LibraryQuery query=new LibraryQuery();
-    public int total;public String selectionToken;private int generation,cursor;private boolean busy,closed,initialized;
-    private List<Long> snapshot=new ArrayList<>();
-    private final Set<Long> removed=new HashSet<>();
-    public PagedGrid(Activity a,MediaGridView grid,MediaAdapter items,IntConsumer callback){
-        activity=a;this.grid=grid;db=AppDatabase.get(a);adapter=items;changed=callback;
-        grid.setFastScrollEnabled(true);grid.setSmoothScrollbarEnabled(false);
+    public int total;
+    public String selectionToken;
+    private int generation,windowStart,windowEnd,pendingSeek=-1;
+    private boolean busy,closed,initialized;
+    private ScrollIndex index=new ScrollIndex();
+    private java.text.SimpleDateFormat dateLabel;
+
+    private static final class ScrollIndex {
+        final List<Long> ids=new ArrayList<>();
+        final Map<Long,Integer> positions=new HashMap<>();
+        final List<String> labels=new ArrayList<>();
+        int position(long id){return positions.getOrDefault(id,-1);}
+    }
+
+    public PagedGrid(Activity activity,MediaGridView grid,MediaAdapter items,IntConsumer changed){
+        this.activity=activity;this.grid=grid;db=AppDatabase.get(activity);adapter=items;this.changed=changed;
+        fastScroll=new MediaFastScroll(grid,this);
+        grid.fastScroll=fastScroll;
+        grid.setFastScrollEnabled(false);
+        grid.setVerticalScrollBarEnabled(false);
         grid.setOnScrollListener(new AbsListView.OnScrollListener(){
-            public void onScrollStateChanged(AbsListView v,int state){}
-            public void onScroll(AbsListView v,int first,int visible,int count){
-                if(visible>0&&first+visible>=count-36)more();
+            @Override public void onScrollStateChanged(AbsListView view,int state){}
+            @Override public void onScroll(AbsListView view,int first,int visible,int count){
+                fastScroll.scrolled();
+                if(visible==0||busy||closed||!initialized||fastScroll.dragging()||pendingSeek>=0)return;
+                if(first<36&&windowStart>0)requestAdjacent(true);
+                else if(first+visible>=count-36&&windowEnd<total)requestAdjacent(false);
             }
         });
     }
-    public void load(LibraryQuery q){
-        selectionRequest++;selectingAll=false;
-        query=q;grid.configure(q);generation++;worker.getQueue().clear();busy=false;initialized=false;total=0;cursor=0;snapshot=new ArrayList<>();removed.clear();selectionToken=null;adapter.setSelectionMode(false);adapter.setItems(new ArrayList<>());changed.accept(0);request(true);
+
+    public void load(LibraryQuery source){
+        if(closed)return;
+        initialized=false;total=0;selectionToken=null;
+        index=new ScrollIndex();windowStart=windowEnd=0;
+        query=LibraryQuery.parse(source.json());
+        grid.setFirstWindow(true);
+        grid.configure(query);
+        adapter.setSelectionMode(false);
+        adapter.setItems(Collections.emptyList());
+        changed.accept(0);
+        reload(query,false);
     }
-    /** Replace live-filter results together, keeping the displayed query and viewer snapshot in sync. */
+
     public void filter(LibraryQuery source){
         if(closed)return;
         if(!initialized&&adapter.getCount()==0){load(source);return;}
-        selectionRequest++;selectingAll=false;final int token=++generation;
-        worker.getQueue().clear();busy=true;initialized=false;
-        adapter.setSelectionMode(false);changed.accept(total);
-        final LibraryQuery spec=LibraryQuery.parse(source.json());
-        worker.execute(()->{
-            try{
-                List<Long> ids=spec.ids(db);List<Models.MediaItem> page=spec.page(db,0,240);
-                Map<String,Integer> sections=MediaSections.counts(db,spec);String saved=SelectionStore.save(activity,ids);
-                activity.runOnUiThread(()->{
-                    if(closed||token!=generation||activity.isFinishing())return;
-                    query=spec;snapshot=ids;selectionToken=saved;cursor=Math.min(240,ids.size());total=ids.size();removed.clear();
-                    grid.configure(spec);grid.setSectionCounts(sections);adapter.setSelectionMode(false);adapter.setItems(page);if(!page.isEmpty())grid.setSelection(0);
-                    busy=false;initialized=true;changed.accept(total);
-                });
-            }catch(Exception error){activity.runOnUiThread(()->{if(!closed&&token==generation){busy=false;initialized=true;changed.accept(total);Ui.toast(activity,SidecarManager.message(error));}});}
-        });
+        adapter.setSelectionMode(false);
+        changed.accept(total);
+        reload(source,false);
     }
-    private void more(){if(!busy&&!closed&&cursor<snapshot.size())request(false);}
-    private void request(boolean reset){
-        if(closed||busy)return;busy=true;final int token=generation,offset=reset?0:cursor;
-        final LibraryQuery q=LibraryQuery.parse(query.json());
-        final List<Long> previous=snapshot;
-        worker.execute(()->{
-            try{
-                List<Long> ids=reset?q.ids(db):previous;
-                Map<String,Integer> sections=reset?MediaSections.counts(db,q):null;
-                String sourceToken=reset?SelectionStore.save(activity,ids):selectionToken;
-                int count=ids.size(),end=Math.min(count,offset+240);
-                List<Models.MediaItem> page=new ArrayList<>();
-                if(end>offset){
-                    List<String> marks=new ArrayList<>(),arguments=new ArrayList<>();
-                    for(int i=offset;i<end;i++){marks.add("?");arguments.add(""+ids.get(i));}
-                    Map<Long,Models.MediaItem> models=new HashMap<>();
-                    for(Models.MediaItem m:db.rawMedia("SELECT * FROM media WHERE id IN("+String.join(",",marks)+")",arguments.toArray(new String[0])))models.put(m.id,m);
-                    for(int i=offset;i<end;i++){Models.MediaItem m=models.get(ids.get(i));if(m!=null)page.add(m);}
-                }
-                activity.runOnUiThread(()->{
-                    if(closed||token!=generation||activity.isFinishing())return;
-                    snapshot=ids;selectionToken=sourceToken;cursor=end;total=count;initialized=true;if(sections!=null)grid.setSectionCounts(sections);adapter.append(page);busy=false;changed.accept(total);
-                });
-            }catch(Exception e){activity.runOnUiThread(()->{if(token==generation){busy=false;Ui.toast(activity,SidecarManager.message(e));}});}
-        });
-    }
+
     public void refreshVisible(MediaGridView grid){
-        if(closed||!initialized)return;
-        // A rating/tag/name edit can move an item or change filter membership, even off screen.
-        final int token=++generation,limit=Math.max(240,cursor);final long[] anchor=grid.scrollAnchor();
-        busy=true;worker.getQueue().clear();LibraryQuery spec=LibraryQuery.parse(query.json());
+        if(!closed&&initialized)reload(query,true);
+    }
+
+    private void reload(LibraryQuery source,boolean preserve){
+        int token=++generation;
+        worker.getQueue().clear();
+        pendingSeek=-1;
+        fastScroll.reset();
+        busy=true;initialized=false;
+        LibraryQuery spec=LibraryQuery.parse(source.json());
+        long[] anchor=preserve?grid.scrollAnchor():null;
+        int previousFirst=preserve?firstVisibleIndex():0;
+        int previousStart=preserve?windowStart:0;
         worker.execute(()->{
             try{
-                List<Long> ids=spec.ids(db);List<Models.MediaItem> page=spec.page(db,0,limit);Map<String,Integer> sections=MediaSections.counts(db,spec);String sourceToken=SelectionStore.save(activity,ids);
-                activity.runOnUiThread(()->{if(!closed&&token==generation&&!activity.isFinishing()){
-                    Set<Long> selected=new LinkedHashSet<>(adapter.getSelected());selected.retainAll(new HashSet<>(ids));snapshot=ids;selectionToken=sourceToken;cursor=Math.min(limit,ids.size());total=ids.size();removed.clear();
-                    grid.setSectionCounts(sections);adapter.setItems(page);adapter.getSelected().addAll(selected);adapter.notifyDataSetChanged();grid.restoreAnchor(anchor);busy=false;changed.accept(total);
-                }});
-            }catch(Exception e){activity.runOnUiThread(()->{if(!closed&&token==generation){busy=false;Ui.toast(activity,SidecarManager.message(e));}});}
+                ScrollIndex loaded=readIndex(spec);
+                int count=loaded.ids.size();
+                int location=anchor==null||anchor[0]==Long.MIN_VALUE?previousFirst:loaded.position(anchor[0]);
+                if(location<0)location=previousFirst;
+                location=Math.min(location,Math.max(0,count-1));
+                int start=previousStart==0&&location<PAGE?0:seekStart(location,count);
+                int end=Math.min(count,start+PAGE*2);
+                if(!preserve)end=Math.min(count,PAGE);
+                List<Models.MediaItem> page=readPage(spec,loaded,start,end);
+                Map<String,Integer> sections=MediaSections.counts(db,spec);
+                String saved=SelectionStore.save(activity,loaded.ids);
+                final int limit=end;
+                final int fallback=location;
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    query=spec;index=loaded;selectionToken=saved;total=count;
+                    windowStart=start;windowEnd=limit;
+                    dateLabel=dateFormat(spec);
+                    grid.setFirstWindow(start==0);
+                    grid.configure(spec);grid.setSectionCounts(sections);
+                    adapter.getSelected().retainAll(loaded.positions.keySet());
+                    if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
+                    adapter.replaceWindow(page);
+                    if(preserve&&anchor!=null&&(anchor[0]==Long.MIN_VALUE||loaded.position(anchor[0])>=0))
+                        grid.restoreAnchor(anchor);
+                    else if(!page.isEmpty())grid.scrollToMedia(localPosition(fallback),fallback==0,false);
+                    busy=false;initialized=true;
+                    changed.accept(total);
+                });
+            }catch(Exception error){failed(token,error);}
         });
     }
-    private boolean selectingAll;private int selectionRequest;
-    public void toggleAll(){if(selectingAll||(!snapshot.isEmpty()&&adapter.getSelected().containsAll(snapshot))){selectionRequest++;selectingAll=false;adapter.clearSelection();adapter.setSelectionMode(true);changed.accept(total);}else selectAll();}
-    public void selectAll(){
-        if(!initialized||closed)return;selectingAll=true;int request=++selectionRequest;adapter.setSelectionMode(true);changed.accept(total);
-        final int token=generation;final List<Long> current=snapshot;
+
+    private ScrollIndex readIndex(LibraryQuery spec){
+        String value;
+        if(MediaSections.chronological(spec.sort))value=MediaSections.expression(spec.sort);
+        else switch(spec.sort){
+            case "rating":value="m.rating";break;
+            case "size":value="m.size";break;
+            case "path":value="m.relative_path";break;
+            default:value="m.name";break;
+        }
+        SmartRule.Sql where=spec.where(db);
+        ScrollIndex result=new ScrollIndex();
+        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id,"+value+" FROM "+spec.from()
+                +" WHERE "+where.where+" ORDER BY "+spec.order(),where.args.toArray(new String[0]))){
+            while(rows.moveToNext()){
+                long id=rows.getLong(0);
+                result.positions.put(id,result.ids.size());
+                result.ids.add(id);
+                result.labels.add(rows.getString(1));
+            }
+        }
+        return result;
+    }
+
+    private List<Models.MediaItem> readPage(LibraryQuery spec,ScrollIndex source,int start,int end){
+        List<Models.MediaItem> ordered=new ArrayList<>(end-start);
+        for(int offset=start;offset<end;offset+=PAGE){
+            int stop=Math.min(end,offset+PAGE);
+            List<String> ids=new ArrayList<>(stop-offset);
+            for(int i=offset;i<stop;i++)ids.add(Long.toString(source.ids.get(i)));
+            String marks=String.join(",",Collections.nCopies(ids.size(),"?"));
+            Map<Long,Models.MediaItem> found=new HashMap<>();
+            for(Models.MediaItem item:db.rawMedia("SELECT "+spec.mediaColumns()+" FROM "+spec.from()
+                    +" WHERE m.id IN("+marks+")",ids.toArray(new String[0])))found.put(item.id,item);
+            for(int i=offset;i<stop;i++){
+                Models.MediaItem item=found.get(source.ids.get(i));
+                if(item!=null)ordered.add(item);
+            }
+        }
+        return ordered;
+    }
+
+    private void requestAdjacent(boolean before){
+        int start=before?Math.max(0,windowStart-PAGE):windowEnd;
+        int end=before?windowStart:Math.min(total,windowEnd+PAGE);
+        if(start==end)return;
+        readWindow(start,end,before,false);
+    }
+
+    private void requestSeek(){
+        if(busy||pendingSeek<0)return;
+        int start=seekStart(pendingSeek,total);
+        readWindow(start,Math.min(total,start+PAGE*2),false,true);
+    }
+
+    private static int seekStart(int position,int count){
+        return Math.max(0,Math.min(position-PAGE/2,count-PAGE*2));
+    }
+
+    private void readWindow(int start,int end,boolean before,boolean seeking){
+        int token=generation;
+        LibraryQuery spec=query;
+        ScrollIndex source=index;
+        busy=true;
         worker.execute(()->{
-            List<Long> ids=new ArrayList<>(current);
-            activity.runOnUiThread(()->{if(!closed&&token==generation&&request==selectionRequest&&adapter.isSelectionMode()){
-                selectingAll=false;
-                adapter.setSelectionMode(true);adapter.getSelected().clear();adapter.getSelected().addAll(ids);adapter.getSelected().removeAll(removed);
-                adapter.notifyDataSetChanged();changed.accept(total);
-            }});
+            try{
+                List<Models.MediaItem> page=readPage(spec,source,start,end);
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    busy=false;
+                    if(seeking){
+                        if(pendingSeek>=start&&pendingSeek<end){
+                            int destination=pendingSeek;pendingSeek=-1;
+                            windowStart=start;windowEnd=end;
+                            grid.setFirstWindow(start==0);
+                            adapter.replaceWindow(page);
+                            moveTo(destination);
+                        }
+                    }else if(pendingSeek<0){
+                        if(before){
+                            long[] anchor=grid.scrollAnchor();
+                            List<Models.MediaItem> combined=new ArrayList<>(page);
+                            combined.addAll(adapter.getItems());
+                            windowStart=start;
+                            grid.setFirstWindow(start==0);
+                            adapter.replaceWindow(combined);
+                            grid.restoreAnchor(anchor);
+                        }else{
+                            windowEnd=end;
+                            adapter.append(page);
+                        }
+                    }
+                    requestSeek();
+                });
+            }catch(Exception error){failed(token,error);}
         });
     }
-    @Override public void close(){closed=true;generation++;worker.shutdownNow();}
+
+    int seek(int position){
+        if(!initialized||closed||total==0)return firstVisibleIndex();
+        int target=Math.max(0,Math.min(total-1,position));
+        int lastSeekable=windowEnd==total?windowEnd:Math.max(windowStart+1,windowEnd-32);
+        if(target>=windowStart&&target<lastSeekable&&!adapter.getItems().isEmpty()){
+            pendingSeek=-1;
+            return moveTo(target);
+        }
+        pendingSeek=target;
+        requestSeek();
+        return target;
+    }
+
+    private int moveTo(int target){
+        if(adapter.getCount()==0)return target;
+        int first=grid.scrollToMedia(localPosition(target),target==0,target==total-1);
+        return absolutePosition(first);
+    }
+
+    private int localPosition(int position){
+        int low=0,high=Math.max(0,adapter.getCount()-1);
+        while(low<high){
+            int middle=(low+high+1)/2;
+            if(absolutePosition(middle)<=position)low=middle;
+            else high=middle-1;
+        }
+        return low;
+    }
+
+    int absolutePosition(int local){
+        if(local<0||local>=adapter.getCount())return Math.max(0,windowStart);
+        return Math.max(0,index.position(adapter.getItem(local).id));
+    }
+
+    int firstVisibleIndex(){return absolutePosition(grid.firstMediaPosition());}
+
+    boolean waitingForSeek(){return pendingSeek>=0;}
+
+    float scrollFraction(){
+        if(total<=1||windowStart==0&&!grid.canScrollVertically(-1))return 0;
+        if(windowEnd==total&&!grid.canScrollVertically(1))return 1;
+        return (float)firstVisibleIndex()/(total-1);
+    }
+
+    private static java.text.SimpleDateFormat dateFormat(LibraryQuery spec){
+        String pattern="year".equals(spec.grouping)?"yyyy":"month".equals(spec.grouping)?"yyyy/MM":"yyyy/MM/dd";
+        return new java.text.SimpleDateFormat(pattern,Locale.ROOT);
+    }
+
+    String label(int position){
+        if(position<0||position>=index.labels.size())return "";
+        String value=index.labels.get(position);
+        if(MediaSections.chronological(query.sort)){
+            long date=value==null?0:Long.parseLong(value);
+            return date>0?dateLabel.format(new Date(date)):"日期未知";
+        }
+        switch(query.sort){
+            case "rating":
+                int rating=value==null?0:Integer.parseInt(value);
+                return rating==0?"0 · 未评分":rating+" 星";
+            case "size":return Ui.size(value==null?0:Long.parseLong(value));
+            case "path":
+                String path=FolderUtils.normalize(value);
+                return FolderUtils.name(path);
+            default:return value==null||value.isEmpty()?"第 "+(position+1)+" 张":value;
+        }
+    }
+
+    private boolean current(int token){return !closed&&token==generation&&!activity.isFinishing();}
+    private void failed(int token,Exception error){
+        activity.runOnUiThread(()->{
+            if(!current(token))return;
+            busy=false;pendingSeek=-1;
+            initialized=selectionToken!=null;
+            Ui.toast(activity,SidecarManager.message(error));
+        });
+    }
+
+    public void toggleAll(){
+        if(!index.ids.isEmpty()&&adapter.getSelected().containsAll(index.ids)){
+            adapter.setSelectionMode(false);changed.accept(total);
+        }else selectAll();
+    }
+    public void selectAll(){
+        if(!initialized||closed||index.ids.isEmpty())return;
+        adapter.getSelected().clear();adapter.getSelected().addAll(index.ids);
+        adapter.setSelectionMode(true);
+        changed.accept(total);
+    }
+    @Override public void close(){
+        closed=true;generation++;
+        fastScroll.reset();
+        if(grid.fastScroll==fastScroll)grid.fastScroll=null;
+        worker.shutdownNow();
+    }
 }

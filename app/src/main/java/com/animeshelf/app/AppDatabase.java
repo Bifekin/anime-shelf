@@ -9,11 +9,12 @@ import android.database.sqlite.SQLiteStatement;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 14;
+    static final int DB_VERSION = 15;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -34,6 +35,16 @@ public class AppDatabase extends SQLiteOpenHelper {
     public void onConfigure(SQLiteDatabase db) {
         super.onConfigure(db);
         db.setForeignKeyConstraintsEnabled(true);
+    }
+
+    @Override
+    public void onOpen(SQLiteDatabase db){
+        super.onOpen(db);
+        if(!db.isReadOnly()){
+            DuplicateFiles.ensure(db);
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
+        }
     }
 
     @Override
@@ -144,7 +155,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<11)LibrarySchema.install(db);
         if(oldVersion<12)LibrarySchema.install(db);
         if(oldVersion<13){LibrarySchema.install(db);for(String retired:new String[]{"suggestions","templates","import_profiles","label_rules","import_staging"})db.execSQL("DROP TABLE IF EXISTS "+retired);}
-        if(oldVersion<14)LibrarySchema.install(db);
+        if(oldVersion<15)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -161,7 +172,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         // A restore may receive a new MediaStore ID. Rebind only an unambiguous
         // matching offline identity, keeping annotations and album references.
         try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
-            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id FROM media WHERE deleted=0 AND offline=1 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND date_modified=? LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified})){
+            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id FROM media WHERE deleted=0 AND offline=1 AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND date_modified=? LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified})){
                 if(old.moveToFirst()){long restored=old.getLong(0);if(!old.moveToNext())db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});}
             }
         }
@@ -276,30 +287,34 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public Models.MediaItem getMedia(long id) {
-        Cursor c = getReadableDatabase().query("media", null, "id=?",
-                new String[]{String.valueOf(id)}, null, null, null);
-        Models.MediaItem m = c.moveToFirst() ? readMedia(c) : null;
-        c.close();
-        return m;
+        try(Cursor c=getReadableDatabase().query("media",null,"id=? AND deleted IN(0,1)",
+                new String[]{""+id},null,null,null)){
+            return c.moveToFirst()?readMedia(c):null;
+        }
+    }
+    int mediaState(long id){
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+id})){
+            return c.moveToFirst()?c.getInt(0):-1;
+        }
     }
 
     public void setFavorite(long mediaId, boolean favorite) {
         ContentValues v = new ContentValues();
         v.put("favorite", favorite ? 1 : 0);
-        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+        getWritableDatabase().update("media", v, "id=? AND deleted IN(0,1)", new String[]{String.valueOf(mediaId)});
     }
 
     public void setRating(long mediaId, int rating) {
         ContentValues v = new ContentValues();
         v.put("rating", Math.max(0, Math.min(5, rating)));
-        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+        getWritableDatabase().update("media", v, "id=? AND deleted IN(0,1)", new String[]{String.valueOf(mediaId)});
     }
 
     public void softDelete(long mediaId) {
         ContentValues v = new ContentValues();
         v.put("deleted", 1);
         v.put("trashed_at",System.currentTimeMillis());
-        getWritableDatabase().update("media", v, "id=?", new String[]{String.valueOf(mediaId)});
+        getWritableDatabase().update("media", v, "id=? AND deleted IN(0,1)", new String[]{String.valueOf(mediaId)});
     }
 
     public List<Models.MediaItem> getMediaByFolder(String folderPath, int limit) {
@@ -334,37 +349,48 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
     }
 
-    public List<Models.FolderNode> getFolderTree() {
+    public List<Models.FolderNode> getFolderTree(){return getFolderTree(true);}
+    List<Models.FolderNode> getFolderTree(boolean covers) {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT g.volume,g.folder_key,g.n,m.uri,g.modified FROM (SELECT volume,folder_key,COUNT(*) n,MAX(date_modified) modified,MIN(CASE WHEN offline=0 AND is_video=0 THEN id END) cover FROM media WHERE deleted=0 AND excluded=0 AND offline=0 GROUP BY volume,folder_key) g LEFT JOIN media m ON m.id=g.cover ORDER BY g.volume,g.folder_key";
+        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0 GROUP BY volume,folder ORDER BY volume,folder";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
-                String volume=c.getString(0),path=c.getString(1);if(path==null||path.isEmpty())path="未分类";
-                int count=c.getInt(2);String uri=c.getString(3),key=volume+"|";
+                String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";
+                int count=c.getInt(2);String key=volume+"|";
                 Models.FolderNode parent=nodes.get(key);
                 if(parent==null){parent=new Models.FolderNode();parent.path=key;parent.name="primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;nodes.put(key,parent);roots.add(parent);}
-                parent.modified=Math.max(parent.modified,c.getLong(4));parent.totalCount+=count;if(parent.coverUri==null)parent.coverUri=uri;
+                parent.modified=Math.max(parent.modified,c.getLong(3));parent.totalCount+=count;
                 for(String part:path.split("/")){
                     if(part.isEmpty())continue;key+=part;Models.FolderNode node=nodes.get(key);
                     if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;nodes.put(key,node);parent.children.add(node);}
-                    node.modified=Math.max(node.modified,c.getLong(4));node.totalCount+=count;if(node.coverUri==null)node.coverUri=uri;parent=node;key+="/";
+                    node.modified=Math.max(node.modified,c.getLong(3));node.totalCount+=count;parent=node;key+="/";
                 }
-                parent.coverUri=uri;parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(4));
+                parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(3));
             }
-        }sortFolderTree(roots);CategoryCovers.applyFolders(this,nodes);CategoryOrder.folders(context,roots);for(Models.FolderNode root:roots)folderFallback(root);return roots;
+        }
+        if(covers)resolveFolderCovers(nodes);
+        CategoryOrder.folders(context,roots);
+        return roots;
     }
 
-    private void folderFallback(Models.FolderNode node){for(Models.FolderNode child:node.children)folderFallback(child);if(node.directCount==0&&!node.children.isEmpty())node.coverUri=node.children.get(0).coverUri;}
-    private void sortFolderTree(List<Models.FolderNode> nodes) {
-        nodes.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-        for (Models.FolderNode n : nodes) sortFolderTree(n.children);
+    void resolveFolderCovers(Map<String,Models.FolderNode> nodes){
+        CategoryCovers.applyFolders(this,nodes);
+        for(Models.FolderNode node:nodes.values()){
+            if(node.coverUri==null&&(node.directCount>0||node.path.endsWith("|")))
+                node.coverUri=CategoryCovers.first(context,this,CategoryCovers.folderMedia(node.path));
+        }
     }
 
     public List<Models.FolderNode> getChildFolders(String folderPath) {
         if (folderPath == null || folderPath.isEmpty()) return getFolderTree();
-        for (Models.FolderNode root : getFolderTree()) {
+        for (Models.FolderNode root : getFolderTree(false)) {
             Models.FolderNode found = findFolder(root, folderPath);
-            if (found != null) return found.children;
+            if (found != null) {
+                Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
+                for(Models.FolderNode child:found.children)nodes.put(child.path,child);
+                if(!nodes.isEmpty())resolveFolderCovers(nodes);
+                return found.children;
+            }
         }
         return new ArrayList<>();
     }
@@ -446,7 +472,6 @@ public class AppDatabase extends SQLiteOpenHelper {
             for(int start=0;start<ids.size();start+=400){List<String> args=new ArrayList<>(),marks=new ArrayList<>();for(int n=start;n<Math.min(start+400,ids.size());n++){args.add(""+ids.get(n));marks.add("?");}try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media WHERE id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){c.moveToFirst();if(c.getInt(0)!=args.size())throw new IllegalArgumentException("部分图片已删除，请刷新后重试");}}
             long position=0;try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",new String[]{""+albumId})){if(c.moveToFirst())position=c.getLong(0);}
             for(long mediaId:ids){ContentValues v=new ContentValues();v.put("album_id",albumId);v.put("media_id",mediaId);v.put("position",++position);v.put("added_at",System.currentTimeMillis());sql.insertWithOnConflict("album_items",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
-            if(!ids.isEmpty()){ContentValues cover=new ContentValues();cover.put("cover_media_id",ids.get(0));sql.update("albums",cover,"id=? AND (cover_media_id IS NULL OR cover_media_id=0)",new String[]{""+albumId});}
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }
@@ -465,14 +490,19 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
     }
 
+    String firstCover(LibraryQuery query){return CategoryCovers.first(context,this,query);}
+
     public String getAlbumCoverUri(long albumId) {
-        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0",new String[]{""+albumId})){
+        Models.Album album=AlbumRules.definition(this,albumId);
+        return album==null?null:getAlbumCoverUri(album);
+    }
+
+    String getAlbumCoverUri(Models.Album album) {
+        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0",new String[]{""+album.id})){
             if(selected.moveToFirst())return selected.getString(0);
         }
-        Models.Album album=getAlbum(albumId);
-        if(album!=null&&album.smart){LibraryQuery q=new LibraryQuery();q.mode="smart";q.id=album.id;q.rule=album.ruleJson;q.filter="images";List<Models.MediaItem> rows=q.page(this,0,1);return rows.isEmpty()?null:rows.get(0).uri;}
-        String sql="WITH RECURSIVE tree(id) AS(SELECT id FROM albums WHERE id=? UNION SELECT a.id FROM albums a JOIN tree t ON a.parent_id=t.id) SELECT m.uri FROM media m JOIN album_items ai ON ai.media_id=m.id JOIN tree t ON t.id=ai.album_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0 ORDER BY ai.position,m.id LIMIT 1";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{""+albumId})){return c.moveToFirst()?c.getString(0):null;}
+        LibraryQuery q=new LibraryQuery();q.mode=album.smart?"smart":"album";q.id=album.id;
+        return CategoryCovers.first(context,this,q);
     }
 
     private int countSmart(SmartRule rule) {
@@ -662,6 +692,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         Models.MediaItem m = new Models.MediaItem();
         m.id = c.getLong(c.getColumnIndexOrThrow("id"));
         m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
+        int duplicateHash=c.getColumnIndex("duplicate_hash");
+        if(duplicateHash>=0)m.hash=c.getString(duplicateHash);
         m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
         m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));

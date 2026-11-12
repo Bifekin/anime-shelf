@@ -9,21 +9,39 @@ import java.util.*;
 
 public final class MetadataStatusActivity extends BaseGalleryActivity {
     LinearLayout body;int page,generation;boolean loading,visible;
-    Button recovery;TextView summary,runNote;ImageButton more;MetadataWriteBatch.Run run;long pending;
+    Button recovery,batchConflicts;TextView summary,runNote;ImageButton more;MetadataWriteBatch.Run run;long pending,conflicts;
     String displayed="";final Handler handler=new Handler(Looper.getMainLooper());
     final Runnable poll=()->load(false);
-    static final class Page {List<MetadataSave.Row> rows;long total;MetadataWriteBatch.Run run;}
+    static final class Page {List<MetadataSave.Row> rows;long total,conflicts;MetadataWriteBatch.Run run;}
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);page=saved==null?0:saved.getInt("page");
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
-        LinearLayout bar=SettingsUi.toolbar(this,"待保存与冲突处理");more=ToolbarIcons.button(this,"save","保存全部元数据",this::confirmSave);more.setImageDrawable(new ToolbarIcons.Icon("save",android.graphics.Color.WHITE));bar.addView(more);root.addView(bar);
+        LinearLayout bar=SettingsUi.toolbar(this,"元数据任务");more=ToolbarIcons.button(this,"save","保存全部元数据",this::confirmSave);more.setImageDrawable(new ToolbarIcons.Icon("save",android.graphics.Color.WHITE));bar.addView(more);root.addView(bar);
         LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);heading.setPadding(Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,16));
         summary=Ui.title(this,"正在读取保存状态…",16);summary.setTypeface(summary.getTypeface(),android.graphics.Typeface.NORMAL);heading.addView(summary);
         runNote=Ui.muted(this,"");runNote.setTextSize(13);runNote.setPadding(0,Ui.dp(this,6),0,0);heading.addView(runNote);
-        TextView hint=Ui.muted(this,"右上角保存全部未保存元数据；点图片名称核对冲突。");hint.setTextSize(13);hint.setPadding(0,Ui.dp(this,8),0,0);hint.setLineSpacing(Ui.dp(this,2),1);heading.addView(hint);recovery=Ui.button(this,"保存任务操作");recovery.setOnClickListener(v->menu());heading.addView(recovery);root.addView(heading);SettingsUi.divider(root);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);Ui.blueChrome(this,root);
+        TextView hint=Ui.muted(this,"点右上角保存全部未保存元数据，点图片名称可逐项核对冲突。");hint.setTextSize(13);hint.setPadding(0,Ui.dp(this,8),0,0);hint.setLineSpacing(Ui.dp(this,2),1);heading.addView(hint);
+        batchConflicts=Ui.button(this,"批量处理冲突");
+        batchConflicts.setVisibility(View.GONE);
+        batchConflicts.setOnClickListener(v->conflictMenu());
+        heading.addView(batchConflicts);
+        recovery=Ui.button(this,"任务操作");recovery.setOnClickListener(v->menu());heading.addView(recovery);root.addView(heading);SettingsUi.divider(root);
+        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
     void confirmSave(){if(!loading)MetadataSave.confirm(this,run);}
+
+    private void conflictMenu(){
+        ToolbarChoices.choose(this,batchConflicts,new String[]{"全部采用图库数据","全部采用外部 XMP"},-1,index->{
+            boolean external=index==1;
+            String title=external?"全部采用外部 XMP":"全部采用图库数据";
+            String details=external?"使用外部 XMP 中提供的字段。已删除的 XMP 会清除对应图库标注。"
+                    :"把图库标注写入 XMP。共享一个 XMP 且标注互不相同的项目会保留，供逐项处理。";
+            Ui.confirm(this,title,"处理整个图库目前标为冲突的 "+conflicts+" 项。 "+details,()->
+                    TaskUi.load(this,"准备冲突处理",()->new MetadataWriteBatch(this).createConflicts(external),batch->{
+                        MetadataWriteService.start(this,batch.id);reload();
+                    }));
+        });
+    }
 
     PopupMenu menu(){
         PopupMenu menu=new PopupMenu(this,more);boolean active=run!=null&&run.active(),running=MetadataWriteService.running;
@@ -33,14 +51,18 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             case 0:MetadataSave.show(this,this::reload);break;
             case 1:if(run!=null){MetadataWriteService.start(this,run.id);reload();}break;
             case 2:MetadataWriteService.pause(this);reload();break;
-            case 3:if(run!=null){long id=run.id;Ui.confirm(this,"结束当前批次","已写入的 XMP 保留，其他图库改动仍标为未保存。之后可以开始新的保存批次。",()->TaskUi.load(this,"结束保存批次",()->{synchronized(SidecarManager.LOCK){new MetadataWriteBatch(this).finish(id,"CANCELLED",null);}return true;},ignored->reload()));}break;
+            case 3:if(run!=null){long id=run.id;Ui.confirm(this,"结束当前批次","已处理的结果保留，其他项目可稍后重新处理。",()->TaskUi.load(this,"结束当前批次",()->{synchronized(SidecarManager.LOCK){new MetadataWriteBatch(this).finish(id,"CANCELLED",null);}return true;},ignored->reload()));}break;
         }return true;});menu.show();return menu;
     }
     void renderRun(){
         recovery.setVisibility(run!=null&&run.active()?View.VISIBLE:View.GONE);summary.setText(pending==0?"没有待保存的改动":"待保存 "+pending+" 张");
+        batchConflicts.setVisibility(conflicts>0?View.VISIBLE:View.GONE);
+        batchConflicts.setEnabled(!MetadataWriteService.running&&(run==null||!run.active()));
+        batchConflicts.setText("批量处理冲突 · "+conflicts);
         String text="";if(run!=null){
-            if(run.active())text=(MetadataWriteService.running?"正在保存":"保存已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+(run.force?" · 采用图库数据":"");
-            else if("COMPLETED".equals(run.status))text="上次保存："+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成");
+            String action=run.conflictsOnly()?"冲突处理":"保存";
+            if(run.active())text=(MetadataWriteService.running?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+(run.external()?" · 采用外部 XMP":run.force?" · 采用图库数据":"");
+            else if("COMPLETED".equals(run.status))text="上次"+action+" · "+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成")+" · "+Ui.operationTime(run.updated);
             else if("INVALIDATED".equals(run.status))text="图库已还原，请重新开始保存";
             else text="上次批次已结束，未保存的改动仍保留";
             if(run.error!=null&&!run.error.isEmpty())text+="\n"+run.error;
@@ -55,8 +77,8 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         if(body==null||!visible||loading)return;loading=true;int token=++generation,requestedPage=page;handler.removeCallbacks(poll);
         TaskUi.worker.execute(()->{try{
             Page data=new Page();data.rows=MetadataSave.rows(this,requestedPage*100,101);data.run=new MetadataWriteBatch(this).latest();
-            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*) FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'",null)){q.moveToFirst();data.total=q.getLong(0);}
-            runOnUiThread(()->{if(!visible||token!=generation||isFinishing()||isDestroyed())return;loading=false;pending=data.total;run=data.run;renderRun();
+            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0) FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'",null)){q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);}
+            runOnUiThread(()->{if(!visible||token!=generation||isFinishing()||isDestroyed())return;loading=false;pending=data.total;conflicts=data.conflicts;run=data.run;renderRun();
                 StringBuilder signature=new StringBuilder(requestedPage+"|"+data.total);for(MetadataSave.Row row:data.rows)signature.append('|').append(row.id).append(':').append(row.name).append(':').append(row.status).append(':').append(row.error);
                 if(force||!displayed.equals(signature.toString())){displayed=signature.toString();renderRows(data.rows);}
                 if(MetadataWriteService.running||run!=null&&run.active())handler.postDelayed(poll,900);

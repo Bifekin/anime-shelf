@@ -31,7 +31,7 @@ public class TagDraftTest {
         d.toggle(all,false);assertEquals(TagDraft.NONE,d.state(all));d.toggle(all,false);assertEquals(TagDraft.ALL,d.state(all));assertFalse(d.dirty());
     }
     @Test public void cancellingAddedTagsKeepsThemCurrentAcrossRestorationWithoutSavingAnything()throws Exception{
-        TagDraft d=draft();assertFalse(d.current(unrelated));d.toggle(unrelated,false);assertTrue(d.current(unrelated));assertEquals(TagDraft.ALL,d.state(unrelated));assertTrue(new TagChipAdapter.Chip(d,unrelated).dashed);d.toggle(unrelated,false);assertEquals(TagDraft.NONE,d.state(unrelated));assertTrue(d.current(unrelated));assertFalse(d.dirty());
+        TagDraft d=draft();assertFalse(d.current(unrelated));d.toggle(unrelated,false);assertTrue(d.current(unrelated));assertEquals(TagDraft.ALL,d.state(unrelated));assertFalse(new TagChipAdapter.Chip(d,unrelated).dashed);d.toggle(unrelated,false);assertEquals(TagDraft.NONE,d.state(unrelated));assertTrue(d.current(unrelated));assertFalse(d.dirty());
         long created=d.add("新增后取消");d.toggle(created,false);assertTrue(d.current(created));assertFalse(d.dirty());TagDraft restored=draft();restored.restore(d.json());assertTrue(restored.current(unrelated));assertTrue(restored.current(created));assertEquals(TagDraft.NONE,restored.state(created));assertTrue(new TagChipAdapter.Chip(restored,created).dashed);assertEquals(0,restored.commit(context,null));assertEquals(3,scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,scalar("SELECT COUNT(*) FROM edit_history"));restored.toggle(created,false);assertEquals(TagDraft.ALL,restored.state(created));
     }
     @Test public void partialTagsCycleThroughAllNoneAndOriginalWhileExistingTagsRemainSolid(){

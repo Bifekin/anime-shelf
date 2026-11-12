@@ -24,6 +24,7 @@ final class LibrarySchema {
         for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
             db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_identity ON media(volume COLLATE NOCASE,folder_key,name,offline,deleted,size,date_modified)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_metadata_scan ON media(volume,folder_key,id) WHERE deleted=0 AND excluded=0 AND offline=0");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
@@ -39,6 +40,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
         Set<String> groupColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tag_groups)",null)){while(q.moveToNext())groupColumns.add(q.getString(1));}
+        if(!groupColumns.contains("chip_color"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN chip_color INTEGER NOT NULL DEFAULT 0");
         if(!groupColumns.contains("recent_count"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN recent_count INTEGER NOT NULL DEFAULT 0 CHECK(recent_count BETWEEN 0 AND 50)");
         if(!groupColumns.contains("frequent_count"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN frequent_count INTEGER NOT NULL DEFAULT 0 CHECK(frequent_count BETWEEN 0 AND 50)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_usage(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,last_used INTEGER NOT NULL DEFAULT 0,use_count INTEGER NOT NULL DEFAULT 0)");

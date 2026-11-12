@@ -26,6 +26,23 @@ public class MediaBrowseTest {
     }
     Object field(Object owner,String name)throws Exception{java.lang.reflect.Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(owner);}
     void drain(PagedGrid pager)throws Exception{for(int i=0;i<3;i++){pager.worker.submit(()->{}).get(10,TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}}
+    @Test public void completedDeleteClearsOnlyTheSelectionItWasSubmittedFrom()throws Exception{
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",0)).setup()){
+            MainActivity activity=host.get();
+            MediaAdapter adapter=(MediaAdapter)field(activity,"photosAdapter");
+            FileJobs jobs=FileJobs.get(c);
+            String task=jobs.create("TRASH",Arrays.asList(first,second),null);
+            adapter.setSelectionMode(true);adapter.toggle(first);adapter.toggle(second);
+            jobs.state(task,"PARTIAL");activity.trackDeletion(task,Arrays.asList(first,second));ActivitySmokeTest.drain();
+            assertTrue(adapter.isSelectionMode());
+            jobs.state(task,"COMPLETE");activity.trackDeletion(task,Arrays.asList(first,second));ActivitySmokeTest.drain();
+            assertFalse(adapter.isSelectionMode());
+            adapter.setSelectionMode(true);adapter.toggle(second);
+            activity.trackDeletion(task,Collections.singletonList(first));ActivitySmokeTest.drain();
+            assertTrue(adapter.isSelectionMode());
+            assertTrue(adapter.isSelected(second));
+        }
+    }
     @Test public void filenameFilterIsLiteralAndStaysInsideEveryResultScope(){
         List<LibraryQuery> scopes=new ArrayList<>();LibraryQuery q=new LibraryQuery();scopes.add(q);
         q=new LibraryQuery();q.mode="tag";q.id=tag;scopes.add(q);q=new LibraryQuery();q.mode="album";q.id=album;scopes.add(q);
@@ -38,9 +55,17 @@ public class MediaBrowseTest {
     @Test public void mainFiltersEveryEditKeepsLatestResultAndRestoresOnRecreation()throws Exception{
         Bundle saved=new Bundle();
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",0)).setup()){
-            MainActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"photosPager");drain(pager);a.findViewById(R.id.btnSearch).performClick();EditText input=a.findViewById(R.id.mediaFilenameFilter);
+            MainActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"photosPager");drain(pager);
+            ImageButton search=a.findViewById(R.id.btnSearch);
+            assertEquals("search",((ToolbarIcons.Icon)search.getDrawable()).type);
+            search.performClick();
+            assertEquals("close",((ToolbarIcons.Icon)search.getDrawable()).type);
+            EditText input=a.findViewById(R.id.mediaFilenameFilter);
             assertSame(a.findViewById(R.id.title).getParent(),input.getParent());input.setText("a");input.setText("ab");input.setText("abc");drain(pager);assertEquals(1,pager.total);assertEquals("abc",pager.query.filename);
-            a.findViewById(R.id.btnSort).performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-2).performClick();assertEquals("abc",input.getText().toString());host.saveInstanceState(saved);
+            a.findViewById(R.id.btnSort).performClick();
+            PopupWindow sort=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+            assertTrue(sort.isShowing());sort.dismiss();
+            assertEquals("abc",input.getText().toString());host.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
             MainActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"photosPager");drain(pager);assertEquals("abc",((EditText)a.findViewById(R.id.mediaFilenameFilter)).getText().toString());assertEquals(1,pager.total);a.findViewById(R.id.btnSearch).performClick();drain(pager);assertEquals(2,pager.total);assertEquals(View.GONE,a.findViewById(R.id.mediaFilenameFilter).getVisibility());
@@ -67,8 +92,8 @@ public class MediaBrowseTest {
     @Test public void compactMenuHasOnlyFourActionsAndWorkingViewSubmenu(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);int[] calls={0,0};PopupMenu menu=MediaBrowseUi.menu(a,anchor,new LibraryQuery(),()->calls[0]++,()->calls[1]++);
-            assertEquals(4,menu.getMenu().size());String[] labels={"更改视图","切换文件名可见","设置自定义排序"};for(int i=0;i<3;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertEquals(3,menu.getMenu().getItem(0).getSubMenu().size());
-            menu.getMenu().performIdentifierAction(11,0);assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));menu.getMenu().performIdentifierAction(1,0);assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));menu.getMenu().performIdentifierAction(2,0);assertNull(menu.getMenu().findItem(3));assertArrayEquals(new int[]{2,1},calls);menu.dismiss();
+            assertEquals(4,menu.getMenu().size());String[] labels={"更改视图","切换文件名可见","设置自定义排序"};for(int i=0;i<3;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertFalse(menu.getMenu().getItem(0).hasSubMenu());
+            menu.getMenu().performIdentifierAction(0,0);PopupWindow views=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();ActivitySmokeTest.text(views.getContentView(),"网格视图").performClick();PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();ActivitySmokeTest.text(columns.getContentView(),"2 列").performClick();assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));menu.getMenu().performIdentifierAction(1,0);assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));menu.getMenu().performIdentifierAction(2,0);assertNull(menu.getMenu().findItem(3));assertArrayEquals(new int[]{2,1},calls);menu.dismiss();
         }
     }
     @Test public void pendingMenuAddsGlobalSaveAndStatusWithoutChangingOtherMenus(){
@@ -82,7 +107,7 @@ public class MediaBrowseTest {
     @Test public void emptyMainFilterStaysOpenAndTypingAgainRestoresResults()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",0)).setup()){
             MainActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"photosPager");drain(pager);a.findViewById(R.id.btnSearch).performClick();EditText input=a.findViewById(R.id.mediaFilenameFilter);input.setText("no-match");drain(pager);
-            assertFalse(a.isFinishing());assertEquals(0,pager.total);assertEquals(View.VISIBLE,input.getVisibility());assertEquals("no-match",input.getText().toString());assertEquals(View.GONE,((View)field(a,"photoEmpty")).getVisibility());assertEquals(android.widget.AdapterView.INVALID_ROW_ID,pager.grid.getAdapter().getItemId(0));
+            assertFalse(a.isFinishing());assertEquals(0,pager.total);assertEquals(View.VISIBLE,input.getVisibility());assertEquals("no-match",input.getText().toString());assertNull(SettingsLayoutTest.text(a.getWindow().getDecorView(),"导入手机图库"));assertEquals(android.widget.AdapterView.INVALID_ROW_ID,pager.grid.getAdapter().getItemId(0));
             input.setText("abc");drain(pager);assertEquals(1,pager.total);input.setText("");drain(pager);assertEquals(2,pager.total);assertFalse(a.isFinishing());
         }
     }

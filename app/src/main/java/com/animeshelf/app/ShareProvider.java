@@ -17,13 +17,15 @@ public final class ShareProvider extends ContentProvider {
         try{
             if(uri.getPathSegments().size()!=2||!"media".equals(uri.getPathSegments().get(0)))throw new Exception();
             long id=Long.parseLong(uri.getLastPathSegment());Models.MediaItem m=AppDatabase.get(getContext()).getMedia(id);
-            if(id<=0||m==null||m.path==null||!"file".equals(Uri.parse(m.uri).getScheme()))throw new Exception();
+            if(id<=0||m==null||AppDatabase.get(getContext()).mediaState(id)!=0||m.path==null||!"file".equals(Uri.parse(m.uri).getScheme()))throw new Exception();
             return m;
         }catch(Exception error){throw new FileNotFoundException("图片不可读取");}
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
         if(!"r".equals(mode))throw new FileNotFoundException("分享仅允许读取");
-        return ParcelFileDescriptor.open(new File(item(uri).path),ParcelFileDescriptor.MODE_READ_ONLY);
+        synchronized(SidecarManager.LOCK){
+            return ParcelFileDescriptor.open(new File(item(uri).path),ParcelFileDescriptor.MODE_READ_ONLY);
+        }
     }
     @Override public String getType(Uri uri){try{return item(uri).mime;}catch(FileNotFoundException error){return null;}}
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort){

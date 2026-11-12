@@ -5,11 +5,14 @@ import android.widget.*;
 import java.util.*;
 
 public final class SelectionDrag {
-    final MediaGridView grid;final MediaAdapter adapter;final Runnable changed;final Handler handler=new Handler(Looper.getMainLooper());
+    final GridView grid;final MediaAdapter adapter;final Runnable changed;final Handler handler=new Handler(Looper.getMainLooper());
     RangeSelection range;long anchor=-1;boolean active;float x,y;int last=-1;
     public SelectionDrag(MediaGridView view,MediaAdapter data,Runnable onChange){
+        this((GridView)view,data,onChange);
+        view.drag=this;
+    }
+    SelectionDrag(GridView view,MediaAdapter data,Runnable onChange){
         grid=view;adapter=data;changed=onChange;
-        grid.drag=this;
         grid.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){public void onViewAttachedToWindow(View v){}public void onViewDetachedFromWindow(View v){active=false;handler.removeCallbacks(scroll);}});
     }
     boolean touch(MotionEvent event){
@@ -31,9 +34,12 @@ public final class SelectionDrag {
     }
     public void tapped(int position){if(position>=0&&position<adapter.getCount())anchor=adapter.getItem(position).id;}
     int position(){
-        int target=grid.mediaPositionAt(Math.max(0,Math.min(grid.getWidth()-1,x)),Math.max(0,Math.min(grid.getHeight()-1,y)));
-        if(target<0&&y<Ui.dp(grid.getContext(),48))target=grid.firstMediaPosition();
-        else if(target<0&&y>grid.getHeight()-Ui.dp(grid.getContext(),48))target=grid.lastMediaPosition();return target;
+        int touchX=(int)Math.max(0,Math.min(grid.getWidth()-1,x)),touchY=(int)Math.max(0,Math.min(grid.getHeight()-1,y));
+        MediaGridView rows=grid instanceof MediaGridView?(MediaGridView)grid:null;
+        int target=rows==null?grid.pointToPosition(touchX,touchY):rows.mediaPositionAt(touchX,touchY);
+        if(target<0&&y<Ui.dp(grid.getContext(),48))target=rows==null?grid.getFirstVisiblePosition():rows.firstMediaPosition();
+        else if(target<0&&y>grid.getHeight()-Ui.dp(grid.getContext(),48))target=rows==null?grid.getLastVisiblePosition():rows.lastMediaPosition();
+        return target;
     }
     void move(int position){
         if(range==null||position<0||position>=adapter.getCount())return;range.extend(ids());last=position;Set<Long> selected=range.at(position);

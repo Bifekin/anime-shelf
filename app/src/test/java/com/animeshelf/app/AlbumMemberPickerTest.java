@@ -31,7 +31,7 @@ public class AlbumMemberPickerTest {
     }
     @Test public void countTogglesAllCurrentResultsAndKeepsZeroSelectionOpen()throws Exception{
         try(ActivityController<AlbumMemberPickerActivity> h=Robolectric.buildActivity(AlbumMemberPickerActivity.class,intent(false)).setup()){
-            AlbumMemberPickerActivity a=h.get();settle(a);a.title.performClick();settle(a);assertEquals(2,a.chosen.size());a.browse.input.setText("other");settle(a);a.title.performClick();settle(a);assertEquals(Collections.singleton(f.first),a.chosen);a.browse.input.setText("");settle(a);a.chosen.clear();a.renderSelection();assertTrue(a.adapter.isSelectionMode());assertFalse(a.apply.isEnabled());assertFalse(a.isFinishing());GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);assertEquals(View.VISIBLE,a.grid.getVisibility());
+            AlbumMemberPickerActivity a=h.get();settle(a);a.title.performClick();settle(a);assertEquals(2,a.chosen.size());a.browse.input.setText("other");settle(a);a.title.performClick();settle(a);assertEquals(Collections.singleton(f.first),a.chosen);a.browse.input.setText("");settle(a);a.chosen.clear();a.renderSelection();assertFalse(a.adapter.isSelectionMode());assertEquals("选择图片",a.title.getText().toString());assertFalse(a.apply.isEnabled());assertFalse(a.isFinishing());GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);assertEquals(View.VISIBLE,a.grid.getVisibility());
         }
     }
     @Test public void changedTargetFailsClearlyAndRetainsSelectionForRetry()throws Exception{

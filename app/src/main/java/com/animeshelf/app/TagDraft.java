@@ -25,7 +25,8 @@ final class TagDraft {
         }
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT tag_id,group_id FROM tag_group_items",null)){
             while(q.moveToNext())draft.memberships.computeIfAbsent(q.getLong(0),k->new HashSet<>()).add(q.getLong(1));
-        }return draft;
+        }
+        return draft;
     }
     void register(Models.Tag tag){tags.put(tag.id,tag);names.put(tag.name,tag.id);searchable.put(tag.id,tag.name.toLowerCase(Locale.ROOT));}
     int original(long id){return counts.getOrDefault(id,0);}
@@ -50,9 +51,9 @@ final class TagDraft {
     boolean dirty(){return !changes.isEmpty();}
     boolean current(long id){return original(id)>0||touched.contains(id);}
     String label(long id){return tags.get(id).name;}
-    boolean matches(long id,String text){return searchable.getOrDefault(id,"").contains(text.trim().toLowerCase(Locale.ROOT));}
     List<Long> candidates(long group,String text){
-        List<Long> out=new ArrayList<>();for(long id:tags.keySet()){Set<Long> groups=memberships.getOrDefault(id,Collections.emptySet());boolean member=group==TagGroups.ALL||(group==TagGroups.UNGROUPED?groups.isEmpty():groups.contains(group));if(member&&matches(id,text))out.add(id);}return out;
+        String query=text.trim().toLowerCase(Locale.ROOT);
+        List<Long> out=new ArrayList<>();for(long id:tags.keySet()){Set<Long> groups=memberships.getOrDefault(id,Collections.emptySet());boolean member=group==TagGroups.ALL||(group==TagGroups.UNGROUPED?groups.isEmpty():groups.contains(group));if(member&&searchable.getOrDefault(id,"").contains(query))out.add(id);}return out;
     }
     String json()throws JSONException{
         JSONArray draft=new JSONArray(),actions=new JSONArray();for(Models.Tag t:tags.values())if(t.id<0)draft.put(new JSONArray().put(t.id).put(t.name));

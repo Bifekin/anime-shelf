@@ -14,6 +14,19 @@ import java.util.*;
 public final class MediaScanner {
     public interface Callback{void onProgress(int done,int total);void onDone(int found);void onError(String message);}
     final Context context;final AppDatabase db;
+    final Map<String,File> storageRoots=new HashMap<>();
+    File storageRoot(String volume){
+        return storageRoots.computeIfAbsent(volume,key->{
+            if(Build.VERSION.SDK_INT>=30&&!"primary".equalsIgnoreCase(key)){
+                android.os.storage.StorageManager manager=context.getSystemService(android.os.storage.StorageManager.class);
+                if(manager!=null)for(android.os.storage.StorageVolume storage:manager.getStorageVolumes()){
+                    if(key.equalsIgnoreCase(storage.getUuid())&&storage.getDirectory()!=null)return storage.getDirectory();
+                }
+            }
+            return StoragePaths.root(key);
+        });
+    }
+    String mediaPath(String volume,String relative,String name){return new File(new File(storageRoot(volume),relative==null?"":relative),name).getAbsolutePath();}
     public volatile boolean cancelled;
     boolean verifyAllMetadata;long metadataDirectoryListings,metadataSidecarReads;
     public volatile String phase="扫描媒体";
@@ -22,32 +35,99 @@ public final class MediaScanner {
 
     public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;}
     void check()throws InterruptedIOException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("扫描已暂停，已有进度已保存");}
+    static boolean canRead(Context c,boolean video){
+        if(StorageAccess.allFilesAccess())return true;
+        if(Build.VERSION.SDK_INT<33)return c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;
+        return c.checkSelfPermission(video?Manifest.permission.READ_MEDIA_VIDEO:Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED
+                ||(Build.VERSION.SDK_INT>=34&&c.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED);
+    }
+    static final class VolumeState {
+        final String version;
+        final long generation;
+        VolumeState(String version,long generation){this.version=version;this.generation=generation;}
+    }
+    VolumeState volumeState(String volume){
+        String version=Build.VERSION.SDK_INT>=30?MediaStore.getVersion(context,volume):MediaStore.getVersion(context);
+        String internal=MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)?"primary":volume;
+        // Include permission changes and the active Android user's storage root.
+        version=String.valueOf(version)+"|storage-root-v2:"+storageRoot(internal).getAbsolutePath()+"|access:"+StorageAccess.allFilesAccess()
+                +":"+context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                +":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
+                +":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
+                +":"+(Build.VERSION.SDK_INT>=34?context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED):0);
+        long generation=Build.VERSION.SDK_INT>=30?MediaStore.getGeneration(context,volume):legacyFingerprint(volume);
+        return new VolumeState(version,generation);
+    }
+    private long legacyFingerprint(String volume){
+        long result=0;
+        for(boolean video:new boolean[]{false,true}){
+            if(!canRead(context,video))continue;
+            Uri uri=video?MediaStore.Video.Media.getContentUri(volume):MediaStore.Images.Media.getContentUri(volume);
+            try(Cursor c=context.getContentResolver().query(uri,new String[]{"_id","date_modified"},null,null,"date_modified DESC, _id DESC")){
+                if(c!=null&&c.moveToFirst())result=Objects.hash(result,c.getCount(),c.getLong(0),c.getLong(1));
+            }
+        }
+        return result;
+    }
+    boolean needsScan(boolean notified){
+        Set<String> volumes=MediaStore.getExternalVolumeNames(context);
+        for(String volume:volumes){
+            VolumeState state=volumeState(volume);
+            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT version,generation FROM scan_state WHERE volume=?",new String[]{volume})){
+                if(!q.moveToFirst()||!state.version.equals(q.getString(0))||state.generation!=q.getLong(1))return true;
+            }
+        }
+        return !volumes.isEmpty()&&Build.VERSION.SDK_INT<30&&notified;
+    }
     public void scan(Callback cb){
+        scan(true,Collections.emptySet(),cb);
+    }
+    void scan(boolean full,Set<String> requestedFolders,Callback cb){
         try{
+            verifyAllMetadata=full;
+            Set<ScanFolder> affected=new LinkedHashSet<>();
+            Set<ScanFolder> current=new LinkedHashSet<>();
+            for(String key:requestedFolders)current.addAll(ScanFolder.fromGallery(key));
             int found=0;long token=System.currentTimeMillis();
             Set<String> volumes=MediaStore.getExternalVolumeNames(context);
+            Map<String,VolumeState> checkpoints=new LinkedHashMap<>();
+            boolean images=canRead(context,false),videos=canRead(context,true);
             for(String volume:volumes){
-                check();String internal="external_primary".equals(volume)?"primary":volume;
-                String version=Build.VERSION.SDK_INT>=30?MediaStore.getVersion(context,volume):MediaStore.getVersion(context);
-                // A wider grant must rescan older rows, not only newer generations.
-                version=String.valueOf(version)+"|access:"+StorageAccess.allFilesAccess()+":"+context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)+":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)+":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)+":"+(Build.VERSION.SDK_INT>=34?context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED):0);
-                long generation=Build.VERSION.SDK_INT>=30?MediaStore.getGeneration(context,volume):0;
-                long last=0;boolean changedVersion=false;try(Cursor q=db.getReadableDatabase().rawQuery("SELECT version,generation FROM scan_state WHERE volume=?",new String[]{volume})){
-                    if(q.moveToFirst()){if(version!=null&&version.equals(q.getString(0)))last=q.getLong(1);else changedVersion=true;}
+                check();
+                if(!images&&!videos)break;
+                String internal=MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)?"primary":volume;
+                VolumeState state=volumeState(volume);
+                long last=0;boolean same=false;
+                try(Cursor q=db.getReadableDatabase().rawQuery("SELECT version,generation FROM scan_state WHERE volume=?",new String[]{volume})){
+                    if(q.moveToFirst()&&state.version.equals(q.getString(0))&&q.getLong(1)<=state.generation){
+                        last=q.getLong(1);
+                        same=last==state.generation;
+                    }
                 }
-                if(changedVersion)db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE volume=? AND uri LIKE 'content://media/%'",new Object[]{internal});
-                boolean imagePermission=StorageAccess.allFilesAccess()||(Build.VERSION.SDK_INT<33&&context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED)||context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED
-                    ||(Build.VERSION.SDK_INT>=34&&context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED);
-                boolean videoPermission=StorageAccess.allFilesAccess()||(Build.VERSION.SDK_INT<33&&context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED)||context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)==PackageManager.PERMISSION_GRANTED
-                    ||(Build.VERSION.SDK_INT>=34&&context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED);
-                if(imagePermission)found+=scanCollection(MediaStore.Images.Media.getContentUri(volume),false,internal,last,token,cb);
-                if(videoPermission)found+=scanCollection(MediaStore.Video.Media.getContentUri(volume),true,internal,last,token,cb);
-                if(imagePermission||videoPermission)db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO scan_state VALUES(?,?,?)",new Object[]{volume,version,generation});
+                if(!full&&same&&Build.VERSION.SDK_INT>=30)continue;
+                if(images)found+=scanCollection(MediaStore.Images.Media.getContentUri(volume),false,internal,full?0:last,token,cb,full?null:affected);
+                if(videos)found+=scanCollection(MediaStore.Video.Media.getContentUri(volume),true,internal,full?0:last,token,cb,full?null:affected);
+                if(!images||!videos)db.getWritableDatabase().execSQL(
+                        "UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND offline=0 AND uri LIKE 'content://media/%'",
+                        new Object[]{internal,images?1:0});
+                checkpoints.put(volume,state);
             }
-            for(Uri tree:new StorageAccess(context).roots())if(DocumentsContract.isTreeUri(tree)){
-                check();found+=scanTree(tree,DocumentsContract.getTreeDocumentId(tree),cb,new HashSet<>(),0);
+            ScanDirectories directories=new ScanDirectories(this);
+            phase="核对媒体目录";
+            if(full){
+                found+=directories.full(volumes,cb);
+                scanMetadata(cb);
+            }else{
+                affected.addAll(current);
+                found+=directories.quick(affected,cb);
+                scanScopedMetadata(affected,current,cb);
             }
-            scanMetadata(cb);
+            check();
+            for(Map.Entry<String,VolumeState> entry:checkpoints.entrySet()){
+                VolumeState state=entry.getValue();
+                db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO scan_state VALUES(?,?,?)",
+                        new Object[]{entry.getKey(),state.version,state.generation});
+            }
             MetadataQueue.changed(context);cb.onDone(found);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
     }
@@ -60,10 +140,38 @@ public final class MediaScanner {
                 check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume});
                 if(rows.isEmpty())break;
                 sidecar.prepareScanBatch(rows);
-                for(Models.MediaItem m:rows){check();SidecarManager.ScanImport result=sidecar.importForScan(m,verifyAllMetadata);metadata.merge(result,1,Integer::sum);readExif(m);if(readGps)GpsPresence.scanOne(context,db,m);after=m.id;lastVolume=m.volume;lastFolder=FolderUtils.normalize(m.relativePath);processed++;}
+                for(Models.MediaItem m:rows){check();if(m.size<=0)m.size=MediaDetails.repairSize(context,db,m);SidecarManager.ScanImport result=sidecar.importForScan(m,verifyAllMetadata);metadata.merge(result,1,Integer::sum);readExif(m);if(readGps)GpsPresence.scanOne(context,db,m);after=m.id;lastVolume=m.volume;lastFolder=FolderUtils.normalize(m.relativePath);processed++;}
                 cb.onProgress(processed,Math.max(processed,total));
             }
         metadataDirectoryListings=sidecar.directoryListings;metadataSidecarReads=sidecar.sidecarReads;
+    }
+    void scanScopedMetadata(Set<ScanFolder> affected,Set<ScanFolder> verify,Callback cb)throws Exception{
+        phase="读取 XMP 元数据";
+        metadata.clear();
+        SidecarManager sidecar=new SidecarManager(context,db,true);
+        boolean gps=GpsPresence.allowed(context);
+        int processed=0;
+        for(ScanFolder folder:affected){
+            long after=0;
+            while(true){
+                check();
+                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND "
+                        +folder.where()+" AND id>? ORDER BY id LIMIT 128",folder.args(after));
+                if(rows.isEmpty())break;
+                sidecar.prepareScanBatch(rows);
+                for(Models.MediaItem item:rows){
+                    check();
+                    if(item.size<=0)item.size=MediaDetails.repairSize(context,db,item);
+                    metadata.merge(sidecar.importForScan(item,verify.contains(folder)),1,Integer::sum);
+                    readExif(item);
+                    if(gps)GpsPresence.scanOne(context,db,item);
+                    after=item.id;processed++;
+                }
+                cb.onProgress(processed,processed);
+            }
+        }
+        metadataDirectoryListings=sidecar.directoryListings;
+        metadataSidecarReads=sidecar.sidecarReads;
     }
     /** Only reads presence flags; never imports sidecars or edits media annotations. */
     public void scanGps(Callback cb){
@@ -78,13 +186,16 @@ public final class MediaScanner {
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
     }
     int scanCollection(Uri collection,boolean video,String volume,long generation,long token,Callback cb)throws Exception{
+        return scanCollection(collection,video,volume,generation,token,cb,null);
+    }
+    int scanCollection(Uri collection,boolean video,String volume,long generation,long token,Callback cb,Set<ScanFolder> affected)throws Exception{
         List<String> columns=new ArrayList<>(Arrays.asList("_id","_display_name","mime_type","_size","date_added","date_modified","width","height","relative_path","datetaken"));
         if(video)columns.add("duration");
         String where=Build.VERSION.SDK_INT>=30&&generation>0?"generation_modified>?":null;
         String[] args=where==null?null:new String[]{""+generation};
         int found=0;SQLiteDatabase sql=db.getWritableDatabase();
         try(Cursor c=context.getContentResolver().query(collection,columns.toArray(new String[0]),where,args,"_id")){
-            if(c==null)return 0;int total=c.getCount();
+            if(c==null)throw new IOException("无法读取系统媒体索引");int total=c.getCount();
             List<Models.MediaItem> batch=new ArrayList<>();
                 while(c.moveToNext()){
                     check();Models.MediaItem m=new Models.MediaItem();
@@ -93,45 +204,75 @@ public final class MediaScanner {
                     m.width=c.getInt(6);m.height=c.getInt(7);m.relativePath=c.getString(8);m.dateTaken=c.getLong(9);
                     m.video=video;m.duration=video?c.getLong(10):0;m.volume=volume;
                     if(m.relativePath==null)m.relativePath="";
-                    m.path=("primary".equals(volume)?"/storage/emulated/0/":"/storage/"+volume+"/")+m.relativePath+m.name;
+                    m.path=mediaPath(volume,m.relativePath,m.name);
                     if(TrashPurger.trashPath(m.relativePath))continue;
                     batch.add(m);
-                    if(batch.size()==128){found+=indexBatch(batch,token);batch.clear();cb.onProgress(found,total);}
+                    if(batch.size()==128){found+=indexBatch(batch,token,affected,where!=null);batch.clear();cb.onProgress(found,total);}
                 }
-            found+=indexBatch(batch,token);
+            found+=indexBatch(batch,token,affected,where!=null);
         }
         // Reconcile access using a minimal ID-only query, even when metadata scanning is incremental.
-        List<Long> accessible=new ArrayList<>();
+        Set<String> accessible=new HashSet<>();
         try(Cursor c=context.getContentResolver().query(collection,new String[]{"_id"},null,null,null)){
-            if(c==null)return found;
-            while(c.moveToNext()){check();accessible.add(c.getLong(0));}
+            if(c==null)throw new IOException("无法核对系统媒体索引");
+            while(c.moveToNext()){check();accessible.add(ContentUris.withAppendedId(collection,c.getLong(0)).toString());}
         }
-        sql.beginTransaction();
-        try{
-            android.database.sqlite.SQLiteStatement update=sql.compileStatement("UPDATE media SET scan_token=?,offline=0 WHERE uri=?");
-            for(long id:accessible){update.bindLong(1,token);update.bindString(2,ContentUris.withAppendedId(collection,id).toString());update.executeUpdateDelete();}
-            update.close();
-            sql.execSQL("UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND uri LIKE 'content://media/%' AND scan_token<>?",new Object[]{volume,video?1:0,token});
-            sql.setTransactionSuccessful();
-        }finally{sql.endTransaction();}
-        return accessible.size();
+        synchronized(SidecarManager.LOCK){
+            sql.beginTransaction();
+            try(Cursor previous=sql.rawQuery("SELECT id,uri,offline,relative_path FROM media WHERE volume=? AND is_video=? "
+                    +"AND deleted=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",collection+"/%"})){
+                while(previous.moveToNext()){
+                    check();
+                    boolean offline=!accessible.contains(previous.getString(1));
+                    if(offline==(previous.getInt(2)!=0))continue;
+                    if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
+                    sql.execSQL("UPDATE media SET offline=? WHERE id=?",new Object[]{offline?1:0,previous.getLong(0)});
+                }
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+        }
+        return affected==null?accessible.size():found;
     }
     boolean readableNow(Models.MediaItem m)throws Exception{
-        if(new File(m.path).isFile())return true;
+        File local=new File(m.path);
+        if(local.isFile()){
+            if(m.size<=0)m.size=local.length();
+            long modified=local.lastModified();
+            if(modified>0)m.dateModified=modified;
+            return true;
+        }
         try(android.os.ParcelFileDescriptor descriptor=context.getContentResolver().openFileDescriptor(Uri.parse(m.uri),"r")){return descriptor!=null;}
         catch(FileNotFoundException|SecurityException missing){return false;}
     }
-    int indexBatch(List<Models.MediaItem> batch,long token)throws Exception{
+    int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();int found=0;
             try{
                 for(Models.MediaItem m:batch){
                     check();if(!readableNow(m))continue;
+                    if(affected!=null)trackFolderChange(m,affected,incremental);
                     reconcileIdentity(m);m.id=db.upsertMedia(m);applyFolderRules(m);
                     sql.execSQL("UPDATE media SET scan_token=? WHERE id=?",new Object[]{token,m.id});found++;
                 }
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}return found;
+        }
+    }
+    int indexBatch(List<Models.MediaItem> batch,long token)throws Exception{
+        return indexBatch(batch,token,null,false);
+    }
+    private void trackFolderChange(Models.MediaItem item,Set<ScanFolder> affected,boolean incremental){
+        ScanFolder folder=new ScanFolder(item.volume,item.relativePath);
+        try(Cursor row=db.getReadableDatabase().rawQuery(
+                "SELECT relative_path,name,size,date_modified,offline FROM media WHERE uri=?",new String[]{item.uri})){
+            if(row.moveToFirst()){
+                ScanFolder before=new ScanFolder(item.volume,row.getString(0));
+                if(incremental||!before.equals(folder)||!item.name.equals(row.getString(1))||item.size!=row.getLong(2)
+                        ||item.dateModified!=row.getLong(3)||row.getInt(4)!=0){
+                    affected.add(before);
+                    affected.add(folder);
+                }
+            }else affected.add(folder);
         }
     }
     void reconcileIdentity(Models.MediaItem incoming){
@@ -141,8 +282,13 @@ public final class MediaScanner {
         }
     }
     int scanTree(Uri tree,String id,Callback cb,Set<String> visited,int depth)throws Exception{
+        return scanTree(tree,id,cb,visited,depth,true);
+    }
+    int scanTree(Uri tree,String id,Callback cb,Set<String> visited,int depth,boolean recursive)throws Exception{
         check();if(depth>64||!visited.add(id))return 0;int found=0;
-        if(TrashPurger.trashPath(id.substring(id.indexOf(':')+1)))return 0;
+        ScanFolder folder=ScanFolder.fromDocument(id);
+        if(folder==null||ScanDirectories.hidden(context,folder.path))return 0;
+        String volume=folder.volume,rel=folder.path.isEmpty()?"":folder.path+"/";
         Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,id);
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
         List<Models.MediaItem> baseline=db.rawMedia("SELECT * FROM media WHERE document_parent=? AND deleted=0",new String[]{parent.toString()});
@@ -150,21 +296,26 @@ public final class MediaScanner {
         try(Cursor q=context.getContentResolver().query(children,new String[]{"document_id","_display_name","mime_type","_size","last_modified"},null,null,null)){
             if(q==null)return 0;
             while(q.moveToNext()){
+                check();
+                if(".nomedia".equalsIgnoreCase(q.getString(1))||VaultRepository.HEADER.equals(q.getString(1)))return 0;
+            }
+            q.moveToPosition(-1);
+            while(q.moveToNext()){
                 check();String child=q.getString(0),name=q.getString(1),mime=q.getString(2);
+                if(name==null)continue;
                 if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){
-                    if(!name.equals(".animeshelf-trash")&&!name.startsWith(".animeshelf-stage"))found+=scanTree(tree,child,cb,visited,depth+1);continue;
+                    if(recursive)found+=scanTree(tree,child,cb,visited,depth+1);continue;
                 }
                 if(mime==null||(!mime.startsWith("image/")&&!mime.startsWith("video/")))continue;
-                seen.add(DocumentsContract.buildDocumentUriUsingTree(tree,child).toString());
-                if(id.indexOf(':')<0)continue; // This version manages local filesystem trees, not cloud providers.
-                String volume=id.substring(0,id.indexOf(':')),rel=id.substring(id.indexOf(':')+1);
-                if(!rel.isEmpty()&&!rel.endsWith("/"))rel+="/";
+                String uri=DocumentsContract.buildDocumentUriUsingTree(tree,child).toString();
+                seen.add(uri);
+                if(name.startsWith(".")&&FolderRules.excludeDot(context,FolderRules.DOT_FILES))continue;
                 Models.MediaItem m=new Models.MediaItem();m.volume=volume;m.relativePath=rel;m.name=name;
-                m.uri=DocumentsContract.buildDocumentUriUsingTree(tree,child).toString();m.documentParent=parent.toString();
+                m.uri=uri;m.documentParent=parent.toString();
                 m.mime=mime;m.size=q.getLong(3);m.dateModified=q.getLong(4);m.dateAdded=m.dateModified;m.video=mime.startsWith("video/");
-                m.path=("primary".equals(volume)?"/storage/emulated/0/":"/storage/"+volume+"/")+rel+name;
+                m.path=mediaPath(volume,rel,name);
                 synchronized(SidecarManager.LOCK){
-                if(!readableNow(m))continue;
+                    if(!readableNow(m))continue;
                 try(Cursor existing=db.getReadableDatabase().rawQuery("SELECT id,uri FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",new String[]{volume,FolderUtils.normalize(rel),name,""+m.size,""+m.dateModified})){
                     if(existing.moveToFirst()){
                         long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
@@ -192,14 +343,7 @@ public final class MediaScanner {
         }
     }
     void applyFolderRules(Models.MediaItem m){
-        String path=FolderUtils.normalize(m.relativePath);boolean hasIncludes=false,included=false,excluded=false;
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT path,mode FROM folder_rules WHERE volume=? COLLATE NOCASE",new String[]{m.volume})){
-            while(c.moveToNext()){
-                String p=c.getString(0),mode=c.getString(1);boolean matches=p.isEmpty()||path.equals(p)||path.startsWith(p+"/");
-                if("include".equals(mode)){hasIncludes=true;if(matches)included=true;}else if(matches)excluded=true;
-            }
-        }
-        db.getWritableDatabase().execSQL("UPDATE media SET excluded=? WHERE id=?",new Object[]{excluded||(hasIncludes&&!included)?1:0,m.id});
+        FolderRules.refresh(context,db.getWritableDatabase(),m.id);
     }
     InputStream openMedia(Models.MediaItem m)throws IOException{
         Uri uri=Uri.parse(m.uri);

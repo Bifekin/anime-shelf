@@ -21,6 +21,7 @@
 !/docs/
 /docs/*
 !/docs/使用说明.md
+!/docs/APP指南.md
 !/docs/开发交接.md
 !/docs/工作版*验证.md
 # Never commit credentials, local settings, generated data or build output.

@@ -41,7 +41,7 @@ public class SmartRule {
         String[][] texts={{"extension","LOWER(m.extension)"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
             {"cameraModel","m.camera_model"},{"lens","m.lens"}};
         for(String[] x:texts)TEXT.put(x[0],x[1]);
-        TEXT.put("fullPath","CASE WHEN COALESCE(m.path,'')<>'' THEN m.path WHEN COALESCE(m.relative_path,'')<>'' THEN (CASE WHEN m.volume='primary' COLLATE NOCASE THEN '/storage/emulated/0/' ELSE '/storage/'||m.volume||'/' END)||m.folder_key||'/'||m.name ELSE '' END");
+        TEXT.put("fullPath","CASE WHEN COALESCE(m.path,'')<>'' THEN m.path WHEN COALESCE(m.relative_path,'')<>'' THEN (CASE WHEN m.volume='primary' COLLATE NOCASE THEN '"+StoragePaths.root("primary").getAbsolutePath().replace("'","''")+"/' ELSE '/storage/'||m.volume||'/' END)||m.folder_key||'/'||m.name ELSE '' END");
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};

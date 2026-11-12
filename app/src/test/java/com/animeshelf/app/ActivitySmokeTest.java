@@ -22,6 +22,10 @@ public class ActivitySmokeTest {
     @Test public void mainToolsAndNestedEditorCanOpen(){
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationAll);assertEquals(0,main.get().getResources().getIdentifier("bottomNav","id",main.get().getPackageName()));
+            choose(main.get(),R.id.navigationMetadataTasks);
+            assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(main.get()).getNextStartedActivity().getComponent().getClassName());
+            choose(main.get(),R.id.navigationFileTasks);
+            assertEquals(FileJobsActivity.class.getName(),Shadows.shadowOf(main.get()).getNextStartedActivity().getComponent().getClassName());
             try{
                 java.lang.reflect.Field grid=MainActivity.class.getDeclaredField("photosGrid");grid.setAccessible(true);Object before=grid.get(main.get());
                 main.pause().stop().start().resume();assertSame(before,grid.get(main.get()));
@@ -103,25 +107,35 @@ public class ActivitySmokeTest {
         if(root instanceof AbsListView&&((AbsListView)root).getAdapter() instanceof TagAdapter)return (TagAdapter)((AbsListView)root).getAdapter();
         if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++){TagAdapter found=tagAdapter(((ViewGroup)root).getChildAt(i));if(found!=null)return found;}return null;
     }
-    @Test public void tagGroupNavigationFiltersAndSurvivesRecreation(){
-        Context c=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(c);TagGroups groups=new TagGroups(db);long group=groups.create("角色");long a=db.createTag("组内"),b=db.createTag("组外");groups.add(group,a);
+    private void seedVisibleTags(AppDatabase db,long a,long b){
+        Models.MediaItem item=new Models.MediaItem();item.name="tags.jpg";item.uri="content://test/tags";
+        long id=db.upsertMedia(item);
+        db.addTagToMedia(id,a,"MANUAL",1);db.addTagToMedia(id,b,"MANUAL",1);
+        Models.MediaItem untagged=new Models.MediaItem();untagged.name="untagged.jpg";untagged.uri="content://test/untagged";
+        db.upsertMedia(untagged);
+    }
+    @Test public void tagGroupNavigationFiltersAndSurvivesRecreation()throws Exception{
+        Context c=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(c);TagGroups groups=new TagGroups(db);long group=groups.create("角色");long a=db.createTag("组内"),b=db.createTag("组外");groups.add(group,a);seedVisibleTags(db,a,b);
         android.os.Bundle saved=new android.os.Bundle();
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);View root=main.get().getWindow().getDecorView();
             assertEquals("标签组",((TextView)main.get().findViewById(R.id.title)).getText().toString());drain();assertEquals(3,tagAdapter(root).getCount());
-            text(root," · 全部标签").performClick();PopupMenu dialog=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();dialog.getMenu().performIdentifierAction(2,0);drain();
+            java.lang.reflect.Field field=MainActivity.class.getDeclaredField("tagBrowser");field.setAccessible(true);
+            TagBrowser browser=(TagBrowser)field.get(main.get());
+            android.widget.PopupWindow groupsMenu=browser.chooseGroup();
+            text(groupsMenu.getContentView(),"角色").performClick();drain();
             assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
-            drain();View root=main.get().getWindow().getDecorView();assertNotNull(text(root," · 角色"));assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);
+            drain();View root=main.get().getWindow().getDecorView();assertNotNull(text(root,"角色"));assertEquals(1,tagAdapter(root).getCount());assertEquals(a,tagAdapter(root).getItem(0).id);
         }
     }
     @Test public void tagSelectionSurvivesFilteringAndRotationAndBackOnlyCancelsSelection()throws Exception{
-        Context c=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(c);long a=db.createTag("角色甲"),b=db.createTag("作品乙");android.os.Bundle saved=new android.os.Bundle();java.lang.reflect.Field field=MainActivity.class.getDeclaredField("tagBrowser");field.setAccessible(true);
+        Context c=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(c);long a=db.createTag("角色甲"),b=db.createTag("作品乙");seedVisibleTags(db,a,b);android.os.Bundle saved=new android.os.Bundle();java.lang.reflect.Field field=MainActivity.class.getDeclaredField("tagBrowser");field.setAccessible(true);
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);drain();TagBrowser browser=(TagBrowser)field.get(main.get());int position=0;for(int i=0;i<browser.adapter.getCount();i++)if(browser.adapter.getItem(i).id==a)position=i;
             assertTrue(browser.grid.getOnItemLongClickListener().onItemLongClick(browser.grid,null,position,a));assertTrue(browser.isSelecting());assertTrue(browser.adapter.selected.contains(a));browser.toggle(0);assertFalse(browser.adapter.selected.contains(0L));
-            browser.toggleSearch();assertEquals(View.GONE,browser.search.getVisibility());browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("已选 2 个标签",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
+            browser.toggleSearch();assertEquals(View.GONE,browser.search.getVisibility());browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("2/2",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
             drain();TagBrowser browser=(TagBrowser)field.get(main.get());assertTrue(browser.isSelecting());assertEquals(2,browser.adapter.selected.size());assertEquals("作品乙",browser.search.getText().toString());main.get().onBackPressed();assertFalse(main.get().isFinishing());assertFalse(browser.isSelecting());assertTrue(browser.adapter.selected.isEmpty());
@@ -130,7 +144,7 @@ public class ActivitySmokeTest {
     @Test public void tagSelectionOverlayNeverClearsTheDisplayedCoverAndRecyclesAllLayouts(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             TagAdapter adapter=new TagAdapter(host.get());Models.Tag tag=new Models.Tag();tag.id=1;tag.name="角色";Models.Tag untagged=new Models.Tag();untagged.name="无标签";adapter.setItems(java.util.Arrays.asList(tag,untagged));GridView grid=new GridView(host.get());
-            for(int mode=0;mode<4;mode++){adapter.presentation(mode,2);View card=adapter.getView(0,null,grid);TagAdapter.Holder holder=(TagAdapter.Holder)card.getTag();android.graphics.drawable.ColorDrawable image=new android.graphics.drawable.ColorDrawable(0xff123456);holder.cover.setImageDrawable(image);adapter.selecting=true;adapter.selected.add(1L);adapter.selection(holder);assertSame(image,holder.cover.getDrawable());assertEquals(View.VISIBLE,holder.shade.getVisibility());adapter.selected.clear();adapter.selection(holder);assertSame(image,holder.cover.getDrawable());assertEquals(View.GONE,holder.shade.getVisibility());View recycled=adapter.getView(1,card,grid);assertSame(card,recycled);assertEquals(View.GONE,holder.check.getVisibility());assertFalse(holder.root.isActivated());}
+            for(int mode=0;mode<3;mode++){adapter.presentation(mode);View card=adapter.getView(0,null,grid);CoverCards.Holder holder=(CoverCards.Holder)card.getTag();android.graphics.drawable.ColorDrawable image=new android.graphics.drawable.ColorDrawable(0xff123456);holder.image.setImageDrawable(image);adapter.selecting=true;adapter.selected.add(1L);adapter.selection(card);assertSame(image,holder.image.getDrawable());assertTrue(card.getForeground() instanceof AlbumSelection.Mark);adapter.selected.clear();adapter.selection(card);assertSame(image,holder.image.getDrawable());assertNull(card.getForeground());View recycled=adapter.getView(1,card,grid);assertSame(card,recycled);assertNull(card.getForeground());assertFalse(card.isActivated());}
         }
     }
 }

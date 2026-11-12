@@ -23,10 +23,14 @@ public class SettingsLayoutTest {
     static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}
     @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            ToolsActivity a=host.get();assertEquals(12,actions(a.body).size());assertEquals(0,images(a.body));
+            ToolsActivity a=host.get();assertEquals(9,actions(a.body).size());assertEquals(0,images(a.body));
             for(String removed:new String[]{"仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
-            for(String retained:new String[]{"统一文件授权","待保存与冲突处理","文件任务与未完成项目","文件夹包含／排除","查找完全相同的文件","大文件（20MB 以上）","恢复未完成的文件操作","导出本地图库备份","预览并恢复备份","主题","清理缩略图缓存"})assertNotNull(retained,text(a.body,retained));
-            ((View)text(a.body,"待保存与冲突处理").getParent()).performClick();assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+            for(String retained:new String[]{"统一文件授权","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","恢复未完成的文件操作","备份和还原","主题","清理缩略图缓存","APP 指南"})assertNotNull(retained,text(a.body,retained));
+            for(String moved:new String[]{"待保存与冲突处理","文件任务与未完成项目","元数据任务","文件任务"})assertNull(moved,text(a.body,moved));
+            ((View)text(a.body,"排除、包含文件夹").getParent()).performClick();
+            assertEquals(ExcludedFoldersActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+            ((View)text(a.body,"恢复未完成的文件操作").getParent()).performClick();
+            assertEquals(FileRecoveryActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
             ((View)text(a.body,"统一文件授权").getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
         }
     }
@@ -35,7 +39,15 @@ public class SettingsLayoutTest {
         for(java.lang.reflect.Method method:TagAndAlbumTools.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("tags","groups").contains(method.getName()));
         for(java.lang.reflect.Method method:LibraryOps.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("alias","mergeTag").contains(method.getName()));
         TagGroupUi.class.getDeclaredMethod("manage",Activity.class,Runnable.class);TagAndAlbumTools.class.getDeclaredMethod("albums",Activity.class,Runnable.class);
-        long tag=f.db.createTag("保留的标签");try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){TagGroupUi.tagMenu(host.get(),f.db.getTag(tag),()->{});AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(3,dialog.getListView().getAdapter().getCount());}
+        long tag=f.db.createTag("保留的标签");
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            TagGroupUi.tagMenu(activity,activity.getWindow().getDecorView(),f.db.getTag(tag),()->{});
+            PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertEquals(3,menu.getMenu().size());
+            assertEquals("所属标签组",menu.getMenu().getItem(1).getTitle());
+            menu.dismiss();
+        }
     }
     @Test public void savingFromOverflowStillCoversAllPendingRecordsAndUsesBackgroundBatch()throws Exception{
         for(int n=0;n<205;n++){Models.MediaItem m=new Models.MediaItem();m.uri="content://settings-test/"+n;m.name="pending-"+n+".jpg";m.relativePath="Test/";long id=f.db.upsertMedia(m);f.db.setRating(id,3);}

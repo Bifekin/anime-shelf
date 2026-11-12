@@ -1,0 +1,117 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.view.View;
+import android.widget.GridView;
+import android.widget.PopupWindow;
+import android.widget.TextView;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.util.ReflectionHelpers;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34,qualifiers="w320dp-h800dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class CategoryViewTest {
+    @Test public void allCategoryToolbarsOfferThreeViewsAndApplyColumnsFromSubmenu() throws Exception{
+        new ActivitySmokeTest().setup();
+        Context context=RuntimeEnvironment.getApplication();
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
+                new Intent(context,MainActivity.class).putExtra("section",1)).setup()){
+            MainActivity activity=host.get();
+            String[] browsers={"albumBrowser","tagBrowser","folderBrowser","folderBrowser","ratingBrowser"};
+            for(int section=1;section<=5;section++){
+                activity.showSection(section);
+                Object browser=ReflectionHelpers.getField(activity,browsers[section-1]);
+                GridView grid=browser instanceof GridView?(GridView)browser:ReflectionHelpers.getField(browser,"grid");
+                View button=activity.findViewById(R.id.btnView);
+                openViews(activity,section);
+                PopupWindow modes=latest();
+                assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"更改视图"));
+                TextView tiles=(TextView)ActivitySmokeTest.text(modes.getContentView(),"网格视图");
+                assertNotNull(tiles.getCompoundDrawablesRelative()[2]);
+                assertEquals(16,tiles.getTextSize(),0.01);
+                assertTrue(modes.getWidth()>=192);
+                TextView list=(TextView)ActivitySmokeTest.text(modes.getContentView(),section==2?"增强列表视图":"列表视图");
+                assertNotNull(list);
+                assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"大缩略图"));
+                tiles.performClick();
+                PopupWindow columns=latest();
+                assertNotSame(modes,columns);
+                assertFalse(modes.isShowing());
+                assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"2 列"));
+                assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"3 列"));
+                ActivitySmokeTest.text(columns.getContentView(),"4 列").performClick();
+                assertFalse(modes.isShowing());
+                GalleryInteractionTest.layout(grid,320,700);
+                assertEquals(4,grid.getNumColumns());
+                openViews(activity,section);
+                ActivitySmokeTest.text(latest().getContentView(),"大缩略图").performClick();
+                GalleryInteractionTest.layout(grid,320,700);
+                assertEquals(1,grid.getNumColumns());
+                openViews(activity,section);
+                ActivitySmokeTest.text(latest().getContentView(),section==2?"增强列表视图":"列表视图").performClick();
+                GalleryInteractionTest.layout(grid,320,700);
+                assertEquals(1,grid.getNumColumns());
+            }
+        }
+    }
+
+    @Test public void submenusPreferTheRightAndUseTheLeftWhenNeeded(){
+        android.graphics.Rect frame=new android.graphics.Rect(8,24,368,800);
+        android.graphics.Rect right=ToolbarChoices.submenuBounds(frame,16,208,144,62);
+        assertEquals(208,right.left);
+        assertEquals(352,right.right);
+        android.graphics.Rect left=ToolbarChoices.submenuBounds(frame,140,332,144,62);
+        assertEquals(8,left.left);
+        assertEquals(140,left.right);
+        android.graphics.Rect narrow=ToolbarChoices.submenuBounds(new android.graphics.Rect(0,0,280,500),
+                70,262,192,164);
+        assertEquals(0,narrow.left);
+        assertTrue(narrow.right<=280);
+    }
+
+    @Test public void sharedCardCaptionsScaleWithGridDensityAndTagListShowsGroups(){
+        Context context=RuntimeEnvironment.getApplication();
+        GridView grid=new GridView(context);
+        TagAdapter adapter=new TagAdapter(context);
+        Models.Tag tag=new Models.Tag();
+        tag.name="标签";
+        tag.groupNames="角色组";
+        adapter.setItems(java.util.Collections.singletonList(tag));
+        grid.setAdapter(adapter);
+        grid.setNumColumns(2);
+        GalleryInteractionTest.layout(grid,320,700);
+        View tile=adapter.getView(0,null,grid);
+        CoverCards.Holder holder=(CoverCards.Holder)tile.getTag();
+        float large=holder.name.getTextSize();
+        grid.setNumColumns(4);
+        GalleryInteractionTest.layout(grid,320,700);
+        assertSame(tile,adapter.getView(0,tile,grid));
+        assertTrue(large>holder.name.getTextSize());
+        adapter.presentation(CategoryView.LIST);
+        CoverCards.Holder list=(CoverCards.Holder)adapter.getView(0,tile,grid).getTag();
+        assertEquals("角色组",list.extra.getText().toString());
+        assertEquals(View.VISIBLE,list.extra.getVisibility());
+        assertEquals(16,list.name.getTextSize(),0.01);
+    }
+
+    private static void openViews(MainActivity activity,int section){
+        if(section==1||section==2){
+            assertEquals(View.GONE,activity.findViewById(R.id.btnView).getVisibility());
+            activity.findViewById(R.id.topBadge).performClick();
+            android.widget.PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertEquals("更改视图",menu.getMenu().getItem(0).getTitle());
+            menu.getMenu().performIdentifierAction(10,0);
+        }else assertTrue(activity.findViewById(R.id.btnView).performClick());
+    }
+    private static PopupWindow latest(){
+        return Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+    }
+}

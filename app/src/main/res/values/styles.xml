@@ -3,6 +3,8 @@
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:alertDialogTheme">@style/GalleryDialogTheme</item>
+        <item name="android:popupMenuStyle">@style/GalleryPopupMenu</item>
         <item name="android:windowBackground">@color/ink</item>
         <item name="android:statusBarColor">@color/ink</item>
         <item name="android:navigationBarColor">@color/ink</item>
@@ -45,8 +47,26 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:alertDialogTheme">@style/GalleryDialogTheme</item>
+        <item name="android:popupMenuStyle">@style/GalleryPopupMenu</item>
         <item name="android:windowBackground">@color/ink</item>
         <item name="android:statusBarColor">@color/ink</item>
         <item name="android:navigationBarColor">@color/ink</item>
     </style>
+    <style name="GalleryDialogTheme" parent="android:ThemeOverlay.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog_panel</item>
+        <item name="android:colorBackgroundFloating">@color/dialog_panel</item>
+        <item name="android:colorAccent">@color/dialog_action</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+        <item name="android:windowMinWidthMajor">60%</item>
+    </style>
+
+    <style name="GalleryPopupMenu" parent="android:Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@color/popup_panel</item>
+    </style>
+    <style name="NavigationSlide" parent="@android:style/Animation">
+        <item name="android:windowEnterAnimation">@anim/chrome_drawer_in</item>
+        <item name="android:windowExitAnimation">@anim/chrome_drawer_out</item>
+    </style>
+    <item type="id" name="chromeVisibility"/>
 </resources>

@@ -8,14 +8,50 @@ import java.util.function.*;
 
 /** Album collection browsing keeps filtering in the toolbar and the hierarchy intact. */
 final class AlbumBrowser extends LinearLayout {
-    final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;AlbumHeader header;int generation;boolean disposed;AlbumSelection selection;
-    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,BiConsumer<Models.Album,View> menu,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;FrameLayout area=new FrameLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
-    void attachHeader(TextView title,boolean expanded){header=new AlbumHeader(activity,this,title,expanded);selection=new AlbumSelection(activity,title,adapter::notifyDataSetChanged,this::reload);adapter.selection=selection;}
+    final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;MediaBrowseUi header;int generation;boolean disposed;AlbumSelection selection;
+    private List<Models.Album> catalog=Collections.emptyList();
+    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,BiConsumer<Models.Album,View> menu,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
+    void attachHeader(TextView title,boolean expanded){header=new MediaBrowseUi(activity,title,activity.findViewById(R.id.btnSearch),text,expanded,"相册","按相册名称实时搜索",value->{text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);});selection=new AlbumSelection(activity,title,adapter::notifyDataSetChanged,this::reload);adapter.selection=selection;}
     void search(){header.toggle();}
-    void reload(){int token=++generation,mode=activity.getSharedPreferences("display",0).getInt("albumView",0);grid.setNumColumns(mode==0?3:1);adapter.presentation(mode);String query=text.trim().toLowerCase(Locale.ROOT);TaskUi.worker.execute(()->{try{AppDatabase db=AppDatabase.get(activity);List<Models.Album> roots=db.getAlbums(),rows=query.isEmpty()?roots:Models.flattenAlbums(roots);rows.removeIf(a->(query.isEmpty()&&a.parentId!=null)||!a.name.toLowerCase(Locale.ROOT).contains(query));CategoryOrder.albums(activity,rows);for(Models.Album a:rows)a.coverUri=db.getAlbumCoverUri(a.id);activity.runOnUiThread(()->{if(disposed||generation!=token||activity.isFinishing())return;adapter.setItems(rows);if(selection!=null)selection.rows(rows);empty.setText(query.isEmpty()?"还没有相册，点右上角＋新建":"没有找到匹配的相册");empty.setVisibility(rows.isEmpty()?VISIBLE:GONE);grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);});}catch(Exception e){activity.runOnUiThread(()->{if(!disposed)Ui.toast(activity,SidecarManager.message(e));});}});}
-    PopupWindow sort(){return FolderSort.show(activity,activity.findViewById(R.id.btnView),"album",new String[]{"name","modified","count"},new String[]{"名称","修改日期","媒体文件数量"},this::reload);}
-    PopupMenu presentation(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnView));String[] labels={"网格视图","列表视图","大缩略图"};for(int i=0;i<3;i++)menu.getMenu().add(0,i,i,labels[i]);menu.setOnMenuItemClickListener(item->{activity.getSharedPreferences("display",0).edit().putInt("albumView",item.getItemId()).apply();reload();return true;});menu.show();return menu;}
-    PopupMenu createMenu(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnSort));menu.getMenu().add(0,0,0,"新建普通相册");menu.getMenu().add(0,1,1,"新建智能相册");menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)create.run();else smart.run();return true;});menu.show();return menu;}
-    PopupMenu more(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));android.view.SubMenu views=menu.getMenu().addSubMenu(0,0,0,"更改视图");String[] labels={"网格视图","列表视图","大缩略图"};for(int i=0;i<labels.length;i++)views.add(1,10+i,i,labels[i]);menu.getMenu().add(0,1,1,"管理相册");menu.getMenu().add(0,2,2,"备份相册");menu.getMenu().add(0,4,3,"还原相册");menu.getMenu().add(0,3,4,"设置");menu.setOnMenuItemClickListener(item->{int id=item.getItemId();if(id>=10&&id<=12){activity.getSharedPreferences("display",0).edit().putInt("albumView",id-10).apply();reload();}else if(id==1)TagAndAlbumTools.albums(activity,this::reload);else if(id==2||id==4)activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",id==2?"export":"restore"));else if(id==3)activity.startActivity(new Intent(activity,ToolsActivity.class));return id!=0;});menu.show();return menu;}
+    void reload(){
+        int token=++generation;
+        adapter.presentation(CategoryView.ALBUMS.configure(grid));
+        TaskUi.worker.execute(()->{
+            try{
+                AppDatabase db=AppDatabase.get(activity);
+                List<Models.Album> rows=Models.flattenAlbums(db.getAlbums());
+                CategoryOrder.albums(activity,rows);
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    catalog=rows;
+                    filterRows();
+                });
+                Map<Long,String> covers=new HashMap<>();
+                for(Models.Album album:rows)covers.put(album.id,db.getAlbumCoverUri(album));
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    for(Models.Album album:rows)album.coverUri=covers.get(album.id);
+                    adapter.notifyDataSetChanged();
+                });
+            }catch(Exception error){activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,SidecarManager.message(error));});}
+        });
+    }
+    private boolean current(int token){return !disposed&&token==generation&&!activity.isFinishing();}
+    private void filterRows(){
+        String query=text.trim().toLowerCase(Locale.ROOT);
+        List<Models.Album> rows=new ArrayList<>();
+        for(Models.Album album:catalog){
+            if(query.isEmpty()?album.parentId==null:album.name.toLowerCase(Locale.ROOT).contains(query))rows.add(album);
+        }
+        adapter.setItems(rows);
+        if(selection!=null)selection.rows(rows);
+        empty.setText("没有找到匹配的相册");
+        empty.setVisibility(rows.isEmpty()&&!query.isEmpty()?VISIBLE:GONE);
+        grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);
+    }
+    PopupWindow sort(){return ToolbarChoices.sort(activity,activity.findViewById(R.id.btnSort),"album",new String[]{"name","created","count"},new String[]{"名称","创建时间","媒体文件数量"},true,this::reload);}
+    PopupWindow presentation(){return CategoryView.ALBUMS.show(activity,activity.findViewById(R.id.topBadge),this::reload);}
+    PopupMenu createMenu(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnAlbumAdd));menu.getMenu().add(0,0,0,"新建普通相册");menu.getMenu().add(0,1,1,"新建智能相册");menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)create.run();else smart.run();return true;});menu.show();return menu;}
+    PopupMenu more(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));menu.getMenu().add(0,10,0,"更改视图");menu.getMenu().add(0,1,1,"管理相册");menu.getMenu().add(0,2,2,"备份相册");menu.getMenu().add(0,4,3,"还原相册");menu.setOnMenuItemClickListener(item->{int id=item.getItemId();if(id==10)presentation();else if(id==1)TagAndAlbumTools.albums(activity,this::reload);else if(id==2||id==4)activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",id==2?"export":"restore"));return true;});menu.show();return menu;}
     @Override protected void onDetachedFromWindow(){disposed=true;generation++;super.onDetachedFromWindow();}
 }

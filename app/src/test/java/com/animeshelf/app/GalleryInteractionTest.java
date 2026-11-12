@@ -20,6 +20,62 @@ import static org.junit.Assert.*;
 public class GalleryInteractionTest {
     static Models.MediaItem media(long id,int day){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name="image"+id+".png";m.uri="content://test/"+id;m.dateAdded=Instant.parse("2026-10-"+day+"T12:00:00Z").toEpochMilli();m.dateModified=m.dateAdded;return m;}
     static void layout(View v,int w,int h){v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h);Shadows.shadowOf(Looper.getMainLooper()).idle();}
+    @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi") public void thumbIgnoresTrackTapsAndReachesEndOfAnUnloadedLibrary()throws Exception{
+        new ActivitySmokeTest().setup();
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            AppDatabase db=AppDatabase.get(activity);
+            db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<18000) "
+                    +"INSERT INTO media(uri,name,sort_name,date_modified) SELECT 'content://fast/'||n,'图'||n,printf('%05d',n),n FROM seq");
+            MediaGridView grid=new MediaGridView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            Object attachInfo=org.robolectric.util.ReflectionHelpers.getField(grid,"mAttachInfo");
+            org.robolectric.util.ReflectionHelpers.setField(attachInfo,"mInTouchMode",true);
+            assertTrue(grid.isInTouchMode());
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,count->{})){
+                LibraryQuery query=new LibraryQuery();
+                query.sort="name";query.grouping="none";
+                pager.load(query);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                layout(grid,360,720);
+                assertEquals(18000,pager.total);
+                assertTrue(adapter.getCount()<1000);
+                assertEquals("图18000",pager.label(17999));
+
+                long now=SystemClock.uptimeMillis();
+                MotionEvent blank=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,359,650,0);
+                assertFalse(pager.fastScroll.touch(blank));blank.recycle();
+                assertEquals(0,pager.firstVisibleIndex());
+                MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,359,24,0);
+                assertTrue(grid.dispatchTouchEvent(down));down.recycle();
+                MotionEvent move=MotionEvent.obtain(now,now+16,MotionEvent.ACTION_MOVE,359,360,0);
+                assertTrue(grid.dispatchTouchEvent(move));move.recycle();
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(64,TimeUnit.MILLISECONDS);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                layout(grid,360,720);
+                assertTrue(pager.firstVisibleIndex()>8500&&pager.firstVisibleIndex()<9500);
+                MotionEvent up=MotionEvent.obtain(now,now+100,MotionEvent.ACTION_UP,359,719,0);
+                assertTrue(grid.dispatchTouchEvent(up));up.recycle();
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                layout(grid,360,720);
+                assertEquals(17999,pager.absolutePosition(grid.lastMediaPosition()));
+                assertTrue(pager.firstVisibleIndex()>17900);
+                assertEquals(1f,pager.scrollFraction(),0.001f);
+                assertTrue(adapter.getCount()<1000);
+                pager.seek(9000);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                layout(grid,360,720);
+                assertEquals(9000,pager.firstVisibleIndex(),3);
+            }
+        }
+    }
     @Test public void headersAndBlankCellsNeverOpenPicturesAndClicksUseMediaIndices(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
             MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);final int[] clicked={-1};grid.setOnMediaClickListener(n->clicked[0]=n);data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1200);

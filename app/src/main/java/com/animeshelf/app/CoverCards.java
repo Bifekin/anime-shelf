@@ -7,7 +7,7 @@ import android.widget.*;
 
 /** Shared collection presentation. */
 public final class CoverCards {
-    static final class Holder{int mode;ImageView image,badge;TextView name,detail;}
+    static final class Holder{int mode;long itemId;ImageView image,badge;TextView name,detail,extra;}
     // Keep the final column width: singleLine's horizontal scrolling can retain
     // the first GridView probe's scroll offset and move its caption out of view.
     static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setMaxLines(1);t.setHorizontallyScrolling(false);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
@@ -15,17 +15,30 @@ public final class CoverCards {
         Holder h=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():null;View root=recycled;
         if(h==null||h.mode!=mode){h=new Holder();h.mode=mode;h.image=new ImageView(c);h.image.setScaleType(ImageView.ScaleType.CENTER_CROP);LinearLayout caption=new LinearLayout(c);caption.setOrientation(LinearLayout.VERTICAL);caption.setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));
             h.name=text(c,16,mode==1?c.getColor(R.color.text):Color.WHITE);h.detail=text(c,12,mode==1?c.getColor(R.color.muted):0xffdddddd);caption.addView(h.name);caption.addView(h.detail);
-            if(mode==1){LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));row.addView(h.image,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,64)));row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));root=row;}
+            if(mode==1){h.extra=text(c,12,c.getColor(R.color.muted));caption.addView(h.extra);LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));row.addView(h.image,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,64)));row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));root=row;}
             else{FrameLayout card=new FrameLayout(c);card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));caption.setBackgroundColor(0xa6000000);card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));root=card;}root.setTag(h);
         }
         int columns=parent instanceof GridView?Math.max(1,((GridView)parent).getNumColumns()):2;int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
         int height=mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(columns+1)))/columns;root.setLayoutParams(new AbsListView.LayoutParams(-1,Math.max(Ui.dp(c,64),height)));
-        ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));root.setForeground(null);root.setActivated(false);h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setVisibility(View.VISIBLE);h.name.setText(name);h.detail.setText(detail);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(c.getColor(R.color.surface2));if(uri!=null)ThumbnailLoader.get(c).loadUri(uri,false,h.image,Math.min(720,Math.max(160,height)));else{h.image.setTag(null);h.image.setImageDrawable(null);}return root;
+        ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));root.setForeground(null);root.setActivated(false);h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);if(h.extra!=null)h.extra.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setTextSize(12);h.detail.setVisibility(View.VISIBLE);h.name.setText(name);h.detail.setText(detail);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(uri==null?Color.BLACK:c.getColor(R.color.surface2));if(uri!=null)ThumbnailLoader.get(c).loadUri(uri,false,h.image,Math.min(720,Math.max(160,height)));else{h.image.setTag(null);h.image.setImageDrawable(null);}return root;
+    }
+    static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
+        View card=bind(c,recycled,parent,mode,name,detail,uri);
+        if(mode==CategoryView.GRID){
+            Holder h=(Holder)card.getTag();
+            int columns=parent instanceof GridView?((GridView)parent).getNumColumns():3;
+            int compact=Math.min(4,Math.max(2,columns))-2;
+            h.name.setTextSize(16-2*compact);
+            h.detail.setTextSize(13-compact);
+            int padding=Ui.dp(c,6-compact);
+            ((View)h.name.getParent()).setPadding(padding,padding,padding,padding);
+        }
+        return card;
     }
     static View album(Context c,View recycled,ViewGroup parent,int mode,Models.Album album){
         String name=(album.depth>0?"↳ ":"")+album.name,detail=album.count+" 张"+(album.smart?" · 智能相册":"")+(album.childCount>0?" · "+album.childCount+" 个子相册":"");
-        View root=bind(c,recycled,parent,mode,name,detail,album.coverUri);Holder h=(Holder)root.getTag();
-        if(mode==0){h.name.setText(name+" "+album.count);h.name.setTextSize(13);h.name.setGravity(Gravity.CENTER);h.detail.setVisibility(View.GONE);((View)h.name.getParent()).setPadding(Ui.dp(c,4),Ui.dp(c,5),Ui.dp(c,4),Ui.dp(c,5));}
+        View root=collection(c,recycled,parent,mode,name,detail,album.coverUri);Holder h=(Holder)root.getTag();
+        if(mode==0){h.name.setText(name+" "+album.count);h.name.setGravity(Gravity.CENTER);h.detail.setVisibility(View.GONE);}
         if(root instanceof FrameLayout){if(h.badge==null){h.badge=new ImageView(c);h.badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);h.badge.setImageDrawable(new ToolbarIcons.Icon("smart",0xffffd54f));FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(Ui.dp(c,22),Ui.dp(c,22),Gravity.TOP|Gravity.START);badge.topMargin=Ui.dp(c,3);badge.leftMargin=Ui.dp(c,3);((FrameLayout)root).addView(h.badge,badge);}h.badge.setVisibility(album.smart?View.VISIBLE:View.GONE);}
         else if(album.smart){ToolbarIcons.Icon icon=new ToolbarIcons.Icon("smart",0xffffd54f);icon.setBounds(0,0,Ui.dp(c,20),Ui.dp(c,20));h.name.setCompoundDrawablePadding(Ui.dp(c,5));h.name.setCompoundDrawables(icon,null,null,null);}
         return root;

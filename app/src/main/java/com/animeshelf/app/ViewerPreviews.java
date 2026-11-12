@@ -17,7 +17,7 @@ public final class ViewerPreviews implements AutoCloseable {
     public ViewerPreviews(Context c,Runnable callback){this(c,callback,null);}
     ViewerPreviews(Context c,Runnable callback,Reader source){context=c.getApplicationContext();changed=callback;reader=source==null?this::decode:source;}
     Bitmap decode(Models.MediaItem item)throws Exception{
-        Uri uri=Uri.parse(item.uri);if(item.video)return context.getContentResolver().loadThumbnail(uri,new Size(640,640),new CancellationSignal());return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(),uri),(decoder,info,source)->{int w=info.getSize().getWidth(),h=info.getSize().getHeight();float ratio=Math.min(1,1280f/Math.max(w,h));decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);});
+        Uri uri=Uri.parse(item.uri);if(item.video)return context.getContentResolver().loadThumbnail(uri,new Size(640,640),new CancellationSignal());return ImageDecoder.decodeBitmap(TiledDrawable.source(context,uri),(decoder,info,source)->{int w=info.getSize().getWidth(),h=info.getSize().getHeight();float ratio=Math.min(1,1280f/Math.max(w,h));decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);});
     }
     static String key(Models.MediaItem item){return item.uri+"@"+item.dateModified+":"+item.size;}
     public Bitmap get(Models.MediaItem item){return item==null?null:cache.get(key(item));}

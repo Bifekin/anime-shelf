@@ -36,16 +36,23 @@ public final class LibraryQuery {
         if(!"offline".equals(filter)&&!"trash".equals(filter))w+=" AND m.offline=0";
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
-            case "album":w+=" AND EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";a.add(""+id);break;
-            case "tag":w+=" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)";a.add(""+id);break;
+            case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
+            case "tag":w+=" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";a.add(""+id);break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
             case "smart":SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toSql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));w+=" AND ("+r.where+")";a.addAll(r.args);break;
             case "folder":
                 String path=folder;int separator=path.indexOf('|');
                 if(separator>=0){w+=" AND m.volume=? COLLATE NOCASE";a.add(path.substring(0,separator));path=path.substring(separator+1);}
-                w+=" AND (m.folder_key=?";a.add(path);
-                if(descendants){w+=" OR instr(m.folder_key,?)=1";a.add(path.isEmpty()?"":path+"/");}
-                w+=")";break;
+                if(path.isEmpty()){
+                    if(!descendants)w+=" AND COALESCE(m.relative_path,'')=''";
+                }else{
+                    w+=" AND (m.folder_key=?";a.add(path);
+                    if(descendants){w+=" OR instr(m.folder_key,?)=1";a.add(path+"/");}
+                    w+=")";
+                    if("未分类".equals(path))w+=" AND COALESCE(m.relative_path,'')<>''";
+                }
+                break;
+            case "duplicates":w+=" AND "+DuplicateFiles.MATCH;if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "filter":break;
             default:throw new IllegalArgumentException("未知浏览类型");
@@ -68,6 +75,7 @@ public final class LibraryQuery {
         return new SmartRule.Sql(w,a);
     }
     String order(){
+        if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
         boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
         switch(sort){
             case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.date_modified DESC,m.id DESC";
@@ -79,19 +87,21 @@ public final class LibraryQuery {
             default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
+    String from(){return "duplicates".equals(mode)?DuplicateFiles.FROM:"media m";}
+    String mediaColumns(){return "duplicates".equals(mode)?"m.*,d.hash AS duplicate_hash":"m.*";}
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
         SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
-        return db.rawMedia("SELECT m.* FROM media m WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
+        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
     }
     public int count(AppDatabase db){
         SmartRule.Sql s=where(db);
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM "+from()+" WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
     }
     public List<Long> imageIds(AppDatabase db){return ids(db,true);}
     public List<Long> ids(AppDatabase db){return ids(db,false);}
     private List<Long> ids(AppDatabase db,boolean images){
         SmartRule.Sql s=where(db);List<Long> ids=new ArrayList<>();
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from()+" WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
         return ids;
     }
     public static String escape(String s){return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");}

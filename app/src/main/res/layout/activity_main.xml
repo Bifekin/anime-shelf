@@ -4,6 +4,7 @@
   <TextView android:id="@+id/btnNavigation" android:layout_width="48dp" android:layout_height="match_parent" android:gravity="center" android:text="☰" android:textSize="24sp" android:textColor="#FFFFFF" android:contentDescription="分类导航"/>
   <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="文件夹" android:textColor="#FFFFFF" android:textSize="18sp" android:ellipsize="end" android:singleLine="true"/>
   <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="搜索"/>
+  <ImageButton android:id="@+id/btnAlbumAdd" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:visibility="gone" android:background="@android:color/transparent" android:contentDescription="新建相册"/>
   <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="排序"/>
   <ImageButton android:id="@+id/btnView" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="展示方式"/>
   <TextView android:id="@+id/topBadge" android:layout_width="40dp" android:layout_height="match_parent" android:gravity="center" android:text="⋮" android:textSize="26sp" android:textColor="#FFFFFF" android:contentDescription="更多操作"/>
