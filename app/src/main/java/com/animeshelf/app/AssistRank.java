@@ -8,12 +8,20 @@ import java.util.*;
 import java.util.function.BooleanSupplier;
 
 final class AssistRank {
-    static final int THRESHOLD=112, LIMIT_PER_IMAGE=18;
+    static final int LIMIT_PER_IMAGE=18;
     static final class Feature {
         final int id,category;
         final String key,label;
-        Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=ALIASES.getOrDefault(key,key.replace('_',' '));}
+        Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));}
+        String key(){return category==4?"character:"+key:key;}
     }
+    private static final Map<String,String> ROLES=Map.ofEntries(
+            Map.entry("hatsune_miku","初音未来"),Map.entry("hakurei_reimu","博丽灵梦"),Map.entry("kirisame_marisa","雾雨魔理沙"),
+            Map.entry("hu_tao_(genshin_impact)","胡桃（原神）"),Map.entry("rem_(re:zero)","蕾姆（Re:Zero）"),
+            Map.entry("sakura_kinomoto","木之本樱"),Map.entry("kinomoto_sakura","木之本樱"),
+            Map.entry("lumine_(genshin_impact)","荧（原神）"),Map.entry("nahida_(genshin_impact)","纳西妲（原神）"),
+            Map.entry("furina_(genshin_impact)","芙宁娜（原神）"),Map.entry("raiden_shogun_(genshin_impact)","雷电将军（原神）"),
+            Map.entry("saber","阿尔托莉雅（Fate）"),Map.entry("tohsaka_rin","远坂凛"),Map.entry("kagamine_rin","镜音铃"));
     private static final Map<String,String> ALIASES=Map.ofEntries(
             Map.entry("blue_sky","蓝天"),Map.entry("night","夜景"),Map.entry("night_sky","夜空"),
             Map.entry("twintails","双马尾"),Map.entry("short_hair","短发"),Map.entry("long_hair","长发"),
@@ -26,28 +34,40 @@ final class AssistRank {
             Map.entry("cherry_blossoms","樱花"),Map.entry("flower","花"),Map.entry("sailor_collar","水手领"),
             Map.entry("black_hair","黑发"),Map.entry("white_hair","白发"),Map.entry("blonde_hair","金发"));
     static List<Feature> load(Context context)throws IOException{
+        return load(context,AssistEngine.WD);
+    }
+    static List<Feature> load(Context context,AssistEngine engine)throws IOException{
         List<Feature> result=new ArrayList<>();
-        try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open("wd-tags.tsv"),StandardCharsets.UTF_8))){
+        try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open(engine.vocabulary),StandardCharsets.UTF_8))){
             for(String line;(line=in.readLine())!=null;){
                 int split=line.lastIndexOf('\t');
                 if(split<1)throw new IOException("模型标签表格式无效");
                 result.add(new Feature(result.size(),line.substring(0,split),Integer.parseInt(line.substring(split+1))));
             }
         }
+        if(result.size()!=engine.outputs)throw new IOException("模型词表不完整");
         return result;
     }
     static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
+    static boolean role(Feature f){return f.category==4;}
     static boolean reserved(String name){
         if(name==null)return false;
         String n=name.trim().toLowerCase(Locale.ROOT).replace("-","").replace(" ","");
-        return n.equals("r16")||n.equals("r18")||n.startsWith("画师:")||n.startsWith("角色:")||n.startsWith("画师：")
-                ||n.startsWith("角色：")||n.startsWith("artist:")||n.startsWith("character:");
+        return n.equals("r16")||n.equals("r18")||n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:");
     }
     static Set<Long> manualOnly(AssistStore store,TagDraft tags){
         Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(reserved(t.name))ids.add(t.id);
         try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
-                +" WHERE lower(trim(g.name)) IN ('画师','角色','作者','插画师','artist','artists','character','characters')",null)){
+                +" WHERE lower(trim(g.name)) IN ('画师','作者','插画师','artist','artists')",null)){
+            while(c.moveToNext())ids.add(c.getLong(0));
+        }
+        return ids;
+    }
+    static Set<Long> characterTags(AssistStore store){
+        Set<Long> ids=new HashSet<>();
+        try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
+                +" WHERE lower(trim(g.name)) IN ('角色','character','characters') UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'character:%'",null)){
             while(c.moveToNext())ids.add(c.getLong(0));
         }
         return ids;
@@ -57,11 +77,11 @@ final class AssistRank {
         final Map<Long,Integer> scores=new LinkedHashMap<>();
         Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
         void add(long id,int score){scores.merge(id,score,Math::max);}
-        String key(){return tag>0?"t"+tag:"f"+feature.key;}
+        String key(){return feature!=null&&role(feature)?(tag>0?"ct"+tag:"cf"+feature.key):tag>0?"t"+tag:"f"+feature.key;}
         int peak(){return Collections.max(scores.values());}
     }
     static final class Result {
-        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>();
+        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>();
         final Map<Long,String> ratings=new LinkedHashMap<>();
         int indexed;
     }
@@ -95,7 +115,7 @@ final class AssistRank {
     private static void samples(AssistStore store,List<Feature> features,Samples out,long tag,boolean negative){
         List<Profile> target=negative?out.negative:out.positive;
         String relation=negative?"autotag_excluded":"media_tags";
-        String query="SELECT m.id,w.scores FROM "+relation+" r JOIN media m ON m.id=r.media_id"+AssistStore.JOIN
+        String query="SELECT m.id,w.scores FROM "+relation+" r JOIN media m ON m.id=r.media_id"+store.join()
                 +" WHERE r.tag_id=? AND "+AutoTagStore.LIVE+" AND w.scores IS NOT NULL"+(negative?"":" AND r.confirmed=1")
                 +" ORDER BY ((m.id*73856093)&2147483647) LIMIT 24";
         try(Cursor c=store.db().rawQuery(query,new String[]{""+tag})){
@@ -110,10 +130,10 @@ final class AssistRank {
         Map<String,Long> result=store.mappings();
         Map<String,Long> normalized=new HashMap<>();
         tags.names.forEach((name,id)->normalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
-        for(Feature f:features)if(selectable(f)&&!result.containsKey(f.key)){
+        for(Feature f:features)if((selectable(f)||role(f))&&!result.containsKey(f.key())){
             Long id=normalized.get(f.key);
             if(id==null)id=normalized.get(f.label.toLowerCase(Locale.ROOT));
-            if(id!=null)result.put(f.key,id);
+            if(id!=null)result.put(f.key(),id);
         }
         return result;
     }
@@ -121,16 +141,18 @@ final class AssistRank {
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
         Set<Long> manual=manualOnly(store,tags);
+        Set<Long> roles=characterTags(store);
+        for(Feature f:features)if(role(f)&&links.containsKey(f.key()))roles.add(links.get(f.key()));
         Map<Long,Boolean> preferences=store.personal();
         Set<Long> mapped=new HashSet<>(links.values());Map<Long,Samples> samples=new LinkedHashMap<>();
         Set<Long> indexedTags=new LinkedHashSet<>();
         try(Cursor c=store.db().rawQuery("SELECT t.tag_id,COUNT(*) n FROM media_tags t JOIN media m ON m.id=t.media_id"
-                +AssistStore.JOIN+" WHERE w.scores IS NOT NULL AND t.confirmed=1 AND "+AutoTagStore.LIVE+" GROUP BY t.tag_id ORDER BY n DESC LIMIT 100",null)){
+                +store.join()+" WHERE w.scores IS NOT NULL AND t.confirmed=1 AND "+AutoTagStore.LIVE+" GROUP BY t.tag_id ORDER BY n DESC LIMIT 100",null)){
             while(c.moveToNext())indexedTags.add(c.getLong(0));
         }
         for(long id:indexedTags){
             if(stopped.getAsBoolean())return new Result();
-            if(manual.contains(id)||!mapped.contains(id)&&!preferences.getOrDefault(id,"JK".equalsIgnoreCase(tags.label(id))))continue;
+            if(manual.contains(id)||roles.contains(id)||!mapped.contains(id)&&!preferences.getOrDefault(id,"JK".equalsIgnoreCase(tags.label(id))))continue;
             Samples s=new Samples();samples(store,features,s,id,false);samples(store,features,s,id,true);
             if(!s.positive.isEmpty()||!s.negative.isEmpty())samples.put(id,s);
         }
@@ -142,9 +164,10 @@ final class AssistRank {
             Set<String> rejected=store.featureRejections(image.id);
             Profile profile=new Profile(raw,features);
             PriorityQueue<Feature> top=new PriorityQueue<>(Comparator.comparingInt(f->value(raw,f.id)));
-            for(Feature f:features)if(selectable(f)&&value(raw,f.id)>=THRESHOLD&&!rejected.contains(f.key)){
+            int generalThreshold=store.engine.general;
+            for(Feature f:features)if(selectable(f)&&value(raw,f.id)>=generalThreshold&&!rejected.contains(f.key)){
                 Long id=links.get(f.key);
-                if(id!=null&&(have.contains(id)||excluded.contains(id)||manual.contains(id)))continue;
+                if(id!=null&&(have.contains(id)||excluded.contains(id)||manual.contains(id)||roles.contains(id)))continue;
                 top.add(f);if(top.size()>LIMIT_PER_IMAGE)top.poll();
             }
             for(Feature f:top){
@@ -153,8 +176,19 @@ final class AssistRank {
                 Samples s=samples.get(id);float fit=s==null?0:s.fit(profile);
                 if("JK".equalsIgnoreCase(name)&&(!preferences.getOrDefault(id,true)||s==null||s.positive.isEmpty()||fit<.59f))continue;
                 int score=value(raw,f.id)+(s==null?0:Math.round((fit-.35f)*48));
-                if(score<THRESHOLD)continue;
+                if(score<generalThreshold)continue;
                 Row row=new Row(id,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,score);
+            }
+            PriorityQueue<Feature> characters=new PriorityQueue<>(Comparator.comparingInt((Feature f)->value(raw,f.id)).thenComparingInt(f->f.id));
+            for(Feature f:features)if(role(f)&&value(raw,f.id)>=store.engine.role&&!rejected.contains(f.key())){
+                long tag=links.getOrDefault(f.key(),0L);
+                if(tag>0&&(have.contains(tag)||excluded.contains(tag)||manual.contains(tag)))continue;
+                characters.add(f);if(characters.size()>3)characters.poll();
+            }
+            for(Feature f:characters){
+                long tag=links.getOrDefault(f.key(),0L);String name=tag==0?f.label:tags.label(tag);
+                if(name==null)continue;
+                Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
             }
             Map<Long,Integer> personal=new HashMap<>();
             for(Map.Entry<Long,Samples> e:samples.entrySet()){
@@ -169,17 +203,17 @@ final class AssistRank {
             String rating=store.rating(image.id);if(rating==null)rating=rating(raw,features);else rating+="（已确认）";
             if(rating!=null)result.ratings.put(image.id,rating);
         }
-        for(Row row:rows.values())(row.tag>0?result.known:result.novel).add(row);
+        for(Row row:rows.values())(row.feature!=null&&role(row.feature)?result.characters:row.tag>0?result.known:result.novel).add(row);
         Comparator<Row> order=Comparator.comparingInt(Row::peak).reversed().thenComparing(Row::key);
-        result.known.sort(order);result.novel.sort(order);
+        result.known.sort(order);result.novel.sort(order);result.characters.sort(order);
         return result;
     }
     static String rating(byte[] raw,List<Feature> features){
         int explicit=0,questionable=0,sensitive=0;
         for(Feature f:features)if(f.category==9){
-            if("explicit".equals(f.key))explicit=value(raw,f.id);
-            if("questionable".equals(f.key))questionable=value(raw,f.id);
-            if("sensitive".equals(f.key))sensitive=value(raw,f.id);
+            if("explicit".equals(f.key)||"rating:e".equals(f.key))explicit=value(raw,f.id);
+            if("questionable".equals(f.key)||"rating:q".equals(f.key))questionable=value(raw,f.id);
+            if("sensitive".equals(f.key)||"rating:s".equals(f.key))sensitive=value(raw,f.id);
         }
         return explicit>=166?"R18":questionable>=166||sensitive>=204?"R16":null;
     }
@@ -188,7 +222,7 @@ final class AssistRank {
         Map<String,Long> mapped=matched(store,tags,features);
         if("JK".equalsIgnoreCase(tags.label(tag))||manualOnly(store,tags).contains(tag))return Collections.emptyList();
         List<Feature> out=new ArrayList<>();
-        for(Feature f:features)if(selectable(f)&&mapped.getOrDefault(f.key,0L)==tag)out.add(f);
+        for(Feature f:features)if((selectable(f)||role(f))&&mapped.getOrDefault(f.key(),0L)==tag)out.add(f);
         return out;
     }
     record Backfill(LinkedHashMap<Long,Integer> scores,int examples) {}
@@ -209,25 +243,25 @@ final class AssistRank {
         if(match.isEmpty()&&samples.positive.isEmpty())return new Backfill(new LinkedHashMap<>(),0);
         Set<Long> skip=new HashSet<>(hidden);skip.addAll(exampleIds);
         SmartRule.Sql where=store.index.scope(scope);
-        String sql="SELECT m.id,w.scores FROM media m"+AssistStore.JOIN+" WHERE "+where.where+" AND w.scores IS NOT NULL"
+        String sql="SELECT m.id,w.scores FROM media m"+store.join()+" WHERE "+where.where+" AND w.scores IS NOT NULL"
                 +" AND NOT EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)"
                 +" AND NOT EXISTS(SELECT 1 FROM autotag_excluded x WHERE x.media_id=m.id AND x.tag_id=?)";
         Comparator<Map.Entry<Long,Integer>> order=Map.Entry.<Long,Integer>comparingByValue().thenComparingLong(Map.Entry::getKey);
         PriorityQueue<Map.Entry<Long,Integer>> best=new PriorityQueue<>(order);
         Map<String,Set<Long>> rejected=new HashMap<>();
-        for(Feature f:match)try(Cursor c=store.db().rawQuery("SELECT media_id FROM assist_rejected WHERE feature=?",new String[]{f.key})){
-            Set<Long> rows=new HashSet<>();while(c.moveToNext())rows.add(c.getLong(0));rejected.put(f.key,rows);
+        for(Feature f:match)try(Cursor c=store.db().rawQuery("SELECT media_id FROM assist_rejected WHERE feature=?",new String[]{f.key()})){
+            Set<Long> rows=new HashSet<>();while(c.moveToNext())rows.add(c.getLong(0));rejected.put(f.key(),rows);
         }
         try(Cursor c=store.db().rawQuery(sql,AutoTagStore.args(where,tag,tag))){
             while(c.moveToNext()&&!stopped.getAsBoolean()){
                 long id=c.getLong(0);if(skip.contains(id))continue;
                 byte[] raw=AssistStore.unpack(c.getBlob(1),features.size());if(raw==null)continue;
-                int score=0;for(Feature f:match)if(value(raw,f.id)>=THRESHOLD&&!rejected.get(f.key).contains(id))score=Math.max(score,value(raw,f.id));
+                int score=0;for(Feature f:match)if(value(raw,f.id)>=(role(f)?store.engine.role:store.engine.general)&&!rejected.get(f.key()).contains(id))score=Math.max(score,value(raw,f.id));
                 if(!samples.positive.isEmpty()){
                     float fit=samples.fit(new Profile(raw,features));
                     if(fit>=(samples.positive.size()==1?.56f:.60f))score=Math.max(score,Math.round(fit*205));
                 }
-                if(score>=THRESHOLD){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
+                if(score>0){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
             }
         }
         LinkedHashMap<Long,Integer> out=new LinkedHashMap<>();

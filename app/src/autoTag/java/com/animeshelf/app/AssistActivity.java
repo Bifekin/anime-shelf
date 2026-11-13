@@ -17,13 +17,14 @@ public final class AssistActivity extends BaseGalleryActivity {
     private List<Models.MediaItem> images=Collections.emptyList();
     private List<AssistRank.Feature> features;
     private AssistStore store;
+    private AssistEngine engine;
     private AssistRank.Result result=new AssistRank.Result();
     private final Map<String,AssistStore.Confirmation> staged=new LinkedHashMap<>();
     private final Set<String> ignored=new HashSet<>();
     private TextView status;
     private Button scan,apply;
     private ListView rows;
-    private boolean discovery,busy,registered;
+    private boolean discovery,showCharacters,busy,registered;
     private volatile int generation;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){refresh();}
@@ -33,11 +34,12 @@ public final class AssistActivity extends BaseGalleryActivity {
     };
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);
-        selection=getIntent().getStringExtra("selection");spec=AssistScanService.selection(selection);
-        try{ids=SelectionStore.read(this,selection);features=AssistRank.load(this);if(features.size()!=WdModel.OUTPUT)throw new IllegalArgumentException("模型词表不完整");}
+        selection=getIntent().getStringExtra("selection");
+        try{ids=SelectionStore.read(this,selection);loadEngine(AssistEngine.selected(this));}
         catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
-        store=new AssistStore(AppDatabase.get(this));
         discovery=state!=null&&state.getBoolean("discovery");
+        showCharacters=state!=null&&state.getBoolean("characters");
+        if(state!=null)pendingImport=state.getString("import");
         Object retained=getLastNonConfigurationInstance();
         if(retained instanceof ReviewState){
             ReviewState previous=(ReviewState)retained;staged.putAll(previous.staged);ignored.addAll(previous.ignored);
@@ -53,6 +55,11 @@ public final class AssistActivity extends BaseGalleryActivity {
         render();
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
+    private void loadEngine(AssistEngine selected)throws java.io.IOException{
+        List<AssistRank.Feature> labels=AssistRank.load(this,selected);
+        engine=selected;features=labels;store=new AssistStore(AppDatabase.get(this),engine);
+        spec=engine.request(AssistScanService.selection(selection));
+    }
     @Override protected void onStart(){
         super.onStart();if(status==null)return;
         IntentFilter filter=new IntentFilter(getPackageName()+".AUTO_TAG_CHANGED");
@@ -70,18 +77,19 @@ public final class AssistActivity extends BaseGalleryActivity {
         ReviewState(Map<String,AssistStore.Confirmation> staged,Set<String> ignored){this.staged=new LinkedHashMap<>(staged);this.ignored=new HashSet<>(ignored);}
     }
     @Override public Object onRetainNonConfigurationInstance(){return new ReviewState(staged,ignored);}
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("libraryChanged",libraryChanged);super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
         int request=++generation;
+        AssistStore currentStore=store;List<AssistRank.Feature> currentFeatures=features;
         TaskUi.worker.execute(()->{
             try{
-                List<Models.MediaItem> current=store.index.media(ids);
-                AssistRank.Result found=AssistRank.recommend(store,features,current,()->request!=generation);
-                AutoTagStore.Scan job=store.scan();
+                List<Models.MediaItem> current=currentStore.index.media(ids);
+                AssistRank.Result found=AssistRank.recommend(currentStore,currentFeatures,current,()->request!=generation);
+                AutoTagStore.Scan job=currentStore.scan();
                 runOnUiThread(()->{if(alive()&&request==generation){
                     images=current;result=found;render();showProgress(job);
-                    if(!AssistScanService.running&&!AutoTagScanService.running&&WdModel.installed(this)&&found.indexed<current.size()
+                    if(engine==AssistEngine.WD&&!AssistScanService.running&&!AutoTagScanService.running&&WdModel.installed(this,engine)&&found.indexed<current.size()
                             &&(job==null||"DONE".equals(job.state)&&!spec.equals(job.scope))&&!getIntent().getBooleanExtra("autoStarted",false)){
                         getIntent().putExtra("autoStarted",true);AssistScanService.launch(this,spec,null,false);
                     }
@@ -99,23 +107,24 @@ public final class AssistActivity extends BaseGalleryActivity {
         String note=AssistScanService.running?
                 (AssistScanService.pausing?"正在暂停…":mine?(job.total==0?"准备模型 "+job.done+"%":"识别中 · 本次已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
                 mine?(job.active()?"上次识别已中断，可继续":job.message):"";
-        status.setText("本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
+        status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
-        scan.setText(AssistScanService.running?"暂停识别":!WdModel.installed(this)?"准备本地模型":
+        scan.setText(AssistScanService.running?"暂停识别":!WdModel.installed(this,engine)?"准备本地模型":
                 mine&&(!"DONE".equals(job.state))?"继续识别":result.indexed==images.size()?"刷新推荐":"识别这批图片");
     }
-    static void modelDialog(Activity a,Runnable official,Runnable mirror,Runnable local){
-        new AlertDialog.Builder(a).setTitle("准备动漫识别模型")
-                .setMessage("首次使用需要下载约 379 MB 的 WD Tagger，建议连接 Wi-Fi。图片只在本机处理，也可以导入同一版本的模型文件。")
-                .setPositiveButton("官方源", (d,w)->official.run()).setNeutralButton("使用镜像",(d,w)->mirror.run())
+    static void modelDialog(Activity a,AssistEngine engine,Runnable official,Runnable mirror,Runnable local){
+        new AlertDialog.Builder(a).setTitle("准备 "+engine.title)
+                .setMessage((engine==AssistEngine.WD?"首次使用需要下载约 379 MB 的 WD Tagger。":"首次使用需要下载约 548 MB 的 PixAI INT8 模型。大图识别较慢，建议先试一小批。")
+                        +" 图片只在本机处理，也可以导入同一版本的模型文件。")
+                .setPositiveButton("下载模型", (d,w)->official.run()).setNeutralButton("使用镜像",(d,w)->mirror.run())
                 .setNegativeButton("导入文件",(d,w)->local.run()).show();
     }
     static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
-        if(!WdModel.installed(this)){
-            modelDialog(this,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
+        if(!WdModel.installed(this,engine)){
+            modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
                     ()->startActivityForResult(importIntent(),IMPORT));return;
         }
         if(result.indexed==images.size()){refresh();return;}
@@ -123,7 +132,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code==IMPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null)AssistScanService.launch(this,spec,data.getData(),false);
+        if(code==IMPORT){String request=pendingImport==null?spec:pendingImport;pendingImport=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)AssistScanService.launch(this,request,data.getData(),false);}
     }
     private void render(){
         List<String> labels=new ArrayList<>();List<Runnable> actions=new ArrayList<>();
@@ -132,6 +142,13 @@ public final class AssistActivity extends BaseGalleryActivity {
         int novel=(int)result.novel.stream().filter(r->!ignored.contains(r.key())).count();
         labels.add((discovery?"▾ ":"▸ ")+"发现新特征 ("+novel+")");actions.add(()->{discovery=!discovery;render();});
         if(discovery)for(AssistRank.Row row:result.novel)if(!ignored.contains(row.key()))append(labels,actions,row,()->discover(row));
+        int roleCount=(int)result.characters.stream().filter(r->!ignored.contains(r.key())).count();
+        labels.add((showCharacters?"▾ ":"▸ ")+"角色候选 ("+roleCount+")");actions.add(()->{showCharacters=!showCharacters;render();});
+        if(showCharacters){
+            if(roleCount==0){labels.add("没有把握足够的角色候选");actions.add(()->{});}
+            for(AssistRank.Row row:result.characters)if(!ignored.contains(row.key()))
+                append(labels,actions,row,row.tag>0?()->choose(row,row.tag,row.feature.key(),row.title):()->discover(row));
+        }
         if(!result.ratings.isEmpty()){labels.add("单独查看分级建议 ("+result.ratings.size()+")");actions.add(this::ratings);}
         int pos=rows.getFirstVisiblePosition();View first=rows.getChildAt(0);int top=first==null?0:first.getTop();
         rows.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels){
@@ -148,9 +165,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         actions.add(action);
     }
     private void discover(AssistRank.Row row){
-        new AlertDialog.Builder(this).setTitle(row.title).setItems(new String[]{"新建标签","关联已有标签","本次忽略"},(d,w)->{
-            if(w==0)TagUi.input(this,"新建标签","标签名称",row.title,value->choose(row,0,row.feature.key,value.trim()));
-            else if(w==1)chooseExisting(tag->choose(row,tag.id,row.feature.key,tag.name));
+        boolean role=AssistRank.role(row.feature);
+        new AlertDialog.Builder(this).setTitle(row.title).setItems(new String[]{role?"新建角色标签":"新建标签","关联已有标签","本次忽略"},(d,w)->{
+            if(w==0)TagUi.input(this,role?"新建角色标签":"新建标签","标签名称",row.title,value->choose(row,0,row.feature.key(),value.trim()));
+            else if(w==1)chooseExisting(tag->choose(row,tag.id,row.feature.key(),tag.name));
             else{ignored.add(row.key());staged.remove(row.key());render();}
         }).show();
     }
@@ -182,7 +200,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void choose(AssistRank.Row row,long tag,String feature,String name){
         if(name.isEmpty()){Ui.toast(this,"请输入标签名称");return;}
-        if(AssistRank.reserved(name)){Ui.toast(this,"画师、角色和分级请单独维护");return;}
+        if(AssistRank.reserved(name)){Ui.toast(this,"画师和分级请单独维护");return;}
         AssistStore.Confirmation prior=staged.get(row.key());
         work(()->{
             List<Models.MediaItem> eligible=new ArrayList<>();
@@ -201,7 +219,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             },rejected->{
                 if(rejected.isEmpty())return;
                 TagUi.confirm(this,"记为不符合？","这 "+rejected.size()+" 张不会再推荐此标签，可在右上角撤销排除。",()->{
-                    long rejectTag=row.tag>0?row.tag:0;String rejectKey=row.feature==null?null:row.feature.key;
+                    long rejectTag=row.tag>0?row.tag:0;String rejectKey=row.feature==null?null:row.feature.key();
                     work(()->{store.reject(rejectKey,rejectTag,rejected,false);return true;},done->{staged.remove(row.key());refresh();});
                 });
             });
@@ -261,6 +279,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void menu(View anchor){
         PopupMenu m=new PopupMenu(this,anchor);
+        m.getMenu().add("切换识别模型").setOnMenuItemClickListener(i->{chooseEngine();return true;});
         m.getMenu().add("撤销上一批新增标签").setOnMenuItemClickListener(i->{
             TagUi.confirm(this,"撤销上一批辅助标注？","只移除这次批量应用新增的标签关联。",()->work(()->{int n=store.undo();if(n>0)changed();return n;},
                     n->{if(n>0)reportChange();Ui.toast(this,"已撤销 "+n+" 项");refresh();}));return true;});
@@ -268,9 +287,24 @@ public final class AssistActivity extends BaseGalleryActivity {
         m.getMenu().add("重新显示本次忽略").setEnabled(!ignored.isEmpty()).setOnMenuItemClickListener(i->{ignored.clear();render();return true;});
         m.getMenu().add("继续上次识别任务").setOnMenuItemClickListener(i->{work(store::scan,s->{
             if(s==null||"DONE".equals(s.state)){Ui.toast(this,"没有未完成的识别任务");return;}
-            if(WdModel.installed(this))AssistScanService.launch(this,s.scope,null,false);else scan();
+            AssistEngine saved=AssistEngine.ofRequest(s.scope);
+            if(WdModel.installed(this,saved))AssistScanService.launch(this,s.scope,null,false);
+            else modelDialog(this,saved,()->AssistScanService.launch(this,s.scope,null,false),()->AssistScanService.launch(this,s.scope,null,true),
+                    ()->{pendingImport=s.scope;startActivityForResult(importIntent(),IMPORT);});
         });return true;});
         m.show();
+    }
+    private String pendingImport;
+    private void chooseEngine(){
+        if(AssistScanService.running||busy||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
+        new AlertDialog.Builder(this).setTitle("识别模型")
+                .setSingleChoiceItems(new String[]{AssistEngine.WD.title,AssistEngine.PIXAI.title+"（较慢）"},engine.ordinal(),(d,i)->{
+                    d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
+                    try{
+                        loadEngine(next);next.select(this);getIntent().removeExtra("autoStarted");
+                        result=new AssistRank.Result();ignored.clear();render();showProgress(null);refresh();
+                    }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
+                }).setNegativeButton("取消",null).show();
     }
     private void exclusions(){
         work(()->{
@@ -282,7 +316,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             Map<String,String> labels=new HashMap<>();
             for(String key:grouped.keySet()){
                 if(key.startsWith("t")){Models.Tag t=store.library.getTag(Long.parseLong(key.substring(1)));labels.put(key,t==null?key:t.name);}
-                else{String f=key.substring(1);labels.put(key,features.stream().filter(x->x.key.equals(f)).findFirst().map(x->x.label).orElse(f));}
+                else{String f=key.substring(1);labels.put(key,features.stream().filter(x->x.key().equals(f)).findFirst().map(x->x.label).orElse(f));}
             }
             return new AbstractMap.SimpleImmutableEntry<>(grouped,labels);
         },found->{

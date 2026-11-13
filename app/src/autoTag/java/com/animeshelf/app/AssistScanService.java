@@ -14,6 +14,7 @@ public final class AssistScanService extends Service {
     private static final String CHANNEL="assist_tag";
     private static final int NOTICE=187;
     static volatile boolean running,pausing;
+    private static volatile WdModel activeModel;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     static String selection(String selection){return "selection:"+selection;}
     static String scope(String query,long tag){
@@ -35,7 +36,9 @@ public final class AssistScanService extends Service {
         }catch(RuntimeException error){Ui.toast(a,SidecarManager.message(error));return false;}
     }
     static void requestPause(Context c){
-        if(!running)return;pausing=true;AutoTagScanService.changed(c);
+        if(!running)return;pausing=true;
+        WdModel model=activeModel;if(model!=null)model.cancel();
+        AutoTagScanService.changed(c);
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
@@ -50,10 +53,10 @@ public final class AssistScanService extends Service {
         return START_NOT_STICKY;
     }
     private Notification notice(String spec,String text,boolean active){
-        Intent intent=new Intent(this,AssistActivity.class);
-        if(spec.startsWith("selection:"))intent.putExtra("selection",spec.substring(10));
+        String payload=AssistEngine.payload(spec);Intent intent=new Intent(this,AssistActivity.class);
+        if(payload.startsWith("selection:"))intent.putExtra("selection",payload.substring(10));
         else try{
-            JSONObject saved=new JSONObject(spec);long tag=saved.getLong("tag");
+            JSONObject saved=new JSONObject(payload);long tag=saved.getLong("tag");
             intent=new Intent(this,AutoTagActivity.class).putExtra("tag",tag)
                     .putExtra("request",new AutoTagScanService.Request(LibraryQuery.parse(saved.getString("query")),tag,Collections.emptyList()).json());
         }catch(Exception ignored){}
@@ -68,7 +71,7 @@ public final class AssistScanService extends Service {
     }
     private void scan(String spec,Uri uri,boolean mirror,int id,NotificationManager manager){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-        AssistStore store=new AssistStore(AppDatabase.get(this));
+        AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String token=UUID.randomUUID().toString(),state="PAUSED",message="已暂停；已识别的图片会保留";
         long[] checked={-1000};boolean[] invalid={false};
         BooleanSupplier stopped=()->{
@@ -79,15 +82,15 @@ public final class AssistScanService extends Service {
         };
         try{
             store.start(token,spec);AutoTagScanService.changed(this);
-            if(!WdModel.install(this,uri,mirror,stopped,p->{if(p%5==0){
-                store.progress(token,p,0,0);report(manager,spec,(uri==null?"正在下载":"正在导入")+" WD Tagger · "+p+"%",true);
+            if(!WdModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
+                store.progress(token,p,0,0);report(manager,spec,(uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%",true);
             }})||stopped.getAsBoolean())return;
             int[] result=process(store,spec,token,stopped,manager);
             if(!stopped.getAsBoolean()){
                 state="DONE";message="识别结束 · 新增 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
         }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
-        catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能加载 WD 模型，请释放内存后重试";}
+        catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，可以切换到 WD ViT v3";}
         finally{
             try{store.finish(token,state,message);}finally{
                 String summary=message;
@@ -99,8 +102,9 @@ public final class AssistScanService extends Service {
         }
     }
     private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager)throws Exception{
-        List<Long> ids=spec.startsWith("selection:")?SelectionStore.read(this,spec.substring(10)):null;
-        LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(spec).getString("query")):null;
+        String payload=AssistEngine.payload(spec);
+        List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
+        LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
         int total=ids==null?store.counts(query)[0]:ids.size(),done=0,failed=0;
         store.progress(token,0,0,total);
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0;
@@ -120,18 +124,19 @@ public final class AssistScanService extends Service {
                     if(digest==null||stop.getAsBoolean())break;
                     byte[] scores=store.digest(digest);
                     if(scores==null){
-                        if(model==null)model=new WdModel(this);
-                        try{scores=model.infer(this,input);}catch(Exception e){failed++;continue;}
+                        if(model==null){model=new WdModel(this,store.engine);activeModel=model;}
+                        try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;failed++;continue;}
                     }
+                    if(scores==null)break;
                     if(!stop.getAsBoolean()&&store.cache(m,digest,scores,token))done++;
                     long now=SystemClock.elapsedRealtime();
                     if(now-reportAt>1250){reportAt=now;store.progress(token,done,failed,total);report(manager,spec,"本次已识别 "+done+" 张",true);}
                     Thread.sleep(20);
                 }
             }
-        }finally{if(model!=null)model.close();}
+        }finally{activeModel=null;if(model!=null)model.close();}
         store.progress(token,done,failed,total);return new int[]{done,failed};
     }
-    @Override public void onTimeout(int startId,int type){pausing=true;stopSelf(startId);}
-    @Override public void onDestroy(){if(running)pausing=true;worker.shutdownNow();super.onDestroy();}
+    @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
+    @Override public void onDestroy(){if(running)requestPause(this);worker.shutdownNow();super.onDestroy();}
 }

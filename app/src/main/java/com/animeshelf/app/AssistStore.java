@@ -8,24 +8,32 @@ import java.util.zip.*;
 
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
 final class AssistStore {
-    static final String MODEL="wd-vit-v3-35f23693-bgr448-v1";
-    static final String JOIN=" LEFT JOIN assist_scores w ON w.media_id=m.id AND w.model='"+MODEL+"'"
-            +" AND m.uri=w.uri AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
-            +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";
     final AppDatabase library;
     final AutoTagStore index;
-    AssistStore(AppDatabase library){this.library=library;index=new AutoTagStore(library);}
+    final AssistEngine engine;
+    AssistStore(AppDatabase library){this(library,AssistEngine.WD);}
+    AssistStore(AppDatabase library,AssistEngine engine){this.library=library;this.engine=engine;index=new AutoTagStore(library);}
+    String join(){return " LEFT JOIN "+engine.table+" w ON w.media_id=m.id AND w.model='"+engine.id+"'"
+            +" AND m.uri=w.uri AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
+            +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";}
     SQLiteDatabase db(){return library.getWritableDatabase();}
     static void install(SQLiteDatabase db){
-        db.execSQL("CREATE TABLE IF NOT EXISTS assist_scores(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
-                +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,scores BLOB NOT NULL)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS assist_digest ON assist_scores(model,digest)");
+        for(AssistEngine engine:AssistEngine.values()){
+            db.execSQL("CREATE TABLE IF NOT EXISTS "+engine.table+"(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
+                    +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,scores BLOB NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS "+engine.table+"_digest ON "+engine.table+"(model,digest)");
+        }
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_mapping(feature TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_mapping_tag ON assist_mapping(tag_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rejected(feature TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,PRIMARY KEY(feature,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_rejected_media ON assist_rejected(media_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rating(media_id INTEGER PRIMARY KEY REFERENCES assist_scores(media_id) ON DELETE CASCADE,rating TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_media_rating(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
+                +"uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,rating TEXT NOT NULL)");
+        db.execSQL("INSERT OR IGNORE INTO assist_media_rating SELECT a.media_id,w.uri,w.bytes,w.modified,w.width,w.height,a.rating"
+                +" FROM assist_rating a JOIN assist_scores w ON w.media_id=a.media_id");
+        db.execSQL("DELETE FROM assist_rating");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_batch(id INTEGER PRIMARY KEY AUTOINCREMENT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_added(batch_id INTEGER NOT NULL REFERENCES assist_batch(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id,tag_id),FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_added_relation ON assist_added(media_id,tag_id)");
@@ -52,30 +60,30 @@ final class AssistStore {
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
             AutoTagStore.Scan scan=scan();if(scan==null||!token.equals(scan.token)||!"RUNNING".equals(scan.state)||!index.current(item))return false;
-            ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
+            ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",engine.id);row.put("uri",item.uri);row.put("bytes",item.size);
             row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);row.put("digest",digest);row.put("scores",packed);
-            sql.insertWithOnConflict("assist_scores",null,row,SQLiteDatabase.CONFLICT_REPLACE);sql.setTransactionSuccessful();return true;
+            sql.insertWithOnConflict(engine.table,null,row,SQLiteDatabase.CONFLICT_REPLACE);sql.setTransactionSuccessful();return true;
         }finally{sql.endTransaction();}
     }
     byte[] digest(String digest){
-        try(Cursor c=db().rawQuery("SELECT scores FROM assist_scores WHERE model=? AND digest=? LIMIT 1",new String[]{MODEL,digest})){
+        try(Cursor c=db().rawQuery("SELECT scores FROM "+engine.table+" WHERE model=? AND digest=? LIMIT 1",new String[]{engine.id,digest})){
             return c.moveToFirst()?c.getBlob(0):null;
         }
     }
     byte[] score(long id){
-        try(Cursor c=db().rawQuery("SELECT w.scores FROM media m"+JOIN+" WHERE m.id=? AND "+AutoTagStore.LIVE,new String[]{""+id})){
+        try(Cursor c=db().rawQuery("SELECT w.scores FROM media m"+join()+" WHERE m.id=? AND "+AutoTagStore.LIVE,new String[]{""+id})){
             return c.moveToFirst()?c.getBlob(0):null;
         }
     }
     int[] counts(LibraryQuery q){
         SmartRule.Sql s=index.scope(q);
-        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+JOIN+" WHERE "+s.where,AutoTagStore.args(s))){
+        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+join()+" WHERE "+s.where,AutoTagStore.args(s))){
             c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
         }
     }
     List<Models.MediaItem> missing(LibraryQuery q,long after,long ceiling){
         SmartRule.Sql s=index.scope(q);
-        return library.rawMedia("SELECT m.* FROM media m"+JOIN+" WHERE "+s.where+" AND w.scores IS NULL AND m.id>? AND m.id<=? ORDER BY m.id LIMIT 48",AutoTagStore.args(s,after,ceiling));
+        return library.rawMedia("SELECT m.* FROM media m"+join()+" WHERE "+s.where+" AND w.scores IS NULL AND m.id>? AND m.id<=? ORDER BY m.id LIMIT 48",AutoTagStore.args(s,after,ceiling));
     }
     Map<String,Long> mappings(){
         Map<String,Long> map=new HashMap<>();
@@ -127,7 +135,7 @@ final class AssistStore {
                 Map<Long,Set<String>> rejected=new HashMap<>();Map<String,Long> mappings=mappings();
                 for(Confirmation c:decisions){
                     if(c.images.isEmpty())continue;
-                    if(AssistRank.reserved(c.name))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+                    if(AssistRank.reserved(c.name))throw new IllegalArgumentException("画师和分级请单独维护");
                     List<Models.MediaItem> eligible=new ArrayList<>();
                     for(Models.MediaItem m:c.images){
                         if(!current.computeIfAbsent(m.id,k->index.current(m)))continue;
@@ -139,6 +147,7 @@ final class AssistStore {
                     if(tag==0){
                         Long mapped=mappings.get(c.feature);tag=mapped==null?library.createTag(c.name):mapped;
                         map(c.feature,tag);mappings.put(c.feature,tag);
+                        if(c.feature.startsWith("character:")){TagGroups groups=new TagGroups(library);groups.add(groups.create("角色"),tag);}
                     }else if(c.feature!=null)map(c.feature,tag);
                     Set<Long> picked=additions.computeIfAbsent(tag,k->new LinkedHashSet<>());
                     for(Models.MediaItem m:eligible){
@@ -182,14 +191,18 @@ final class AssistStore {
         Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this.tag=tag;this.feature=feature;this.name=name;this.images=images;}
     }
     String rating(long id){
-        try(Cursor c=db().rawQuery("SELECT rating FROM assist_rating WHERE media_id=?",new String[]{""+id})){return c.moveToFirst()?c.getString(0):null;}
+        try(Cursor c=db().rawQuery("SELECT w.rating FROM assist_media_rating w JOIN media m ON m.id=w.media_id"
+                +" WHERE m.id=? AND m.uri=w.uri AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
+                +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height",new String[]{""+id})){
+            return c.moveToFirst()?c.getString(0):null;
+        }
     }
     void rating(Models.MediaItem m,String value){
         if(!"R16".equals(value)&&!"R18".equals(value)&&value!=null)throw new IllegalArgumentException("分级无效");
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
             if(index.current(m)&&score(m.id)!=null){
-                if(value==null)sql.delete("assist_rating","media_id=?",new String[]{""+m.id});
-                else sql.execSQL("INSERT OR REPLACE INTO assist_rating(media_id,rating) VALUES(?,?)",new Object[]{m.id,value});
+                if(value==null)sql.delete("assist_media_rating","media_id=?",new String[]{""+m.id});
+                else sql.execSQL("INSERT OR REPLACE INTO assist_media_rating VALUES(?,?,?,?,?,?,?)",new Object[]{m.id,m.uri,m.size,m.dateModified,m.width,m.height,value});
             }
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}

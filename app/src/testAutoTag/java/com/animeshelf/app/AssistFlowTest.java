@@ -109,4 +109,41 @@ public class AssistFlowTest {
         store.reject(null,jk,List.of(rejected),false);assertTrue(forImages(positive).known.isEmpty());
         store.reject(null,jk,List.of(rejected),true);assertEquals(List.of("JK"),labels(forImages(positive).known));
     }
+    @Test public void roleCandidatesStaySeparateAndCanBeConfirmedForOnlyOneImage()throws Exception{
+        long role=db.createTag("初音未来");
+        Models.MediaItem a=picture("first","Pictures/","hatsune_miku=244","hakurei_reimu=231","character_name=254","artist_name=253");
+        Models.MediaItem b=picture("second","Pictures/","hatsune_miku=243","hakurei_reimu=210");
+        AssistRank.Result result=forImages(a,b);
+        assertTrue(result.known.isEmpty());assertTrue(result.novel.isEmpty());
+        assertEquals(List.of("初音未来","博丽灵梦"),labels(result.characters));
+        assertEquals(Set.of(a.id,b.id),result.characters.get(0).scores.keySet());
+        assertEquals(Set.of(a.id),result.characters.get(1).scores.keySet());
+        assertEquals(2,store.apply(List.of(new AssistStore.Confirmation(role,"character:hatsune_miku","初音未来",List.of(b)),
+                new AssistStore.Confirmation(0,"character:hakurei_reimu","博丽灵梦",List.of(a)))));
+        long newRole=store.mappings().get("character:hakurei_reimu");
+        assertTrue(AssistRank.characterTags(store).contains(newRole));
+        assertEquals(Set.of(newRole),tags(a));assertEquals(Set.of(role),tags(b));
+        assertEquals(2,store.undo());assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
+        store.reject("character:hakurei_reimu",0,List.of(a),false);
+        assertEquals(List.of("初音未来"),labels(forImages(a,b).characters));
+        store.reject("character:hakurei_reimu",0,List.of(a),true);
+        assertEquals(List.of("初音未来","博丽灵梦"),labels(forImages(a,b).characters));
+        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),role,List.of(),Set.of(),()->false).scores().keySet());
+    }
+    @Test public void modelSwitchKeepsBothCachesAndConfirmedRating()throws Exception{
+        Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","explicit=240");
+        store.rating(a,"R18");
+        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);
+        List<AssistRank.Feature> original=features;
+        features=AssistRank.load(context,AssistEngine.PIXAI);
+        assertNull(pixai.score(a.id));assertEquals("R18",pixai.rating(a.id));
+        String request=AssistEngine.PIXAI.request("selection:test");
+        assertEquals("selection:test",AssistEngine.payload(request));assertEquals(AssistEngine.PIXAI,AssistEngine.ofRequest(request));
+        pixai.start("pixai",request);
+        assertTrue(pixai.cache(a,"image",AssistStore.pack(values("hakurei_reimu=240","rating:g=250")),"pixai"));
+        assertEquals(List.of("博丽灵梦"),labels(AssistRank.recommend(pixai,features,List.of(a),()->false).characters));
+        features=original;assertEquals(List.of("初音未来"),labels(forImages(a).characters));
+        assertNotNull(store.digest("image"));assertNotNull(pixai.digest("image"));
+        assertEquals("R18",store.rating(a.id));
+    }
 }

@@ -154,12 +154,13 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private void next(){if(busy)return;page++;loadPage();}
     private String request(){return new AutoTagScanService.Request(scope,tag,new ArrayList<>(examples)).json();}
-    private String wdRequest(){return AssistScanService.scope(scope.json(),tag);}
+    private AssistEngine engine(){return AssistEngine.selected(this);}
+    private String wdRequest(){return engine().request(AssistScanService.scope(scope.json(),tag));}
     private void manageAssist(){
-        AssistStore assist=new AssistStore(db);
+        AssistStore assist=new AssistStore(db,engine());
         work(()->{
             TagDraft draft=TagDraft.load(db,Collections.emptyList());
-            if(AssistRank.manualOnly(assist,draft).contains(tag))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+            if(AssistRank.manualOnly(assist,draft).contains(tag))throw new IllegalArgumentException("画师和分级请单独维护");
             return assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
         },enabled->new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
                 .setMessage("示例推荐用于标签编辑器，会参考本标签已确认的示例和排除记录。解除关联只移除手动设置。")
@@ -170,22 +171,22 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void mapFeature(){
         work(()->{
             TagDraft draft=TagDraft.load(db,Collections.emptyList());
-            if(AssistRank.manualOnly(new AssistStore(db),draft).contains(tag))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+            if(AssistRank.manualOnly(new AssistStore(db),draft).contains(tag))throw new IllegalArgumentException("画师和分级请单独维护");
             List<AssistRank.Feature> out=new ArrayList<>();
-            for(AssistRank.Feature f:AssistRank.load(this))if(AssistRank.selectable(f))out.add(f);
+            for(AssistRank.Feature f:AssistRank.load(this,engine()))if(AssistRank.selectable(f)||AssistRank.role(f))out.add(f);
             out.sort(Comparator.comparing(f->f.label));
             return out;
         },features->AssistActivity.searchable(this,"关联动漫识别特征",features,
-                f->f.label.equals(f.key)?f.label:f.label+" · "+f.key,
+                f->(AssistRank.role(f)?"角色 · ":"")+(f.label.equals(f.key)?f.label:f.label+" · "+f.key),
                 f->TagUi.confirm(this,"关联“"+f.label+"”？","下次可用该特征查询旧图。关联本身不会添加标签。",()->work(()->{
-                    new AssistStore(db).map(f.key,tag);return true;
+                    new AssistStore(db).map(f.key(),tag);return true;
                 },done->{Ui.toast(this,"已关联，可查找已识别图片");find();}))));
     }
     private void scanWd(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(AutoTagScanService.running){Ui.toast(this,"请先暂停视觉索引扫描");return;}
-        if(!WdModel.installed(this)){
-            AssistActivity.modelDialog(this,()->AssistScanService.launch(this,wdRequest(),null,false),
+        if(!WdModel.installed(this,engine())){
+            AssistActivity.modelDialog(this,engine(),()->AssistScanService.launch(this,wdRequest(),null,false),
                     ()->AssistScanService.launch(this,wdRequest(),null,true),()->startActivityForResult(AssistActivity.importIntent(),IMPORT_WD));
         }else AssistScanService.launch(this,wdRequest(),null,false);
     }
@@ -230,7 +231,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         worker.execute(()->{
             try{
                 AutoTagStore.Scan saved=store.scan();int[] counts=store.counts(current);long batch=store.lastBatch(tag);
-                AssistStore assist=new AssistStore(db);int[] wd=assist.counts(current);AutoTagStore.Scan recognition=assist.scan();
+                AssistEngine engine=engine();AssistStore assist=new AssistStore(db,engine);int[] wd=assist.counts(current);AutoTagStore.Scan recognition=assist.scan();
                 runOnUiThread(()->{
                     refreshing=false;
                     if(!alive())return;
@@ -245,7 +246,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                     String wdNote=AssistScanService.running?" · "+(AssistScanService.pausing?"正在暂停":"正在识别"):
                             recognition!=null&&wdRequest().equals(recognition.scope)&&!recognition.message.isEmpty()?" · "+recognition.message:"";
                     status.setText(scopeName+" · 示例索引 "+counts[1]+" / "+counts[0]+" 张"+note
-                            +"\n动漫识别 "+wd[1]+" / "+wd[0]+" 张 · 待扫描 "+(wd[0]-wd[1])+" 张"+wdNote);
+                            +"\n"+engine.title+" "+wd[1]+" / "+wd[0]+" 张 · 待扫描 "+(wd[0]-wd[1])+" 张"+wdNote);
                     scan.setText(AutoTagScanService.running||AssistScanService.running?"暂停扫描":saved!=null&&(saved.active()||"PAUSED".equals(saved.state))?"继续扫描":"示例索引");
                     render();
                 });
@@ -257,10 +258,10 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         LibraryQuery current=scope;List<Long> sample=new ArrayList<>(examples);Set<Long> hidden=new HashSet<>(skipped);int token=generation+1;
         work(()->{
             java.util.function.BooleanSupplier stopped=()->generation!=token||Thread.currentThread().isInterrupted();
-            AssistStore assist=new AssistStore(db);
+            AssistEngine engine=engine();AssistStore assist=new AssistStore(db,engine);
             if(AssistRank.manualOnly(assist,TagDraft.load(db,Collections.emptyList())).contains(tag))
-                throw new IllegalArgumentException("画师、角色和分级请手动维护");
-            AssistRank.Backfill recognition=AssistRank.backfill(assist,AssistRank.load(this),current,tag,sample,hidden,stopped);
+                throw new IllegalArgumentException("画师和分级请手动维护");
+            AssistRank.Backfill recognition=AssistRank.backfill(assist,AssistRank.load(this,engine),current,tag,sample,hidden,stopped);
             Map<Long,Integer> wd=recognition.scores();
             AutoTagRank.Result visual=AutoTagRank.rank(store,current,tag,sample,hidden,stopped);
             Map<Long,Models.MediaItem> media=new HashMap<>();for(Models.MediaItem m:store.media(new ArrayList<>(wd.keySet())))media.put(m.id,m);
