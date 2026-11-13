@@ -13,16 +13,24 @@ final class AssistStore {
     final AssistEngine engine;
     AssistStore(AppDatabase library){this(library,AssistEngine.WD);}
     AssistStore(AppDatabase library,AssistEngine engine){this.library=library;this.engine=engine;index=new AutoTagStore(library);}
-    String join(){return " LEFT JOIN "+engine.table+" w ON w.media_id=m.id AND w.model='"+engine.id+"'"
-            +" AND m.uri=w.uri AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
-            +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";}
+    static String revision(AssistEngine engine){
+        return "w.media_id=m.id AND w.model='"+engine.id+"' AND m.uri=w.uri"
+                +" AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
+                +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";
+    }
+    String join(){return " LEFT JOIN "+engine.table+" w ON "+revision(engine);}
     SQLiteDatabase db(){return library.getWritableDatabase();}
-    static void install(SQLiteDatabase db){
+    static void installScores(SQLiteDatabase db){
         for(AssistEngine engine:AssistEngine.values()){
             db.execSQL("CREATE TABLE IF NOT EXISTS "+engine.table+"(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
                     +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,scores BLOB NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS "+engine.table+"_digest ON "+engine.table+"(model,digest)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS "+engine.table+"_restore ON "+engine.table
+                    +"(media_id) WHERE uri='"+ModelRecommendationArchive.PENDING+"'");
         }
+    }
+    static void install(SQLiteDatabase db){
+        installScores(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_mapping(feature TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_mapping_tag ON assist_mapping(tag_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
@@ -105,6 +113,12 @@ final class AssistStore {
     }
     byte[] score(long id){
         try(Cursor c=db().rawQuery("SELECT w.scores FROM media m"+join()+" WHERE m.id=? AND "+AutoTagStore.LIVE,new String[]{""+id})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    byte[] cachedScore(long id){
+        try(Cursor c=library.getReadableDatabase().rawQuery("SELECT w.scores FROM "+engine.table+" w JOIN media m ON "+revision(engine)
+                +" WHERE m.id=? AND m.is_video=0",new String[]{""+id})){
             return c.moveToFirst()?c.getBlob(0):null;
         }
     }

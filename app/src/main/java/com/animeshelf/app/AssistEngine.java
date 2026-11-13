@@ -16,4 +16,9 @@ enum AssistEngine {
     String request(String value){return this==PIXAI?"pixai:"+value:value;}
     static AssistEngine ofRequest(String value){return value.startsWith("pixai:")?PIXAI:WD;}
     static String payload(String value){return ofRequest(value)==PIXAI?value.substring(6):value;}
+    static AssistEngine byId(String id){
+        for(AssistEngine engine:values())if(engine.id.equals(id))return engine;
+        return null;
+    }
+    String shortTitle(){return this==WD?"WD ViT v3":"PixAI";}
 }

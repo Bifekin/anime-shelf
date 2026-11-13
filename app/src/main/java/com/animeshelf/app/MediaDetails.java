@@ -16,8 +16,9 @@ import java.util.*;
 
 final class MediaDetails {
     private final String name,basic,advanced;
-    private MediaDetails(String name,String basic,String advanced){
-        this.name=name;this.basic=basic;this.advanced=advanced;
+    private final long mediaId;
+    private MediaDetails(long mediaId,String name,String basic,String advanced){
+        this.mediaId=mediaId;this.name=name;this.basic=basic;this.advanced=advanced;
     }
     static long fileSize(Context context,Models.MediaItem item){
         if(item.path!=null&&!item.path.isEmpty()){
@@ -70,7 +71,7 @@ final class MediaDetails {
             double[] coordinates=coordinates(context,item);
             if(coordinates!=null)advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
         }
-        return new MediaDetails(item.name,basic,advanced.isEmpty()?"没有可读取的高级元数据":String.join("\n",advanced));
+        return new MediaDetails(item.id,item.name,basic,advanced.isEmpty()?"没有可读取的高级元数据":String.join("\n",advanced));
     }
     static String sidecarPath(Context context,AppDatabase db,Models.MediaItem item){
         try{
@@ -93,8 +94,9 @@ final class MediaDetails {
     private void show(Activity activity){
         LinearLayout body=TagUi.column(activity);
         LinearLayout tabs=new LinearLayout(activity);
-        TextView[] labels=new TextView[2];
-        View[] lines=new View[2];
+        String[] pages=BuildConfig.AUTO_TAG?new String[]{"基本","高级","推荐标签"}:new String[]{"基本","高级"};
+        TextView[] labels=new TextView[pages.length];
+        View[] lines=new View[pages.length];
         int maxContentHeight=Ui.dp(activity,Math.min(360,
                 Math.max(120,activity.getResources().getConfiguration().screenHeightDp-245)));
         ScrollView scroll=new ScrollView(activity){
@@ -110,32 +112,59 @@ final class MediaDetails {
         content.setLineSpacing(Ui.dp(activity,4),1);
         content.setPadding(Ui.dp(activity,24),Ui.dp(activity,14),Ui.dp(activity,24),Ui.dp(activity,12));
         content.setTextIsSelectable(true);
-        scroll.addView(content);
-        for(int i=0;i<2;i++){
+        LinearLayout pane=TagUi.column(activity);
+        pane.addView(content);
+        LinearLayout recommendations=TagUi.column(activity);
+        recommendations.setPadding(Ui.dp(activity,18),Ui.dp(activity,10),Ui.dp(activity,18),Ui.dp(activity,12));
+        pane.addView(recommendations);
+        scroll.addView(pane);
+        boolean[] requested={false};
+        java.util.function.IntConsumer showPage=page->{
+            select(activity,labels,lines,page);
+            content.setVisibility(page==2?View.GONE:View.VISIBLE);
+            recommendations.setVisibility(page==2?View.VISIBLE:View.GONE);
+            scroll.scrollTo(0,0);
+            if(page!=2){content.setText(page==0?basic:advanced);return;}
+            if(requested[0])return;
+            requested[0]=true;
+            recommendations.addView(Ui.muted(activity,"正在读取推荐标签…"));
+            TaskUi.worker.execute(()->{
+                try{
+                    ModelRecommendationDetails.Comparison result=ModelRecommendationDetails.read(activity,mediaId);
+                    activity.runOnUiThread(()->{if(recommendations.isAttachedToWindow())ModelRecommendationDetails.show(activity,recommendations,result);});
+                }catch(Exception error){
+                    activity.runOnUiThread(()->{
+                        if(!recommendations.isAttachedToWindow())return;
+                        recommendations.removeAllViews();
+                        recommendations.addView(Ui.muted(activity,"无法读取推荐标签："+SidecarManager.message(error)));
+                    });
+                }
+            });
+        };
+        for(int i=0;i<pages.length;i++){
             LinearLayout tab=TagUi.column(activity);
             final int page=i;
             TextView label=labels[i]=new TextView(activity);
-            label.setText(i==0?"基本":"高级");label.setGravity(Gravity.CENTER);label.setTextSize(15);
+            label.setText(pages[i]);label.setGravity(Gravity.CENTER);label.setTextSize(15);
             View line=lines[i]=new View(activity);
             tab.addView(label,new LinearLayout.LayoutParams(-1,Ui.dp(activity,42)));
             tab.addView(line,new LinearLayout.LayoutParams(-1,Ui.dp(activity,2)));
-            tab.setOnClickListener(v->select(activity,labels,lines,content,scroll,page));
+            tab.setOnClickListener(v->showPage.accept(page));
             tabs.addView(tab,new LinearLayout.LayoutParams(0,-2,1));
         }
         body.addView(tabs);
         body.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
-        select(activity,labels,lines,content,scroll,0);
+        showPage.accept(0);
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(name).setView(body).setPositiveButton("关闭",null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
         DisplayOptions.plain(dialog);
     }
-    private void select(Activity a,TextView[] labels,View[] lines,TextView text,ScrollView scroll,int index){
+    private static void select(Activity a,TextView[] labels,View[] lines,int index){
         for(int i=0;i<labels.length;i++){
             labels[i].setSelected(i==index);
             labels[i].setTextColor(a.getColor(i==index?R.color.text:R.color.muted));
             lines[i].setBackgroundColor(i==index?a.getColor(R.color.dialog_action):android.graphics.Color.TRANSPARENT);
         }
-        text.setText(index==0?basic:advanced);scroll.scrollTo(0,0);
     }
 }

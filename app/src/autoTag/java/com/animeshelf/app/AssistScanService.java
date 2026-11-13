@@ -68,6 +68,7 @@ public final class AssistScanService extends Service {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String state="PAUSED",message="已暂停；已识别的图片会保留";
+        boolean[] newScores={false};
         ModelTasks tasks=new ModelTasks(store.library);
         long[] checked={-1000};boolean[] invalid={false};
         BooleanSupplier stopped=()->{
@@ -84,7 +85,7 @@ public final class AssistScanService extends Service {
             if(!WdModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
                 tasks.preparing(token,p);report(manager,spec,(uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%",true);
             }})||stopped.getAsBoolean())return;
-            int[] result=process(store,spec,token,stopped,manager);
+            int[] result=process(store,spec,token,stopped,manager,newScores);
             if(!stopped.getAsBoolean()){
                 state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
@@ -95,12 +96,14 @@ public final class AssistScanService extends Service {
                 String summary=message;
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);report(manager,spec,summary,false);
-                    AutoTagScanService.changed(this);stopSelf();
+                    AutoTagScanService.changed(this);
+                    if(newScores[0])sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+                    stopSelf();
                 });
             }
         }
     }
-    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager)throws Exception{
+    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager,boolean[] newScores)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
         LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
@@ -129,7 +132,10 @@ public final class AssistScanService extends Service {
                         try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
                     }
                     if(scores==null)break;
-                    if(!stop.getAsBoolean()){if(store.cache(m,digest,scores,token))done++;else if(!stop.getAsBoolean())failed++;}
+                    if(!stop.getAsBoolean()){
+                        if(store.cache(m,digest,scores,token)){done++;newScores[0]=true;}
+                        else if(!stop.getAsBoolean())failed++;
+                    }
                     long now=SystemClock.elapsedRealtime();
                     if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);report(manager,spec,"已识别 "+(cached+done)+" / "+total+" 张",true);}
                     Thread.sleep(20);

@@ -78,14 +78,7 @@ final class AutoTagModel implements AutoCloseable {
         return stream;
     }
     static String digest(Context c,Uri uri,BooleanSupplier stopped,byte[] buffer)throws Exception{
-        MessageDigest digest=MessageDigest.getInstance("SHA-256");
-        try(InputStream stream=read(c,uri)){
-            int n;while((n=stream.read(buffer))!=-1){
-                if(stopped.getAsBoolean())return null;
-                digest.update(buffer,0,n);
-            }
-        }
-        return hex(digest.digest());
+        return StorageAccess.hash(c,uri,stopped,buffer);
     }
     private static String hex(byte[] hash){
         StringBuilder text=new StringBuilder(hash.length*2);for(byte b:hash){text.append(Character.forDigit((b&255)>>>4,16));text.append(Character.forDigit(b&15,16));}return text.toString();

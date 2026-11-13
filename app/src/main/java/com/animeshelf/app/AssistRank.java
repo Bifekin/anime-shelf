@@ -173,6 +173,28 @@ final class AssistRank {
         }
         return high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP?first:null;
     }
+    record Prediction(Feature feature,int score) {}
+
+    /** The cached model's candidates, independent of edits to the library's formal tags. */
+    static List<Prediction> predictions(AssistEngine engine,List<Feature> vocabulary,byte[] raw){
+        List<Prediction> general=new ArrayList<>(),roles=new ArrayList<>();
+        List<Feature> artists=new ArrayList<>();
+        for(Feature feature:vocabulary){
+            int score=value(raw,feature.id);
+            if(selectable(feature)&&score>=engine.general)general.add(new Prediction(feature,score));
+            else if(role(feature)&&score>=engine.role)roles.add(new Prediction(feature,score));
+            else if(engine==AssistEngine.PIXAI&&artist(feature))artists.add(feature);
+        }
+        Comparator<Prediction> order=Comparator.comparingInt(Prediction::score).reversed()
+                .thenComparingInt(prediction->prediction.feature().id);
+        general.sort(order);roles.sort(order);
+        List<Prediction> result=new ArrayList<>(general.subList(0,Math.min(LIMIT_PER_IMAGE,general.size())));
+        result.addAll(roles.subList(0,Math.min(3,roles.size())));
+        Feature author=topArtist(raw,artists);
+        if(author!=null)result.add(new Prediction(author,value(raw,author.id)));
+        result.addAll(ratings(raw,vocabulary));
+        return result;
+    }
     static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
@@ -263,14 +285,22 @@ final class AssistRank {
     }
     private static void addRatings(Map<String,Row> rows,long image,byte[] raw,List<Feature> features,long r16,long r18,
                                    Set<Long> have,Set<Long> excluded,Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
+        for(Prediction prediction:ratings(raw,features)){
+            Feature level=prediction.feature();
+            addRating(rows,image,level,level==R18?r18:r16,prediction.score(),have,excluded,rejected,ignoredTags,ignoredFeatures);
+        }
+    }
+    private static List<Prediction> ratings(byte[] raw,List<Feature> features){
         int explicit=0,questionable=0,sensitive=0;
         for(Feature f:features)if(f.category==9){
             if("explicit".equals(f.key)||"rating:e".equals(f.key))explicit=value(raw,f.id);
             if("questionable".equals(f.key)||"rating:q".equals(f.key))questionable=value(raw,f.id);
             if("sensitive".equals(f.key)||"rating:s".equals(f.key))sensitive=value(raw,f.id);
         }
-        if(explicit>=166)addRating(rows,image,R18,r18,explicit,have,excluded,rejected,ignoredTags,ignoredFeatures);
-        if(questionable>=166||sensitive>=204)addRating(rows,image,R16,r16,Math.max(questionable,sensitive),have,excluded,rejected,ignoredTags,ignoredFeatures);
+        List<Prediction> result=new ArrayList<>(2);
+        if(explicit>=166)result.add(new Prediction(R18,explicit));
+        if(questionable>=166||sensitive>=204)result.add(new Prediction(R16,Math.max(questionable,sensitive)));
+        return result;
     }
     private static void addRating(Map<String,Row> rows,long image,Feature level,long tag,int score,Set<Long> have,Set<Long> excluded,
                                   Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){

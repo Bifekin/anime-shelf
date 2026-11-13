@@ -5,4 +5,5 @@
     <item type="id" name="navigationFileTasks"/>
     <item type="id" name="navigationModelTasks"/>
     <item type="id" name="orderHandle"/>
+    <item type="id" name="navigationModelRecommendations"/>
 </resources>
