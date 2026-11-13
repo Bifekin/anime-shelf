@@ -1,0 +1,196 @@
+package com.animeshelf.app;
+
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.util.*;
+
+/** App-local index, review decisions and scan checkpoints. None of these tables are exported. */
+final class AutoTagStore {
+    static final String MODEL="clip-vit-b32-q8-583fd111-prep1";
+    static final int DIMS=512, PAGE=48;
+    static final String LIVE="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+    private static final String REV="m.uri=e.uri AND COALESCE(m.size,0)=e.bytes AND COALESCE(m.date_modified,0)=e.modified"
+            +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height";
+    private static final String JOIN=" LEFT JOIN autotag_embedding e ON e.media_id=m.id AND e.model='"+MODEL+"' AND "+REV;
+    private static final String EXCLUDED=" AND NOT EXISTS(SELECT 1 FROM autotag_excluded x WHERE x.media_id=m.id AND x.tag_id=?)";
+    private static final String UNTAGGED=" AND NOT EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)";
+    final AppDatabase library;
+
+    AutoTagStore(AppDatabase library){this.library=library;}
+    static void install(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_embedding(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
+                +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,"
+                +"digest TEXT, vector BLOB, failed_run TEXT)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS autotag_digest ON autotag_embedding(model,digest) WHERE vector IS NOT NULL");
+        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_excluded(tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
+                +"media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, PRIMARY KEY(tag_id,media_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS autotag_excluded_media ON autotag_excluded(media_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_batch(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                +"tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS autotag_batch_tag ON autotag_batch(tag_id,id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_added(batch_id INTEGER NOT NULL REFERENCES autotag_batch(id) ON DELETE CASCADE,"
+                +"media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id),"
+                +"FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS autotag_added_relation ON autotag_added(media_id,tag_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_scan(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL,"
+                +"scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,"
+                +"total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '')");
+    }
+    SQLiteDatabase db(){return library.getWritableDatabase();}
+    SmartRule.Sql scope(LibraryQuery query){
+        SmartRule.Sql base=query.where(library);
+        return new SmartRule.Sql("("+base.where+") AND "+LIVE,new ArrayList<>(base.args));
+    }
+    static String[] args(SmartRule.Sql scope,Object... extra){
+        List<String> values=new ArrayList<>(scope.args);
+        for(Object value:extra)values.add(String.valueOf(value));
+        return values.toArray(new String[0]);
+    }
+    int[] counts(LibraryQuery query){
+        SmartRule.Sql s=scope(query);
+        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(e.vector) FROM media m"+JOIN+" WHERE "+s.where,args(s))){
+            c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
+        }
+    }
+    long ceiling(){
+        try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(id),0) FROM media",null)){c.moveToFirst();return c.getLong(0);}
+    }
+    List<Models.MediaItem> scanPage(SmartRule.Sql s,long after,long ceiling,String token){
+        return library.rawMedia("SELECT m.* FROM media m"+JOIN+" WHERE "+s.where+
+                " AND m.id>? AND m.id<=? AND e.vector IS NULL AND (e.failed_run IS NULL OR e.failed_run<>?)"+
+                " ORDER BY m.id LIMIT "+PAGE,args(s,after,ceiling,token));
+    }
+    List<Models.MediaItem> missingExamples(long tag,List<Long> examples){
+        String base="SELECT m.* FROM media m"+JOIN+" WHERE "+LIVE+" AND e.vector IS NULL";
+        if(examples.isEmpty())return library.rawMedia(base+
+                " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1)"+
+                " ORDER BY ((m.id*73856093)&2147483647) LIMIT 32",new String[]{""+tag});
+        return library.rawMedia(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+")",
+                examples.stream().map(String::valueOf).toArray(String[]::new));
+    }
+    static boolean same(Models.MediaItem a,Models.MediaItem b){
+        return b!=null&&a.id==b.id&&Objects.equals(a.uri,b.uri)&&a.size==b.size&&a.dateModified==b.dateModified
+                &&a.width==b.width&&a.height==b.height;
+    }
+    boolean cache(Models.MediaItem item,String digest,byte[] vector,String token){
+        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
+        try{
+            Scan active=scan();
+            if(active==null||!token.equals(active.token)||!"RUNNING".equals(active.state)||!current(item))return false;
+            ContentValues row=new ContentValues();
+            row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
+            row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);
+            row.put("digest",digest);row.put("vector",vector);row.put("failed_run",vector==null?token:null);
+            sql.insertWithOnConflict("autotag_embedding",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            sql.setTransactionSuccessful();return true;
+        }finally{sql.endTransaction();}
+    }
+    byte[] byDigest(String digest){
+        try(Cursor c=db().rawQuery("SELECT vector FROM autotag_embedding WHERE model=? AND digest=? AND vector IS NOT NULL LIMIT 1",
+                new String[]{MODEL,digest})){return c.moveToFirst()?c.getBlob(0):null;}
+    }
+    Cursor vectors(SmartRule.Sql scope,long tag,boolean positives,List<Long> examples){
+        String base="SELECT m.id,e.digest,e.vector FROM media m"+JOIN+" WHERE "+scope.where+" AND e.vector IS NOT NULL";
+        if(!positives)return db().rawQuery(base+UNTAGGED+EXCLUDED,args(scope,tag,tag));
+        if(examples.isEmpty())return db().rawQuery(base+
+                " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1) ORDER BY m.id",args(scope,tag));
+        return db().rawQuery(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+") ORDER BY m.id",args(scope,examples.toArray()));
+    }
+    List<Models.MediaItem> media(List<Long> ids){
+        List<Models.MediaItem> result=new ArrayList<>();
+        for(int i=0;i<ids.size();i+=BulkMetadataEdit.PAGE){
+            List<Long> part=ids.subList(i,Math.min(i+BulkMetadataEdit.PAGE,ids.size()));
+            result.addAll(library.rawMedia("SELECT m.* FROM media m WHERE "+LIVE+" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",
+                    part.stream().map(String::valueOf).toArray(String[]::new)));
+        }
+        return result;
+    }
+    List<Models.MediaItem> excluded(long tag,long after){
+        return library.rawMedia("SELECT m.* FROM media m JOIN autotag_excluded x ON x.media_id=m.id WHERE x.tag_id=? AND "+LIVE+
+                " AND m.id>? ORDER BY m.id LIMIT 120",new String[]{""+tag,""+after});
+    }
+    private boolean current(Models.MediaItem item){
+        try(Cursor c=db().rawQuery("SELECT m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0) "+
+                "FROM media m WHERE m.id=? AND "+LIVE,new String[]{""+item.id})){
+            return c.moveToFirst()&&item.uri.equals(c.getString(0))&&item.size==c.getLong(1)&&item.dateModified==c.getLong(2)
+                    &&item.width==c.getInt(3)&&item.height==c.getInt(4);
+        }
+    }
+    int exclude(long tag,List<Models.MediaItem> chosen,boolean undo){
+        SQLiteDatabase sql=db();int changed=0;sql.beginTransactionNonExclusive();
+        try{
+            for(Models.MediaItem item:chosen){
+                if(undo)changed+=sql.delete("autotag_excluded","tag_id=? AND media_id=?",new String[]{""+tag,""+item.id});
+                else if(current(item)){
+                    ContentValues row=new ContentValues();row.put("tag_id",tag);row.put("media_id",item.id);
+                    if(sql.insertWithOnConflict("autotag_excluded",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1)changed++;
+                }
+            }
+            sql.setTransactionSuccessful();return changed;
+        }finally{sql.endTransaction();}
+    }
+    int apply(long tag,List<Models.MediaItem> chosen)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
+            try{
+                Set<Long> fresh=new LinkedHashSet<>();
+                for(Models.MediaItem item:chosen)if(current(item)){
+                    try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE m.id=?"+UNTAGGED+EXCLUDED,
+                            new String[]{""+item.id,""+tag,""+tag})){if(c.moveToFirst())fresh.add(item.id);}
+                }
+                if(fresh.isEmpty())return 0;
+                ContentValues value=new ContentValues();value.put("tag_id",tag);long batch=sql.insertOrThrow("autotag_batch",null,value);
+                BulkMetadataEdit.tags(library,new ArrayList<>(fresh),Collections.singletonList(tag),Collections.emptyList(),null);
+                for(long id:fresh)sql.execSQL("INSERT INTO autotag_added(batch_id,media_id,tag_id) VALUES(?,?,?)",new Object[]{batch,id,tag});
+                sql.setTransactionSuccessful();return fresh.size();
+            }finally{sql.endTransaction();}
+        }
+    }
+    long lastBatch(long tag){
+        try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(id),0) FROM autotag_batch WHERE tag_id=?",new String[]{""+tag})){
+            c.moveToFirst();return c.getLong(0);
+        }
+    }
+    int undo(long tag,long batch)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
+            try{
+                List<Long> ids=new ArrayList<>();
+                try(Cursor c=sql.rawQuery("SELECT a.media_id FROM autotag_added a JOIN media m ON m.id=a.media_id "+
+                        "WHERE a.batch_id=? AND a.tag_id=? AND m.deleted=0",new String[]{""+batch,""+tag})){while(c.moveToNext())ids.add(c.getLong(0));}
+                // Remove the original relations only. A manual remove/re-add has already lost its receipt.
+                if(!ids.isEmpty())BulkMetadataEdit.tags(library,ids,Collections.emptyList(),Collections.singletonList(tag),null);
+                int pending;
+                try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM autotag_added WHERE batch_id=? AND tag_id=?",new String[]{""+batch,""+tag})){
+                    c.moveToFirst();pending=c.getInt(0);
+                }
+                if(pending==0)sql.delete("autotag_batch","id=? AND tag_id=?",new String[]{""+batch,""+tag});
+                sql.setTransactionSuccessful();return ids.size();
+            }finally{sql.endTransaction();}
+        }
+    }
+    static final class Scan {
+        final String token,scope,state,message;
+        final int done,failed,total;
+        Scan(Cursor c){token=c.getString(0);scope=c.getString(1);state=c.getString(2);done=c.getInt(3);failed=c.getInt(4);total=c.getInt(5);message=c.getString(6);}
+        boolean active(){return "RUNNING".equals(state)||"PAUSING".equals(state);}
+    }
+    Scan scan(){
+        try(Cursor c=db().rawQuery("SELECT token,scope,state,done,failed,total,message FROM autotag_scan WHERE slot=1",null)){
+            return c.moveToFirst()?new Scan(c):null;
+        }
+    }
+    void start(String token,String scope){
+        db().execSQL("INSERT OR REPLACE INTO autotag_scan(slot,token,scope,state) VALUES(1,?,?,'RUNNING')",new Object[]{token,scope});
+    }
+    void requestPause(){
+        db().execSQL("UPDATE autotag_scan SET state='PAUSING' WHERE slot=1 AND state='RUNNING'");
+    }
+    void progress(String token,int done,int failed,int total){
+        db().execSQL("UPDATE autotag_scan SET done=?,failed=?,total=? WHERE slot=1 AND token=?",new Object[]{done,failed,total,token});
+    }
+    void finish(String token,String state,String message){
+        db().execSQL("UPDATE autotag_scan SET state=?,message=? WHERE slot=1 AND token=?",new Object[]{state,message,token});
+    }
+}

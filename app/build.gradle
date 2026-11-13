@@ -30,6 +30,14 @@ android {
             manifestPlaceholders = [galleryLabel: '次元相册·工作版']
             signingConfig signingConfigs.debug
         }
+        autoTag {
+            initWith debug
+            applicationIdSuffix '.autotag'
+            versionNameSuffix '-autotag.1'
+            manifestPlaceholders = [galleryLabel: '次元相册·补标试验']
+            signingConfig signingConfigs.debug
+            buildConfigField 'boolean', 'AUTO_TAG', 'true'
+        }
         release {
             minifyEnabled true
             shrinkResources true
@@ -47,6 +55,9 @@ android {
     buildFeatures {
         buildConfig true
     }
+    buildTypes.configureEach {
+        if (name != 'autoTag') buildConfigField 'boolean', 'AUTO_TAG', 'false'
+    }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
     }
@@ -63,6 +74,7 @@ android {
 }
 
 dependencies {
+    autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'

@@ -131,7 +131,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         for(Models.Tag tag:db.getTagsForMedia(id))names.add(tag.name);
         return names;
     }
-    boolean readOnly(){return media!=null&&db.mediaState(media.id)!=0;}
+    boolean readOnly(){return media!=null&&(getIntent().getBooleanExtra("readOnlyReview",false)||db.mediaState(media.id)!=0);}
     private void move(int delta) {
         if(ids==null||ids.length==0)return;
         int next = index + delta;

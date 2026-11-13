@@ -184,6 +184,7 @@ final class FileJobs extends SQLiteOpenHelper {
         }catch(IllegalArgumentException ignored){return null;}
     }
     synchronized boolean running(String id){return active.containsKey(id);}
+    synchronized boolean isWorking(){return !active.isEmpty();}
     synchronized void prepareStart(String id){getWritableDatabase().execSQL("UPDATE tasks SET cancelled=0 WHERE id=?",new Object[]{id});}
     synchronized void cancel(String id){
         getWritableDatabase().execSQL("UPDATE tasks SET cancelled=1 WHERE id=?",new Object[]{id});
