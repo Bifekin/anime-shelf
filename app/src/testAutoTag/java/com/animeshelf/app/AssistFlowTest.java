@@ -2,6 +2,11 @@ package com.animeshelf.app;
 
 import android.content.*;
 import android.database.Cursor;
+import android.app.AlertDialog;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.GridView;
+import android.widget.ListView;
 import java.util.*;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -74,6 +79,64 @@ public class AssistFlowTest {
         store.reject(null,custom,List.of(a),false);assertTrue(forImages(a).known.isEmpty());
         assertEquals(0,store.apply(List.of(new AssistStore.Confirmation(custom,null,"传统服饰",List.of(a)))));
         store.reject(null,custom,List.of(a),true);assertEquals(List.of("传统服饰"),labels(forImages(a).known));
+    }
+    @Test public void globalIgnoresSurviveReopenAndApplyAcrossModelsWithoutClearingScores()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/","kimono=248","hatsune_miku=250","blue_sky=245");
+        Models.MediaItem b=picture("b","Pictures/","kimono=247","hatsune_miku=248","blue_sky=240");
+        long sky=db.createTag("蓝天");db.addTagToMedia(a.id,sky,"MANUAL",1);
+        AssistStore.Ignore kimono=new AssistStore.Ignore(0,"kimono","和服"),miku=new AssistStore.Ignore(0,"character:hatsune_miku","初音未来"),
+                skyRule=new AssistStore.Ignore(sky,null,"蓝天");
+        store.ignore(kimono,true);store.ignore(miku,true);store.ignore(skyRule,true);
+        long custom=db.createTag("传统服饰");store.map("kimono",custom);
+        assertTrue(db.renameTag(sky,"晴空"));db.close();
+        AssistRank.Result wd=forImages(a,b);assertEquals(2,wd.indexed);
+        assertTrue(wd.novel.isEmpty());assertTrue(wd.known.isEmpty());assertTrue(wd.characters.isEmpty());
+        assertEquals(Set.of(sky),tags(a));assertTrue(store.featureRejections(a.id).isEmpty());
+        assertTrue(store.ignores().stream().anyMatch(r->r.tag()==sky&&r.label().equals("晴空")));
+        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),custom,List.of(),Set.of(),()->false).scores().keySet());
+
+        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);List<AssistRank.Feature> wdFeatures=features;
+        features=AssistRank.load(context,AssistEngine.PIXAI);pixai.start("pixai",AssistEngine.PIXAI.request("selection:test"));
+        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("kimono=248","hatsune_miku=249","kantoku=240","wlop=210")),"pixai"));
+        AssistStore.Ignore kantoku=new AssistStore.Ignore(0,"artist:kantoku","kantoku");pixai.ignore(kantoku,true);
+        AssistRank.Result pix=AssistRank.recommend(pixai,features,List.of(b),()->false);
+        assertEquals(1,pix.indexed);assertTrue(pix.known.isEmpty());assertTrue(pix.characters.isEmpty());assertTrue(pix.artists.isEmpty());
+        pixai.ignore(kantoku,false);assertEquals(List.of("kantoku"),labels(AssistRank.recommend(pixai,features,List.of(b),()->false).artists));
+        store.ignore(kimono,false);store.ignore(miku,false);store.ignore(skyRule,false);features=wdFeatures;
+        assertEquals(Set.of("传统服饰","晴空"),new HashSet<>(labels(forImages(a,b).known)));
+        assertEquals(List.of("初音未来"),labels(forImages(a,b).characters));
+        assertTrue(store.missing(new LibraryQuery(),0,Long.MAX_VALUE).isEmpty());
+    }
+    @Test public void previewOpensOnlyMatchedPhotosWithoutSelectingOrTagging()throws Exception{
+        Models.MediaItem a=picture("match","Pictures/","twintails=248"),b=picture("other","Pictures/","kimono=248");
+        Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id)));
+        try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
+            ActivitySmokeTest.drain();AssistActivity screen=controller.get();
+            ListView rows=child(screen.findViewById(android.R.id.content),ListView.class);clickRow(rows,"发现新特征");clickRow(rows,"双马尾");
+            AlertDialog actions=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            clickRow(actions.getListView(),"预览");
+            AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            GridView matches=child(dialog.getWindow().getDecorView(),GridView.class);
+            assertEquals(1,matches.getAdapter().getCount());assertEquals(a.id,matches.getAdapter().getItemId(0));
+            assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_POSITIVE).getVisibility());
+            matches.performItemClick(null,0,a.id);
+            Intent viewer=org.robolectric.Shadows.shadowOf(screen).getNextStartedActivity();
+            assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());assertTrue(viewer.getBooleanExtra("readOnlyReview",false));
+            assertEquals(List.of(a.id),SelectionStore.read(context,viewer.getStringExtra("selection")));
+            assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
+            assertTrue(store.ignores().isEmpty());assertTrue(store.featureRejections(a.id).isEmpty());
+        }
+    }
+    private static <T extends View> T child(View root,Class<T> type){
+        if(type.isInstance(root))return type.cast(root);
+        if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){T found=child(group.getChildAt(i),type);if(found!=null)return found;}
+        return null;
+    }
+    private static void clickRow(ListView list,String prefix){
+        for(int i=0;i<list.getAdapter().getCount();i++)if(list.getAdapter().getItem(i).toString().contains(prefix)){
+            assertTrue(list.performItemClick(null,i,list.getAdapter().getItemId(i)));return;
+        }
+        fail("No row for "+prefix);
     }
     @Test public void oldIndexSupportsNewMappingAndPauseOnlyLeavesMissingOrChanged()throws Exception{
         Models.MediaItem a=picture("a","Pictures/A/","kimono=245"),b=picture("b","Pictures/B/","kimono=233");

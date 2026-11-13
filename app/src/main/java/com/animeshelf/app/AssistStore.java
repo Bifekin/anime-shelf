@@ -28,6 +28,8 @@ final class AssistStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rejected(feature TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,PRIMARY KEY(feature,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_rejected_media ON assist_rejected(media_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_ignore_tags(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_ignore_features(feature TEXT PRIMARY KEY NOT NULL,label TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rating(media_id INTEGER PRIMARY KEY REFERENCES assist_scores(media_id) ON DELETE CASCADE,rating TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_media_rating(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
                 +"uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,rating TEXT NOT NULL)");
@@ -98,6 +100,30 @@ final class AssistStore {
         Map<Long,Boolean> result=new HashMap<>();
         try(Cursor c=db().rawQuery("SELECT tag_id,enabled FROM assist_personal",null)){while(c.moveToNext())result.put(c.getLong(0),c.getInt(1)!=0);}
         return result;
+    }
+    record Ignore(long tag,String feature,String label) {
+        boolean matches(AssistRank.Row row){
+            return tag>0?tag==row.tag:row.feature!=null&&feature.equals(row.feature.key());
+        }
+        String title(){return (tag>0?"已有标签":feature.startsWith("character:")?"角色":feature.startsWith("artist:")?"画师":"模型特征")+" · "+label;}
+    }
+    List<Ignore> ignores(){
+        List<Ignore> result=new ArrayList<>();
+        try(Cursor c=db().rawQuery("SELECT t.id,NULL,t.name FROM assist_ignore_tags i JOIN tags t ON t.id=i.tag_id"
+                +" UNION ALL SELECT 0,feature,label FROM assist_ignore_features",null)){
+            while(c.moveToNext())result.add(new Ignore(c.getLong(0),c.getString(1),c.getString(2)));
+        }
+        result.sort(Comparator.comparing(Ignore::label,String.CASE_INSENSITIVE_ORDER));return result;
+    }
+    void ignore(Ignore rule,boolean enabled){
+        SQLiteDatabase sql=db();
+        if(rule.tag()>0){
+            if(enabled)sql.execSQL("INSERT OR IGNORE INTO assist_ignore_tags(tag_id) VALUES(?)",new Object[]{rule.tag()});
+            else sql.delete("assist_ignore_tags","tag_id=?",new String[]{""+rule.tag()});
+        }else{
+            if(enabled)sql.execSQL("INSERT OR REPLACE INTO assist_ignore_features(feature,label) VALUES(?,?)",new Object[]{rule.feature(),rule.label()});
+            else sql.delete("assist_ignore_features","feature=?",new String[]{rule.feature()});
+        }
     }
     void personal(long tag,boolean enabled){
         db().execSQL("INSERT OR REPLACE INTO assist_personal(tag_id,enabled) VALUES(?,?)",new Object[]{tag,enabled?1:0});

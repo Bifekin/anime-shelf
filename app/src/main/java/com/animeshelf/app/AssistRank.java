@@ -165,6 +165,8 @@ final class AssistRank {
     static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
+        Set<Long> ignoredTags=new HashSet<>();Set<String> ignoredFeatures=new HashSet<>();
+        for(AssistStore.Ignore rule:store.ignores())if(rule.tag()>0)ignoredTags.add(rule.tag());else ignoredFeatures.add(rule.feature());
         Set<Long> manual=manualOnly(store,tags);
         Set<Long> authors=artistTags(store,tags);
         Set<Long> roles=characterTags(store);
@@ -182,7 +184,7 @@ final class AssistRank {
         }
         for(long id:indexedTags){
             if(stopped.getAsBoolean())return new Result();
-            if(manual.contains(id)||roles.contains(id)||!mapped.contains(id)&&!preferences.getOrDefault(id,"JK".equalsIgnoreCase(tags.label(id))))continue;
+            if(ignoredTags.contains(id)||manual.contains(id)||roles.contains(id)||!mapped.contains(id)&&!preferences.getOrDefault(id,"JK".equalsIgnoreCase(tags.label(id))))continue;
             Samples s=new Samples();samples(store,features,s,id,false);samples(store,features,s,id,true);
             if(!s.positive.isEmpty()||!s.negative.isEmpty())samples.put(id,s);
         }
@@ -195,9 +197,9 @@ final class AssistRank {
             Profile profile=new Profile(raw,features);
             PriorityQueue<Feature> top=new PriorityQueue<>(Comparator.comparingInt(f->value(raw,f.id)));
             int generalThreshold=store.engine.general;
-            for(Feature f:features)if(selectable(f)&&value(raw,f.id)>=generalThreshold&&!rejected.contains(f.key)){
+            for(Feature f:features)if(selectable(f)&&value(raw,f.id)>=generalThreshold&&!ignoredFeatures.contains(f.key)&&!rejected.contains(f.key)){
                 Long id=links.get(f.key);
-                if(id!=null&&(have.contains(id)||excluded.contains(id)||manual.contains(id)||roles.contains(id)))continue;
+                if(id!=null&&(ignoredTags.contains(id)||have.contains(id)||excluded.contains(id)||manual.contains(id)||roles.contains(id)))continue;
                 top.add(f);if(top.size()>LIMIT_PER_IMAGE)top.poll();
             }
             for(Feature f:top){
@@ -210,9 +212,9 @@ final class AssistRank {
                 Row row=new Row(id,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,score);
             }
             PriorityQueue<Feature> characters=new PriorityQueue<>(Comparator.comparingInt((Feature f)->value(raw,f.id)).thenComparingInt(f->f.id));
-            for(Feature f:features)if(role(f)&&value(raw,f.id)>=store.engine.role&&!rejected.contains(f.key())){
+            for(Feature f:features)if(role(f)&&value(raw,f.id)>=store.engine.role&&!ignoredFeatures.contains(f.key())&&!rejected.contains(f.key())){
                 long tag=links.getOrDefault(f.key(),0L);
-                if(tag>0&&(have.contains(tag)||excluded.contains(tag)||manual.contains(tag)))continue;
+                if(tag>0&&(ignoredTags.contains(tag)||have.contains(tag)||excluded.contains(tag)||manual.contains(tag)))continue;
                 characters.add(f);if(characters.size()>3)characters.poll();
             }
             for(Feature f:characters){
@@ -221,9 +223,9 @@ final class AssistRank {
                 Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
             }
             Feature author=Collections.disjoint(have,authors)?topArtist(raw,artistFeatures):null;
-            if(author!=null&&!rejected.contains(author.key())){
+            if(author!=null&&!ignoredFeatures.contains(author.key())&&!rejected.contains(author.key())){
                 long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
-                if(name!=null&&!reservedRating(name)&&(tag==0||!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
+                if(name!=null&&!reservedRating(name)&&(tag==0||!ignoredTags.contains(tag)&&!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
                     Row row=new Row(tag,author,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,author.id));
                 }
             }

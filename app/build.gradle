@@ -33,7 +33,8 @@ android {
         autoTag {
             initWith debug
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.4'
+            versionNameSuffix '-autotag.5'
+            ndk { abiFilters 'arm64-v8a' }
             manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
@@ -74,7 +75,7 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(110) }
+    variant.outputs.each { it.versionCode.set(111) }
 }
 
 dependencies {
