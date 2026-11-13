@@ -33,9 +33,7 @@ final class AutoTagStore {
                 +"media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id),"
                 +"FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS autotag_added_relation ON autotag_added(media_id,tag_id)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_scan(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL,"
-                +"scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,"
-                +"total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '')");
+        ModelTasks.install(db);
         AssistStore.install(db);
     }
     SQLiteDatabase db(){return library.getWritableDatabase();}
@@ -77,8 +75,8 @@ final class AutoTagStore {
     boolean cache(Models.MediaItem item,String digest,byte[] vector,String token){
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
-            Scan active=scan();
-            if(active==null||!token.equals(active.token)||!"RUNNING".equals(active.state)||!current(item))return false;
+            Scan active=attempt(token);
+            if(active==null||!"RUNNING".equals(active.state)||!current(item))return false;
             ContentValues row=new ContentValues();
             row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
             row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);
@@ -179,25 +177,17 @@ final class AutoTagStore {
     }
     static final class Scan {
         final String token,scope,state,message;
-        final int done,failed,total;
-        Scan(Cursor c){token=c.getString(0);scope=c.getString(1);state=c.getString(2);done=c.getInt(3);failed=c.getInt(4);total=c.getInt(5);message=c.getString(6);}
+        final String kind;final long id,created,updated;
+        final int done,failed,total,preparing;
+        Scan(Cursor c){token=c.getString(0);scope=c.getString(1);state=c.getString(2);done=c.getInt(3);failed=c.getInt(4);total=c.getInt(5);message=c.getString(6);
+            id=c.getLong(7);kind=c.getString(8);created=c.getLong(9);updated=c.getLong(10);preparing=c.getInt(11);}
         boolean active(){return "RUNNING".equals(state)||"PAUSING".equals(state);}
     }
-    Scan scan(){
-        try(Cursor c=db().rawQuery("SELECT token,scope,state,done,failed,total,message FROM autotag_scan WHERE slot=1",null)){
-            return c.moveToFirst()?new Scan(c):null;
-        }
-    }
-    void start(String token,String scope){
-        db().execSQL("INSERT OR REPLACE INTO autotag_scan(slot,token,scope,state) VALUES(1,?,?,'RUNNING')",new Object[]{token,scope});
-    }
-    void requestPause(){
-        db().execSQL("UPDATE autotag_scan SET state='PAUSING' WHERE slot=1 AND state='RUNNING'");
-    }
-    void progress(String token,int done,int failed,int total){
-        db().execSQL("UPDATE autotag_scan SET done=?,failed=?,total=? WHERE slot=1 AND token=?",new Object[]{done,failed,total,token});
-    }
-    void finish(String token,String state,String message){
-        db().execSQL("UPDATE autotag_scan SET state=?,message=? WHERE slot=1 AND token=?",new Object[]{state,message,token});
-    }
+    private ModelTasks tasks(){return new ModelTasks(library);}
+    Scan scan(){return tasks().latest(ModelTasks.VISUAL);}
+    Scan attempt(String token){return tasks().attempt(ModelTasks.VISUAL,token);}
+    void start(String token,String scope){tasks().start(ModelTasks.VISUAL,token,scope);}
+    void requestPause(){Scan task=scan();if(task!=null)tasks().pause(task.token);}
+    void progress(String token,int done,int failed,int total){tasks().progress(token,done,failed,total);}
+    void finish(String token,String state,String message){tasks().finish(token,state,message);}
 }

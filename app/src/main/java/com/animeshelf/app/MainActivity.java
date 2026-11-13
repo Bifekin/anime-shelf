@@ -342,6 +342,7 @@ public class MainActivity extends BaseGalleryActivity {
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}
         if(index==NavigationMenu.FILE_TASKS){startActivity(new Intent(this,FileJobsActivity.class));return;}
+        if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_TASKS){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelTasksActivity"));return;}
         if(index==NavigationMenu.PROTECTION){startActivity(new Intent(this,VaultActivity.class));return;}
         if(index==NavigationMenu.ALBUMS)showSection(1);else if(index==NavigationMenu.FOLDERS)showSection(3);else if(index==NavigationMenu.NESTED)showSection(4);else if(index==NavigationMenu.TAGS)showSection(2);else if(index==NavigationMenu.RATINGS)showSection(5);
         else if(index==NavigationMenu.BOOKMARKS)startActivity(new Intent(this,ToolsActivity.class).putExtra("bookmarks",true));else if(index==NavigationMenu.SETTINGS)startActivity(new Intent(this,ToolsActivity.class));else if(index==NavigationMenu.IMPORT)importMedia();

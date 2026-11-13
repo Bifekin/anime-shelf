@@ -35,7 +35,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);
         selection=getIntent().getStringExtra("selection");
-        try{ids=SelectionStore.read(this,selection);loadEngine(AssistEngine.selected(this));}
+        try{ids=SelectionStore.read(this,selection);String requested=getIntent().getStringExtra("taskModel");
+            loadEngine(requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested));}
         catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
         discovery=state!=null&&state.getBoolean("discovery");
         showCharacters=state!=null&&state.getBoolean("characters");
@@ -88,7 +89,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             try{
                 List<Models.MediaItem> current=currentStore.index.media(ids);
                 AssistRank.Result found=AssistRank.recommend(currentStore,currentFeatures,current,()->request!=generation);
-                AutoTagStore.Scan job=currentStore.scan();
+                AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
                     images=current;result=found;render();showProgress(job);
                     if(engine==AssistEngine.WD&&!AssistScanService.running&&!AutoTagScanService.running&&WdModel.installed(this,engine)&&found.indexed<current.size()
@@ -101,13 +102,13 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void progress(){
         TaskUi.worker.execute(()->{
-            AutoTagStore.Scan job=store.scan();runOnUiThread(()->{if(alive()&&registered)showProgress(job);});
+            AutoTagStore.Scan job=store.scan(spec);runOnUiThread(()->{if(alive()&&registered)showProgress(job);});
         });
     }
     private void showProgress(AutoTagStore.Scan job){
-        boolean mine=job!=null&&spec.equals(job.scope);
+        boolean mine=job!=null&&spec.equals(job.scope),live=mine&&job.token.equals(AssistScanService.liveToken);
         String note=AssistScanService.running?
-                (AssistScanService.pausing?"正在暂停…":mine?(job.total==0?"准备模型 "+job.done+"%":"识别中 · 本次已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
+                (AssistScanService.pausing?"正在暂停…":live?(job.preparing>=0?"准备模型 "+job.preparing+"%":"识别中 · 已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
                 mine?(job.active()?"上次识别已中断，可继续":job.message):"";
         status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
@@ -323,6 +324,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void menu(View anchor){
         PopupMenu m=new PopupMenu(this,anchor);
+        m.getMenu().add("模型任务").setOnMenuItemClickListener(i->{startActivity(new Intent(this,ModelTasksActivity.class));return true;});
         m.getMenu().add("切换识别模型").setOnMenuItemClickListener(i->{chooseEngine();return true;});
         m.getMenu().add("撤销上一批新增标签").setOnMenuItemClickListener(i->{
             TagUi.confirm(this,"撤销上一批辅助标注？","只移除这次批量应用新增的标签关联。",()->work(()->{int n=store.undo();if(n>0)changed();return n;},
@@ -330,13 +332,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         m.getMenu().add("管理本批已排除项").setOnMenuItemClickListener(i->{exclusions();return true;});
         m.getMenu().add("全局忽略管理").setOnMenuItemClickListener(i->{manageIgnores();return true;});
         m.getMenu().add("重新显示本次忽略").setEnabled(!ignored.isEmpty()).setOnMenuItemClickListener(i->{ignored.clear();render();return true;});
-        m.getMenu().add("继续上次识别任务").setOnMenuItemClickListener(i->{work(store::scan,s->{
-            if(s==null||"DONE".equals(s.state)){Ui.toast(this,"没有未完成的识别任务");return;}
-            AssistEngine saved=AssistEngine.ofRequest(s.scope);
-            if(WdModel.installed(this,saved))AssistScanService.launch(this,s.scope,null,false);
-            else modelDialog(this,saved,()->AssistScanService.launch(this,s.scope,null,false),()->AssistScanService.launch(this,s.scope,null,true),
-                    ()->{pendingImport=s.scope;startActivityForResult(importIntent(),IMPORT);});
-        });return true;});
         m.show();
     }
     private void ignoreGlobally(AssistStore.Ignore rule,boolean returnToManager){
@@ -380,7 +375,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 .setSingleChoiceItems(new String[]{AssistEngine.WD.title,AssistEngine.PIXAI.title+"（较慢）"},engine.ordinal(),(d,i)->{
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
-                        loadEngine(next);next.select(this);getIntent().removeExtra("autoStarted");
+                        loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
                         result=new AssistRank.Result();ignored.clear();render();showProgress(null);refresh();
                     }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
                 }).setNegativeButton("取消",null).show();

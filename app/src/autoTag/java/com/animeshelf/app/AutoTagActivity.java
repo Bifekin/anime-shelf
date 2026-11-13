@@ -87,6 +87,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void menu(View anchor){
         if(busy)return;
         PopupMenu m=new PopupMenu(this,anchor);
+        m.getMenu().add("模型任务").setOnMenuItemClickListener(item->{startActivity(new Intent(this,ModelTasksActivity.class));return true;});
         m.getMenu().add("查看已排除图片").setOnMenuItemClickListener(item->{mode="excluded";checked.clear();page=0;exclusionAfter=0;loadPage();return true;});
         if(!skipped.isEmpty())m.getMenu().add("重新显示本次跳过").setOnMenuItemClickListener(item->{skipped.clear();find();return true;});
         m.getMenu().add("恢复使用已标注示例").setOnMenuItemClickListener(item->{examples.clear();backToResults();refresh();return true;});
@@ -155,7 +156,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private void next(){if(busy)return;page++;loadPage();}
     private String request(){return new AutoTagScanService.Request(scope,tag,new ArrayList<>(examples)).json();}
-    private AssistEngine engine(){return AssistEngine.selected(this);}
+    private AssistEngine engine(){String requested=getIntent().getStringExtra("taskModel");return requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested);}
     private String wdRequest(){return engine().request(AssistScanService.scope(scope.json(),tag));}
     private void manageAssist(){
         AssistStore assist=new AssistStore(db,engine());
@@ -201,7 +202,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(AutoTagScanService.running){
-            AutoTagScanService.pause=true;status.setText("正在暂停，已完成的索引会保留…");
+            AutoTagScanService.requestPause(this);status.setText("正在暂停，已完成的索引会保留…");
             worker.execute(store::requestPause);return;
         }
         if(!AutoTagModel.installed(this)){

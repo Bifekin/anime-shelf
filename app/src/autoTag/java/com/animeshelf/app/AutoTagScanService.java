@@ -15,6 +15,7 @@ public final class AutoTagScanService extends Service {
     static final String CHANNEL="autotag_scan";
     static final int NOTICE=185;
     static volatile boolean running, pause;
+    static volatile String liveToken;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     static final class Request {
         final LibraryQuery query;
@@ -37,8 +38,9 @@ public final class AutoTagScanService extends Service {
         c.startForegroundService(intent);
     }
     static void changed(Context c){
-        c.sendBroadcast(new Intent(c.getPackageName()+".AUTO_TAG_CHANGED").setPackage(c.getPackageName()));
+        c.sendBroadcast(new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName()));
     }
+    static void requestPause(Context c){if(running){pause=true;changed(c);}}
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
@@ -46,14 +48,13 @@ public final class AutoTagScanService extends Service {
         if(spec==null||AssistScanService.running){stopSelf(id);return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"自动补标索引",NotificationManager.IMPORTANCE_LOW));
-        running=true;pause=false;
+        String token=UUID.randomUUID().toString();liveToken=token;running=true;pause=false;
         startForeground(NOTICE,notification(spec,"正在准备视觉索引",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        worker.execute(()->run(spec,intent.getData(),intent.getBooleanExtra("mirror",false),manager,id));
+        worker.execute(()->run(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false),manager));
         return START_NOT_STICKY;
     }
     private Notification notification(String spec,String text,boolean ongoing){
-        long tag=0;try{tag=Request.parse(spec).tag;}catch(Exception ignored){}
-        Intent open=new Intent(this,AutoTagActivity.class).putExtra("tag",tag).putExtra("request",spec);
+        Intent open=new Intent(this,ModelTasksActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent p=PendingIntent.getActivity(this,NOTICE,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
                 .setContentTitle("次元相册 · 自动补标").setContentText(text).setContentIntent(p)
@@ -62,23 +63,24 @@ public final class AutoTagScanService extends Service {
     private boolean canNotify(){
         return Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
-    private void run(String spec,Uri imported,boolean mirror,NotificationManager nm,int startId){
+    private void run(String token,String spec,Uri imported,boolean mirror,NotificationManager nm){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-        String token=UUID.randomUUID().toString(),state="PAUSED",message="已暂停，可继续扫描";
+        String state="PAUSED",message="已暂停，可继续扫描";
         AutoTagStore store=new AutoTagStore(AppDatabase.get(this));
+        ModelTasks tasks=new ModelTasks(store.library);
         long[] lastCheck={-1000};boolean[] invalid={false};
         BooleanSupplier stopped=()->{
             if(pause||Thread.currentThread().isInterrupted())return true;
             long now=SystemClock.elapsedRealtime();
             if(now-lastCheck[0]>=350){
-                AutoTagStore.Scan saved=store.scan();invalid[0]=saved==null||!token.equals(saved.token)||!"RUNNING".equals(saved.state);
+                AutoTagStore.Scan saved=store.attempt(token);invalid[0]=saved==null||!"RUNNING".equals(saved.state);
                 lastCheck[0]=now;
             }
             return invalid[0];
         };
         try{
-            Request request=Request.parse(spec);store.start(token,spec);changed(this);
-            IntConsumer download=percent->{if(canNotify()&&percent%5==0)nm.notify(NOTICE,notification(spec,"下载视觉模型 "+percent+"%",true));};
+            store.start(token,spec);changed(this);Request request=Request.parse(spec);
+            IntConsumer download=percent->{if(percent%5==0){tasks.preparing(token,percent);if(canNotify())nm.notify(NOTICE,notification(spec,"准备视觉模型 "+percent+"%",true));}};
             if(!AutoTagModel.install(this,imported,mirror,stopped,download)||stopped.getAsBoolean())return;
             try(AutoTagModel model=new AutoTagModel(this)){
                 Stats result=scan(this,store,request,token,stopped,model::embedding,
@@ -86,16 +88,16 @@ public final class AutoTagScanService extends Service {
                             if(canNotify())nm.notify(NOTICE,notification(spec,"已处理 "+done+" 张，失败 "+failed+" 张",true));
                         });
                 if(!stopped.getAsBoolean()){
-                    state="DONE";message="扫描结束：新增索引 "+result.done+" 张"+(result.failed==0?"":"，未能处理 "+result.failed+" 张");
+                    state=result.failed==0?"DONE":"PARTIAL";message="本次新增索引 "+result.done+" 张"+(result.failed==0?"":"，未能处理 "+result.failed+" 张");
                 }
             }
         }catch(Exception e){if(!pause){state="ERROR";message=SidecarManager.message(e);}}
-        catch(LinkageError e){state="ERROR";message="设备无法加载视觉识别运行库";}
+        catch(OutOfMemoryError|LinkageError e){state="ERROR";message="设备无法运行视觉识别模型";}
         finally{
             try{store.finish(token,state,message);}finally{
                 String summary=message;
                 new Handler(Looper.getMainLooper()).post(()->{
-                    running=false;stopForeground(STOP_FOREGROUND_REMOVE);
+                    liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
                     if(canNotify())nm.notify(NOTICE+1,notification(spec,summary,false));
                     changed(this);stopSelf();
                 });
@@ -110,6 +112,7 @@ public final class AutoTagScanService extends Service {
         SmartRule.Sql scope=store.scope(request.query);
         int total=store.counts(request.query)[0];
         Stats stats=new Stats();byte[] buffer=new byte[128*1024];
+        store.progress(token,0,0,total);
         long ceiling=store.ceiling(),last=0;
         for(Models.MediaItem image:store.missingExamples(request.tag,request.examples)){
             if(!waitForIdle(c,stopped))break;

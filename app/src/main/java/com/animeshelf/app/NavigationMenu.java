@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 import android.app.*;
+import android.content.*;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
@@ -12,10 +13,10 @@ import java.util.function.IntConsumer;
 
 /** Primary navigation; counters use the same predicates as destination galleries. */
 public final class NavigationMenu {
-    public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18;
-    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务"};
-    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks"};
-    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks};
+    public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18,MODEL_TASKS=19;
+    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务"};
+    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks"};
+    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
     public static Map<Integer,Integer> counts(AppDatabase db){
         Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED};
@@ -26,7 +27,7 @@ public final class NavigationMenu {
     private static final int[] COLLECTIONS={ALBUMS,FOLDERS,TAGS,RATINGS,FAVORITES,NESTED};
     private static final int[] BROWSE={ALL,PENDING,TRASH,OFFLINE,VIDEOS};
     private static final int[] TOOLS={SEARCH,IMPORT,PROTECTION};
-    private static final int[] TASKS={METADATA_TASKS,FILE_TASKS};
+    private static final int[] TASKS=BuildConfig.AUTO_TAG?new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS}:new int[]{METADATA_TASKS,FILE_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){
         Dialog dialog=new Dialog(activity);
@@ -63,24 +64,37 @@ public final class NavigationMenu {
         dialog.show();
         if(window!=null)window.setLayout(drawerWidth,-1);
 
+        if(BuildConfig.AUTO_TAG){
+            BroadcastReceiver changes=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
+                TaskUi.worker.execute(()->{try{int count=new ModelTasks(AppDatabase.get(activity)).count();
+                    activity.runOnUiThread(()->showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,count));}catch(Exception ignored){}});
+            }};
+            IntentFilter filter=new IntentFilter(activity.getPackageName()+ModelTasks.CHANGED);
+            if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);
+            else activity.registerReceiver(changes,filter);
+            dialog.setOnDismissListener(d->activity.unregisterReceiver(changes));
+        }
+
         TaskUi.worker.execute(()->{
             try{
                 Map<Integer,Integer> values=counts(AppDatabase.get(activity));
                 values.put(FILE_TASKS,FileJobs.get(activity).countLogs(true));
+                if(BuildConfig.AUTO_TAG)values.put(MODEL_TASKS,new ModelTasks(AppDatabase.get(activity)).count());
                 activity.runOnUiThread(()->{
                     if(!dialog.isShowing()||activity.isFinishing())return;
-                    java.text.NumberFormat format=java.text.NumberFormat.getIntegerInstance();
                     for(Map.Entry<Integer,TextView> item:badges.entrySet()){
                         Integer count=values.get(item.getKey());
                         if(count==null)continue;
-                        TextView badge=item.getValue();
-                        String value=format.format(count);
-                        badge.setText(value);
-                        dialog.findViewById(IDS[item.getKey()]).setContentDescription(LABELS[item.getKey()]+"，"+value+(item.getKey()==FILE_TASKS?" 项未完成":""));
+                        showCount(activity,dialog,item.getValue(),item.getKey(),count);
                     }
                 });
             }catch(Exception ignored){}
         });
+    }
+    private static void showCount(Activity activity,Dialog dialog,TextView badge,int index,int count){
+        if(!dialog.isShowing()||activity.isFinishing()||activity.isDestroyed())return;
+        String value=java.text.NumberFormat.getIntegerInstance().format(count);badge.setText(value);
+        dialog.findViewById(IDS[index]).setContentDescription(LABELS[index]+"，"+value+(index==FILE_TASKS||index==MODEL_TASKS?" 项未完成":""));
     }
 
     private static void section(Activity activity,LinearLayout root,String title,int[] destinations,int columns,

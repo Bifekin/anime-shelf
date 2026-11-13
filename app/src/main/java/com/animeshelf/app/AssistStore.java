@@ -34,7 +34,6 @@ final class AssistStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_batch(id INTEGER PRIMARY KEY AUTOINCREMENT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_added(batch_id INTEGER NOT NULL REFERENCES assist_batch(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id,tag_id),FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_added_relation ON assist_added(media_id,tag_id)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS assist_scan(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL,scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '')");
     }
     private static boolean hasTable(SQLiteDatabase db,String name){
         try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{name})){return c.moveToFirst();}
@@ -93,7 +92,7 @@ final class AssistStore {
     boolean cache(Models.MediaItem item,String digest,byte[] packed,String token){
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
-            AutoTagStore.Scan scan=scan();if(scan==null||!token.equals(scan.token)||!"RUNNING".equals(scan.state)||!index.current(item))return false;
+            AutoTagStore.Scan scan=attempt(token);if(scan==null||!"RUNNING".equals(scan.state)||!index.current(item))return false;
             ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",engine.id);row.put("uri",item.uri);row.put("bytes",item.size);
             row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);row.put("digest",digest);row.put("scores",packed);
             sql.insertWithOnConflict(engine.table,null,row,SQLiteDatabase.CONFLICT_REPLACE);sql.setTransactionSuccessful();return true;
@@ -114,6 +113,16 @@ final class AssistStore {
         try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+join()+" WHERE "+s.where,AutoTagStore.args(s))){
             c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
         }
+    }
+    int[] counts(List<Long> ids){
+        int[] result=new int[2];
+        for(int i=0;i<ids.size();i+=BulkMetadataEdit.PAGE){
+            List<Long> part=ids.subList(i,Math.min(i+BulkMetadataEdit.PAGE,ids.size()));
+            try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+                    +" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",part.stream().map(String::valueOf).toArray(String[]::new))){
+                c.moveToFirst();result[0]+=c.getInt(0);result[1]+=c.getInt(1);
+            }
+        }return result;
     }
     List<Models.MediaItem> missing(LibraryQuery q,long after,long ceiling){
         SmartRule.Sql s=index.scope(q);
@@ -264,11 +273,12 @@ final class AssistStore {
         final long tag; final String feature,name; final List<Models.MediaItem> images;
         Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this.tag=tag;this.feature=feature;this.name=name;this.images=images;}
     }
-    AutoTagStore.Scan scan(){
-        try(Cursor c=db().rawQuery("SELECT token,scope,state,done,failed,total,message FROM assist_scan WHERE slot=1",null)){return c.moveToFirst()?new AutoTagStore.Scan(c):null;}
-    }
-    void start(String token,String scope){db().execSQL("INSERT OR REPLACE INTO assist_scan(slot,token,scope,state) VALUES(1,?,?,'RUNNING')",new Object[]{token,scope});}
-    void pause(){db().execSQL("UPDATE assist_scan SET state='PAUSING' WHERE slot=1 AND state='RUNNING'");}
-    void progress(String token,int done,int failed,int total){db().execSQL("UPDATE assist_scan SET done=?,failed=?,total=? WHERE token=?",new Object[]{done,failed,total,token});}
-    void finish(String token,String state,String message){db().execSQL("UPDATE assist_scan SET state=?,message=? WHERE token=?",new Object[]{state,message,token});}
+    private ModelTasks tasks(){return new ModelTasks(library);}
+    AutoTagStore.Scan scan(){return tasks().latest(ModelTasks.RECOGNITION);}
+    AutoTagStore.Scan scan(String scope){return tasks().latest(ModelTasks.RECOGNITION,scope);}
+    AutoTagStore.Scan attempt(String token){return tasks().attempt(ModelTasks.RECOGNITION,token);}
+    void start(String token,String scope){tasks().start(ModelTasks.RECOGNITION,token,scope);}
+    void pause(){AutoTagStore.Scan task=scan();if(task!=null)tasks().pause(task.token);}
+    void progress(String token,int done,int failed,int total){tasks().progress(token,done,failed,total);}
+    void finish(String token,String state,String message){tasks().finish(token,state,message);}
 }
