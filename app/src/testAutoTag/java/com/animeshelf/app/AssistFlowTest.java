@@ -51,9 +51,7 @@ public class AssistFlowTest {
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a)))));
         AssistRank.Result two=forImages(b);
         assertTrue(two.known.isEmpty());assertEquals(Set.of("夜景","短发","和服"),new HashSet<>(labels(two.novel)));
-        assertEquals("R18",two.ratings.get(b.id));assertNull(store.rating(b.id));assertTrue(tags(b).isEmpty());
-        store.rating(b,"R18");assertEquals("R18",store.rating(b.id));assertTrue(tags(b).isEmpty());
-        store.rating(b,null);assertNull(store.rating(b.id));
+        assertEquals(List.of("R18"),labels(two.ratings));assertEquals(Set.of(b.id),two.ratings.get(0).scores.keySet());assertTrue(tags(b).isEmpty());
     }
     @Test public void confirmOnlySelectedAndUndoLeavesOriginalOrReaddedRelations()throws Exception{
         Models.MediaItem a=picture("a","Pictures/","twintails=242"),b=picture("b","Pictures/","twintails=242");
@@ -232,18 +230,79 @@ public class AssistFlowTest {
     }
     @Test public void modelSwitchKeepsBothCachesAndConfirmedRating()throws Exception{
         Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","explicit=240");
-        store.rating(a,"R18");
+        assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R18","R18",List.of(a)))));
+        long rating=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
         AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);
         List<AssistRank.Feature> original=features;
         features=AssistRank.load(context,AssistEngine.PIXAI);
-        assertNull(pixai.score(a.id));assertEquals("R18",pixai.rating(a.id));
+        assertNull(pixai.score(a.id));assertEquals(Set.of(rating),tags(a));
         String request=AssistEngine.PIXAI.request("selection:test");
         assertEquals("selection:test",AssistEngine.payload(request));assertEquals(AssistEngine.PIXAI,AssistEngine.ofRequest(request));
         pixai.start("pixai",request);
-        assertTrue(pixai.cache(a,"image",AssistStore.pack(values("hakurei_reimu=240","rating:g=250")),"pixai"));
-        assertEquals(List.of("博丽灵梦"),labels(AssistRank.recommend(pixai,features,List.of(a),()->false).characters));
+        assertTrue(pixai.cache(a,"image",AssistStore.pack(values("hakurei_reimu=240","rating:q=250")),"pixai"));
+        AssistRank.Result switched=AssistRank.recommend(pixai,features,List.of(a),()->false);
+        assertEquals(List.of("博丽灵梦"),labels(switched.characters));assertEquals(List.of("R16"),labels(switched.ratings));
         features=original;assertEquals(List.of("初音未来"),labels(forImages(a).characters));
         assertNotNull(store.digest("image"));assertNotNull(pixai.digest("image"));
-        assertEquals("R18",store.rating(a.id));
+        assertEquals(Set.of(rating),tags(a));
+    }
+    @Test public void ratingGroupsApplyOnlyCheckedImagesAndUndoPreservesExistingTags()throws Exception{
+        Models.MediaItem a=picture("first","Pictures/","explicit=244","questionable=240"),b=picture("second","Pictures/","explicit=233"),
+                c=picture("third","Pictures/","questionable=225"),known=picture("fourth","Pictures/","explicit=240"),
+                unknown=picture("fifth","Pictures/","general=254","questionable=100");
+        long r16=db.createTag("r-16"),manual=db.createTag("收藏标签");
+        db.addTagToMedia(known.id,r16,"MANUAL",1);db.addTagToMedia(a.id,manual,"MANUAL",1);
+        AssistRank.Result found=forImages(a,b,c,known,unknown);
+        assertEquals(List.of("R18","R16"),labels(found.ratings));assertTrue(found.novel.isEmpty());assertTrue(found.known.isEmpty());
+        assertEquals(Set.of(a.id,b.id,known.id),found.ratings.get(0).scores.keySet());assertEquals(Set.of(a.id,c.id),found.ratings.get(1).scores.keySet());
+        store.reject("rating:R18",0,List.of(a),false);
+        AssistRank.Result rejected=forImages(a,b);assertEquals(Set.of(b.id),rejected.ratings.get(0).scores.keySet());assertEquals(Set.of(a.id),rejected.ratings.get(1).scores.keySet());
+        store.reject("rating:R18",0,List.of(a),true);
+        AssistStore.Ignore rule=new AssistStore.Ignore(0,"rating:R18","R18");store.ignore(rule,true);assertEquals(List.of("R16"),labels(forImages(a,b,c).ratings));store.ignore(rule,false);
+        assertEquals(4,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R18","R18",List.of(a,known)),
+                new AssistStore.Confirmation(r16,"rating:R16","R16",List.of(c,a)))));
+        long r18=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
+        assertEquals(Set.of(manual,r16,r18),tags(a));assertTrue(tags(b).isEmpty());assertEquals(Set.of(r16),tags(c));
+        assertEquals(Set.of(r16,r18),tags(known));assertTrue(tags(unknown).isEmpty());
+        TagGroups groups=new TagGroups(db);assertEquals(Set.of(r16,r18),new HashSet<>(groups.shortcuts(groups.create("分级"))));
+        try(Cursor q=store.db().rawQuery("SELECT status FROM sidecar_jobs WHERE media_id=?",new String[]{""+c.id})){
+            assertTrue(q.moveToFirst());assertEquals("PENDING",q.getString(0));
+        }
+        assertEquals(4,store.undo());assertEquals(Set.of(manual),tags(a));assertTrue(tags(c).isEmpty());assertEquals(Set.of(r16),tags(known));
+    }
+    @Test public void ratingCandidateCanBeConfirmedAsABatchFromTheRecommendationScreen()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/","explicit=248"),b=picture("b","Pictures/","explicit=244"),
+                c=picture("c","Pictures/","questionable=240");
+        Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id,c.id)));
+        try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
+            ActivitySmokeTest.drain();AssistActivity screen=controller.get();View root=screen.findViewById(android.R.id.content);
+            ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 推荐 2/3 张");
+            AlertDialog actions=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();clickRow(actions.getListView(),"核对并加入本批");
+            ActivitySmokeTest.drain();AlertDialog grid=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
+            matches.performItemClick(null,1,b.id);grid.getButton(AlertDialog.BUTTON_POSITIVE).performClick();ActivitySmokeTest.drain();
+            assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
+            ActivitySmokeTest.text(root,"应用已确认标签 · 1 项").performClick();
+            AlertDialog apply=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("应用 1 项标签？",org.robolectric.Shadows.shadowOf(apply).getTitle());
+            apply.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            ActivitySmokeTest.drain();long r18=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
+            assertTrue("Batch confirmation creates a formal R18 tag",r18>0);assertEquals(Set.of(r18),tags(a));assertTrue(tags(b).isEmpty());assertTrue(tags(c).isEmpty());
+        }
+    }
+    @Test public void upgradeMigratesOnlyCurrentConfirmedRatingsWithoutReplacingManualTags(){
+        Models.MediaItem a=picture("one","Pictures/","explicit=244"),b=picture("changed","Pictures/","explicit=230"),
+                c=picture("manual","Pictures/","explicit=230"),d=picture("old","Pictures/","questionable=234");
+        long manual=db.createTag("R16");db.addTagToMedia(c.id,manual,"MANUAL",1);
+        store.db().execSQL("CREATE TABLE assist_media_rating(media_id INTEGER PRIMARY KEY,uri TEXT,bytes INTEGER,modified INTEGER,width INTEGER,height INTEGER,rating TEXT)");
+        store.db().execSQL("INSERT INTO assist_media_rating SELECT media_id,uri,bytes,modified,width,height,'R18' FROM assist_scores WHERE media_id IN(?,?,?)",new Object[]{a.id,b.id,c.id});
+        store.db().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{b.id});
+        store.db().execSQL("CREATE TABLE assist_rating(media_id INTEGER PRIMARY KEY,rating TEXT)");
+        store.db().execSQL("INSERT INTO assist_rating VALUES(?,'R16')",new Object[]{d.id});
+        db.close();
+        long r18=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
+        assertTrue(r18>0);assertEquals(Set.of(r18),tags(a));assertTrue(tags(b).isEmpty());assertEquals(Set.of(manual,r18),tags(c));assertEquals(Set.of(manual),tags(d));
+        db.close();assertEquals(Set.of(r18),tags(a));assertNotNull(store.score(a.id));
     }
 }

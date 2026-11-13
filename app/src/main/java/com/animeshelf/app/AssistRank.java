@@ -14,7 +14,7 @@ final class AssistRank {
         final int id,category;
         final String key,label;
         Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));}
-        String key(){return category==4?"character:"+key:category==1?"artist:"+key:key;}
+        String key(){return category==4?"character:"+key:category==1?"artist:"+key:ratingCandidate(this)?"rating:"+key:key;}
     }
     private static final Map<String,String> ROLES=Map.ofEntries(
             Map.entry("hatsune_miku","初音未来"),Map.entry("hakurei_reimu","博丽灵梦"),Map.entry("kirisame_marisa","雾雨魔理沙"),
@@ -34,6 +34,7 @@ final class AssistRank {
             Map.entry("indoors","室内"),Map.entry("scenery","风景"),Map.entry("cityscape","城市景观"),
             Map.entry("cherry_blossoms","樱花"),Map.entry("flower","花"),Map.entry("sailor_collar","水手领"),
             Map.entry("black_hair","黑发"),Map.entry("white_hair","白发"),Map.entry("blonde_hair","金发"));
+    static final Feature R16=new Feature(-1,"R16",9),R18=new Feature(-1,"R18",9);
     static List<Feature> load(Context context)throws IOException{
         return load(context,AssistEngine.WD);
     }
@@ -53,11 +54,22 @@ final class AssistRank {
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
     static boolean role(Feature f){return f.category==4;}
     static boolean artist(Feature f){return f.category==1;}
+    static boolean ratingCandidate(Feature f){return f==R16||f==R18;}
+    static Feature ratingFeature(String key){return "rating:R16".equals(key)?R16:"rating:R18".equals(key)?R18:null;}
     static boolean linkable(Feature f){return selectable(f)||role(f)||artist(f);}
-    static boolean reservedRating(String name){
-        if(name==null)return false;
-        String n=name.trim().toLowerCase(Locale.ROOT).replace("-","").replace(" ","");
-        return n.equals("r16")||n.equals("r18");
+    static boolean reservedRating(String name){return ratingLevel(name)!=null;}
+    static String ratingLevel(String name){
+        if(name==null)return null;
+        String n=name.trim().toUpperCase(Locale.ROOT).replace("-","").replace(" ","");
+        return n.equals("R16")||n.equals("R18")?n:null;
+    }
+    static long ratingTag(TagDraft draft,String level){
+        long best=0;
+        for(Models.Tag tag:draft.tags.values())if(level.equals(ratingLevel(tag.name))){
+            if(level.equals(tag.name))return tag.id;
+            if(best==0||tag.id<best)best=tag.id;
+        }
+        return best;
     }
     static boolean artistPrefix(String name){
         if(name==null)return false;
@@ -89,12 +101,11 @@ final class AssistRank {
         final Map<Long,Integer> scores=new LinkedHashMap<>();
         Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
         void add(long id,int score){scores.merge(id,score,Math::max);}
-        String key(){if(feature!=null&&artist(feature))return feature.key();return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);}
+        String key(){if(feature!=null&&(artist(feature)||ratingCandidate(feature)))return feature.key();return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);}
         int peak(){return Collections.max(scores.values());}
     }
     static final class Result {
-        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>();
-        final Map<Long,String> ratings=new LinkedHashMap<>();
+        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>(),ratings=new ArrayList<>();
         int indexed;
     }
     private static final class Profile {
@@ -168,6 +179,8 @@ final class AssistRank {
         Set<Long> ignoredTags=new HashSet<>();Set<String> ignoredFeatures=new HashSet<>();
         for(AssistStore.Ignore rule:store.ignores())if(rule.tag()>0)ignoredTags.add(rule.tag());else ignoredFeatures.add(rule.feature());
         Set<Long> manual=manualOnly(store,tags);
+        long r16=ratingTag(tags,R16.key),r18=ratingTag(tags,R18.key);
+        List<Feature> ratingFeatures=new ArrayList<>();for(Feature f:features)if(f.category==9)ratingFeatures.add(f);
         Set<Long> authors=artistTags(store,tags);
         Set<Long> roles=characterTags(store);
         for(Feature f:features)if(role(f)&&links.containsKey(f.key()))roles.add(links.get(f.key()));
@@ -239,23 +252,31 @@ final class AssistRank {
                 String name=tags.label(e.getKey());if(name==null)return;
                 Row row=new Row(e.getKey(),null,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,e.getValue());
             });
-            String rating=store.rating(image.id);if(rating==null)rating=rating(raw,features);else rating+="（已确认）";
-            if(rating!=null)result.ratings.put(image.id,rating);
+            addRatings(rows,image.id,raw,ratingFeatures,r16,r18,have,excluded,rejected,ignoredTags,ignoredFeatures);
         }
-        for(Row row:rows.values())(row.feature!=null&&artist(row.feature)?result.artists:row.feature!=null&&role(row.feature)?result.characters:
+        for(Row row:rows.values())(ratingCandidate(row.feature)?result.ratings:row.feature!=null&&artist(row.feature)?result.artists:row.feature!=null&&role(row.feature)?result.characters:
                 row.tag>0?result.known:result.novel).add(row);
         Comparator<Row> order=Comparator.comparingInt(Row::peak).reversed().thenComparing(Row::key);
         result.known.sort(order);result.novel.sort(order);result.characters.sort(order);result.artists.sort(order);
+        result.ratings.sort(Comparator.comparing((Row row)->row.title).reversed());
         return result;
     }
-    static String rating(byte[] raw,List<Feature> features){
+    private static void addRatings(Map<String,Row> rows,long image,byte[] raw,List<Feature> features,long r16,long r18,
+                                   Set<Long> have,Set<Long> excluded,Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
         int explicit=0,questionable=0,sensitive=0;
         for(Feature f:features)if(f.category==9){
             if("explicit".equals(f.key)||"rating:e".equals(f.key))explicit=value(raw,f.id);
             if("questionable".equals(f.key)||"rating:q".equals(f.key))questionable=value(raw,f.id);
             if("sensitive".equals(f.key)||"rating:s".equals(f.key))sensitive=value(raw,f.id);
         }
-        return explicit>=166?"R18":questionable>=166||sensitive>=204?"R16":null;
+        if(explicit>=166)addRating(rows,image,R18,r18,explicit,have,excluded,rejected,ignoredTags,ignoredFeatures);
+        if(questionable>=166||sensitive>=204)addRating(rows,image,R16,r16,Math.max(questionable,sensitive),have,excluded,rejected,ignoredTags,ignoredFeatures);
+    }
+    private static void addRating(Map<String,Row> rows,long image,Feature level,long tag,int score,Set<Long> have,Set<Long> excluded,
+                                  Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
+        String key=level.key();
+        if(have.contains(tag)||excluded.contains(tag)||ignoredTags.contains(tag)||rejected.contains(key)||ignoredFeatures.contains(key))return;
+        rows.computeIfAbsent(key,k->new Row(tag,level,level.key)).add(image,score);
     }
     static List<Feature> featuresFor(AssistStore store,List<Feature> features,long tag){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
