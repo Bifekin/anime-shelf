@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 public final class AutoTagActivity extends BaseGalleryActivity {
-    private static final int IMPORT=151, PICK_PAGE=96;
+    private static final int IMPORT=151, IMPORT_WD=152, PICK_PAGE=96;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Set<Long> checked=new LinkedHashSet<>();
     private final List<Long> examples=new ArrayList<>();
@@ -54,7 +54,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         controls=new LinearLayout(this);root.addView(controls);
         rowButton(controls,"搜索范围",()->chooseScope(false));
         rowButton(controls,"挑选示例",this::pickExamples);
-        scan=rowButton(controls,"扫描索引",this::scan);
+        scan=rowButton(controls,"示例索引",this::scan);
         status=Ui.muted(this,"");status.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
         LinearLayout row=new LinearLayout(this);root.addView(row);
         search=rowButton(row,"查找候选",this::find);
@@ -89,6 +89,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         m.getMenu().add("查看已排除图片").setOnMenuItemClickListener(item->{mode="excluded";checked.clear();page=0;exclusionAfter=0;loadPage();return true;});
         if(!skipped.isEmpty())m.getMenu().add("重新显示本次跳过").setOnMenuItemClickListener(item->{skipped.clear();find();return true;});
         m.getMenu().add("恢复使用已标注示例").setOnMenuItemClickListener(item->{examples.clear();backToResults();refresh();return true;});
+        m.getMenu().add("关联动漫识别特征").setOnMenuItemClickListener(item->{mapFeature();return true;});
+        m.getMenu().add("管理模型关联与示例推荐").setOnMenuItemClickListener(item->{manageAssist();return true;});
+        m.getMenu().add("扫描动漫识别索引").setOnMenuItemClickListener(item->{scanWd();return true;});
         m.getMenu().add("从文件导入模型").setOnMenuItemClickListener(item->{
             if(!AutoTagScanService.running)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),IMPORT);
             else Ui.toast(this,"请先暂停当前扫描");
@@ -151,7 +154,43 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private void next(){if(busy)return;page++;loadPage();}
     private String request(){return new AutoTagScanService.Request(scope,tag,new ArrayList<>(examples)).json();}
+    private String wdRequest(){return AssistScanService.scope(scope.json(),tag);}
+    private void manageAssist(){
+        AssistStore assist=new AssistStore(db);
+        work(()->{
+            TagDraft draft=TagDraft.load(db,Collections.emptyList());
+            if(AssistRank.manualOnly(assist,draft).contains(tag))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+            return assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
+        },enabled->new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
+                .setMessage("示例推荐用于标签编辑器，会参考本标签已确认的示例和排除记录。解除关联只移除手动设置。")
+                .setPositiveButton(enabled?"关闭示例推荐":"开启示例推荐",(d,w)->work(()->{assist.personal(tag,!enabled);return true;},ok->Ui.toast(this,"设置已保存")))
+                .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
+                .setNegativeButton("取消",null).show());
+    }
+    private void mapFeature(){
+        work(()->{
+            TagDraft draft=TagDraft.load(db,Collections.emptyList());
+            if(AssistRank.manualOnly(new AssistStore(db),draft).contains(tag))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+            List<AssistRank.Feature> out=new ArrayList<>();
+            for(AssistRank.Feature f:AssistRank.load(this))if(AssistRank.selectable(f))out.add(f);
+            out.sort(Comparator.comparing(f->f.label));
+            return out;
+        },features->AssistActivity.searchable(this,"关联动漫识别特征",features,
+                f->f.label.equals(f.key)?f.label:f.label+" · "+f.key,
+                f->TagUi.confirm(this,"关联“"+f.label+"”？","下次可用该特征查询旧图。关联本身不会添加标签。",()->work(()->{
+                    new AssistStore(db).map(f.key,tag);return true;
+                },done->{Ui.toast(this,"已关联，可查找已识别图片");find();}))));
+    }
+    private void scanWd(){
+        if(AssistScanService.running){AssistScanService.requestPause(this);return;}
+        if(AutoTagScanService.running){Ui.toast(this,"请先暂停视觉索引扫描");return;}
+        if(!WdModel.installed(this)){
+            AssistActivity.modelDialog(this,()->AssistScanService.launch(this,wdRequest(),null,false),
+                    ()->AssistScanService.launch(this,wdRequest(),null,true),()->startActivityForResult(AssistActivity.importIntent(),IMPORT_WD));
+        }else AssistScanService.launch(this,wdRequest(),null,false);
+    }
     private void scan(){
+        if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(AutoTagScanService.running){
             AutoTagScanService.pause=true;status.setText("正在暂停，已完成的索引会保留…");
             worker.execute(store::requestPause);return;
@@ -175,12 +214,14 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         launch(uri,request,false);
     }
     private void launch(android.net.Uri uri,String request,boolean mirror){
+        if(AssistScanService.running){Ui.toast(this,"请先暂停动漫识别");return;}
         try{AutoTagScanService.start(this,request,uri,mirror);Ui.toast(this,"索引任务已启动，可以返回图库");status.setText("正在准备视觉索引…");}
         catch(RuntimeException e){Ui.toast(this,SidecarManager.message(e));}
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(code==IMPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null)launch(data.getData(),request());
+        if(code==IMPORT_WD&&result==RESULT_OK&&data!=null&&data.getData()!=null)AssistScanService.launch(this,wdRequest(),data.getData(),false);
     }
     private void refresh(){
         if(!alive()||refreshing)return;
@@ -189,6 +230,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         worker.execute(()->{
             try{
                 AutoTagStore.Scan saved=store.scan();int[] counts=store.counts(current);long batch=store.lastBatch(tag);
+                AssistStore assist=new AssistStore(db);int[] wd=assist.counts(current);AutoTagStore.Scan recognition=assist.scan();
                 runOnUiThread(()->{
                     refreshing=false;
                     if(!alive())return;
@@ -200,8 +242,11 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                         else if(saved.active())note="\n上次扫描已中断，可继续";
                         else note="\n"+saved.message;
                     }
-                    status.setText(scopeName+" · 已索引 "+counts[1]+" / "+counts[0]+" 张 · 待扫描 "+(counts[0]-counts[1])+" 张"+note);
-                    scan.setText(AutoTagScanService.running?"暂停扫描":saved!=null&&(saved.active()||"PAUSED".equals(saved.state))?"继续扫描":"扫描索引");
+                    String wdNote=AssistScanService.running?" · "+(AssistScanService.pausing?"正在暂停":"正在识别"):
+                            recognition!=null&&wdRequest().equals(recognition.scope)&&!recognition.message.isEmpty()?" · "+recognition.message:"";
+                    status.setText(scopeName+" · 示例索引 "+counts[1]+" / "+counts[0]+" 张"+note
+                            +"\n动漫识别 "+wd[1]+" / "+wd[0]+" 张 · 待扫描 "+(wd[0]-wd[1])+" 张"+wdNote);
+                    scan.setText(AutoTagScanService.running||AssistScanService.running?"暂停扫描":saved!=null&&(saved.active()||"PAUSED".equals(saved.state))?"继续扫描":"示例索引");
                     render();
                 });
             }catch(Exception e){runOnUiThread(()->{refreshing=false;if(alive())status.setText(SidecarManager.message(e));});}
@@ -210,7 +255,21 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void find(){
         mode="results";
         LibraryQuery current=scope;List<Long> sample=new ArrayList<>(examples);Set<Long> hidden=new HashSet<>(skipped);int token=generation+1;
-        work(()->AutoTagRank.rank(store,current,tag,sample,hidden,()->generation!=token||Thread.currentThread().isInterrupted()),result->{
+        work(()->{
+            java.util.function.BooleanSupplier stopped=()->generation!=token||Thread.currentThread().isInterrupted();
+            AssistStore assist=new AssistStore(db);
+            if(AssistRank.manualOnly(assist,TagDraft.load(db,Collections.emptyList())).contains(tag))
+                throw new IllegalArgumentException("画师、角色和分级请手动维护");
+            AssistRank.Backfill recognition=AssistRank.backfill(assist,AssistRank.load(this),current,tag,sample,hidden,stopped);
+            Map<Long,Integer> wd=recognition.scores();
+            AutoTagRank.Result visual=AutoTagRank.rank(store,current,tag,sample,hidden,stopped);
+            Map<Long,Models.MediaItem> media=new HashMap<>();for(Models.MediaItem m:store.media(new ArrayList<>(wd.keySet())))media.put(m.id,m);
+            Map<Long,Models.MediaItem> combined=new LinkedHashMap<>();
+            for(long id:wd.keySet())if(media.containsKey(id))combined.put(id,media.get(id));
+            for(Models.MediaItem m:visual.images())combined.putIfAbsent(m.id,m);
+            List<Models.MediaItem> rows=new ArrayList<>(combined.values());if(rows.size()>AutoTagRank.LIMIT)rows=rows.subList(0,AutoTagRank.LIMIT);
+            return new AutoTagRank.Result(rows,Math.max(visual.examples(),recognition.examples()),Math.max(visual.matched(),combined.size()));
+        },result->{
             images.clear();images.addAll(result.images());exampleCount=result.examples();totalCandidates=result.matched();resultsVisible=true;
             checked.retainAll(ids(images));render();
         });
@@ -289,8 +348,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                 "已排除 · 已选 "+checked.size()+(images.isEmpty()?" · 本页没有排除记录":""):
                 "已选 "+checked.size()+" 张 · "+(examples.isEmpty()?"使用已标注图片":("手选 "+examples.size()+" 张示例"));
         if(results&&resultsVisible){
-            text+="\n"+(exampleCount==0?"没有已索引的示例，请先扫描索引或挑选示例":
-                    "采用 "+exampleCount+" 张示例 · 显示 "+images.size()+" / "+totalCandidates+" 个候选 · 已跳过 "+skipped.size());
+            text+="\n"+(exampleCount==0&&images.isEmpty()?"没有匹配的动漫识别结果，也没有已索引的示例":
+                    (exampleCount==0?"动漫识别":("动漫识别或 "+exampleCount+" 张示例"))
+                    +" · 显示 "+images.size()+" / "+totalCandidates+" 个候选 · 已跳过 "+skipped.size());
         }
         selection.setText(busy?"正在处理…":text);adapter.notifyDataSetChanged();
     }
@@ -322,7 +382,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         registered=true;refresh();status.postDelayed(tick,1400);
     }
     private final Runnable tick=new Runnable(){
-        @Override public void run(){if(registered){if(AutoTagScanService.running)refresh();status.postDelayed(this,1400);}}
+        @Override public void run(){if(registered){if(AutoTagScanService.running||AssistScanService.running)refresh();status.postDelayed(this,1400);}}
     };
     @Override protected void onStop(){
         if(registered){registered=false;unregisterReceiver(changes);status.removeCallbacks(tick);}

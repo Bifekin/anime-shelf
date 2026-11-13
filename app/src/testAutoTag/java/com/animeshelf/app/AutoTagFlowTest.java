@@ -117,7 +117,7 @@ public class AutoTagFlowTest {
         try(ActivityController<AutoTagActivity> controller=Robolectric.buildActivity(AutoTagActivity.class,
                 new Intent(context,AutoTagActivity.class).putExtra("tag",tag)).setup()){
             AutoTagActivity activity=controller.get();View root=activity.getWindow().getDecorView();
-            assertNotNull(button(root,"搜索范围"));assertNotNull(button(root,"挑选示例"));assertNotNull(button(root,"扫描索引"));
+            assertNotNull(button(root,"搜索范围"));assertNotNull(button(root,"挑选示例"));assertNotNull(button(root,"示例索引"));
             assertFalse(button(root,"批量应用").isEnabled());
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(250,TimeUnit.MILLISECONDS);
         }

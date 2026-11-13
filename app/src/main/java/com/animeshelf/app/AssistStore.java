@@ -1,0 +1,204 @@
+package com.animeshelf.app;
+
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.util.*;
+import java.util.zip.*;
+
+/** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
+final class AssistStore {
+    static final String MODEL="wd-vit-v3-35f23693-bgr448-v1";
+    static final String JOIN=" LEFT JOIN assist_scores w ON w.media_id=m.id AND w.model='"+MODEL+"'"
+            +" AND m.uri=w.uri AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
+            +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";
+    final AppDatabase library;
+    final AutoTagStore index;
+    AssistStore(AppDatabase library){this.library=library;index=new AutoTagStore(library);}
+    SQLiteDatabase db(){return library.getWritableDatabase();}
+    static void install(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_scores(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
+                +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,scores BLOB NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS assist_digest ON assist_scores(model,digest)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_mapping(feature TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS assist_mapping_tag ON assist_mapping(tag_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_rejected(feature TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,PRIMARY KEY(feature,media_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS assist_rejected_media ON assist_rejected(media_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_rating(media_id INTEGER PRIMARY KEY REFERENCES assist_scores(media_id) ON DELETE CASCADE,rating TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_batch(id INTEGER PRIMARY KEY AUTOINCREMENT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_added(batch_id INTEGER NOT NULL REFERENCES assist_batch(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id,tag_id),FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS assist_added_relation ON assist_added(media_id,tag_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_scan(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL,scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '')");
+    }
+    static byte[] pack(byte[] data){
+        Deflater deflater=new Deflater(Deflater.BEST_SPEED);
+        try{
+            deflater.setInput(data);deflater.finish();
+            byte[] out=new byte[data.length+96];int n=deflater.deflate(out,1,out.length-1);
+            if(!deflater.finished()||n>=data.length){out=new byte[data.length+1];System.arraycopy(data,0,out,1,data.length);return out;}
+            out[0]=1;return Arrays.copyOf(out,n+1);
+        }finally{deflater.end();}
+    }
+    static byte[] unpack(byte[] data,int length){
+        if(data==null||data.length<2)return null;
+        if(data[0]==0)return data.length==length+1?Arrays.copyOfRange(data,1,data.length):null;
+        if(data[0]!=1)return null;
+        Inflater inflater=new Inflater();
+        try{inflater.setInput(data,1,data.length-1);byte[] raw=new byte[length];int n=inflater.inflate(raw);return n==length&&inflater.finished()?raw:null;}
+        catch(DataFormatException error){return null;}finally{inflater.end();}
+    }
+    boolean cache(Models.MediaItem item,String digest,byte[] packed,String token){
+        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
+        try{
+            AutoTagStore.Scan scan=scan();if(scan==null||!token.equals(scan.token)||!"RUNNING".equals(scan.state)||!index.current(item))return false;
+            ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
+            row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);row.put("digest",digest);row.put("scores",packed);
+            sql.insertWithOnConflict("assist_scores",null,row,SQLiteDatabase.CONFLICT_REPLACE);sql.setTransactionSuccessful();return true;
+        }finally{sql.endTransaction();}
+    }
+    byte[] digest(String digest){
+        try(Cursor c=db().rawQuery("SELECT scores FROM assist_scores WHERE model=? AND digest=? LIMIT 1",new String[]{MODEL,digest})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    byte[] score(long id){
+        try(Cursor c=db().rawQuery("SELECT w.scores FROM media m"+JOIN+" WHERE m.id=? AND "+AutoTagStore.LIVE,new String[]{""+id})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    int[] counts(LibraryQuery q){
+        SmartRule.Sql s=index.scope(q);
+        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+JOIN+" WHERE "+s.where,AutoTagStore.args(s))){
+            c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
+        }
+    }
+    List<Models.MediaItem> missing(LibraryQuery q,long after,long ceiling){
+        SmartRule.Sql s=index.scope(q);
+        return library.rawMedia("SELECT m.* FROM media m"+JOIN+" WHERE "+s.where+" AND w.scores IS NULL AND m.id>? AND m.id<=? ORDER BY m.id LIMIT 48",AutoTagStore.args(s,after,ceiling));
+    }
+    Map<String,Long> mappings(){
+        Map<String,Long> map=new HashMap<>();
+        try(Cursor c=db().rawQuery("SELECT feature,tag_id FROM assist_mapping",null)){while(c.moveToNext())map.put(c.getString(0),c.getLong(1));}
+        return map;
+    }
+    void map(String feature,long tag){
+        db().execSQL("INSERT OR REPLACE INTO assist_mapping(feature,tag_id) VALUES(?,?)",new Object[]{feature,tag});
+    }
+    void unmap(long tag){db().delete("assist_mapping","tag_id=?",new String[]{""+tag});}
+    Map<Long,Boolean> personal(){
+        Map<Long,Boolean> result=new HashMap<>();
+        try(Cursor c=db().rawQuery("SELECT tag_id,enabled FROM assist_personal",null)){while(c.moveToNext())result.put(c.getLong(0),c.getInt(1)!=0);}
+        return result;
+    }
+    void personal(long tag,boolean enabled){
+        db().execSQL("INSERT OR REPLACE INTO assist_personal(tag_id,enabled) VALUES(?,?)",new Object[]{tag,enabled?1:0});
+    }
+    boolean rejected(String feature,long id){
+        try(Cursor c=db().rawQuery("SELECT 1 FROM assist_rejected WHERE feature=? AND media_id=?",new String[]{feature,""+id})){return c.moveToFirst();}
+    }
+    Set<String> featureRejections(long id){
+        Set<String> result=new HashSet<>();
+        try(Cursor c=db().rawQuery("SELECT feature FROM assist_rejected WHERE media_id=?",new String[]{""+id})){while(c.moveToNext())result.add(c.getString(0));}
+        return result;
+    }
+    Set<Long> tagsFor(long id,boolean excluded){
+        Set<Long> result=new HashSet<>();
+        try(Cursor c=db().rawQuery("SELECT tag_id FROM "+(excluded?"autotag_excluded":"media_tags")+" WHERE media_id=?",new String[]{""+id})){
+            while(c.moveToNext())result.add(c.getLong(0));
+        }
+        return result;
+    }
+    void reject(String feature,long tag,List<Models.MediaItem> chosen,boolean undo){
+        if(tag>0){index.exclude(tag,chosen,undo);return;}
+        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
+            for(Models.MediaItem m:chosen)if(undo||index.current(m)){
+                if(undo)sql.delete("assist_rejected","feature=? AND media_id=?",new String[]{feature,""+m.id});
+                else sql.execSQL("INSERT OR IGNORE INTO assist_rejected(feature,media_id) VALUES(?,?)",new Object[]{feature,m.id});
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+    int apply(List<Confirmation> decisions)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
+                Map<Long,Set<Long>> additions=new LinkedHashMap<>();Map<Long,Boolean> current=new HashMap<>();
+                Map<Long,Set<Long>> existing=new HashMap<>(),excluded=new HashMap<>();
+                Map<Long,Set<String>> rejected=new HashMap<>();Map<String,Long> mappings=mappings();
+                for(Confirmation c:decisions){
+                    if(c.images.isEmpty())continue;
+                    if(AssistRank.reserved(c.name))throw new IllegalArgumentException("画师、角色和分级请单独维护");
+                    List<Models.MediaItem> eligible=new ArrayList<>();
+                    for(Models.MediaItem m:c.images){
+                        if(!current.computeIfAbsent(m.id,k->index.current(m)))continue;
+                        if(c.feature!=null&&rejected.computeIfAbsent(m.id,this::featureRejections).contains(c.feature))continue;
+                        eligible.add(m);
+                    }
+                    if(eligible.isEmpty())continue;
+                    long tag=c.tag;
+                    if(tag==0){
+                        Long mapped=mappings.get(c.feature);tag=mapped==null?library.createTag(c.name):mapped;
+                        map(c.feature,tag);mappings.put(c.feature,tag);
+                    }else if(c.feature!=null)map(c.feature,tag);
+                    Set<Long> picked=additions.computeIfAbsent(tag,k->new LinkedHashSet<>());
+                    for(Models.MediaItem m:eligible){
+                        if(excluded.computeIfAbsent(m.id,k->tagsFor(k,true)).contains(tag)
+                                ||existing.computeIfAbsent(m.id,k->tagsFor(k,false)).contains(tag))continue;
+                        picked.add(m.id);
+                    }
+                }
+                int count=0;long batch=0;
+                for(Map.Entry<Long,Set<Long>> e:additions.entrySet())if(!e.getValue().isEmpty()){
+                    if(batch==0){ContentValues value=new ContentValues();value.putNull("id");batch=sql.insertOrThrow("assist_batch",null,value);}
+                    List<Long> ids=new ArrayList<>(e.getValue());
+                    BulkMetadataEdit.tags(library,ids,Collections.singletonList(e.getKey()),Collections.emptyList(),null);
+                    for(long id:ids)sql.execSQL("INSERT INTO assist_added(batch_id,media_id,tag_id) VALUES(?,?,?)",new Object[]{batch,id,e.getKey()});
+                    count+=ids.size();
+                }
+                sql.setTransactionSuccessful();return count;
+            }finally{sql.endTransaction();}
+        }
+    }
+    int undo()throws Exception{
+        synchronized(SidecarManager.LOCK){
+            SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
+                long batch;
+                try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(id),0) FROM assist_batch",null)){c.moveToFirst();batch=c.getLong(0);}
+                if(batch==0)return 0;
+                Map<Long,List<Long>> rows=new LinkedHashMap<>();
+                try(Cursor c=sql.rawQuery("SELECT a.tag_id,a.media_id FROM assist_added a JOIN media m ON m.id=a.media_id WHERE a.batch_id=? AND m.deleted=0",new String[]{""+batch})){
+                    while(c.moveToNext())rows.computeIfAbsent(c.getLong(0),k->new ArrayList<>()).add(c.getLong(1));
+                }
+                int count=0;for(Map.Entry<Long,List<Long>> e:rows.entrySet()){
+                    BulkMetadataEdit.tags(library,e.getValue(),Collections.emptyList(),Collections.singletonList(e.getKey()),null);count+=e.getValue().size();
+                }
+                sql.delete("assist_batch","id=? AND NOT EXISTS(SELECT 1 FROM assist_added WHERE batch_id=assist_batch.id)",new String[]{""+batch});
+                sql.setTransactionSuccessful();return count;
+            }finally{sql.endTransaction();}
+        }
+    }
+    static final class Confirmation {
+        final long tag; final String feature,name; final List<Models.MediaItem> images;
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this.tag=tag;this.feature=feature;this.name=name;this.images=images;}
+    }
+    String rating(long id){
+        try(Cursor c=db().rawQuery("SELECT rating FROM assist_rating WHERE media_id=?",new String[]{""+id})){return c.moveToFirst()?c.getString(0):null;}
+    }
+    void rating(Models.MediaItem m,String value){
+        if(!"R16".equals(value)&&!"R18".equals(value)&&value!=null)throw new IllegalArgumentException("分级无效");
+        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
+            if(index.current(m)&&score(m.id)!=null){
+                if(value==null)sql.delete("assist_rating","media_id=?",new String[]{""+m.id});
+                else sql.execSQL("INSERT OR REPLACE INTO assist_rating(media_id,rating) VALUES(?,?)",new Object[]{m.id,value});
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+    AutoTagStore.Scan scan(){
+        try(Cursor c=db().rawQuery("SELECT token,scope,state,done,failed,total,message FROM assist_scan WHERE slot=1",null)){return c.moveToFirst()?new AutoTagStore.Scan(c):null;}
+    }
+    void start(String token,String scope){db().execSQL("INSERT OR REPLACE INTO assist_scan(slot,token,scope,state) VALUES(1,?,?,'RUNNING')",new Object[]{token,scope});}
+    void pause(){db().execSQL("UPDATE assist_scan SET state='PAUSING' WHERE slot=1 AND state='RUNNING'");}
+    void progress(String token,int done,int failed,int total){db().execSQL("UPDATE assist_scan SET done=?,failed=?,total=? WHERE token=?",new Object[]{done,failed,total,token});}
+    void finish(String token,String state,String message){db().execSQL("UPDATE assist_scan SET state=?,message=? WHERE token=?",new Object[]{state,message,token});}
+}

@@ -1,0 +1,236 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.database.Cursor;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+
+final class AssistRank {
+    static final int THRESHOLD=112, LIMIT_PER_IMAGE=18;
+    static final class Feature {
+        final int id,category;
+        final String key,label;
+        Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=ALIASES.getOrDefault(key,key.replace('_',' '));}
+    }
+    private static final Map<String,String> ALIASES=Map.ofEntries(
+            Map.entry("blue_sky","蓝天"),Map.entry("night","夜景"),Map.entry("night_sky","夜空"),
+            Map.entry("twintails","双马尾"),Map.entry("short_hair","短发"),Map.entry("long_hair","长发"),
+            Map.entry("serafuku","水手服"),Map.entry("kimono","和服"),Map.entry("yukata","浴衣"),
+            Map.entry("school_uniform","校服"),Map.entry("sunset","夕阳"),Map.entry("cloud","云"),
+            Map.entry("sky","天空"),Map.entry("starry_sky","星空"),Map.entry("rain","雨"),
+            Map.entry("snow","雪"),Map.entry("ponytail","马尾"),Map.entry("braid","麻花辫"),
+            Map.entry("glasses","眼镜"),Map.entry("ribbon","缎带"),Map.entry("outdoors","户外"),
+            Map.entry("indoors","室内"),Map.entry("scenery","风景"),Map.entry("cityscape","城市景观"),
+            Map.entry("cherry_blossoms","樱花"),Map.entry("flower","花"),Map.entry("sailor_collar","水手领"),
+            Map.entry("black_hair","黑发"),Map.entry("white_hair","白发"),Map.entry("blonde_hair","金发"));
+    static List<Feature> load(Context context)throws IOException{
+        List<Feature> result=new ArrayList<>();
+        try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open("wd-tags.tsv"),StandardCharsets.UTF_8))){
+            for(String line;(line=in.readLine())!=null;){
+                int split=line.lastIndexOf('\t');
+                if(split<1)throw new IOException("模型标签表格式无效");
+                result.add(new Feature(result.size(),line.substring(0,split),Integer.parseInt(line.substring(split+1))));
+            }
+        }
+        return result;
+    }
+    static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
+    static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
+    static boolean reserved(String name){
+        if(name==null)return false;
+        String n=name.trim().toLowerCase(Locale.ROOT).replace("-","").replace(" ","");
+        return n.equals("r16")||n.equals("r18")||n.startsWith("画师:")||n.startsWith("角色:")||n.startsWith("画师：")
+                ||n.startsWith("角色：")||n.startsWith("artist:")||n.startsWith("character:");
+    }
+    static Set<Long> manualOnly(AssistStore store,TagDraft tags){
+        Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(reserved(t.name))ids.add(t.id);
+        try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
+                +" WHERE lower(trim(g.name)) IN ('画师','角色','作者','插画师','artist','artists','character','characters')",null)){
+            while(c.moveToNext())ids.add(c.getLong(0));
+        }
+        return ids;
+    }
+    static final class Row {
+        final long tag;final Feature feature;final String title;
+        final Map<Long,Integer> scores=new LinkedHashMap<>();
+        Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
+        void add(long id,int score){scores.merge(id,score,Math::max);}
+        String key(){return tag>0?"t"+tag:"f"+feature.key;}
+        int peak(){return Collections.max(scores.values());}
+    }
+    static final class Result {
+        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>();
+        final Map<Long,String> ratings=new LinkedHashMap<>();
+        int indexed;
+    }
+    private static final class Profile {
+        final byte[] scores;
+        final int[] top;
+        final float norm;
+        Profile(byte[] scores,List<Feature> features){
+            this.scores=scores;int[] buffer=new int[features.size()];int n=0;float squared=0;
+            for(Feature f:features)if(selectable(f)&&value(scores,f.id)>60){
+                int v=value(scores,f.id)-60;buffer[n++]=f.id;squared+=v*v;
+            }
+            top=Arrays.copyOf(buffer,n);norm=(float)Math.sqrt(squared);
+        }
+        float similarity(Profile other){
+            if(norm==0||other.norm==0)return 0;
+            float dot=0;
+            for(int i:top)dot+=(value(scores,i)-60)*Math.max(0,value(other.scores,i)-60);
+            return dot/(norm*other.norm);
+        }
+    }
+    private static final class Samples {
+        final List<Profile> positive=new ArrayList<>(),negative=new ArrayList<>();
+        float fit(Profile profile){
+            float best=0,second=0,against=0;
+            for(Profile p:positive){float v=profile.similarity(p);if(v>best){second=best;best=v;}else if(v>second)second=v;}
+            for(Profile p:negative)against=Math.max(against,profile.similarity(p));
+            return .8f*best+.2f*second-.45f*against;
+        }
+    }
+    private static void samples(AssistStore store,List<Feature> features,Samples out,long tag,boolean negative){
+        List<Profile> target=negative?out.negative:out.positive;
+        String relation=negative?"autotag_excluded":"media_tags";
+        String query="SELECT m.id,w.scores FROM "+relation+" r JOIN media m ON m.id=r.media_id"+AssistStore.JOIN
+                +" WHERE r.tag_id=? AND "+AutoTagStore.LIVE+" AND w.scores IS NOT NULL"+(negative?"":" AND r.confirmed=1")
+                +" ORDER BY ((m.id*73856093)&2147483647) LIMIT 24";
+        try(Cursor c=store.db().rawQuery(query,new String[]{""+tag})){
+            while(c.moveToNext()&&target.size()<12){
+                byte[] data=AssistStore.unpack(c.getBlob(1),features.size());if(data==null)continue;
+                Profile p=new Profile(data,features);
+                if(target.stream().noneMatch(old->p.similarity(old)>.97f))target.add(p);
+            }
+        }
+    }
+    private static Map<String,Long> matched(AssistStore store,TagDraft tags,List<Feature> features){
+        Map<String,Long> result=store.mappings();
+        Map<String,Long> normalized=new HashMap<>();
+        tags.names.forEach((name,id)->normalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
+        for(Feature f:features)if(selectable(f)&&!result.containsKey(f.key)){
+            Long id=normalized.get(f.key);
+            if(id==null)id=normalized.get(f.label.toLowerCase(Locale.ROOT));
+            if(id!=null)result.put(f.key,id);
+        }
+        return result;
+    }
+    static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped){
+        TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
+        Map<String,Long> links=matched(store,tags,features);
+        Set<Long> manual=manualOnly(store,tags);
+        Map<Long,Boolean> preferences=store.personal();
+        Set<Long> mapped=new HashSet<>(links.values());Map<Long,Samples> samples=new LinkedHashMap<>();
+        Set<Long> indexedTags=new LinkedHashSet<>();
+        try(Cursor c=store.db().rawQuery("SELECT t.tag_id,COUNT(*) n FROM media_tags t JOIN media m ON m.id=t.media_id"
+                +AssistStore.JOIN+" WHERE w.scores IS NOT NULL AND t.confirmed=1 AND "+AutoTagStore.LIVE+" GROUP BY t.tag_id ORDER BY n DESC LIMIT 100",null)){
+            while(c.moveToNext())indexedTags.add(c.getLong(0));
+        }
+        for(long id:indexedTags){
+            if(stopped.getAsBoolean())return new Result();
+            if(manual.contains(id)||!mapped.contains(id)&&!preferences.getOrDefault(id,"JK".equalsIgnoreCase(tags.label(id))))continue;
+            Samples s=new Samples();samples(store,features,s,id,false);samples(store,features,s,id,true);
+            if(!s.positive.isEmpty()||!s.negative.isEmpty())samples.put(id,s);
+        }
+        Map<String,Row> rows=new LinkedHashMap<>();Result result=new Result();
+        for(Models.MediaItem image:images){
+            if(stopped.getAsBoolean())return new Result();
+            byte[] raw=AssistStore.unpack(store.score(image.id),features.size());if(raw==null)continue;result.indexed++;
+            Set<Long> have=store.tagsFor(image.id,false),excluded=store.tagsFor(image.id,true);
+            Set<String> rejected=store.featureRejections(image.id);
+            Profile profile=new Profile(raw,features);
+            PriorityQueue<Feature> top=new PriorityQueue<>(Comparator.comparingInt(f->value(raw,f.id)));
+            for(Feature f:features)if(selectable(f)&&value(raw,f.id)>=THRESHOLD&&!rejected.contains(f.key)){
+                Long id=links.get(f.key);
+                if(id!=null&&(have.contains(id)||excluded.contains(id)||manual.contains(id)))continue;
+                top.add(f);if(top.size()>LIMIT_PER_IMAGE)top.poll();
+            }
+            for(Feature f:top){
+                long id=links.getOrDefault(f.key,0L);
+                String name=id==0?f.label:tags.label(id);if(name==null)continue;
+                Samples s=samples.get(id);float fit=s==null?0:s.fit(profile);
+                if("JK".equalsIgnoreCase(name)&&(!preferences.getOrDefault(id,true)||s==null||s.positive.isEmpty()||fit<.59f))continue;
+                int score=value(raw,f.id)+(s==null?0:Math.round((fit-.35f)*48));
+                if(score<THRESHOLD)continue;
+                Row row=new Row(id,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,score);
+            }
+            Map<Long,Integer> personal=new HashMap<>();
+            for(Map.Entry<Long,Samples> e:samples.entrySet()){
+                long id=e.getKey();if(mapped.contains(id)||have.contains(id)||excluded.contains(id))continue;
+                Samples s=e.getValue();if(s.positive.size()<2)continue;
+                float fit=s.fit(profile);if(fit>=.60f)personal.put(id,Math.round(fit*205));
+            }
+            personal.entrySet().stream().sorted(Map.Entry.<Long,Integer>comparingByValue().reversed()).limit(4).forEach(e->{
+                String name=tags.label(e.getKey());if(name==null)return;
+                Row row=new Row(e.getKey(),null,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,e.getValue());
+            });
+            String rating=store.rating(image.id);if(rating==null)rating=rating(raw,features);else rating+="（已确认）";
+            if(rating!=null)result.ratings.put(image.id,rating);
+        }
+        for(Row row:rows.values())(row.tag>0?result.known:result.novel).add(row);
+        Comparator<Row> order=Comparator.comparingInt(Row::peak).reversed().thenComparing(Row::key);
+        result.known.sort(order);result.novel.sort(order);
+        return result;
+    }
+    static String rating(byte[] raw,List<Feature> features){
+        int explicit=0,questionable=0,sensitive=0;
+        for(Feature f:features)if(f.category==9){
+            if("explicit".equals(f.key))explicit=value(raw,f.id);
+            if("questionable".equals(f.key))questionable=value(raw,f.id);
+            if("sensitive".equals(f.key))sensitive=value(raw,f.id);
+        }
+        return explicit>=166?"R18":questionable>=166||sensitive>=204?"R16":null;
+    }
+    static List<Feature> featuresFor(AssistStore store,List<Feature> features,long tag){
+        TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
+        Map<String,Long> mapped=matched(store,tags,features);
+        if("JK".equalsIgnoreCase(tags.label(tag))||manualOnly(store,tags).contains(tag))return Collections.emptyList();
+        List<Feature> out=new ArrayList<>();
+        for(Feature f:features)if(selectable(f)&&mapped.getOrDefault(f.key,0L)==tag)out.add(f);
+        return out;
+    }
+    record Backfill(LinkedHashMap<Long,Integer> scores,int examples) {}
+    static Backfill backfill(AssistStore store,List<Feature> features,LibraryQuery scope,long tag,
+            List<Long> exampleIds,Set<Long> hidden,BooleanSupplier stopped){
+        TagDraft draft=TagDraft.load(store.library,Collections.emptyList());
+        if(manualOnly(store,draft).contains(tag))return new Backfill(new LinkedHashMap<>(),0);
+        List<Feature> match=exampleIds.isEmpty()?featuresFor(store,features,tag):Collections.emptyList();
+        Samples samples=new Samples();
+        if(match.isEmpty()){
+            if(exampleIds.isEmpty())samples(store,features,samples,tag,false);
+            else for(long id:exampleIds){
+                byte[] raw=AssistStore.unpack(store.score(id),features.size());
+                if(raw!=null)samples.positive.add(new Profile(raw,features));
+            }
+            if(!samples.positive.isEmpty())samples(store,features,samples,tag,true);
+        }
+        if(match.isEmpty()&&samples.positive.isEmpty())return new Backfill(new LinkedHashMap<>(),0);
+        Set<Long> skip=new HashSet<>(hidden);skip.addAll(exampleIds);
+        SmartRule.Sql where=store.index.scope(scope);
+        String sql="SELECT m.id,w.scores FROM media m"+AssistStore.JOIN+" WHERE "+where.where+" AND w.scores IS NOT NULL"
+                +" AND NOT EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)"
+                +" AND NOT EXISTS(SELECT 1 FROM autotag_excluded x WHERE x.media_id=m.id AND x.tag_id=?)";
+        Comparator<Map.Entry<Long,Integer>> order=Map.Entry.<Long,Integer>comparingByValue().thenComparingLong(Map.Entry::getKey);
+        PriorityQueue<Map.Entry<Long,Integer>> best=new PriorityQueue<>(order);
+        Map<String,Set<Long>> rejected=new HashMap<>();
+        for(Feature f:match)try(Cursor c=store.db().rawQuery("SELECT media_id FROM assist_rejected WHERE feature=?",new String[]{f.key})){
+            Set<Long> rows=new HashSet<>();while(c.moveToNext())rows.add(c.getLong(0));rejected.put(f.key,rows);
+        }
+        try(Cursor c=store.db().rawQuery(sql,AutoTagStore.args(where,tag,tag))){
+            while(c.moveToNext()&&!stopped.getAsBoolean()){
+                long id=c.getLong(0);if(skip.contains(id))continue;
+                byte[] raw=AssistStore.unpack(c.getBlob(1),features.size());if(raw==null)continue;
+                int score=0;for(Feature f:match)if(value(raw,f.id)>=THRESHOLD&&!rejected.get(f.key).contains(id))score=Math.max(score,value(raw,f.id));
+                if(!samples.positive.isEmpty()){
+                    float fit=samples.fit(new Profile(raw,features));
+                    if(fit>=(samples.positive.size()==1?.56f:.60f))score=Math.max(score,Math.round(fit*205));
+                }
+                if(score>=THRESHOLD){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
+            }
+        }
+        LinkedHashMap<Long,Integer> out=new LinkedHashMap<>();
+        best.stream().sorted(order.reversed()).forEach(e->out.put(e.getKey(),e.getValue()));return new Backfill(out,samples.positive.size());
+    }
+}

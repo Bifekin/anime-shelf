@@ -64,8 +64,9 @@ final class TagDraft {
     }
     void restore(String raw)throws JSONException{
         if(raw==null||raw.isEmpty())return;JSONObject saved=new JSONObject(raw);JSONArray added=saved.getJSONArray("new");
-        for(int i=0;i<added.length();i++){JSONArray row=added.getJSONArray(i);Models.Tag tag=new Models.Tag();tag.id=row.getLong(0);tag.name=row.getString(1);tag.color=row.optInt(2,0);if(tag.color==0)tag.color=TagColors.randomColor();if(tag.id>=0)throw new JSONException("草稿标签无效");register(tag);next=Math.min(next,tag.id-1);}
-        JSONArray actions=saved.getJSONArray("changes");for(int i=0;i<actions.length();i++){JSONArray row=actions.getJSONArray(i);long id=row.getLong(0);int action=row.getInt(1);if(action!=ADD&&action!=REMOVE)throw new JSONException("草稿操作无效");if(!tags.containsKey(id))throw new JSONException("草稿中的标签已被删除，请重新标注");set(id,action);}
+        Map<Long,Long> resolved=new HashMap<>();
+        for(int i=0;i<added.length();i++){JSONArray row=added.getJSONArray(i);Models.Tag tag=new Models.Tag();tag.id=row.getLong(0);tag.name=row.getString(1);tag.color=row.optInt(2,0);if(tag.color==0)tag.color=TagColors.randomColor();if(tag.id>=0)throw new JSONException("草稿标签无效");Long existing=names.get(tag.name);if(existing!=null){resolved.put(tag.id,existing);continue;}register(tag);next=Math.min(next,tag.id-1);}
+        JSONArray actions=saved.getJSONArray("changes");for(int i=0;i<actions.length();i++){JSONArray row=actions.getJSONArray(i);long id=row.getLong(0);id=resolved.getOrDefault(id,id);int action=row.getInt(1);if(action!=ADD&&action!=REMOVE)throw new JSONException("草稿操作无效");if(!tags.containsKey(id))throw new JSONException("草稿中的标签已被删除，请重新标注");set(id,action);}
         JSONArray visited=saved.optJSONArray("touched");if(visited!=null)for(int i=0;i<visited.length();i++){long id=visited.getLong(i);if(tags.containsKey(id))touched.add(id);}
     }
     int commit(Context context,TaskUi.Progress progress)throws Exception{

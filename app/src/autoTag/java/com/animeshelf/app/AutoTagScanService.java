@@ -43,7 +43,7 @@ public final class AutoTagScanService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("request");
-        if(spec==null){stopSelf(id);return START_NOT_STICKY;}
+        if(spec==null||AssistScanService.running){stopSelf(id);return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"自动补标索引",NotificationManager.IMPORTANCE_LOW));
         running=true;pause=false;
@@ -97,7 +97,7 @@ public final class AutoTagScanService extends Service {
                 new Handler(Looper.getMainLooper()).post(()->{
                     running=false;stopForeground(STOP_FOREGROUND_REMOVE);
                     if(canNotify())nm.notify(NOTICE+1,notification(spec,summary,false));
-                    changed(this);stopSelfResult(startId);
+                    changed(this);stopSelf();
                 });
             }
         }
@@ -130,7 +130,7 @@ public final class AutoTagScanService extends Service {
         store.progress(token,stats.done,stats.failed,total);
         return stats;
     }
-    private static boolean waitForIdle(Context c,BooleanSupplier stopped)throws InterruptedException{
+    static boolean waitForIdle(Context c,BooleanSupplier stopped)throws InterruptedException{
         while(!stopped.getAsBoolean()&&(FileJobs.get(c).isWorking()||ScanService.libraryRunning()||MetadataWriteService.running))Thread.sleep(200);
         return !stopped.getAsBoolean();
     }

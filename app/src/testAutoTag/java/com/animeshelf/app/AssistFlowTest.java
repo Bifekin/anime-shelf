@@ -1,0 +1,112 @@
+package com.animeshelf.app;
+
+import android.content.*;
+import android.database.Cursor;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
+public class AssistFlowTest {
+    private Context context;
+    private AppDatabase db;
+    private AssistStore store;
+    private List<AssistRank.Feature> features;
+    @Before public void reset()throws Exception{
+        new ActivitySmokeTest().setup();
+        context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);store=new AssistStore(db);
+        features=AssistRank.load(context);store.start("run","scope");
+    }
+    private Models.MediaItem picture(String name,String path,String... scores){
+        Models.MediaItem m=new Models.MediaItem();m.name=name+".png";m.uri="content://test/"+m.name;
+        m.relativePath=path;m.width=100;m.height=100;m.size=1024;m.dateModified=10;
+        m=db.getMedia(db.upsertMedia(m));assertTrue(store.cache(m,name,AssistStore.pack(values(scores)),"run"));return m;
+    }
+    private byte[] values(String... scores){
+        byte[] values=new byte[features.size()];
+        for(String input:scores){
+            String[] a=input.split("=");
+            AssistRank.Feature f=features.stream().filter(x->x.key.equals(a[0])).findFirst().orElseThrow();
+            values[f.id]=(byte)Integer.parseInt(a[1]);
+        }
+        return values;
+    }
+    private AssistRank.Result forImages(Models.MediaItem... m){return AssistRank.recommend(store,features,Arrays.asList(m),()->false);}
+    private List<String> labels(List<AssistRank.Row> rows){List<String> names=new ArrayList<>();for(AssistRank.Row row:rows)names.add(row.title);return names;}
+    private Set<Long> tags(Models.MediaItem m){return store.tagsFor(m.id,false);}
+    @Test public void disjointBatchesFindUnseenTagsAndNeverUseRatingOrCharacterAsTag()throws Exception{
+        long sky=db.createTag("蓝天");
+        Models.MediaItem a=picture("a","Pictures/Day/","blue_sky=244","twintails=230");
+        Models.MediaItem b=picture("b","Pictures/Night/","night=232","short_hair=230","kimono=242","character_name=255","artist_name=254","explicit=228");
+        assertEquals(List.of("蓝天"),labels(forImages(a).known));assertEquals(List.of("双马尾"),labels(forImages(a).novel));
+        assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a)))));
+        AssistRank.Result two=forImages(b);
+        assertTrue(two.known.isEmpty());assertEquals(Set.of("夜景","短发","和服"),new HashSet<>(labels(two.novel)));
+        assertEquals("R18",two.ratings.get(b.id));assertNull(store.rating(b.id));assertTrue(tags(b).isEmpty());
+        store.rating(b,"R18");assertEquals("R18",store.rating(b.id));assertTrue(tags(b).isEmpty());
+        store.rating(b,null);assertNull(store.rating(b.id));
+    }
+    @Test public void confirmOnlySelectedAndUndoLeavesOriginalOrReaddedRelations()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/","twintails=242"),b=picture("b","Pictures/","twintails=242");
+        Models.MediaItem c=picture("c","Pictures/","twintails=242"),d=picture("d","Pictures/","twintails=242");
+        long tag=db.createTag("双马尾"),other=db.createTag("手工标签");
+        db.addTagToMedia(a.id,tag,"MANUAL",1);db.addTagToMedia(b.id,other,"MANUAL",1);
+        assertEquals(2,store.apply(List.of(new AssistStore.Confirmation(tag,null,"双马尾",List.of(a,b,d)))));
+        assertEquals(Set.of(tag,other),tags(b));assertTrue(tags(c).isEmpty());
+        try(Cursor q=store.db().rawQuery("SELECT status FROM sidecar_jobs WHERE media_id=?",new String[]{""+b.id})){
+            assertTrue(q.moveToFirst());assertEquals("PENDING",q.getString(0));
+        }
+        db.removeTagFromMedia(d.id,tag);db.addTagToMedia(d.id,tag,"MANUAL",1);
+        assertEquals(1,store.undo());assertEquals(Set.of(tag),tags(a));assertEquals(Set.of(other),tags(b));
+        assertTrue(tags(c).isEmpty());assertEquals(Set.of(tag),tags(d));
+    }
+    @Test public void unknownDoesNotBecomeNegativeAndExclusionCanBeReversed()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/","kimono=245");
+        assertEquals(List.of("和服"),labels(forImages(a).novel));
+        assertEquals(List.of("和服"),labels(forImages(a).novel));
+        store.reject("kimono",0,List.of(a),false);assertTrue(forImages(a).novel.isEmpty());
+        long custom=db.createTag("传统服饰");store.map("kimono",custom);assertTrue(forImages(a).known.isEmpty());
+        store.reject("kimono",0,List.of(a),true);assertEquals(List.of("传统服饰"),labels(forImages(a).known));
+        store.reject(null,custom,List.of(a),false);assertTrue(forImages(a).known.isEmpty());
+        assertEquals(0,store.apply(List.of(new AssistStore.Confirmation(custom,null,"传统服饰",List.of(a)))));
+        store.reject(null,custom,List.of(a),true);assertEquals(List.of("传统服饰"),labels(forImages(a).known));
+    }
+    @Test public void oldIndexSupportsNewMappingAndPauseOnlyLeavesMissingOrChanged()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/A/","kimono=245"),b=picture("b","Pictures/B/","kimono=233");
+        long custom=db.createTag("新建传统服饰");store.map("kimono",custom);
+        LibraryQuery all=new LibraryQuery(),folder=new LibraryQuery();folder.mode="folder";folder.folder="primary|Pictures/A";
+        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,all,custom,List.of(),Set.of(),()->false).scores().keySet());
+        assertEquals(Set.of(a.id),AssistRank.backfill(store,features,folder,custom,List.of(),Set.of(),()->false).scores().keySet());
+        long byExample=db.createTag("只按示例");
+        assertEquals(Set.of(b.id),AssistRank.backfill(store,features,all,byExample,List.of(a.id),Set.of(),()->false).scores().keySet());
+        long album=db.createAlbum("示例相册",null,false,null);
+        store.db().execSQL("INSERT INTO album_items(album_id,media_id) VALUES(?,?)",new Object[]{album,b.id});
+        LibraryQuery albums=new LibraryQuery();albums.mode="album";albums.id=album;
+        assertEquals(Set.of(b.id),AssistRank.backfill(store,features,albums,custom,List.of(),Set.of(),()->false).scores().keySet());
+        store.pause();assertFalse(store.cache(a,"late",AssistStore.pack(values("kimono=1")),"run"));
+        store.finish("run","PAUSED","paused");store.start("resume","scope");
+        assertTrue(store.missing(all,0,Long.MAX_VALUE).isEmpty());
+        store.db().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{a.id});
+        assertNull(store.score(a.id));assertNotNull(store.score(b.id));assertEquals(a.id,store.missing(all,0,Long.MAX_VALUE).get(0).id);
+        assertTrue(store.cache(db.getMedia(a.id),"edited",AssistStore.pack(values("night=245")),"resume"));
+        assertEquals(Set.of(b.id),AssistRank.backfill(store,features,all,custom,List.of(),Set.of(),()->false).scores().keySet());
+    }
+    @Test public void jkUsesOnlyConfirmedExamplesAndExplicitNegatives()throws Exception{
+        long jk=db.createTag("JK");
+        Models.MediaItem p1=picture("p1","Pictures/","serafuku=250","pleated_skirt=250","sailor_collar=200");
+        Models.MediaItem p2=picture("p2","Pictures/","serafuku=240","pleated_skirt=230","bow=188");
+        Models.MediaItem positive=picture("positive","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
+        Models.MediaItem negative=picture("negative","Pictures/","school_uniform=255","serafuku=243","blazer=230","necktie=228");
+        Models.MediaItem rejected=picture("rejected","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
+        assertTrue(forImages(positive,negative).known.isEmpty());
+        db.addTagToMedia(p1.id,jk,"MANUAL",1);db.addTagToMedia(p2.id,jk,"MANUAL",1);
+        AssistRank.Row rec=forImages(positive,negative).known.stream().filter(r->r.tag==jk).findFirst().orElseThrow();
+        assertEquals(Set.of(positive.id),rec.scores.keySet());
+        store.reject(null,jk,List.of(rejected),false);assertTrue(forImages(positive).known.isEmpty());
+        store.reject(null,jk,List.of(rejected),true);assertEquals(List.of("JK"),labels(forImages(positive).known));
+    }
+}

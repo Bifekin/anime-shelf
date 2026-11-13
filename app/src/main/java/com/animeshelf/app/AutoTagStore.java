@@ -36,6 +36,7 @@ final class AutoTagStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS autotag_scan(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL,"
                 +"scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,"
                 +"total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '')");
+        AssistStore.install(db);
     }
     SQLiteDatabase db(){return library.getWritableDatabase();}
     SmartRule.Sql scope(LibraryQuery query){
@@ -110,7 +111,7 @@ final class AutoTagStore {
         return library.rawMedia("SELECT m.* FROM media m JOIN autotag_excluded x ON x.media_id=m.id WHERE x.tag_id=? AND "+LIVE+
                 " AND m.id>? ORDER BY m.id LIMIT 120",new String[]{""+tag,""+after});
     }
-    private boolean current(Models.MediaItem item){
+    boolean current(Models.MediaItem item){
         try(Cursor c=db().rawQuery("SELECT m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0) "+
                 "FROM media m WHERE m.id=? AND "+LIVE,new String[]{""+item.id})){
             return c.moveToFirst()&&item.uri.equals(c.getString(0))&&item.size==c.getLong(1)&&item.dateModified==c.getLong(2)

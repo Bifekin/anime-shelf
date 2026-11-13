@@ -11,7 +11,7 @@ import java.util.*;
 
 /** One tagging surface for a single image and a batch; all changes stay staged until Save. */
 public final class TagEditorActivity extends BaseGalleryActivity {
-    static final int REQUEST=7293;
+    static final int REQUEST=7293, ASSIST=7294;
     TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;HorizontalScrollView strip;
     TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
     static void open(Activity a,List<Long> selection){open(a,selection,0,false);}
@@ -31,6 +31,11 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         save=ToolbarIcons.button(this,"check","保存标签",this::commit);save.setId(R.id.btnSaveTags);save.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));save.setEnabled(false);toolbar.addView(save,new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
         addTag=new TextView(this);addTag.setId(R.id.tagEditorAdd);addTag.setTextColor(getColor(R.color.text));addTag.setTextSize(16);addTag.setGravity(Gravity.CENTER_VERTICAL);addTag.setPadding(Ui.dp(this,16),0,Ui.dp(this,12),0);addTag.setVisibility(View.GONE);addTag.setOnClickListener(v->create());root.addView(addTag,new LinearLayout.LayoutParams(-1,Ui.dp(this,48)));
         strip=new HorizontalScrollView(this);strip.setId(R.id.tagEditorPreview);strip.setHorizontalScrollBarEnabled(false);previews=new LinearLayout(this);previews.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,6),Ui.dp(this,8));strip.addView(previews);root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
+        if(BuildConfig.AUTO_TAG&&!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);assist.setOnClickListener(v->{
+            if(draft==null||saving)return;
+            startActivityForResult(new Intent().setClassName(this,"com.animeshelf.app.AssistActivity")
+                    .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
+        });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
         list=new ListView(this);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,id->{if(draft!=null&&!saving){draft.toggle(id,removeOnly);rebuild();}},this::chooseGroup,this::sectionMenu);adapter.editColor=this::editColor;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){rebuild();list.setSelection(0);}});
@@ -43,7 +48,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.worker.execute(()->{try{
         AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);List<Models.MediaItem> images=new ArrayList<>();for(long id:ids.subList(0,Math.min(8,ids.size()))){Models.MediaItem image=db.getMedia(id);if(image!=null)images.add(image);}
-        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;for(Models.MediaItem image:images){ImageView view=new ImageView(this);view.setScaleType(ImageView.ScaleType.CENTER_CROP);view.setContentDescription(image.name);view.setOnLongClickListener(v->{Ui.toast(this,image.name);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80));p.rightMargin=Ui.dp(this,6);previews.addView(view,p);ThumbnailLoader.get(this).load(image,view,240);}if(ids.size()>images.size()){TextView remaining=Ui.muted(this,"其余 "+(ids.size()-images.size())+" 张");remaining.setGravity(Gravity.CENTER);previews.addView(remaining,new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80)));}refreshGroups(group);});
+        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;previews.removeAllViews();for(Models.MediaItem image:images){ImageView view=new ImageView(this);view.setScaleType(ImageView.ScaleType.CENTER_CROP);view.setContentDescription(image.name);view.setOnLongClickListener(v->{Ui.toast(this,image.name);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80));p.rightMargin=Ui.dp(this,6);previews.addView(view,p);ThumbnailLoader.get(this).load(image,view,240);}if(ids.size()>images.size()){TextView remaining=Ui.muted(this,"其余 "+(ids.size()-images.size())+" 张");remaining.setGravity(Gravity.CENTER);previews.addView(remaining,new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80)));}refreshGroups(group);});
     }catch(Exception error){runOnUiThread(()->{if(alive()){status.setText(SidecarManager.message(error));save.setEnabled(false);}});}});}
     void rebuild(){
         updateSearchUi();
@@ -156,4 +161,12 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
     @Override protected void onSaveInstanceState(Bundle out){out.putLong("group",group);out.putString("search",search.getText().toString());try{out.putString("draft",draft==null?restored:draft.json());}catch(JSONException ignored){}super.onSaveInstanceState(out);}
     @Override protected void onDestroy(){groupGeneration++;super.onDestroy();}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==ASSIST&&result==RESULT_OK&&alive()){
+            setResult(RESULT_OK);
+            try{if(draft!=null)restored=draft.json();}catch(JSONException ignored){}
+            draft=null;save.setEnabled(false);load();
+        }
+    }
 }

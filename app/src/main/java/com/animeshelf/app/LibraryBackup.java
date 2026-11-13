@@ -196,7 +196,7 @@ public final class LibraryBackup {
                 db.beginTransaction();
                 try{
                     db.execSQL("PRAGMA defer_foreign_keys=ON");db.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-                    if(BuildConfig.AUTO_TAG)db.delete("autotag_scan",null,null);
+                    if(BuildConfig.AUTO_TAG){db.delete("autotag_scan",null,null);db.delete("assist_scan",null,null);}
                     db.delete("metadata_save_runs",null,null);db.delete("sidecar_receipts",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
                     for(String table:TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);

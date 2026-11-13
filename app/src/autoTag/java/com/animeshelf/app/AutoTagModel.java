@@ -35,8 +35,11 @@ final class AutoTagModel implements AutoCloseable {
         }catch(Exception e){options.close();throw e;}
     }
     static boolean install(Context c,Uri importUri,boolean mirror,BooleanSupplier stopped,IntConsumer progress)throws Exception{
-        if(installed(c))return true;
-        URL next=new URL(mirror?DOWNLOAD.replace("https://huggingface.co/","https://hf-mirror.com/"):DOWNLOAD);HttpURLConnection connection=null;
+        return install(c,file(c),SIZE,SHA,DOWNLOAD,importUri,mirror,stopped,progress);
+    }
+    static boolean install(Context c,File target,int size,String sha,String download,Uri importUri,boolean mirror,BooleanSupplier stopped,IntConsumer progress)throws Exception{
+        if(target.length()==size)return true;
+        URL next=new URL(mirror?download.replace("https://huggingface.co/","https://hf-mirror.com/"):download);HttpURLConnection connection=null;
         try{
             InputStream stream=null;
             if(importUri!=null)stream=c.getContentResolver().openInputStream(importUri);
@@ -52,16 +55,16 @@ final class AutoTagModel implements AutoCloseable {
                 next=new URL(next,location);
             }
             if(stream==null)throw new IOException("无法读取模型文件");
-            File target=file(c),partial=new File(c.getFilesDir(),target.getName()+".partial");
+            File partial=new File(c.getFilesDir(),target.getName()+".partial");
             try(InputStream in=stream;FileOutputStream out=new FileOutputStream(partial)){
                 MessageDigest digest=MessageDigest.getInstance("SHA-256");byte[] buf=new byte[128*1024];int length,total=0,last=-1;
                 while((length=in.read(buf))!=-1){
                     if(stopped.getAsBoolean())return false;
-                    total+=length;if(total>SIZE)throw new IOException("模型文件大小不符");
+                    total+=length;if(total>size)throw new IOException("模型文件大小不符");
                     digest.update(buf,0,length);out.write(buf,0,length);
-                    int percent=(int)(100L*total/SIZE);if(percent!=last){last=percent;progress.accept(percent);}
+                    int percent=(int)(100L*total/size);if(percent!=last){last=percent;progress.accept(percent);}
                 }
-                if(total!=SIZE||!SHA.equals(hex(digest.digest())))throw new IOException("模型校验失败，请重新获取指定版本");
+                if(total!=size||!sha.equals(hex(digest.digest())))throw new IOException("模型校验失败，请重新获取指定版本");
                 out.getFD().sync();
                 if(!partial.renameTo(target))throw new IOException("无法保存模型，请检查剩余空间");
                 return true;

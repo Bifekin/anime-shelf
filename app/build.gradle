@@ -33,8 +33,8 @@ android {
         autoTag {
             initWith debug
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.1'
-            manifestPlaceholders = [galleryLabel: '次元相册·补标试验']
+            versionNameSuffix '-autotag.2'
+            manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
@@ -71,6 +71,10 @@ android {
             maxHeapSize = '2048m'
         }
     }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
+    variant.outputs.each { it.versionCode.set(108) }
 }
 
 dependencies {
