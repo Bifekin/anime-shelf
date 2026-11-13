@@ -16,7 +16,7 @@ final class AutoTagModel implements AutoCloseable {
     static final String DOWNLOAD="https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6ef1ebc8b0766a7a8d11b146462c99cdf74dd22d/onnx/vision_model_quantized.onnx";
     static final String SHA="583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299";
     static final int SIZE=89117001, EDGE=224;
-    final OrtEnvironment env;
+    final OrtEnvironment env=OrtEnvironment.getEnvironment();
     final OrtSession session;
     final OrtSession.SessionOptions options;
     final float[] pixels=new float[3*EDGE*EDGE];
@@ -26,7 +26,6 @@ final class AutoTagModel implements AutoCloseable {
     static boolean installed(Context c){return file(c).length()==SIZE;}
     AutoTagModel(Context c)throws Exception{
         if(!installed(c))throw new IOException("请先下载或导入视觉模型");
-        env=ModelAcceleration.environment();
         options=new OrtSession.SessionOptions();
         try{
             options.setIntraOpNumThreads(1);

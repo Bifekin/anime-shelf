@@ -67,10 +67,6 @@ final class ModelTasks {
         db().execSQL("UPDATE model_tasks SET preparing=? WHERE token=? AND state='RUNNING'",new Object[]{percent,token});
     }
     void pause(String token){db().execSQL("UPDATE model_tasks SET state='PAUSING' WHERE token=? AND state='RUNNING'",new Object[]{token});}
-    void note(String token,String message){
-        db().execSQL("UPDATE model_tasks SET message=?,updated=? WHERE token=? AND state='RUNNING'",
-                new Object[]{message,System.currentTimeMillis(),token});
-    }
     void progress(String token,int done,int failed,int total){
         db().execSQL("UPDATE model_tasks SET done=?,failed=?,total=?,preparing=-1,updated=? WHERE token=? AND state IN ('RUNNING','PAUSING')",
                 new Object[]{done,failed,total,System.currentTimeMillis(),token});

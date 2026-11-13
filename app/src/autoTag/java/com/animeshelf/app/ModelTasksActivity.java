@@ -98,7 +98,6 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         if(stamp.contentEquals(state))return;stamp=state.toString();int y=scroll.getScrollY();body.removeAllViews();
         if(detail==null){
             row(unfinished?"仅显示未完成":"显示全部任务",count+" 项未完成 · 点击切换范围",()->{unfinished=!unfinished;go(0,0);});
-            row("识别加速",ModelAcceleration.MODES[ModelAcceleration.mode(this)],this::acceleration);
             body.addView(SettingsUi.section(this,"最近任务 · 第 "+(page+1)+" 页"));
             if(rows.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的模型任务":"还没有模型任务"));
             for(Entry e:rows.subList(0,Math.min(PAGE,rows.size())))row(e.title,e.status+" · "+e.scope+"\n"+e.progress(),()->go(e.task.id,page));
@@ -116,19 +115,6 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             if(!detail.live)row("删除任务",ModelTasks.unfinished(t.state)?"放弃续跑并移出任务列表":"从任务列表移除",()->delete(t));
         }
         body.post(()->scroll.scrollTo(0,y));
-    }
-    private void acceleration(){
-        if(AssistScanService.running){Ui.toast(this,"请等识别结束或暂停后再切换");return;}
-        new android.app.AlertDialog.Builder(this).setTitle("识别加速")
-                .setSingleChoiceItems(ModelAcceleration.MODES,ModelAcceleration.mode(this),(dialog,which)->{
-                    if(!AssistScanService.running)ModelAcceleration.mode(this,which);
-                    dialog.dismiss();stamp="";load();
-                })
-                .setNeutralButton("清除测速结果",(dialog,which)->{
-                    if(AssistScanService.running){Ui.toast(this,"请等识别结束或暂停后再操作");return;}
-                    ModelAcceleration.reset(this);Ui.toast(this,"下次有新图片时可重新测速");
-                })
-                .setNegativeButton("关闭",null).show();
     }
     private void open(AutoTagStore.Scan task){
         try{

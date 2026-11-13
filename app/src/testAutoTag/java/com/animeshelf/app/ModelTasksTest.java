@@ -28,10 +28,7 @@ public class ModelTasksTest {
         db.close();assertEquals(3,tasks.count());assertEquals(3,tasks.get(id).done);
         assertEquals("INTERRUPTED",tasks.attempt(first,"b").state);
         tasks.start(first,"a2","selection:a");assertEquals(id,tasks.attempt(first,"a2").id);
-        tasks.progress("a",12,0,12);tasks.note("a","旧测速");
-        assertEquals(0,tasks.get(id).done);assertEquals("",tasks.get(id).message);
-        tasks.note("a2","Adreno GPU");tasks.progress("a2",1,0,12);
-        assertEquals("Adreno GPU",tasks.get(id).message);
+        tasks.progress("a",12,0,12);assertEquals(0,tasks.get(id).done);
         tasks.progress("a2",12,0,12);tasks.finish("a2","DONE","完成");assertEquals(2,tasks.count());
         assertEquals(3,tasks.list(false,0,20).size());assertEquals(2,tasks.list(true,0,20).size());
         assertFalse(tasks.delete(tasks.get(id),"a2"));assertTrue(tasks.delete(tasks.attempt(visual,"c"),null));assertEquals(1,tasks.count());

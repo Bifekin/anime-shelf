@@ -1,8 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application>
-        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
-        <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity android:name=".ModelTasksActivity" android:exported="false" />
         <activity android:name=".AutoTagActivity" android:exported="false" />
         <service android:name=".AutoTagScanService" android:exported="false" android:foregroundServiceType="dataSync" />
