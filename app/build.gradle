@@ -33,7 +33,7 @@ android {
         autoTag {
             initWith debug
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.7'
+            versionNameSuffix '-autotag.8'
             ndk { abiFilters 'arm64-v8a' }
             manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
@@ -75,11 +75,17 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(113) }
+    variant.outputs.each { it.versionCode.set(114) }
+    // FastRPC opens Hexagon skeletons by filesystem path, not through the APK linker.
+    variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
+    variant.packaging.jniLibs.excludes.add('**/libQnnDsp*.so')
 }
 
 dependencies {
-    autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
+    autoTagImplementation 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0'
+    autoTagImplementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'

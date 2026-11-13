@@ -69,6 +69,7 @@ public final class AssistScanService extends Service {
         AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String state="PAUSED",message="已暂停；已识别的图片会保留";
         ModelTasks tasks=new ModelTasks(store.library);
+        String[] acceleration={""};
         long[] checked={-1000};boolean[] invalid={false};
         BooleanSupplier stopped=()->{
             if(pausing||Thread.currentThread().isInterrupted())return true;
@@ -84,14 +85,17 @@ public final class AssistScanService extends Service {
             if(!WdModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
                 tasks.preparing(token,p);report(manager,spec,(uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%",true);
             }})||stopped.getAsBoolean())return;
-            int[] result=process(store,spec,token,stopped,manager);
+            int[] result=process(store,spec,token,stopped,manager,text->{
+                acceleration[0]=text;tasks.note(token,text);report(manager,spec,text,true);
+                AutoTagScanService.changed(this);
+            });
             if(!stopped.getAsBoolean()){
                 state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
         }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
         catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，可以切换到 WD ViT v3";}
         finally{
-            try{store.finish(token,state,message);}finally{
+            try{store.finish(token,state,message+(acceleration[0].isEmpty()?"":"\n"+acceleration[0]));}finally{
                 String summary=message;
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);report(manager,spec,summary,false);
@@ -100,7 +104,8 @@ public final class AssistScanService extends Service {
             }
         }
     }
-    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager)throws Exception{
+    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager,
+                          java.util.function.Consumer<String> acceleration)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
         LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
@@ -125,17 +130,21 @@ public final class AssistScanService extends Service {
                     if(digest==null||stop.getAsBoolean())break;
                     byte[] scores=store.digest(digest);
                     if(scores==null){
-                        if(model==null){model=new WdModel(this,store.engine);activeModel=model;}
-                        try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
+                        if(model==null){model=new WdModel(this,store.engine,total-cached-done-failed,acceleration);activeModel=model;}
+                        try{scores=model.infer(this,input,stop);}
+                        catch(WdModel.Unavailable e){throw e;}
+                        catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
                     }
                     if(scores==null)break;
                     if(!stop.getAsBoolean()){if(store.cache(m,digest,scores,token))done++;else if(!stop.getAsBoolean())failed++;}
                     long now=SystemClock.elapsedRealtime();
-                    if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);report(manager,spec,"已识别 "+(cached+done)+" / "+total+" 张",true);}
+                    if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);
+                        report(manager,spec,"已识别 "+(cached+done)+" / "+total+" 张",true);}
                     Thread.sleep(20);
                 }
             }
         }finally{activeModel=null;if(model!=null)model.close();}
+        if(model==null&&failed==0&&!stop.getAsBoolean())acceleration.accept("本次未运行模型；已识别的结果直接从缓存读取");
         store.progress(token,cached+done,failed,total);return new int[]{done,failed};
     }
     @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
