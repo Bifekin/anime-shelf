@@ -4,7 +4,7 @@ import android.content.Context;
 
 enum AssistEngine {
     WD("wd-vit-v3-35f23693-bgr448-v1","assist_scores","wd-tags.tsv","WD ViT v3 · 标准",112,217,10861),
-    PIXAI("pixai-v1-71b78283-rgb1008-v1","assist_pixai_scores","pixai-tags.tsv","PixAI v1.0 · 角色增强试验",77,179,30877);
+    PIXAI("pixai-v1-71b78283-rgb1008-v1","assist_pixai_scores","pixai-tags.tsv","PixAI v1.0 · 角色与画师",77,179,30877);
 
     final String id,table,vocabulary,title;
     final int general,role,outputs;

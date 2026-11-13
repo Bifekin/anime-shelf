@@ -133,27 +133,39 @@ final class AssistStore {
                 Map<Long,Set<Long>> additions=new LinkedHashMap<>();Map<Long,Boolean> current=new HashMap<>();
                 Map<Long,Set<Long>> existing=new HashMap<>(),excluded=new HashMap<>();
                 Map<Long,Set<String>> rejected=new HashMap<>();Map<String,Long> mappings=mappings();
+                TagDraft draft=TagDraft.load(library,Collections.emptyList());
+                Set<Long> authors=AssistRank.artistTags(this,draft),characters=AssistRank.characterTags(this),artistPicked=new HashSet<>();
                 for(Confirmation c:decisions){
                     if(c.images.isEmpty())continue;
-                    if(AssistRank.reserved(c.name))throw new IllegalArgumentException("画师和分级请单独维护");
+                    boolean artist=c.feature!=null&&c.feature.startsWith("artist:");
+                    long tag=c.tag!=0?c.tag:mappings.getOrDefault(c.feature,draft.names.getOrDefault(c.name,0L));
+                    Models.Tag destination=tag==0?null:library.getTag(tag);
+                    if(tag!=0&&destination==null)throw new IllegalArgumentException("标签已不存在，请刷新候选");
+                    String name=destination==null?c.name:destination.name;
+                    if(AssistRank.reservedRating(name)||(!artist&&(authors.contains(tag)||AssistRank.artistPrefix(name)))
+                            ||(artist&&(engine!=AssistEngine.PIXAI||characters.contains(tag))))
+                        throw new IllegalArgumentException("请使用对应的候选类型确认标签");
                     List<Models.MediaItem> eligible=new ArrayList<>();
                     for(Models.MediaItem m:c.images){
                         if(!current.computeIfAbsent(m.id,k->index.current(m)))continue;
                         if(c.feature!=null&&rejected.computeIfAbsent(m.id,this::featureRejections).contains(c.feature))continue;
+                        Set<Long> have=existing.computeIfAbsent(m.id,k->tagsFor(k,false));
+                        if(have.contains(tag)||excluded.computeIfAbsent(m.id,k->tagsFor(k,true)).contains(tag))continue;
+                        if(artist&&(artistPicked.contains(m.id)||!Collections.disjoint(have,authors)))continue;
                         eligible.add(m);
                     }
                     if(eligible.isEmpty())continue;
-                    long tag=c.tag;
                     if(tag==0){
-                        Long mapped=mappings.get(c.feature);tag=mapped==null?library.createTag(c.name):mapped;
-                        map(c.feature,tag);mappings.put(c.feature,tag);
-                        if(c.feature.startsWith("character:")){TagGroups groups=new TagGroups(library);groups.add(groups.create("角色"),tag);}
-                    }else if(c.feature!=null)map(c.feature,tag);
+                        tag=library.createTag(c.name);draft.names.put(c.name,tag);
+                        if(c.feature.startsWith("character:")||artist){TagGroups groups=new TagGroups(library);groups.add(groups.create(artist?"画师":"角色"),tag);}
+                    }
+                    if(c.feature!=null){map(c.feature,tag);mappings.put(c.feature,tag);}
+                    if(artist)authors.add(tag);
+                    else if(c.feature!=null&&c.feature.startsWith("character:"))characters.add(tag);
                     Set<Long> picked=additions.computeIfAbsent(tag,k->new LinkedHashSet<>());
                     for(Models.MediaItem m:eligible){
-                        if(excluded.computeIfAbsent(m.id,k->tagsFor(k,true)).contains(tag)
-                                ||existing.computeIfAbsent(m.id,k->tagsFor(k,false)).contains(tag))continue;
                         picked.add(m.id);
+                        if(artist)artistPicked.add(m.id);
                     }
                 }
                 int count=0;long batch=0;

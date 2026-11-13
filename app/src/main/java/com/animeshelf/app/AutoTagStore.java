@@ -132,11 +132,17 @@ final class AutoTagStore {
         }finally{sql.endTransaction();}
     }
     int apply(long tag,List<Models.MediaItem> chosen)throws Exception{
+        return apply(tag,chosen,false);
+    }
+    int apply(long tag,List<Models.MediaItem> chosen,boolean artist)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
             try{
+                AssistStore assist=artist?new AssistStore(library):null;
+                Set<Long> authors=artist?AssistRank.artistTags(assist,TagDraft.load(library,Collections.emptyList())):Collections.emptySet();
                 Set<Long> fresh=new LinkedHashSet<>();
                 for(Models.MediaItem item:chosen)if(current(item)){
+                    if(artist&&!Collections.disjoint(authors,assist.tagsFor(item.id,false)))continue;
                     try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE m.id=?"+UNTAGGED+EXCLUDED,
                             new String[]{""+item.id,""+tag,""+tag})){if(c.moveToFirst())fresh.add(item.id);}
                 }

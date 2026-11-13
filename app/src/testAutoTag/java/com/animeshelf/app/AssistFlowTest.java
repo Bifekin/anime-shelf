@@ -130,6 +130,43 @@ public class AssistFlowTest {
         assertEquals(List.of("初音未来","博丽灵梦"),labels(forImages(a,b).characters));
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),role,List.of(),Set.of(),()->false).scores().keySet());
     }
+    @Test public void artistCandidatesRequireAConfidentLeadAndRespectReview()throws Exception{
+        Models.MediaItem a=picture("a","Pictures/","artist_name=255"),b=picture("b","Pictures/"),
+                weak=picture("weak","Pictures/"),tie=picture("tie","Pictures/"),manual=picture("manual","Pictures/");
+        assertTrue(forImages(a).artists.isEmpty());
+        long sky=db.createTag("蓝天"),original=db.createTag("原画师"),author=db.createTag("画师：kantoku");
+        TagGroups groups=new TagGroups(db);groups.add(groups.create("画师"),original);
+        db.addTagToMedia(a.id,sky,"MANUAL",1);db.addTagToMedia(manual.id,original,"MANUAL",1);
+        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);features=AssistRank.load(context,AssistEngine.PIXAI);
+        pixai.start("artist",AssistEngine.PIXAI.request("selection:test"));
+        assertTrue(pixai.cache(a,"a",AssistStore.pack(values("kantoku=220","wlop=177","hakurei_reimu=240","blue_sky=254")),"artist"));
+        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("kantoku=150","wlop=90")),"artist"));
+        assertTrue(pixai.cache(weak,"weak",AssistStore.pack(values("kantoku=37")),"artist"));
+        assertTrue(pixai.cache(tie,"tie",AssistStore.pack(values("kantoku=200","wlop=190")),"artist"));
+        assertTrue(pixai.cache(manual,"manual",AssistStore.pack(values("kantoku=220")),"artist"));
+        List<Models.MediaItem> batch=List.of(a,b,weak,tie,manual);
+        AssistRank.Result result=AssistRank.recommend(pixai,features,batch,()->false);
+        assertEquals(List.of("博丽灵梦"),labels(result.characters));assertTrue(result.novel.isEmpty());
+        assertEquals(1,result.artists.size());AssistRank.Row candidate=result.artists.get(0);
+        assertEquals(author,candidate.tag);assertEquals("artist:kantoku",candidate.feature.key());assertEquals(Set.of(a.id,b.id),candidate.scores.keySet());
+        pixai.reject(candidate.feature.key(),0,List.of(b),false);
+        assertEquals(Set.of(a.id),AssistRank.recommend(pixai,features,batch,()->false).artists.get(0).scores.keySet());
+        assertEquals(Set.of(a.id),AssistRank.backfill(pixai,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
+        pixai.reject(candidate.feature.key(),0,List.of(b),true);
+        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(pixai,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
+        assertEquals(1,pixai.apply(List.of(new AssistStore.Confirmation(author,candidate.feature.key(),candidate.title,List.of(a,manual)))));
+        assertEquals(Set.of(sky,author),tags(a));assertTrue(tags(b).isEmpty());assertEquals(Set.of(original),tags(manual));
+        assertEquals(1,pixai.undo());assertEquals(Set.of(sky),tags(a));assertEquals(Set.of(original),tags(manual));
+        AutoTagStore index=new AutoTagStore(db);
+        assertEquals(1,index.apply(author,List.of(b,manual),true));
+        assertEquals(Set.of(original),tags(manual));assertEquals(Set.of(author),tags(b));
+        assertEquals(1,index.undo(author,index.lastBatch(author)));assertTrue(tags(b).isEmpty());
+        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("wlop=190")),"artist"));
+        AssistRank.Row novel=AssistRank.recommend(pixai,features,List.of(b),()->false).artists.get(0);
+        assertEquals(0,novel.tag);assertEquals(1,pixai.apply(List.of(new AssistStore.Confirmation(0,novel.feature.key(),"WLOP",List.of(b)))));
+        long wlop=pixai.mappings().get("artist:wlop");
+        assertTrue(AssistRank.artistTags(pixai,TagDraft.load(db,List.of())).contains(wlop));assertEquals(Set.of(wlop),tags(b));
+    }
     @Test public void modelSwitchKeepsBothCachesAndConfirmedRating()throws Exception{
         Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","explicit=240");
         store.rating(a,"R18");

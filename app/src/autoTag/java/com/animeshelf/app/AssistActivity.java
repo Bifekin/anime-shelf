@@ -24,7 +24,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private TextView status;
     private Button scan,apply;
     private ListView rows;
-    private boolean discovery,showCharacters,busy,registered;
+    private boolean discovery,showCharacters,showArtists,busy,registered;
     private volatile int generation;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){refresh();}
@@ -39,6 +39,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
         discovery=state!=null&&state.getBoolean("discovery");
         showCharacters=state!=null&&state.getBoolean("characters");
+        showArtists=state!=null&&state.getBoolean("artists");
         if(state!=null)pendingImport=state.getString("import");
         Object retained=getLastNonConfigurationInstance();
         if(retained instanceof ReviewState){
@@ -77,7 +78,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         ReviewState(Map<String,AssistStore.Confirmation> staged,Set<String> ignored){this.staged=new LinkedHashMap<>(staged);this.ignored=new HashSet<>(ignored);}
     }
     @Override public Object onRetainNonConfigurationInstance(){return new ReviewState(staged,ignored);}
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
         int request=++generation;
@@ -149,6 +150,15 @@ public final class AssistActivity extends BaseGalleryActivity {
             for(AssistRank.Row row:result.characters)if(!ignored.contains(row.key()))
                 append(labels,actions,row,row.tag>0?()->choose(row,row.tag,row.feature.key(),row.title):()->discover(row));
         }
+        if(engine==AssistEngine.PIXAI){
+            int count=(int)result.artists.stream().filter(r->!ignored.contains(r.key())).count();
+            labels.add((showArtists?"▾ ":"▸ ")+"画师候选 ("+count+")");actions.add(()->{showArtists=!showArtists;render();});
+            if(showArtists){
+                labels.add(count==0?"没有把握足够的画师候选":"按画风推测，请核对署名或来源");actions.add(()->{});
+                for(AssistRank.Row row:result.artists)if(!ignored.contains(row.key()))
+                    append(labels,actions,row,row.tag>0?()->choose(row,row.tag,row.feature.key(),row.title):()->discover(row));
+            }
+        }else{labels.add("画师候选 · 使用 PixAI");actions.add(this::chooseEngine);}
         if(!result.ratings.isEmpty()){labels.add("单独查看分级建议 ("+result.ratings.size()+")");actions.add(this::ratings);}
         int pos=rows.getFirstVisiblePosition();View first=rows.getChildAt(0);int top=first==null?0:first.getTop();
         rows.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels){
@@ -165,17 +175,20 @@ public final class AssistActivity extends BaseGalleryActivity {
         actions.add(action);
     }
     private void discover(AssistRank.Row row){
-        boolean role=AssistRank.role(row.feature);
-        new AlertDialog.Builder(this).setTitle(row.title).setItems(new String[]{role?"新建角色标签":"新建标签","关联已有标签","本次忽略"},(d,w)->{
-            if(w==0)TagUi.input(this,role?"新建角色标签":"新建标签","标签名称",row.title,value->choose(row,0,row.feature.key(),value.trim()));
-            else if(w==1)chooseExisting(tag->choose(row,tag.id,row.feature.key(),tag.name));
+        boolean artist=AssistRank.artist(row.feature);
+        String create=artist?"新建画师标签":AssistRank.role(row.feature)?"新建角色标签":"新建标签";
+        new AlertDialog.Builder(this).setTitle(row.title).setItems(new String[]{create,"关联已有标签","本次忽略"},(d,w)->{
+            if(w==0)TagUi.input(this,create,"标签名称",row.title,value->choose(row,0,row.feature.key(),value.trim()));
+            else if(w==1)chooseExisting(artist,tag->choose(row,tag.id,row.feature.key(),tag.name));
             else{ignored.add(row.key());staged.remove(row.key());render();}
         }).show();
     }
-    private void chooseExisting(Consumer<Models.Tag> selected){
+    private void chooseExisting(boolean artist,Consumer<Models.Tag> selected){
         work(()->{
-            TagDraft draft=TagDraft.load(store.library,Collections.emptyList());Set<Long> manual=AssistRank.manualOnly(store,draft);
-            List<Models.Tag> tags=new ArrayList<>(draft.tags.values());tags.removeIf(t->manual.contains(t.id));return tags;
+            TagDraft draft=TagDraft.load(store.library,Collections.emptyList());
+            Set<Long> unavailable=artist?AssistRank.characterTags(store):AssistRank.manualOnly(store,draft);
+            List<Models.Tag> tags=new ArrayList<>(draft.tags.values());
+            tags.removeIf(t->unavailable.contains(t.id)||AssistRank.reservedRating(t.name));return tags;
         },items->
                 searchable(this,"关联已有标签",items,t->t.name,selected));
     }
@@ -200,11 +213,14 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void choose(AssistRank.Row row,long tag,String feature,String name){
         if(name.isEmpty()){Ui.toast(this,"请输入标签名称");return;}
-        if(AssistRank.reserved(name)){Ui.toast(this,"画师和分级请单独维护");return;}
+        boolean artist=row.feature!=null&&AssistRank.artist(row.feature);
+        if(AssistRank.reservedRating(name)||!artist&&AssistRank.artistPrefix(name)){Ui.toast(this,"请使用对应的候选类型确认标签");return;}
         AssistStore.Confirmation prior=staged.get(row.key());
         work(()->{
+            if(artist&&tag==0&&TagDraft.load(store.library,Collections.emptyList()).names.containsKey(name))
+                throw new IllegalArgumentException("已有同名标签，请使用「关联已有标签」");
             List<Models.MediaItem> eligible=new ArrayList<>();
-            for(Models.MediaItem m:images)if((tag==0||!store.tagsFor(m.id,false).contains(tag)&&!store.tagsFor(m.id,true).contains(tag))
+            for(Models.MediaItem m:images)if((!artist||row.scores.containsKey(m.id))&&(tag==0||!store.tagsFor(m.id,false).contains(tag)&&!store.tagsFor(m.id,true).contains(tag))
                     &&(feature==null||!store.rejected(feature,m.id)))eligible.add(m);
             eligible.sort(Comparator.<Models.MediaItem>comparingInt(m->row.scores.getOrDefault(m.id,0)).reversed());
             return eligible;
@@ -212,14 +228,14 @@ public final class AssistActivity extends BaseGalleryActivity {
             Set<Long> checked=new LinkedHashSet<>();
             if(prior!=null&&prior.tag==tag&&prior.name.equals(name))for(Models.MediaItem m:prior.images)checked.add(m.id);
             else checked.addAll(row.scores.keySet());
-            grid(name+" · 核对图片",eligible,checked,"加入本批","不符合",picked->{
+            grid(name+(artist?" · 核对画师":" · 核对图片"),eligible,checked,"加入本批","不符合",picked->{
                 if(picked.isEmpty())staged.remove(row.key());
                 else staged.put(row.key(),new AssistStore.Confirmation(tag,feature,name,picked));
                 render();
             },rejected->{
                 if(rejected.isEmpty())return;
                 TagUi.confirm(this,"记为不符合？","这 "+rejected.size()+" 张不会再推荐此标签，可在右上角撤销排除。",()->{
-                    long rejectTag=row.tag>0?row.tag:0;String rejectKey=row.feature==null?null:row.feature.key();
+                    long rejectTag=artist?0:row.tag;String rejectKey=row.feature==null?null:row.feature.key();
                     work(()->{store.reject(rejectKey,rejectTag,rejected,false);return true;},done->{staged.remove(row.key());refresh();});
                 });
             });
@@ -333,7 +349,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(staged.isEmpty()||busy)return;
         List<AssistStore.Confirmation> pending=new ArrayList<>(staged.values());
         int expected=pending.stream().mapToInt(c->c.images.size()).sum();
-        TagUi.confirm(this,"应用 "+expected+" 项标签？","保存到图库，图片元数据仍由你手动写入。",()->work(()->{
+        boolean artists=pending.stream().anyMatch(c->c.feature!=null&&c.feature.startsWith("artist:"));
+        TagUi.confirm(this,"应用 "+expected+" 项标签？",(artists?"画师是按画风推测，请先核对署名或来源。\n":"")+"保存到图库，图片元数据仍由你手动写入。",()->work(()->{
             int n=store.apply(pending);if(n>0)changed();return n;
         },n->{staged.clear();if(n>0)reportChange();Ui.toast(this,"已应用 "+n+" 项，右上角可撤销");refresh();}));
     }

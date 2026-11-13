@@ -9,11 +9,12 @@ import java.util.function.BooleanSupplier;
 
 final class AssistRank {
     static final int LIMIT_PER_IMAGE=18;
+    private static final int ARTIST_MIN=38, ARTIST_GAP=20;
     static final class Feature {
         final int id,category;
         final String key,label;
         Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));}
-        String key(){return category==4?"character:"+key:key;}
+        String key(){return category==4?"character:"+key:category==1?"artist:"+key:key;}
     }
     private static final Map<String,String> ROLES=Map.ofEntries(
             Map.entry("hatsune_miku","初音未来"),Map.entry("hakurei_reimu","博丽灵梦"),Map.entry("kirisame_marisa","雾雨魔理沙"),
@@ -51,17 +52,28 @@ final class AssistRank {
     static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
     static boolean role(Feature f){return f.category==4;}
-    static boolean reserved(String name){
+    static boolean artist(Feature f){return f.category==1;}
+    static boolean linkable(Feature f){return selectable(f)||role(f)||artist(f);}
+    static boolean reservedRating(String name){
         if(name==null)return false;
         String n=name.trim().toLowerCase(Locale.ROOT).replace("-","").replace(" ","");
-        return n.equals("r16")||n.equals("r18")||n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:");
+        return n.equals("r16")||n.equals("r18");
     }
-    static Set<Long> manualOnly(AssistStore store,TagDraft tags){
-        Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(reserved(t.name))ids.add(t.id);
+    static boolean artistPrefix(String name){
+        if(name==null)return false;
+        String n=name.trim().toLowerCase(Locale.ROOT);
+        return n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:");
+    }
+    static Set<Long> artistTags(AssistStore store,TagDraft tags){
+        Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(artistPrefix(t.name))ids.add(t.id);
         try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
-                +" WHERE lower(trim(g.name)) IN ('画师','作者','插画师','artist','artists')",null)){
+                +" WHERE lower(trim(g.name)) IN ('画师','作者','插画师','artist','artists') UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'artist:%'",null)){
             while(c.moveToNext())ids.add(c.getLong(0));
         }
+        return ids;
+    }
+    static Set<Long> manualOnly(AssistStore store,TagDraft tags){
+        Set<Long> ids=artistTags(store,tags);for(Models.Tag t:tags.tags.values())if(reservedRating(t.name))ids.add(t.id);
         return ids;
     }
     static Set<Long> characterTags(AssistStore store){
@@ -77,11 +89,11 @@ final class AssistRank {
         final Map<Long,Integer> scores=new LinkedHashMap<>();
         Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
         void add(long id,int score){scores.merge(id,score,Math::max);}
-        String key(){return feature!=null&&role(feature)?(tag>0?"ct"+tag:"cf"+feature.key):tag>0?"t"+tag:"f"+feature.key;}
+        String key(){if(feature!=null&&artist(feature))return feature.key();return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);}
         int peak(){return Collections.max(scores.values());}
     }
     static final class Result {
-        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>();
+        final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>();
         final Map<Long,String> ratings=new LinkedHashMap<>();
         int indexed;
     }
@@ -130,19 +142,37 @@ final class AssistRank {
         Map<String,Long> result=store.mappings();
         Map<String,Long> normalized=new HashMap<>();
         tags.names.forEach((name,id)->normalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
-        for(Feature f:features)if((selectable(f)||role(f))&&!result.containsKey(f.key())){
+        for(Feature f:features)if(linkable(f)&&!result.containsKey(f.key())){
             Long id=normalized.get(f.key);
             if(id==null)id=normalized.get(f.label.toLowerCase(Locale.ROOT));
+            if(id==null&&artist(f))for(String prefix:List.of("画师:","画师：","artist:")){
+                id=normalized.get(prefix+f.key);if(id==null)id=normalized.get(prefix+f.label.toLowerCase(Locale.ROOT));if(id!=null)break;
+            }
             if(id!=null)result.put(f.key(),id);
         }
         return result;
+    }
+    /** A credible guess needs both an absolute score and separation from the next artist. */
+    static Feature topArtist(byte[] raw,List<Feature> artists){
+        Feature first=null;int high=0,runnerUp=0;
+        for(Feature f:artists){
+            int v=value(raw,f.id);
+            if(v>high){runnerUp=high;high=v;first=f;}
+            else if(v>runnerUp)runnerUp=v;
+        }
+        return high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP?first:null;
     }
     static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
         Set<Long> manual=manualOnly(store,tags);
+        Set<Long> authors=artistTags(store,tags);
         Set<Long> roles=characterTags(store);
         for(Feature f:features)if(role(f)&&links.containsKey(f.key()))roles.add(links.get(f.key()));
+        List<Feature> artistFeatures=new ArrayList<>();
+        if(store.engine==AssistEngine.PIXAI)for(Feature f:features)if(artist(f)){
+            artistFeatures.add(f);Long id=links.get(f.key());if(id!=null&&!roles.contains(id)){manual.add(id);authors.add(id);}
+        }
         Map<Long,Boolean> preferences=store.personal();
         Set<Long> mapped=new HashSet<>(links.values());Map<Long,Samples> samples=new LinkedHashMap<>();
         Set<Long> indexedTags=new LinkedHashSet<>();
@@ -190,6 +220,13 @@ final class AssistRank {
                 if(name==null)continue;
                 Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
             }
+            Feature author=Collections.disjoint(have,authors)?topArtist(raw,artistFeatures):null;
+            if(author!=null&&!rejected.contains(author.key())){
+                long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
+                if(name!=null&&!reservedRating(name)&&(tag==0||!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
+                    Row row=new Row(tag,author,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,author.id));
+                }
+            }
             Map<Long,Integer> personal=new HashMap<>();
             for(Map.Entry<Long,Samples> e:samples.entrySet()){
                 long id=e.getKey();if(mapped.contains(id)||have.contains(id)||excluded.contains(id))continue;
@@ -203,9 +240,10 @@ final class AssistRank {
             String rating=store.rating(image.id);if(rating==null)rating=rating(raw,features);else rating+="（已确认）";
             if(rating!=null)result.ratings.put(image.id,rating);
         }
-        for(Row row:rows.values())(row.feature!=null&&role(row.feature)?result.characters:row.tag>0?result.known:result.novel).add(row);
+        for(Row row:rows.values())(row.feature!=null&&artist(row.feature)?result.artists:row.feature!=null&&role(row.feature)?result.characters:
+                row.tag>0?result.known:result.novel).add(row);
         Comparator<Row> order=Comparator.comparingInt(Row::peak).reversed().thenComparing(Row::key);
-        result.known.sort(order);result.novel.sort(order);result.characters.sort(order);
+        result.known.sort(order);result.novel.sort(order);result.characters.sort(order);result.artists.sort(order);
         return result;
     }
     static String rating(byte[] raw,List<Feature> features){
@@ -220,17 +258,25 @@ final class AssistRank {
     static List<Feature> featuresFor(AssistStore store,List<Feature> features,long tag){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> mapped=matched(store,tags,features);
-        if("JK".equalsIgnoreCase(tags.label(tag))||manualOnly(store,tags).contains(tag))return Collections.emptyList();
+        String name=tags.label(tag);if("JK".equalsIgnoreCase(name)||reservedRating(name))return Collections.emptyList();
+        boolean onlyArtist=artistTags(store,tags).contains(tag),onlyRole=characterTags(store).contains(tag);
         List<Feature> out=new ArrayList<>();
-        for(Feature f:features)if((selectable(f)||role(f))&&mapped.getOrDefault(f.key(),0L)==tag)out.add(f);
+        for(Feature f:features)if(linkable(f)&&(!onlyArtist||artist(f))&&(!onlyRole||role(f))&&mapped.getOrDefault(f.key(),0L)==tag)out.add(f);
         return out;
     }
     record Backfill(LinkedHashMap<Long,Integer> scores,int examples) {}
     static Backfill backfill(AssistStore store,List<Feature> features,LibraryQuery scope,long tag,
             List<Long> exampleIds,Set<Long> hidden,BooleanSupplier stopped){
         TagDraft draft=TagDraft.load(store.library,Collections.emptyList());
-        if(manualOnly(store,draft).contains(tag))return new Backfill(new LinkedHashMap<>(),0);
-        List<Feature> match=exampleIds.isEmpty()?featuresFor(store,features,tag):Collections.emptyList();
+        if(reservedRating(draft.label(tag)))return new Backfill(new LinkedHashMap<>(),0);
+        List<Feature> match=featuresFor(store,features,tag);
+        Set<Long> knownArtists=artistTags(store,draft);
+        boolean artistTag=knownArtists.contains(tag)||match.stream().anyMatch(AssistRank::artist);
+        if(artistTag){match=new ArrayList<>(match);match.removeIf(f->!artist(f));}
+        else if(!exampleIds.isEmpty())match=Collections.emptyList();
+        List<Feature> artists=new ArrayList<>();
+        if(artistTag)for(Feature f:features)if(artist(f))artists.add(f);
+        if(artistTag&&match.isEmpty())return new Backfill(new LinkedHashMap<>(),0);
         Samples samples=new Samples();
         if(match.isEmpty()){
             if(exampleIds.isEmpty())samples(store,features,samples,tag,false);
@@ -256,12 +302,14 @@ final class AssistRank {
             while(c.moveToNext()&&!stopped.getAsBoolean()){
                 long id=c.getLong(0);if(skip.contains(id))continue;
                 byte[] raw=AssistStore.unpack(c.getBlob(1),features.size());if(raw==null)continue;
-                int score=0;for(Feature f:match)if(value(raw,f.id)>=(role(f)?store.engine.role:store.engine.general)&&!rejected.get(f.key()).contains(id))score=Math.max(score,value(raw,f.id));
+                Feature author=artistTag?topArtist(raw,artists):null;
+                int score=0;for(Feature f:match)if((artist(f)?f==author:value(raw,f.id)>=(role(f)?store.engine.role:store.engine.general))
+                        &&!rejected.get(f.key()).contains(id))score=Math.max(score,value(raw,f.id));
                 if(!samples.positive.isEmpty()){
                     float fit=samples.fit(new Profile(raw,features));
                     if(fit>=(samples.positive.size()==1?.56f:.60f))score=Math.max(score,Math.round(fit*205));
                 }
-                if(score>0){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
+                if(score>0&&(!artistTag||Collections.disjoint(store.tagsFor(id,false),knownArtists))){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
             }
         }
         LinkedHashMap<Long,Integer> out=new LinkedHashMap<>();

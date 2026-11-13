@@ -23,7 +23,8 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private volatile int generation;
     private int page,totalCandidates,exampleCount;
     private long exclusionAfter;
-    private boolean registered,busy,morePage,resultsVisible,refreshing;
+    private boolean registered,busy,morePage,resultsVisible,refreshing,artistResults;
+    private record Found(AutoTagRank.Result result,boolean artist) {}
     private String mode="results",scopeName="全库";
     private String pickerFilename="";
     private LibraryQuery scope=new LibraryQuery(),pickerScope;
@@ -160,24 +161,31 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         AssistStore assist=new AssistStore(db,engine());
         work(()->{
             TagDraft draft=TagDraft.load(db,Collections.emptyList());
-            if(AssistRank.manualOnly(assist,draft).contains(tag))throw new IllegalArgumentException("画师和分级请单独维护");
-            return assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
-        },enabled->new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
-                .setMessage("示例推荐用于标签编辑器，会参考本标签已确认的示例和排除记录。解除关联只移除手动设置。")
-                .setPositiveButton(enabled?"关闭示例推荐":"开启示例推荐",(d,w)->work(()->{assist.personal(tag,!enabled);return true;},ok->Ui.toast(this,"设置已保存")))
-                .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
-                .setNegativeButton("取消",null).show());
+            if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请单独维护");
+            return AssistRank.artistTags(assist,draft).contains(tag)?null:assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
+        },enabled->{
+            AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
+                    .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
+                    .setNegativeButton("取消",null);
+            if(enabled==null)dialog.setMessage("画师候选使用 PixAI 的画师词表。解除手动关联不会修改已经确认的画师标签。");
+            else dialog.setMessage("示例推荐会参考已确认的示例和排除记录。解除关联只移除手动设置。")
+                    .setPositiveButton(enabled?"关闭示例推荐":"开启示例推荐",(d,w)->work(()->{assist.personal(tag,!enabled);return true;},ok->Ui.toast(this,"设置已保存")));
+            dialog.show();
+        });
     }
     private void mapFeature(){
         work(()->{
             TagDraft draft=TagDraft.load(db,Collections.emptyList());
-            if(AssistRank.manualOnly(new AssistStore(db),draft).contains(tag))throw new IllegalArgumentException("画师和分级请单独维护");
+            AssistStore assist=new AssistStore(db,engine());
+            if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请单独维护");
+            boolean artist=AssistRank.artistTags(assist,draft).contains(tag),role=AssistRank.characterTags(assist).contains(tag);
+            if(artist&&assist.engine!=AssistEngine.PIXAI)throw new IllegalArgumentException("画师关联需要 PixAI，请在推荐标签页切换模型");
             List<AssistRank.Feature> out=new ArrayList<>();
-            for(AssistRank.Feature f:AssistRank.load(this,engine()))if(AssistRank.selectable(f)||AssistRank.role(f))out.add(f);
+            for(AssistRank.Feature f:AssistRank.load(this,assist.engine))if(AssistRank.linkable(f)&&(!artist||AssistRank.artist(f))&&(!role||AssistRank.role(f)))out.add(f);
             out.sort(Comparator.comparing(f->f.label));
             return out;
         },features->AssistActivity.searchable(this,"关联动漫识别特征",features,
-                f->(AssistRank.role(f)?"角色 · ":"")+(f.label.equals(f.key)?f.label:f.label+" · "+f.key),
+                f->(AssistRank.role(f)?"角色 · ":AssistRank.artist(f)?"画师 · ":"")+(f.label.equals(f.key)?f.label:f.label+" · "+f.key),
                 f->TagUi.confirm(this,"关联“"+f.label+"”？","下次可用该特征查询旧图。关联本身不会添加标签。",()->work(()->{
                     new AssistStore(db).map(f.key(),tag);return true;
                 },done->{Ui.toast(this,"已关联，可查找已识别图片");find();}))));
@@ -259,18 +267,24 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         work(()->{
             java.util.function.BooleanSupplier stopped=()->generation!=token||Thread.currentThread().isInterrupted();
             AssistEngine engine=engine();AssistStore assist=new AssistStore(db,engine);
-            if(AssistRank.manualOnly(assist,TagDraft.load(db,Collections.emptyList())).contains(tag))
-                throw new IllegalArgumentException("画师和分级请手动维护");
-            AssistRank.Backfill recognition=AssistRank.backfill(assist,AssistRank.load(this,engine),current,tag,sample,hidden,stopped);
+            TagDraft draft=TagDraft.load(db,Collections.emptyList());
+            if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请手动维护");
+            List<AssistRank.Feature> vocabulary=AssistRank.load(this,engine);
+            List<AssistRank.Feature> linked=AssistRank.featuresFor(assist,vocabulary,tag);
+            boolean artist=AssistRank.artistTags(assist,draft).contains(tag)||linked.stream().anyMatch(AssistRank::artist);
+            if(artist&&engine!=AssistEngine.PIXAI)throw new IllegalArgumentException("画师候选需要 PixAI，请在推荐标签页切换模型");
+            if(artist&&linked.stream().noneMatch(AssistRank::artist))throw new IllegalArgumentException("请先在右上角关联 PixAI 的画师名称");
+            AssistRank.Backfill recognition=AssistRank.backfill(assist,vocabulary,current,tag,sample,hidden,stopped);
             Map<Long,Integer> wd=recognition.scores();
-            AutoTagRank.Result visual=AutoTagRank.rank(store,current,tag,sample,hidden,stopped);
+            AutoTagRank.Result visual=artist?new AutoTagRank.Result(Collections.emptyList(),0,0):AutoTagRank.rank(store,current,tag,sample,hidden,stopped);
             Map<Long,Models.MediaItem> media=new HashMap<>();for(Models.MediaItem m:store.media(new ArrayList<>(wd.keySet())))media.put(m.id,m);
             Map<Long,Models.MediaItem> combined=new LinkedHashMap<>();
             for(long id:wd.keySet())if(media.containsKey(id))combined.put(id,media.get(id));
             for(Models.MediaItem m:visual.images())combined.putIfAbsent(m.id,m);
             List<Models.MediaItem> rows=new ArrayList<>(combined.values());if(rows.size()>AutoTagRank.LIMIT)rows=rows.subList(0,AutoTagRank.LIMIT);
-            return new AutoTagRank.Result(rows,Math.max(visual.examples(),recognition.examples()),Math.max(visual.matched(),combined.size()));
-        },result->{
+            return new Found(new AutoTagRank.Result(rows,Math.max(visual.examples(),recognition.examples()),Math.max(visual.matched(),combined.size())),artist);
+        },found->{
+            AutoTagRank.Result result=found.result();artistResults=found.artist();
             images.clear();images.addAll(result.images());exampleCount=result.examples();totalCandidates=result.matched();resultsVisible=true;
             checked.retainAll(ids(images));render();
         });
@@ -299,8 +313,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         }
         List<Models.MediaItem> batch=picked();if(batch.isEmpty())return;
         if("excluded".equals(mode)){work(()->store.exclude(tag,batch,true),count->reviewed(batch,"已撤销 "+count+" 张的排除"));return;}
-        TagUi.confirm(this,"应用标签到 "+batch.size()+" 张？","将正式标签保存到试验图库；写入图片元数据仍由你决定。",()->
-                work(()->{int count=store.apply(tag,batch);metadataChanged();return count;},count->reviewed(batch,"已补标 "+count+" 张")));
+        boolean artist=artistResults;
+        TagUi.confirm(this,"应用标签到 "+batch.size()+" 张？",(artist?"画师是按画风推测，请先核对署名或来源。\n":"")+"将正式标签保存到试验图库；写入图片元数据仍由你决定。",()->
+                work(()->{int count=store.apply(tag,batch,artist);metadataChanged();return count;},count->reviewed(batch,"已补标 "+count+" 张")));
     }
     private void reject(){
         List<Models.MediaItem> batch=picked();if(batch.isEmpty())return;
@@ -348,7 +363,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         String text=picking?"勾选典型图片："+checked.size()+" / 16"+(images.isEmpty()?" · 当前没有匹配图片":""):!results?
                 "已排除 · 已选 "+checked.size()+(images.isEmpty()?" · 本页没有排除记录":""):
                 "已选 "+checked.size()+" 张 · "+(examples.isEmpty()?"使用已标注图片":("手选 "+examples.size()+" 张示例"));
-        if(results&&resultsVisible){
+        if(results&&resultsVisible&&artistResults){
+            text="已选 "+checked.size()+" 张 · "+(images.isEmpty()?"没有把握足够的画师候选":"按画风推测，请核对署名或来源 · "+images.size()+" 个候选");
+        }else if(results&&resultsVisible){
             text+="\n"+(exampleCount==0&&images.isEmpty()?"没有匹配的动漫识别结果，也没有已索引的示例":
                     (exampleCount==0?"动漫识别":("动漫识别或 "+exampleCount+" 张示例"))
                     +" · 显示 "+images.size()+" / "+totalCandidates+" 个候选 · 已跳过 "+skipped.size());
