@@ -141,18 +141,6 @@ public final class StorageAccess {
         }
         return out;
     }
-    Map<String,Ref> matchingFiles(Ref directory,String... names)throws Exception{
-        Ref dir=resolved(directory);
-        if(dir.file==null)return list(dir);
-        String[] entries=dir.file.list((parent,name)->{
-            for(String candidate:names)if(candidate.equalsIgnoreCase(name))return true;
-            return false;
-        });
-        if(entries==null)throw new IOException("目录不可读取");
-        Map<String,Ref> matches=new LinkedHashMap<>();
-        for(String name:entries)matches.put(name,new Ref(null,new File(dir.file,name)));
-        return matches;
-    }
     public Ref create(Ref dir,String name,String mime)throws Exception{
         dir=resolved(dir);
         if(name.contains("/")||name.contains("\\")||name.equals(".")||name.equals(".."))throw new IOException("无效文件名");

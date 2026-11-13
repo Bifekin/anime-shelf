@@ -20,6 +20,36 @@ public class SmartTypedValuesTest {
         String exact=SmartValues.folders(Arrays.asList("primary|Pictures/test_%"),false),tree=SmartValues.folders(Arrays.asList("primary|Pictures/test_%"),true);assertEquals(Collections.singleton(direct),ids("folder","in",exact));assertEquals(new HashSet<>(Arrays.asList(direct,child)),ids("folder","in",tree));Set<Long> inverse=ids("folder","notIn",tree);assertTrue(inverse.containsAll(Arrays.asList(sibling,card)));assertFalse(inverse.contains(direct));assertFalse(inverse.contains(child));assertEquals(new HashSet<>(Arrays.asList(direct,card)),ids("folder","in",SmartValues.folders(Arrays.asList("primary|Pictures/test_%","ABCD|Pictures/test_%","ABCD|Pictures/test_%"),false)));
         assertFalse(ids("folder","in",tree).contains(otherCase));LibraryQuery browse=new LibraryQuery();browse.mode="folder";browse.folder="primary|Pictures/test_%";browse.descendants=true;assertEquals(new HashSet<>(Arrays.asList(direct,child)),new HashSet<>(browse.ids(f.db)));assertEquals(1,SmartValues.paths(exact).size());SmartRule invalid=new SmartRule();invalid.conditions.add(new SmartRule.Condition("folder","in","{\"paths\":[],\"descendants\":true}"));assertEquals("0=1",invalid.toSql().where);
     }
+    @Test public void folderPatternsRespectPathSegmentsStorageVolumeAndDescendants(){
+        String key=SmartValues.folderKey("/sdcard/Pictures/[旅行]*/第?话/");
+        assertEquals("primary|Pictures/[旅行]*/第?话",key);
+        long direct=media("direct.jpg","Pictures/[旅行]2026/第1话/","primary");
+        long child=media("child.jpg","Pictures/[旅行]2026/第1话/封面/","primary");
+        long crossed=media("crossed.jpg","Pictures/[旅行]/extra/第1话/","primary");
+        long wrongDepth=media("wrong-depth.jpg","Pictures/[旅行]2026/第12话/","primary");
+        long wrongBrackets=media("wrong-brackets.jpg","Pictures/旅2026/第1话/","primary");
+        long otherVolume=media("card.jpg","Pictures/[旅行]2026/第1话/","ABCD");
+        String tree=new SmartValues.FolderScope(Collections.emptyList(),Collections.singleton(key),true).serialize();
+        assertEquals(new HashSet<>(Arrays.asList(direct,child)),ids("nestedFolder","in",tree));
+        Set<Long> excluded=ids("nestedFolder","notIn",tree);
+        assertTrue(excluded.containsAll(Arrays.asList(crossed,wrongDepth,wrongBrackets,otherVolume)));
+        assertFalse(excluded.contains(child));
+        long later=media("later.jpg","Pictures/[旅行]/第终话/","primary");
+        assertTrue(ids("nestedFolder","in",tree).contains(later));
+
+        long childOfExact=media("exclude-exact-child.jpg","Pictures/Test/子目录/","primary");
+        SmartRule combined=new SmartRule();combined.match="any";
+        combined.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(Collections.singleton("primary|Pictures/Test"),false)));
+        combined.conditions.add(new SmartRule.Condition("nestedFolder","in",tree));
+        LibraryQuery query=new LibraryQuery();query.mode="smart";query.rule=combined.toJson();
+        assertEquals(new HashSet<>(Arrays.asList(f.first,direct,child,later)),new HashSet<>(query.ids(f.db)));
+        assertFalse(query.ids(f.db).contains(childOfExact));
+
+        long literal=media("literal.jpg","Pictures/a*/","primary");
+        media("similar.jpg","Pictures/abc/","primary");
+        String literalPath=SmartValues.folders(Collections.singleton("primary|Pictures/a*"),false);
+        assertEquals(Collections.singleton(literal),ids("folder","in",literalPath));
+    }
     @Test public void dateRangeIncludesWholeDaysAcrossDaylightSavingBoundary(){
         TimeZone old=TimeZone.getDefault();TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));try{LocalDate date=LocalDate.of(2026,3,8);String range=SmartValues.dateRange(date,date);org.json.JSONArray numbers=new org.json.JSONArray(range);assertEquals(23L*3600000-1,numbers.getLong(1)-numbers.getLong(0));long start=numbers.getLong(0),end=numbers.getLong(1);f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{end,f.first});f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{start-1,f.second});assertEquals(Collections.singleton(f.first),ids("dateModified","between",range));assertTrue(SmartValues.display(new SmartRule.Condition("dateModified","between",range)).contains("2026-03-08"));try{SmartValues.dateRange(date,date.minusDays(1));fail();}catch(IllegalArgumentException expected){}
         }catch(Exception e){throw new AssertionError(e);}finally{TimeZone.setDefault(old);}
@@ -32,7 +62,7 @@ public class SmartTypedValuesTest {
     }
     @Test public void structuredFormHidesJsonAndSummaryShowsHumanReadableValues(){
         try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-            SmartAlbumActivity a=h.get();int originalCount=f.db.getAlbums().size();String folder=SmartValues.folders(Arrays.asList("primary|Pictures/test"),true);a.editor.add(new SmartRule.Condition("folder","in",folder));a.editor.cs.get(0).summary.performClick();assertEquals(View.GONE,a.activeForm.value.getVisibility());assertFalse(a.activeForm.choose.getText().toString().contains("\"paths\""));assertEquals("选择文件夹",a.activeForm.choose.getText().toString());assertTrue(a.activeForm.folderPreview.getText().toString().contains("/storage/emulated/0/Pictures/test"));a.activeDialog.getButton(-2).performClick();assertEquals(folder,a.collect().conditions.get(0).value);SmartAlbumActivity.ConditionForm dates=a.new ConditionForm(new SmartRule.Condition("dateModified","between",SmartValues.dateRange(LocalDate.now(),LocalDate.now())));assertEquals(View.GONE,dates.value.getVisibility());assertEquals("选择日期范围",dates.choose.getText().toString());assertTrue(dates.folderPreview.getText().toString().contains(" 至 "));assertEquals(originalCount,f.db.getAlbums().size());
+            SmartAlbumActivity a=h.get();int originalCount=f.db.getAlbums().size();String folder=SmartValues.folders(Arrays.asList("primary|Pictures/test"),true);a.editor.add(new SmartRule.Condition("folder","in",folder));a.editor.cs.get(0).summary.performClick();assertEquals(View.GONE,a.activeForm.value.getVisibility());assertFalse(a.activeForm.choose.getText().toString().contains("\"paths\""));assertEquals("选择嵌套文件夹",a.activeForm.choose.getText().toString());assertTrue(a.activeForm.folderPreview.getText().toString().contains(StoragePaths.root("primary").getAbsolutePath()+"/Pictures/test"));a.activeDialog.getButton(-2).performClick();assertEquals(folder,a.collect().conditions.get(0).value);SmartAlbumActivity.ConditionForm dates=a.new ConditionForm(new SmartRule.Condition("dateModified","between",SmartValues.dateRange(LocalDate.now(),LocalDate.now())));assertEquals(View.GONE,dates.value.getVisibility());assertEquals("选择日期范围",dates.choose.getText().toString());assertTrue(dates.folderPreview.getText().toString().contains(" 至 "));assertEquals(originalCount,f.db.getAlbums().size());
         }
     }
 }

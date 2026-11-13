@@ -1,0 +1,271 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.net.Uri;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+import java.io.*;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Collections;
+import java.util.UUID;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class FileTransfer99Test {
+    private static final byte[] ORIGINAL = {1, 2, 3, 4};
+    private static final byte[] REPLACEMENT = {8, 9, 10, 11, 12};
+    private Context context;
+    private AppDatabase db;
+    private File source;
+    private File destination;
+
+    @Before public void setUp() throws Exception {
+        context = RuntimeEnvironment.getApplication();
+        java.lang.reflect.Field instance = AppDatabase.class.getDeclaredField("INSTANCE");
+        instance.setAccessible(true);
+        instance.set(null, null);
+        context.deleteDatabase("anime_shelf.db");
+        db = AppDatabase.get(context);
+        File root = new File(context.getFilesDir(), UUID.randomUUID().toString());
+        source = new File(root, "source");
+        destination = new File(root, "target");
+        assertTrue(source.mkdirs());
+        assertTrue(destination.mkdir());
+    }
+
+    private Models.MediaItem media(String name) throws Exception {
+        File file = new File(source, name);
+        Files.write(file.toPath(), ORIGINAL);
+        assertTrue(file.setLastModified(1700000000000L));
+        Models.MediaItem m = new Models.MediaItem();
+        m.name = name;
+        m.path = file.getAbsolutePath();
+        m.uri = Uri.fromFile(file).toString();
+        m.mime = name.endsWith(".jpg") ? "image/jpeg" : "image/png";
+        m.volume = "primary";
+        m.relativePath = "source/";
+        m.size = file.length();
+        m.dateModified = file.lastModified();
+        return db.getMedia(db.upsertMedia(m));
+    }
+
+    private StorageAccess.Ref target() { return new StorageAccess.Ref(null, destination); }
+    private File target(Models.MediaItem media) { return new File(destination, media.name); }
+
+    private class LocalMoves extends FileOperations {
+        int mediaReads;
+        LocalMoves() { super(FileTransfer99Test.this.context); }
+        @Override boolean nativeMovesAvailable() { return true; }
+        @Override boolean moveLocal(File from, File to) throws IOException {
+            try { Files.move(from.toPath(), to.toPath()); return true; }
+            catch (FileAlreadyExistsException conflict) { throw new TargetConflict(to.getName()); }
+        }
+        @Override InputStream input(StorageAccess.Ref ref) throws Exception {
+            if (ref.file.getName().endsWith(".png")) mediaReads++;
+            return super.input(ref);
+        }
+    }
+
+    @Test public void nativeMoveKeepsIdAndMtimeWithoutReadingImageBytes() throws Exception {
+        Models.MediaItem item = media("图片.png");
+        db.setRating(item.id, 4);
+        LocalMoves files = new LocalMoves();
+        Models.MediaItem moved = files.transfer(item, target(), item.name, true, false, null);
+        assertEquals(0, files.mediaReads);
+        assertEquals(item.id, moved.id);
+        assertEquals(4, moved.rating);
+        assertEquals(item.dateModified, target(item).lastModified());
+        assertFalse(new File(item.path).exists());
+    }
+
+    @Test public void trashReusesCrossVolumeAndPublicationProbesAcrossPrivateBuckets()throws Exception{
+        int[] attempts=new int[2];
+        LocalMoves files=new LocalMoves(){
+            @Override boolean moveLocal(File from,File to)throws IOException{
+                if(from.getParentFile().equals(source)){attempts[0]++;return false;}
+                if(to.getName().endsWith(".probe"))attempts[1]++;
+                return super.moveLocal(from,to);
+            }
+        };
+        for(int i=0;i<4;i++){
+            Models.MediaItem item=media("trash-route-"+i+".png");
+            files.trash(item,null);
+            assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(db.getMedia(item.id).path).toPath()));
+            assertFalse(new File(item.path).exists());
+        }
+        assertArrayEquals(new int[]{1,1},attempts);
+    }
+
+    @Test public void nativeMoveRecoveryBeforeAndAfterCommit() throws Exception {
+        for (String boundary : new String[]{"IMAGE_COPIED", "PAIR_VERIFIED", "COMMITTED"}) {
+            Models.MediaItem item = media(boundary + ".png");
+            LocalMoves files = new LocalMoves();
+            files.checkpoint = (point, id) -> { if (boundary.equals(point)) throw new SimulatedDeath(); };
+            try { files.transfer(item, target(), item.name, true, false, null); fail(); }
+            catch (SimulatedDeath expected) { }
+            assertTrue(new TransferVisibility(db).hides("COMMITTED".equals(boundary) ? item.path : target(item).getPath()));
+            assertEquals(1, new LocalMoves().recoverFor(item.id, null));
+            boolean committed = "COMMITTED".equals(boundary);
+            assertEquals(committed, target(item).isFile());
+            assertEquals(!committed, new File(item.path).isFile());
+            assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(db.getMedia(item.id).path).toPath()));
+        }
+    }
+
+    @Test public void nativeMoveNeverOverwritesFileCreatedAfterPreflight() throws Exception {
+        Models.MediaItem item = media("race.png");
+        LocalMoves files = new LocalMoves() {
+            @Override boolean moveLocal(File from, File to) throws IOException {
+                if (from.equals(new File(item.path))) Files.write(to.toPath(), REPLACEMENT);
+                return super.moveLocal(from, to);
+            }
+        };
+        try { files.transfer(item, target(), item.name, true, false, null); fail(); }
+        catch (FileOperations.TargetConflict expected) { }
+        assertArrayEquals(REPLACEMENT, Files.readAllBytes(target(item).toPath()));
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(item.path).toPath()));
+        assertEquals(0, files.recover(null));
+    }
+
+    @Test public void copyFailureRemovesOnlyTheOwnedPartialTargetAndAllowsRetry() throws Exception {
+        Models.MediaItem item = media("partial.png");
+        FileOperations files = new FileOperations(context) {
+            @Override OutputStream output(StorageAccess.Ref ref) throws Exception {
+                return new FilterOutputStream(super.output(ref)) {
+                    @Override public void write(byte[] bytes, int offset, int count) throws IOException {
+                        out.write(bytes, offset, 2);
+                        throw new IOException("injected write failure");
+                    }
+                };
+            }
+        };
+        try { files.transfer(item, target(), item.name, true, false, null); fail(); }
+        catch (IOException expected) { assertEquals(0, expected.getSuppressed().length); }
+        assertFalse(target(item).exists());
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(item.path).toPath()));
+        new FileOperations(context).transfer(item, target(), item.name, true, false, null);
+        assertTrue(target(item).isFile());
+    }
+
+    @Test public void interruptedDirectCopyCanProveAndRemoveItsPartialBytes() throws Exception {
+        Models.MediaItem item = media("interrupted.png");
+        FileOperations files = new FileOperations(context) {
+            @Override OutputStream output(StorageAccess.Ref ref) throws Exception {
+                return new FilterOutputStream(super.output(ref)) {
+                    @Override public void write(byte[] bytes, int offset, int count) throws IOException {
+                        out.write(bytes, offset, 2);
+                        throw new SimulatedDeath();
+                    }
+                };
+            }
+        };
+        try { files.transfer(item, target(), item.name, true, false, null); fail(); }
+        catch (SimulatedDeath expected) { }
+        assertArrayEquals(new byte[]{1, 2}, Files.readAllBytes(target(item).toPath()));
+        assertEquals(1, new FileOperations(context).recoverFor(item.id, null));
+        assertFalse(target(item).exists());
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(item.path).toPath()));
+    }
+
+    @Test public void supportedStorageStagesCopyUnderHiddenNameUntilVerified() throws Exception {
+        Models.MediaItem item = media("staged.png");
+        LocalMoves files = new LocalMoves();
+        files.checkpoint = (point, id) -> {
+            if ("IMAGE_CREATED".equals(point)) {
+                assertFalse(target(item).exists());
+                assertEquals(1, destination.list((dir, name) -> name.endsWith(".part")).length);
+            }
+        };
+        files.transfer(item, target(), item.name, false, false, null);
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(target(item).toPath()));
+        assertEquals(1, destination.list().length);
+        assertTrue(new File(item.path).isFile());
+    }
+
+    @Test public void canonicalSidecarSurvivesMovingAFileWhenItsPeerIsUnindexed() throws Exception {
+        Models.MediaItem item = media("shared.jpg");
+        Files.write(new File(source, "shared.png").toPath(), REPLACEMENT);
+        File xmp = new File(source, "shared.xmp");
+        byte[] xml = XmpCodec.write(null, Collections.singletonList("共享"), 3, false);
+        Files.write(xmp.toPath(), xml);
+        new FileOperations(context).transfer(item, target(), item.name, true, false, null);
+        assertArrayEquals(xml, Files.readAllBytes(xmp.toPath()));
+        assertArrayEquals(xml, Files.readAllBytes(new File(destination, xmp.getName()).toPath()));
+    }
+
+    @Test public void dualSidecarNamesConflictEvenWhenThereIsAnIndexedSibling() throws Exception {
+        Models.MediaItem item = media("dual.jpg");
+        media("dual.png");
+        Files.write(new File(source, "dual.xmp").toPath(), ORIGINAL);
+        Files.write(new File(source, "dual.jpg.xmp").toPath(), REPLACEMENT);
+        try { new FileOperations(context).transfer(item, target(), item.name, true, false, null); fail(); }
+        catch (SidecarManager.Conflict expected) { }
+        assertTrue(new File(item.path).isFile());
+        assertFalse(target(item).exists());
+    }
+
+    @Test public void queuedMovePreservesReplacementFileAndDoesNotCarryItsPredecessorsRating() throws Exception {
+        Models.MediaItem item = media("queued.png");
+        db.setRating(item.id, 4);
+        try (FileJobs jobs = new FileJobs(context)) {
+            String task = jobs.create("MOVE", Collections.singletonList(item.id), target());
+            File external = new File(source, "replacement");
+            Files.write(external.toPath(), REPLACEMENT);
+            Files.move(external.toPath(), new File(item.path).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            jobs.run(task, text -> {});
+            assertEquals("FAILED", jobs.items(task).get(0).status);
+        }
+        assertArrayEquals(REPLACEMENT, Files.readAllBytes(new File(item.path).toPath()));
+        assertFalse(target(item).exists());
+    }
+
+    @Test public void cancelledQueuedTaskRequiresExplicitRestart() throws Exception {
+        Models.MediaItem item = media("paused.png");
+        try (FileJobs jobs = new FileJobs(context)) {
+            String task = jobs.create("MOVE", Collections.singletonList(item.id), target());
+            jobs.prepareStart(task);
+            jobs.cancel(task);
+            jobs.runQueued(task, text -> fail(), false);
+            assertEquals("PAUSED", jobs.summary(task).status);
+            assertTrue(new File(item.path).isFile());
+            jobs.run(task, text -> {});
+            assertEquals("COMPLETE", jobs.summary(task).status);
+        }
+    }
+
+    @Test public void externalDeletionIsVisibleBeforeSavingAndKeepsPendingEdit() throws Exception {
+        Models.MediaItem item = media("missing.png");
+        File xmp = new File(source, "missing.xmp");
+        Files.write(xmp.toPath(), XmpCodec.write(null, Collections.singletonList("初始"), 3, false));
+        assertTrue(new SidecarManager(context, db).importSidecar(item, true));
+        db.setRating(item.id, 4);
+        assertTrue(xmp.delete());
+        SidecarManager scanner = new SidecarManager(context, db, true);
+        scanner.prepareScanBatch(Collections.singletonList(item));
+        assertEquals(SidecarManager.ScanImport.CONFLICT, scanner.importForScan(item, true));
+        assertEquals(4, db.getMedia(item.id).rating);
+        assertFalse(xmp.exists());
+    }
+
+    @Test public void localBatchReusesBothDirectoryIndexes() throws Exception {
+        Models.MediaItem[] batch = new Models.MediaItem[30];
+        for (int i = 0; i < batch.length; i++) batch[i] = media("batch-" + i + ".png");
+        LocalMoves files = new LocalMoves();
+        for (Models.MediaItem item : batch) files.transfer(item, target(), item.name, true, false, null);
+        assertEquals(2, files.directories.enumerations);
+        assertEquals(0, files.mediaReads);
+    }
+
+    private static final class SimulatedDeath extends Error { }
+}

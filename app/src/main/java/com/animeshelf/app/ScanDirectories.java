@@ -117,13 +117,13 @@ final class ScanDirectories {
                         scanner.check();
                         if(row.uri.startsWith("offline:"))continue;
                         previous.put(row.name,row);
-                        if(!row.offline&&!media.containsKey(row.name)&&row.path!=null&&!row.path.isEmpty()
+                        if(!row.offline&&!scanner.transfers.protects(row.id)&&!media.containsKey(row.name)&&row.path!=null&&!row.path.isEmpty()
                                 &&!new File(row.path).isFile())
                             sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{row.id});
                     }
                     for(File file:media.values()){
                         scanner.check();
-                        if(indexLocal(folder,file,mimes.get(file.getName()),previous.get(file.getName())))found++;
+                        if(!scanner.transfers.hides(file.getAbsolutePath())&&indexLocal(folder,file,mimes.get(file.getName()),previous.get(file.getName())))found++;
                     }
                     sql.setTransactionSuccessful();
                 }finally{sql.endTransaction();}

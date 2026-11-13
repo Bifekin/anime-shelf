@@ -125,18 +125,15 @@ public class GalleryActivity extends BaseGalleryActivity {
         super.onResume();
         if (adapter != null){showChildren();if(pager!=null)pager.refreshVisible(grid);else load();}
     }
-    @Override void fileSelectionCompleted(java.util.Set<Long> ids){
-        if(adapter!=null&&adapter.isSelectionMode()&&ids.containsAll(adapter.getSelectedList()))completeFileSelection();
-    }
-    @Override void fileMoveCompleted(java.util.Set<Long> ids){
-        if(adapter!=null&&adapter.removeMovedSelection(ids))updateSelection();
+    @Override void clearSubmittedSelection(java.util.Set<Long> ids){
+        if(adapter!=null&&adapter.removeSubmittedSelection(ids))updateSelection();
     }
     void completeFileSelection(){if(adapter!=null){adapter.setSelectionMode(false);updateSelection();}}
     @Override protected void onFilesChanged(){if(adapter!=null){showChildren();if(pager!=null)pager.refreshVisible(grid);else load();}}
     @Override String pullScanFolder(){return "folder".equals(mode)?folderPath:null;}
 
     void navigateFolder(String path){folderPath=path;filename="";adapter.setSelectionMode(false);LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=path;getIntent().putExtra("query",q.json());getIntent().putExtra("folderPath",path);titleText=path.substring(Math.max(path.lastIndexOf('/'),path.indexOf('|'))+1);if(titleText.endsWith("|"))titleText="内部存储";getIntent().putExtra("title",titleText);if(breadcrumb!=null)breadcrumb.show(path);showChildren();load();}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==93&&result==RESULT_OK){adapter.setSelectionMode(false);load();}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK)return;if(request==93){adapter.setSelectionMode(false);load();}else if(request==BatchRenameActivity.REQUEST)completeFileSelection();}
     private void showChildren() {
         int token=++childrenGeneration;findViewById(R.id.childScroll).setVisibility(View.GONE);
         ((LinearLayout)findViewById(R.id.childRow)).removeAllViews();
@@ -169,7 +166,6 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
             if(duplicateResults()){
                 menu.getMenu().removeItem(2);
-                menu.getMenu().removeItem(6);
                 menu.getMenu().add("重新查找").setOnMenuItemClickListener(item->{checkDuplicates();return true;});
             }
         });

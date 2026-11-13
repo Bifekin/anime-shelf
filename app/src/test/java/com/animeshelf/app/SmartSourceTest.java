@@ -22,8 +22,100 @@ public class SmartSourceTest {
         SmartRule rule=new SmartRule();SmartRule.Group any=new SmartRule.Group();any.conditions.add(new SmartRule.Condition("favorite","eq","1"));any.conditions.add(new SmartRule.Condition("rating","gte","4"));rule.groups.add(any);SmartRule.Group exclude=new SmartRule.Group();exclude.not=true;exclude.conditions.add(new SmartRule.Condition("name","contains","other"));rule.groups.add(exclude);LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=rule.toJson();q.filename="abc";LibraryQuery saved=converted(q);assertEquals(Collections.singletonList(f.first),saved.ids(f.db));f.db.setFavorite(f.first,false);f.db.setRating(f.first,0);assertTrue(saved.ids(f.db).isEmpty());f.db.setRating(f.first,5);assertEquals(Collections.singletonList(f.first),saved.ids(f.db));assertTrue(SmartRule.fromJson(saved.rule).describe().contains("文件名包含"));
     }
     @Test public void unsupportedOrRecursiveSourcesFailClosedAndTagRenameKeepsReferences()throws Exception{
-        LibraryQuery q=new LibraryQuery();q.filter="trash";assertFalse(SmartSource.supported(q));try{SmartSource.convert(q);fail();}catch(IllegalArgumentException expected){}SmartRule malicious=new SmartRule();q.mode="smart";q.filter="all";malicious.conditions.add(new SmartRule.Condition("queryScope","eq",q.json()));assertEquals("0=1",malicious.toSql().where);
+        LibraryQuery q=new LibraryQuery();q.filter="excluded";try{SmartSource.convert(q);fail();}catch(IllegalArgumentException expected){}SmartRule malicious=new SmartRule();q.mode="smart";q.filter="all";malicious.conditions.add(new SmartRule.Condition("queryScope","eq",q.json()));assertEquals("0=1",malicious.toSql().where);
         q=new LibraryQuery();q.mode="tag";q.id=f.tag;long album=f.db.createAlbum("智能",null,true,SmartSource.convert(q).toJson()),target=f.db.createTag("合并目标");assertTrue(f.db.renameTag(f.tag,"重命名后的标签"));SmartRule result=SmartRule.fromJson(f.db.getAlbum(album).ruleJson);assertEquals(f.tag,SmartSource.parse(result.conditions.get(0).value).id);
+    }
+
+    private long media(String name,boolean offline){
+        Models.MediaItem m=new Models.MediaItem();m.uri="content://smart-source/"+name;m.name=name;
+        m.relativePath="Pictures/Scope/";long id=f.db.upsertMedia(m);
+        if(offline)f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{id});
+        return id;
+    }
+
+    private SmartRule.Condition scope(String filter){
+        LibraryQuery query=new LibraryQuery();query.filter=filter;
+        return new SmartRule.Condition("queryScope","eq",query.json());
+    }
+
+    @Test public void galleryScopesAgreeAcrossPreviewSavedAlbumAndPagedResults(){
+        long archived=media("archived.jpg",false);f.db.softDelete(archived);
+        long offline=media("offline.jpg",true);
+        for(String filter:new String[]{"all","trash","pending","offline"}){
+            SmartRule rule=new SmartRule();rule.conditions.add(scope(filter));
+            LibraryQuery original=new LibraryQuery();original.filter=filter;
+            List<Long> expected=original.ids(f.db);
+            if("trash".equals(filter))assertEquals(Collections.singletonList(archived),expected);
+            if("offline".equals(filter))assertEquals(Collections.singletonList(offline),expected);
+            assertEquals(expected.size(),f.db.countSmartPublic(rule));
+            assertEquals(new HashSet<>(expected),f.db.getMediaBySmart(rule,100).stream().map(m->m.id).collect(java.util.stream.Collectors.toSet()));
+            long id=f.db.createAlbum(filter,null,true,rule.toJson());
+            LibraryQuery album=new LibraryQuery();album.mode="smart";album.id=id;
+            assertEquals(expected.size(),f.db.getAlbum(id).count);
+            assertEquals(expected,album.ids(f.db));
+            assertEquals(expected,album.page(f.db,0,100).stream().map(m->m.id).collect(java.util.stream.Collectors.toList()));
+        }
+    }
+
+    @Test public void unrelatedOrBranchesDoNotAdmitTrashOrOffline(){
+        long permitted=media("archived-selected.jpg",false), other=media("archived-other.jpg",false), offline=media("offline.jpg",true);
+        f.db.softDelete(permitted);f.db.softDelete(other);f.db.setFavorite(other,true);f.db.setFavorite(offline,true);
+        SmartRule rule=new SmartRule();rule.match="any";rule.conditions.add(new SmartRule.Condition("favorite","eq","1"));
+        SmartRule.Group branch=new SmartRule.Group();branch.match="all";
+        branch.conditions.add(scope("trash"));branch.conditions.add(new SmartRule.Condition("name","contains","selected"));rule.groups.add(branch);
+        LibraryQuery query=new LibraryQuery();query.mode="smart";query.rule=rule.toJson();query.volume="primary";
+        assertEquals(new HashSet<>(Arrays.asList(f.first,permitted)),new HashSet<>(query.ids(f.db)));
+        assertTrue(query.contains(f.db,permitted));assertFalse(query.contains(f.db,other));
+        assertEquals(2,query.page(f.db,0,10).size());
+        branch.not=true;query.rule=rule.toJson();
+        assertEquals(new HashSet<>(Arrays.asList(f.first,f.second)),new HashSet<>(query.ids(f.db)));
+    }
+
+    @Test public void savedSmartAlbumSourcePreservesTrashAndItsNameFilter(){
+        long wanted=media("source-selected.jpg",false), other=media("source-other.jpg",false);
+        f.db.softDelete(wanted);f.db.softDelete(other);
+        SmartRule archive=new SmartRule();archive.conditions.add(scope("trash"));
+        long sourceId=f.db.createAlbum("回收站来源",null,true,archive.toJson());
+        LibraryQuery source=new LibraryQuery();source.mode="smart";source.id=sourceId;source.filename="selected";
+        assertEquals(Collections.singletonList(wanted),source.ids(f.db));
+        assertEquals(source.ids(f.db),converted(source).ids(f.db));
+        f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?",new Object[]{wanted});
+        assertTrue(converted(source).ids(f.db).isEmpty());
+    }
+
+    @Test public void smartTrashViewerAdvancesToAnotherArchivedItemOnRestore()throws Exception{
+        long first=media("viewer-first.jpg",false),second=media("viewer-second.jpg",false);
+        f.db.softDelete(first);f.db.softDelete(second);
+        SmartRule rule=new SmartRule();rule.conditions.add(scope("trash"));
+        LibraryQuery source=new LibraryQuery();source.mode="smart";source.rule=rule.toJson();
+        Intent intent=new Intent(f.c,ViewerActivity.class).putExtra("query",source.json()).putExtra("selectedId",first)
+                .putExtra("selection",SelectionStore.save(f.c,Arrays.asList(first,second)));
+        try(ActivityController<ViewerActivity> host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            ViewerActivity viewer=host.get();
+            java.util.concurrent.ExecutorService io=(java.util.concurrent.ExecutorService)f.field(viewer,"io");
+            io.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue(viewer.readOnly());assertEquals(first,((Models.MediaItem)f.field(viewer,"media")).id);
+            f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?",new Object[]{first});
+            viewer.onFilesChanged();
+            assertEquals(second,((Models.MediaItem)f.field(viewer,"media")).id);
+            assertTrue(viewer.readOnly());
+        }
+    }
+
+    @Test public void saveShortcutAppearsOnlyInActualAlbumContents(){
+        try(ActivityController<android.app.Activity> host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            android.app.Activity activity=host.get();android.widget.Button anchor=new android.widget.Button(activity);activity.setContentView(anchor);
+            for(String mode:new String[]{"filter","tag","tagGroup","folder","duplicate","album","smart"}){
+                LibraryQuery query=new LibraryQuery();query.mode=mode;query.id=f.album;
+                for(String filter:new String[]{"all","favorites","trash","pending","offline"}){
+                    query.filter=filter;
+                    android.widget.PopupMenu menu=MediaBrowseUi.menu(activity,anchor,query,()->{},()->{});
+                    boolean album=Arrays.asList("album","smart").contains(mode);
+                    assertEquals(mode+"/"+filter,album,menu.getMenu().findItem(6)!=null);menu.dismiss();
+                }
+            }
+        }
     }
     @Test public void queryOpensEditableRuleWithoutSavingOrWritingMetadata(){
         LibraryQuery q=new LibraryQuery();q.filter="pending";q.filename="abc";int before=f.db.getAlbums().size();

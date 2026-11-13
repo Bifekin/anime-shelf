@@ -6,20 +6,43 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import org.json.*;
 import java.io.*;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.*;
 
-/** Pair operations use copy/verify/commit/delete, with a durable recovery record. */
+/** File pairs and their library records advance through one durable journal. */
 public class FileOperations {
     static final String RECOVERABLE="status IN('STAGING','COMMITTED','PURGING') AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
+    static long journalGeneration;
     final Context context;final AppDatabase db;final StorageAccess storage;
+    final TransferDirectories directories;
+    private final Map<String,Boolean> publicationSupport=new HashMap<>();
+    private final Set<String> unavailableMoves=new HashSet<>();
+    private final Set<String> mediaChanges=new LinkedHashSet<>();
     interface Checkpoint{void reached(String point,long job)throws Exception;}
     Checkpoint checkpoint=(point,job)->{};
-    String taskItem="";
+    String taskItem="",expectedSource;
     private static final int BUFFER_SIZE=256*1024;
+    boolean bulk;
     private byte[] ioBuffer;
-    private byte[] buffer(){if(ioBuffer==null)ioBuffer=new byte[BUFFER_SIZE];return ioBuffer;}
-    public FileOperations(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);storage=new StorageAccess(c);}
+    private byte[] buffer(){if(ioBuffer==null)ioBuffer=new byte[bulk?4*BUFFER_SIZE:BUFFER_SIZE];return ioBuffer;}
+    public FileOperations(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);storage=new StorageAccess(c);directories=new TransferDirectories(storage);}
+    boolean nativeMovesAvailable(){return LocalFileMove.available();}
+    boolean moveLocal(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
+    private void recordMediaChanges(JSONObject data,boolean moved){
+        for(String key:moved?new String[]{"oldPath","newPath"}:new String[]{"newPath"}){
+            String path=data.optString(key);
+            if(path.startsWith("/storage/")&&!path.contains("/Android/data/"))mediaChanges.add(path);
+        }
+        if(mediaChanges.size()>=128)flushMediaChanges();
+    }
+    void flushMediaChanges(){
+        if(mediaChanges.isEmpty())return;
+        String[] paths=mediaChanges.toArray(new String[0]);
+        mediaChanges.clear();
+        try{android.media.MediaScannerConnection.scanFile(context,paths,null,null);}
+        catch(RuntimeException unavailable){android.util.Log.w("AnimeShelf","System media scan unavailable",unavailable);}
+    }
     InputStream input(StorageAccess.Ref r)throws Exception{r=storage.resolved(r);return r.file==null?context.getContentResolver().openInputStream(r.uri):new FileInputStream(r.file);}
     OutputStream output(StorageAccess.Ref r)throws Exception{r=storage.resolved(r);return r.file==null?context.getContentResolver().openOutputStream(r.uri,"rwt"):new FileOutputStream(r.file);}
     String digest(StorageAccess.Ref r)throws Exception{
@@ -35,9 +58,28 @@ public class FileOperations {
                     ref.file.toPath(),java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
             if(!attrs.isRegularFile())throw new IOException("文件位置已变化，已保留文件");
             state.put("identity",String.valueOf(attrs.fileKey())+"|"+attrs.creationTime())
+                    .put("owner",attrs.fileKey()==null?attrs.creationTime().toString():attrs.fileKey().toString())
                     .put("modified",attrs.lastModifiedTime().toString()).put("size",attrs.size());
+        }else if("com.android.externalstorage.documents".equals(ref.uri.getAuthority())){
+            try(android.os.ParcelFileDescriptor fd=context.getContentResolver().openFileDescriptor(ref.uri,"r")){
+                if(fd==null)throw new FileNotFoundException(ref.uri.toString());
+                android.system.StructStat stat=android.system.Os.fstat(fd.getFileDescriptor());
+                if(android.system.OsConstants.S_ISREG(stat.st_mode))
+                    state.put("owner",stat.st_dev+":"+stat.st_ino).put("modified",Long.toString(stat.st_mtime)).put("size",stat.st_size);
+            }
         }
         return state;
+    }
+    JSONObject sourceSnapshot(Models.MediaItem media)throws Exception{
+        File path=new File(media.path==null?"":media.path);
+        if(path.isFile())return fileState(new StorageAccess.Ref(null,path));
+        StorageAccess.Ref ref=storage.resolved(new StorageAccess.Ref(Uri.parse(media.uri),null));
+        JSONObject state=fileState(ref);
+        return state.has("owner")?state:proof(ref);
+    }
+    void requireSourceSnapshot(Models.MediaItem media,String expected)throws Exception{
+        if(expected==null)throw new IOException("任务缺少源文件身份，请重新选择文件");
+        compareProof(new JSONObject(expected),sourceSnapshot(media));
     }
     JSONObject proof(StorageAccess.Ref original)throws Exception{
         StorageAccess.Ref ref=storage.resolved(original);
@@ -60,14 +102,14 @@ public class FileOperations {
             throw new IOException("任务文件已变化，文件已保留，请核对后处理");
     }
     private static void compareAttributes(JSONObject expected,JSONObject actual)throws Exception{
-        for(String key:new String[]{"identity","modified","size"}){
+        for(String key:new String[]{"identity","owner","modified","size"}){
             if(expected.has(key)&&!String.valueOf(expected.get(key)).equals(String.valueOf(actual.opt(key))))
                 throw new IOException("任务文件已变化，文件已保留，请核对后处理");
         }
     }
     void checkFileState(StorageAccess.Ref original,JSONObject expected)throws Exception{
         StorageAccess.Ref ref=storage.resolved(original);
-        if(ref.file!=null)compareAttributes(expected,fileState(ref));
+        if(ref.file!=null||expected.has("owner"))compareAttributes(expected,fileState(ref));
     }
     private JSONObject proofIfPresent(StorageAccess.Ref original)throws Exception{
         StorageAccess.Ref ref=storage.resolved(original);
@@ -95,21 +137,73 @@ public class FileOperations {
             if(ref.file!=null&&!java.nio.file.Files.notExists(ref.file.toPath()))throw missing;
         }
     }
+    private boolean exists(StorageAccess.Ref ref)throws Exception{
+        if(ref.file==null)return proofIfPresent(ref)!=null;
+        try{Files.readAttributes(ref.file.toPath(),java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);return true;}
+        catch(java.nio.file.NoSuchFileException missing){return false;}
+    }
     void rollback(JSONObject data)throws Exception{
         Map<StorageAccess.Ref,JSONObject> verified=new LinkedHashMap<>();
-        for(String key:new String[]{"destImage","destXmp"})if(data.has(key)){
+        for(String key:new String[]{"destImage","destXmp","tempImage","tempXmp"})if(data.has(key)){
+            if(key.equals("destImage")&&data.optBoolean("renamedImage"))continue;
+            if(key.startsWith("dest")){
+                String temporary="temp"+key.substring(4);
+                if(data.has(temporary)&&exists(storage.fromToken(data.getString(temporary))))continue;
+            }
             StorageAccess.Ref ref=storage.fromToken(data.getString(key));
-            JSONObject actual=proofIfPresent(ref);
-            if(actual!=null){
-                compareProof(data.optJSONObject(key+"Proof"),actual);
-                verified.put(ref,actual);
+            if(!exists(ref))continue;
+            JSONObject expected=data.optJSONObject(key+"Proof");
+            JSONObject actual;
+            if(data.optBoolean(key+"Writing")&&expected!=null&&expected.has("owner")){
+                actual=fileState(ref);
+                compareAttributes(new JSONObject().put("owner",expected.getString("owner")),actual);
+                if(key.startsWith("dest")&&actual.optLong("size")>0)verifyPartial(data,key,ref,actual);
+            }else{
+                actual=proof(ref);
+                compareProof(expected,actual);
+            }
+            verified.put(ref,actual);
+        }
+        if(data.optBoolean("renamedImage"))undoRename(data);
+        for(Map.Entry<StorageAccess.Ref,JSONObject> file:verified.entrySet())deleteVerified(file.getKey(),file.getValue());
+        directories.clear();
+    }
+    private void verifyPartial(JSONObject data,String key,StorageAccess.Ref target,JSONObject targetState)throws Exception{
+        JSONObject sourceState=data.optJSONObject(key+"InputState");
+        if(sourceState==null||!sourceState.has("owner"))
+            throw new IOException("无法确认未完成文件的内容，已保留文件供核对");
+        StorageAccess.Ref source=storage.fromToken(data.getString(key+"Input"));
+        checkFileState(source,sourceState);
+        byte[] partial=buffer(),original=new byte[BUFFER_SIZE];
+        try(InputStream written=input(target);DataInputStream input=new DataInputStream(input(source))){
+            if(written==null)throw new IOException("无法核对未完成文件");
+            int count;
+            while((count=written.read(partial))!=-1){
+                input.readFully(original,0,count);
+                for(int i=0;i<count;i++)if(partial[i]!=original[i])
+                    throw new IOException("未完成文件包含外部修改，已保留文件供核对");
             }
         }
-        for(Map.Entry<StorageAccess.Ref,JSONObject> file:verified.entrySet())deleteVerified(file.getKey(),file.getValue());
+        checkFileState(target,targetState);
+        checkFileState(source,sourceState);
+    }
+    private void undoRename(JSONObject data)throws Exception{
+        StorageAccess.Ref source=storage.fromToken(data.getString("sourceImage"));
+        StorageAccess.Ref target=storage.fromToken(data.getString("destImage"));
+        JSONObject expected=data.getJSONObject("destImageProof");
+        if(exists(source)){
+            checkFileState(source,expected);
+            return;
+        }
+        checkFileState(target,expected);
+        if(!moveLocal(target.file,source.file))throw new IOException("无法安全恢复原文件位置，请核对源目录和目标目录");
+        checkFileState(source,expected);
     }
     void removeVerifiedSources(JSONObject data)throws Exception{
         Map<StorageAccess.Ref,JSONObject> removable=new LinkedHashMap<>();
         for(String key:new String[]{"sourceImage","sourceXmp"})if(!data.isNull(key)){
+            if(key.equals("sourceImage")&&data.optBoolean("renamedImage"))continue;
+            if(key.equals("sourceXmp")&&(data.optBoolean("retainSourceXmp")||hasRemainingXmpPeer(data)))continue;
             StorageAccess.Ref ref=storage.fromToken(data.getString(key));
             JSONObject actual=proofIfPresent(ref);
             if(actual==null)continue;
@@ -117,9 +211,19 @@ public class FileOperations {
             if(!data.getString(hashKey).equals(actual.getString("sha256")))
                 throw new IOException("原文件在复制后发生变化，已保留原文件和目标文件，请核对后处理");
             if(data.has(key+"Proof"))compareProof(data.getJSONObject(key+"Proof"),actual);
-            if(!key.equals("sourceXmp")||!data.optBoolean("retainSourceXmp"))removable.put(ref,actual);
+            removable.put(ref,actual);
         }
-        for(Map.Entry<StorageAccess.Ref,JSONObject> file:removable.entrySet())deleteVerified(file.getKey(),file.getValue());
+        for(Map.Entry<StorageAccess.Ref,JSONObject> file:removable.entrySet()){
+            StorageAccess.Ref ref=file.getKey();
+            StorageAccess.Ref parent=ref.file==null?null:new StorageAccess.Ref(null,ref.file.getParentFile());
+            if(parent!=null)directories.get(parent);
+            deleteVerified(ref,file.getValue());
+            if(parent!=null)directories.changed(parent,ref.file.getName(),null);
+        }
+    }
+    private boolean hasRemainingXmpPeer(JSONObject data)throws Exception{
+        if(!data.optBoolean("canonicalSourceXmp"))return false;
+        return directories.get(storage.fromToken(data.getString("sourceDirectory"))).sharesCanonicalXmp(data.getString("oldName"));
     }
     private static final class Copied {
         final long size;
@@ -153,12 +257,101 @@ public class FileOperations {
             throw new IOException("复制校验失败，原文件已保留");
         return target;
     }
-    long journal(long id,String op,StorageAccess.Ref src,StorageAccess.Ref dest,JSONObject payload){
-        ContentValues v=new ContentValues();v.put("media_id",id);v.put("operation",op);v.put("status","STAGING");
-        v.put("source",src.token());v.put("destination",dest.token());v.put("payload",payload.toString());
-        return db.getWritableDatabase().insertOrThrow("file_journal",null,v);
+    private boolean canPublish(StorageAccess.Ref dir)throws Exception{
+        if(dir.file==null||!nativeMovesAvailable())return false;
+        if(publicationSupport.containsKey(dir.token()))return publicationSupport.get(dir.token());
+        File probe=Files.createTempFile(dir.file.toPath(),".animeshelf-",".part").toFile();
+        File result=new File(dir.file,probe.getName()+".probe");
+        boolean supported=false;
+        try{
+            supported=moveLocal(probe,result);
+            publicationSupport.put(dir.token(),supported);
+            return supported;
+        }finally{
+            Files.deleteIfExists((supported?result:probe).toPath());
+        }
     }
-    void state(long id,String status){db.getWritableDatabase().execSQL("UPDATE file_journal SET status=? WHERE id=?",new Object[]{status,id});}
+    private StorageAccess.Ref renameImage(StorageAccess.Ref image,StorageAccess.Ref source,StorageAccess.Ref dest,StorageAccess.Ref capabilityDir,
+                                          String name,long job,JSONObject payload)throws Exception{
+        if(image.file==null||dest.file==null||!nativeMovesAvailable())return null;
+        String route=source.token()+"\n"+capabilityDir.token();
+        if(unavailableMoves.contains(route))return null;
+        StorageAccess.Ref target=new StorageAccess.Ref(null,new File(dest.file,name));
+        JSONObject expected=fileState(image);
+        if(expectedSource!=null)compareProof(new JSONObject(expectedSource),expected);
+        expected.remove("identity");
+        if(!expected.has("owner"))return null;
+        payload.put("renamedImage",true).put("destImage",target.token()).put("destImageProof",expected);
+        updatePayload(job,payload);
+        boolean moved;
+        try{moved=moveLocal(image.file,target.file);}
+        catch(TargetConflict conflict){clearRenameIntent(job,payload);throw conflict;}
+        if(!moved){unavailableMoves.add(route);clearRenameIntent(job,payload);return null;}
+        checkFileState(target,expected);
+        directories.changed(source,image.file.getName(),null);
+        directories.changed(dest,name,target);
+        checkpoint.reached("IMAGE_CREATED",job);
+        checkpoint.reached("IMAGE_COPIED",job);
+        return target;
+    }
+    private void clearRenameIntent(long job,JSONObject payload){
+        payload.remove("renamedImage");payload.remove("destImage");payload.remove("destImageProof");
+        updatePayload(job,payload);
+    }
+    private StorageAccess.Ref writeMember(StorageAccess.Ref from,StorageAccess.Ref dest,StorageAccess.Ref capabilityDir,String name,String mime,
+            String key,long modified,String localPath,long job,JSONObject payload,TaskUi.Progress progress)throws Exception{
+        boolean publish=canPublish(capabilityDir);
+        String stageName=publish?".animeshelf-"+UUID.randomUUID()+".part":name;
+        String writingKey=(publish?"temp":"dest")+key;
+        String finalKey="dest"+key;
+        if(publish)directories.get(dest);
+        StorageAccess.Ref stage=storage.create(dest,stageName,mime);
+        directories.changed(dest,stageName,stage);
+        payload.put(writingKey,stage.token()).put(writingKey+"Proof",createdProof(stage)).put(writingKey+"Writing",true);
+        if(!publish)payload.put(writingKey+"Input",from.token()).put(writingKey+"InputState",fileState(storage.resolved(from)));
+        updatePayload(job,payload);
+        checkpoint.reached(key.equals("Image")?"IMAGE_CREATED":"XMP_CREATED",job);
+        Copied copied=copySource(from,stage,progress);
+        if(key.equals("Image"))payload.put("imageSize",copied.size);
+        if(modified>0)preserveModified(stage,localPath,modified);
+        JSONObject verified=verifyCopy(copied,stage);
+        payload.put(writingKey+"Proof",verified).remove(writingKey+"Writing");
+        payload.remove(writingKey+"Input");payload.remove(writingKey+"InputState");
+        payload.put("source"+key+"Proof",copied.sourceProof)
+                .put(key.equals("Image")?"imageHash":"xmpHash",verified.getString("sha256"));
+        if(publish){
+            StorageAccess.Ref target=new StorageAccess.Ref(null,new File(dest.file,name));
+            verified.remove("identity");
+            if(directories.get(dest).named(name)!=null)throw new TargetConflict("目标已有同名文件，未覆盖："+name);
+            payload.put(finalKey,target.token()).put(finalKey+"Proof",verified);
+            updatePayload(job,payload);
+            try{
+                if(!moveLocal(stage.file,target.file))throw new IOException("目标目录无法安全提交暂存文件，请重试");
+            }catch(TargetConflict conflict){
+                payload.remove(finalKey);payload.remove(finalKey+"Proof");updatePayload(job,payload);
+                throw conflict;
+            }
+            checkFileState(target,verified);
+            payload.remove(writingKey);payload.remove(writingKey+"Proof");
+            directories.changed(dest,stageName,null);
+            directories.changed(dest,name,target);
+            stage=target;
+        }
+        updatePayload(job,payload);
+        if(key.equals("Image"))checkpoint.reached("IMAGE_COPIED",job);
+        return stage;
+    }
+    long journal(long id,String op,StorageAccess.Ref src,StorageAccess.Ref dest,JSONObject payload){
+        return journal(id,op,src,dest,payload,"STAGING");
+    }
+    long journal(long id,String op,StorageAccess.Ref src,StorageAccess.Ref dest,JSONObject payload,String status){
+        ContentValues v=new ContentValues();v.put("media_id",id);v.put("operation",op);v.put("status",status);
+        v.put("source",src.token());v.put("destination",dest.token());v.put("payload",payload.toString());
+        long job=db.getWritableDatabase().insertOrThrow("file_journal",null,v);
+        journalGeneration++;
+        return job;
+    }
+    void state(long id,String status){db.getWritableDatabase().execSQL("UPDATE file_journal SET status=? WHERE id=?",new Object[]{status,id});journalGeneration++;}
     static final class TargetConflict extends IOException {
         TargetConflict(String message){super(message);}
     }
@@ -166,77 +359,74 @@ public class FileOperations {
         if(StorageAccess.named(files,name)!=null)throw new TargetConflict("目标已有同名图片："+name);
     }
     String numberedName(StorageAccess.Ref directory,String original)throws Exception{
-        Set<String> stems=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for(String name:storage.list(directory).keySet()){
-            names.add(name);
-            stems.add(SidecarManager.baseName(name));
-        }
+        TransferDirectories.Listing listing=directories.get(directory);
         String base=SidecarManager.baseName(original);
         String extension=original.substring(base.length());
         for(int suffix=1;suffix<=100000;suffix++){
             String candidate=base+" ("+suffix+")";
             String name=candidate+extension;
-            if(!stems.contains(candidate)&&!names.contains(name)&&!names.contains(name+".xmp"))return name;
+            if(!listing.occupiedStem(candidate)&&listing.named(name)==null&&listing.named(name+".xmp")==null)return name;
         }
         throw new IOException("目标目录没有可用的编号名称");
     }
     public Models.MediaItem transfer(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,boolean trash,TaskUi.Progress p)throws Exception{
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
-        synchronized(SidecarManager.LOCK){return transferLocked(db.getMedia(m.id),dest,name,move,trash?1:0,trash?"TRASH":move?"MOVE":"COPY",p);}
+        synchronized(SidecarManager.LOCK){return db.getMedia(transferLocked(db.getMedia(m.id),dest,name,move,trash?1:0,trash?"TRASH":move?"MOVE":"COPY",p));}
     }
-    private Models.MediaItem transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p)throws Exception{
+    long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p)throws Exception{
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND operation='PURGE' AND status='PURGING'",new String[]{""+m.id})){if(q.moveToFirst())throw new IOException("此图片已开始永久清理，请先完成剩余清理");}
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED')",new String[]{""+m.id})){if(q.moveToFirst())throw new IOException("此图片有未完成的文件任务，请先恢复任务后重试");}
         if(name.isEmpty()||name.contains("/")||name.contains("\\")||name.equals(".")||name.equals(".."))throw new IOException("文件名无效");
-        boolean archive=targetState!=0;try(Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(flags.moveToFirst())archive|=flags.getInt(0)!=0;}
-        boolean ambiguous=false;
-        try(Cursor conflicts=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE sidecar_key=? AND offline=0",new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name)})){
-            conflicts.moveToFirst();ambiguous=conflicts.getInt(0)>1;
-        }
-        StorageAccess.Ref source=storage.directory(m);
+        int sourceState=db.mediaState(m.id);
+        if(sourceState==1&&!"RESTORE".equals(operation))throw new IOException("请先从回收站恢复所选媒体");
+        boolean archive=targetState!=0||sourceState==1;
+        StorageAccess.Ref source=storage.resolved(storage.directory(m));
+        dest=storage.resolved(dest);
+        StorageAccess.Ref capabilityDir=dest;
+        if(targetState==1&&dest.file!=null&&TrashPurger.root(context).equals(dest.file.getParentFile()))
+            capabilityDir=new StorageAccess.Ref(null,dest.file.getParentFile());
         String sourceCanonical=SidecarManager.baseName(m.name)+".xmp",sourceFull=m.name+".xmp";
         String canonicalName=SidecarManager.baseName(name)+".xmp",fullName=name+".xmp";
-        Map<String,StorageAccess.Ref> from=storage.matchingFiles(source,m.name,sourceCanonical,sourceFull);
-        Map<String,StorageAccess.Ref> to=storage.matchingFiles(dest,name,canonicalName,fullName);
+        TransferDirectories.Listing from=directories.get(source),to=directories.get(dest);
+        File journalDir=storage.journalDir();
         for(String sidecar:new String[]{sourceCanonical,sourceFull}){
             String key=StorageAccess.hash((source.token()+"/"+sidecar).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            if(new File(storage.journalDir(),key+".json").isFile())throw new IOException("此图片上次元数据保存尚未完成，请先恢复保存后再操作文件");
+            if(new File(journalDir,key+".json").isFile())throw new IOException("此图片上次元数据保存尚未完成，请先恢复保存后再操作文件");
         }
-        requireUnique(to,name);
-        StorageAccess.Ref image=StorageAccess.named(from,m.name),canonical=StorageAccess.named(from,sourceCanonical),full=StorageAccess.named(from,sourceFull);
-        if(!ambiguous&&canonical!=null&&full!=null)throw new IOException("两种 XMP 命名同时存在，请先选择保留的数据，文件未改动");
-        StorageAccess.Ref xmp=full!=null?full:canonical;boolean legacy=full!=null;boolean detached=false;
+        if(to.named(name)!=null)throw new TargetConflict("目标已有同名图片："+name);
+        StorageAccess.Ref image=from.named(m.name),canonical=from.named(sourceCanonical),full=from.named(sourceFull);
+        StorageAccess.Ref xmp=SidecarManager.paired(canonical,full);boolean legacy=full!=null;
         if(image==null)throw new IOException("图片或 XMP 不可读取");
         String targetXmp=legacy?fullName:canonicalName;
         String alternate=legacy?canonicalName:fullName;
-        if(StorageAccess.named(to,alternate)!=null)
+        if(to.named(alternate)!=null)
             throw new TargetConflict("目标已有不匹配的 XMP，文件已保留");
-        if(xmp==null&&StorageAccess.named(to,targetXmp)!=null)
+        if(xmp==null&&to.named(targetXmp)!=null)
             throw new TargetConflict("目标已有共享 XMP，源图片没有可核对的 XMP，文件已保留");
+        if(expectedSource!=null)requireSourceSnapshot(m,expectedSource);
         long sourceModified=image.file!=null?image.file.lastModified():image.modified;
         long keepModified=archive&&targetState==0&&m.dateModified>0?m.dateModified:sourceModified;
         if(keepModified<=0)throw new IOException("无法核实图片修改时间，已保留原文件，未执行操作");
         JSONObject payload=new JSONObject().put("oldUri",m.uri).put("oldPath",m.path).put("oldVolume",m.volume)
             .put("oldRelative",m.relativePath).put("oldName",m.name).put("oldParent",m.documentParent==null?"":m.documentParent)
+            .put("newPath",location(m,dest,image,name).path)
             .put("sourceImage",image.token()).put("sourceXmp",xmp==null?JSONObject.NULL:xmp.token()).put("destName",name).put("archive",archive)
-            .put("retainSourceXmp",ambiguous&&full==null).put("xmpAbsent",xmp==null).put("taskItem",taskItem).put("oldModified",keepModified);
+            .put("sourceDirectory",source.token()).put("canonicalSourceXmp",canonical!=null)
+            .put("xmpAbsent",xmp==null).put("taskItem",taskItem).put("oldModified",keepModified);
         long job=journal(m.id,operation,source,dest,payload);
         StorageAccess.Ref newImage=null,newXmp=null;boolean committed=false;
         try{
-            newImage=storage.create(dest,name,m.mime);
-            payload.put("destImage",newImage.token()).put("destImageProof",createdProof(newImage));
-            updatePayload(job,payload);checkpoint.reached("IMAGE_CREATED",job);
-            Copied copiedImage=copySource(image,newImage,p);
+            if(p!=null)p.check();
+            if(move&&keepModified==sourceModified)newImage=renameImage(image,source,dest,capabilityDir,name,job,payload);
+            if(newImage==null){
+                String localPath=dest.file!=null?new File(dest.file,name).getPath():location(m,dest,image,name).path;
+                newImage=writeMember(image,dest,capabilityDir,name,m.mime,"Image",keepModified,localPath,job,payload,p);
+            }
             Models.MediaItem destination=location(m,dest,newImage,name);
-            preserveModified(newImage,destination.path,keepModified);
-            JSONObject imageProof=verifyCopy(copiedImage,newImage);
-            payload.put("sourceImageProof",copiedImage.sourceProof).put("destImageProof",imageProof)
-                    .put("imageHash",imageProof.getString("sha256"));
-            updatePayload(job,payload);checkpoint.reached("IMAGE_COPIED",job);
+            JSONObject imageProof=payload.getJSONObject("destImageProof");
             if(xmp!=null){
-                newXmp=StorageAccess.named(to,targetXmp);
+                newXmp=directories.get(dest).named(targetXmp);
                 if(newXmp!=null){
                     JSONObject sourceProof=proof(xmp);
                     boolean sameFile=newXmp.token().equals(xmp.token());
@@ -246,21 +436,20 @@ public class FileOperations {
                     payload.put("sharedDestXmp",newXmp.token()).put("sharedDestXmpProof",targetProof)
                             .put("sourceXmpProof",sourceProof).put("xmpHash",targetProof.getString("sha256"));
                     if(sameFile)payload.put("retainSourceXmp",true);
+                    updatePayload(job,payload);
                     checkpoint.reached("XMP_CREATED",job);
                 }else{
-                    newXmp=storage.create(dest,targetXmp,"application/rdf+xml");
-                    payload.put("destXmp",newXmp.token()).put("destXmpProof",createdProof(newXmp));
-                    updatePayload(job,payload);checkpoint.reached("XMP_CREATED",job);
-                    Copied copiedXmp=copySource(xmp,newXmp,p);
-                    JSONObject targetProof=verifyCopy(copiedXmp,newXmp);
-                    payload.put("sourceXmpProof",copiedXmp.sourceProof).put("destXmpProof",targetProof)
-                            .put("xmpHash",targetProof.getString("sha256"));
+                    newXmp=writeMember(xmp,dest,capabilityDir,targetXmp,"application/rdf+xml","Xmp",0,null,job,payload,p);
                 }
             }else checkpoint.reached("XMP_CREATED",job);
-            updatePayload(job,payload);checkpoint.reached("PAIR_VERIFIED",job);
-            checkFileState(image,payload.getJSONObject("sourceImageProof"));
-            if(image.file!=null&&image.file.lastModified()!=sourceModified)
-                throw new IOException("源文件修改时间已变化，原文件已保留");
+            checkpoint.reached("PAIR_VERIFIED",job);
+            if(!payload.optBoolean("renamedImage")){
+                JSONObject sourceProof=payload.getJSONObject("sourceImageProof");
+                if(expectedSource!=null&&image.file!=null)compareProof(new JSONObject(expectedSource),sourceProof);
+                checkFileState(image,sourceProof);
+                if(image.file!=null&&image.file.lastModified()!=sourceModified)
+                    throw new IOException("源文件修改时间已变化，原文件已保留");
+            }
             checkFileState(newImage,imageProof);
             if(xmp!=null){
                 checkFileState(xmp,payload.getJSONObject("sourceXmpProof"));
@@ -268,7 +457,7 @@ public class FileOperations {
             }
             Models.MediaItem next=destination;
             next.dateModified=keepModified;
-            long verifiedSize=copiedImage.size;
+            long verifiedSize=payload.optLong("imageSize",imageProof.optLong("size",newImage.size()));
             next.size=verifiedSize;
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
             try{
@@ -292,7 +481,6 @@ public class FileOperations {
                     ContentValues jobState=row(sql,"sidecar_jobs","media_id",m.id);if(jobState==null)jobState=new ContentValues();jobState.put("media_id",next.id);sql.insertOrThrow("sidecar_jobs",null,jobState);
                 }
                 if(targetState==0)FolderRules.refresh(context,sql,next.id);
-                if(detached){sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{next.id});sql.execSQL("UPDATE sidecar_jobs SET status='PENDING',baseline_hash=NULL,file_modified=0,file_size=0,error=NULL WHERE media_id=?",new Object[]{next.id});}
                 // A receipt is transferable only when it proves these exact bytes.
                 ContentValues receipt=row(sql,"sidecar_receipts","media_id",m.id);
                 if(receipt!=null&&xmp!=null&&payload.getString("xmpHash").equals(receipt.getAsString("expected_hash"))&&(xmp.token().equals(receipt.getAsString("target"))||(source.token()+"/"+SidecarManager.baseName(m.name)+".xmp").equals(receipt.getAsString("target")))){
@@ -308,7 +496,7 @@ public class FileOperations {
                 removeVerifiedSources(payload);
             }
             checkpoint.reached("SOURCE_REMOVED",job);
-            state(job,"COMPLETE");return db.getMedia(next.id);
+            state(job,"COMPLETE");recordMediaChanges(payload,move);return next.id;
         }catch(Exception e){
             if(!committed){
                 try{rollback(payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
@@ -351,7 +539,7 @@ public class FileOperations {
         if(!root.isDirectory()&&!root.mkdir())throw new IOException("无法创建私有回收站");
         StorageAccess.Ref trash=new StorageAccess.Ref(null,root);
         StorageAccess.Ref bucket=storage.create(trash,m.id+"-"+System.currentTimeMillis(),DocumentsContract.Document.MIME_TYPE_DIR);
-        transfer(m,bucket,m.name,true,true,p);
+        transferLocked(m,bucket,m.name,true,1,"TRASH",p);
         }
     }
     public void restore(Models.MediaItem m,TaskUi.Progress p)throws Exception{
@@ -372,6 +560,10 @@ public class FileOperations {
         }
     }
     private void verifyCommitted(JSONObject payload,String key,String hashKey)throws Exception{
+        if(key.equals("destImage")&&payload.optBoolean("renamedImage")){
+            checkFileState(storage.fromToken(payload.getString(key)),payload.getJSONObject(key+"Proof"));
+            return;
+        }
         JSONObject actual=proof(storage.fromToken(payload.getString(key)));
         JSONObject expected=payload.optJSONObject(key+"Proof");
         if(expected==null&&"sharedDestXmp".equals(key))expected=payload.optJSONObject("destXmpProof");
@@ -380,7 +572,7 @@ public class FileOperations {
             throw new IOException(("imageHash".equals(hashKey)?"目标文件":"目标 XMP")+"已变化，保留原文件并等待处理");
     }
     public int recover(TaskUi.Progress p)throws Exception{
-        return recoverFor(0,p);
+        try{return recoverFor(0,p);}finally{flushMediaChanges();}
     }
     int recoverFor(long mediaId,TaskUi.Progress p)throws Exception{
         synchronized(SidecarManager.LOCK){
@@ -401,7 +593,7 @@ public class FileOperations {
                     verifyCommitted(data,data.has("sharedDestXmp")?"sharedDestXmp":"destXmp","xmpHash");
                 if(!"COPY".equals(operation)){
                     removeVerifiedSources(data);
-                }state((Long)row[0],"COMPLETE");
+                }state((Long)row[0],"COMPLETE");recordMediaChanges(data,!"COPY".equals(operation));
             }
             SidecarManager.locationGeneration++;recovered++;
         }return recovered;

@@ -50,16 +50,25 @@ public class GalleryInteractionTest {
                 MotionEvent blank=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,359,650,0);
                 assertFalse(pager.fastScroll.touch(blank));blank.recycle();
                 assertEquals(0,pager.firstVisibleIndex());
-                MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,359,24,0);
+                MotionEvent tap=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,322,24,0);
+                assertTrue(grid.dispatchTouchEvent(tap));tap.recycle();
+                MotionEvent release=MotionEvent.obtain(now,now,MotionEvent.ACTION_UP,322,24,0);
+                assertTrue(grid.dispatchTouchEvent(release));release.recycle();
+                assertFalse(pager.fastScroll.dragging());
+                MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,322,24,0);
                 assertTrue(grid.dispatchTouchEvent(down));down.recycle();
-                MotionEvent move=MotionEvent.obtain(now,now+16,MotionEvent.ACTION_MOVE,359,360,0);
+                assertFalse(pager.fastScroll.dragging());
+                int hold=ViewConfiguration.getLongPressTimeout();
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(hold,TimeUnit.MILLISECONDS);
+                assertTrue(pager.fastScroll.dragging());
+                MotionEvent move=MotionEvent.obtain(now,now+hold+16,MotionEvent.ACTION_MOVE,322,360,0);
                 assertTrue(grid.dispatchTouchEvent(move));move.recycle();
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(64,TimeUnit.MILLISECONDS);
                 pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
                 layout(grid,360,720);
                 assertTrue(pager.firstVisibleIndex()>8500&&pager.firstVisibleIndex()<9500);
-                MotionEvent up=MotionEvent.obtain(now,now+100,MotionEvent.ACTION_UP,359,719,0);
+                MotionEvent up=MotionEvent.obtain(now,now+hold+100,MotionEvent.ACTION_UP,322,719,0);
                 assertTrue(grid.dispatchTouchEvent(up));up.recycle();
                 pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -73,6 +82,13 @@ public class GalleryInteractionTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
                 layout(grid,360,720);
                 assertEquals(9000,pager.firstVisibleIndex(),3);
+                String fullPath="/storage/emulated/10/Pictures/工作/原图/图18000.jpg";
+                db.getWritableDatabase().execSQL("UPDATE media SET path=? WHERE name='图18000'",new Object[]{fullPath});
+                query.sort="path";query.filename="图18000";pager.load(query);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1,pager.total);
+                assertEquals(fullPath,pager.label(0));
             }
         }
     }

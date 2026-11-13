@@ -19,6 +19,10 @@ public final class SidecarManager {
         StorageAccess.Ref named(String name)throws java.io.IOException{if(ambiguous.contains(name))throw new java.io.IOException("存在多个大小写不同的元数据文件");return get(name);}
     }
     static StorageAccess.Ref named(Map<String,StorageAccess.Ref> files,String name)throws java.io.IOException{return files instanceof IndexedSidecars?((IndexedSidecars)files).named(name):StorageAccess.named(files,name);}
+    static StorageAccess.Ref paired(StorageAccess.Ref canonical, StorageAccess.Ref fullName) throws Conflict {
+        if (canonical != null && fullName != null) throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
+        return canonical == null ? fullName : canonical;
+    }
     StorageAccess.Ref tokenDirectory;String directoryToken;
     private String externalDirectoryToken;
     private java.nio.file.attribute.FileTime externalDirectoryModified;
@@ -34,8 +38,9 @@ public final class SidecarManager {
     boolean fileTaskPending(long id){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED','PURGING') LIMIT 1",new String[]{""+id})){return c.moveToFirst();}}
     static final class Job {int revision;String status="SAVED",baseline;long fileModified,fileSize;}
     private final Map<Long,Job> scanJobs=new HashMap<>();
+    private boolean scanBatchPrepared;
     void prepareScanBatch(List<Models.MediaItem> rows){
-        scanJobs.clear();if(!scanSnapshot||rows.isEmpty())return;List<String> marks=new ArrayList<>(),args=new ArrayList<>();for(Models.MediaItem m:rows){marks.add("?");args.add(""+m.id);}
+        scanJobs.clear();scanBatchPrepared=scanSnapshot;if(!scanSnapshot||rows.isEmpty())return;List<String> marks=new ArrayList<>(),args=new ArrayList<>();for(Models.MediaItem m:rows){marks.add("?");args.add(""+m.id);}
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT media_id,revision,status,baseline_hash,file_modified,file_size FROM sidecar_jobs WHERE media_id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){while(c.moveToNext()){Job j=new Job();j.revision=c.getInt(1);j.status=c.getString(2);j.baseline=c.getString(3);j.fileModified=c.getLong(4);j.fileSize=c.getLong(5);scanJobs.put(c.getLong(0),j);}}
     }
     private boolean unchanged(StorageAccess.Ref ref,Job previous){
@@ -62,8 +67,7 @@ public final class SidecarManager {
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
         if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){files=new IndexedSidecars(access.list(dir));directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());}
         StorageAccess.Ref a=named(files,baseName(m.name)+".xmp"),b=named(files,m.name+".xmp");
-        if(a!=null&&b!=null)throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
-        return a==null?b:a;
+        return paired(a,b);
     }
     StorageAccess.Ref findSidecar(Models.MediaItem media)throws Exception{
         return existing(directory(media),media);
@@ -150,8 +154,17 @@ public final class SidecarManager {
             // queries until a sidecar is present. The read path rechecks under LOCK.
             if(!scanSnapshot){if(fileTaskPending(m.id))return ScanImport.SKIPPED;try(android.database.Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(!flags.moveToFirst()||flags.getInt(0)!=0)return ScanImport.SKIPPED;}}
             try{
-                StorageAccess.Ref dir=directory(m),ref=existing(dir,m);if(ref==null)return ScanImport.NO_FILE;
-                Job previous=scanSnapshot?scanJobs.get(m.id):job(m.id);if(previous==null)previous=new Job();
+                Job previous=scanBatchPrepared?scanJobs.get(m.id):job(m.id);if(previous==null)previous=new Job();
+                StorageAccess.Ref dir=directory(m),ref=existing(dir,m);
+                if(ref==null){
+                    if(previous.baseline==null)return ScanImport.NO_FILE;
+                    if(fileTaskPending(m.id))return ScanImport.SKIPPED;
+                    Job latest=job(m.id);
+                    if(latest.baseline==null)return ScanImport.NO_FILE;
+                    if(access.hasPendingWrite(dir,baseName(m.name)+".xmp")||access.hasPendingWrite(dir,m.name+".xmp"))return ScanImport.SKIPPED;
+                    state(m.id,"CONFLICT","原有 XMP 已从外部删除，请核对图库标注");
+                    return ScanImport.CONFLICT;
+                }
                 if(!verifyContents&&unchanged(ref,previous))return ScanImport.UNCHANGED;
                 if(fileTaskPending(m.id))return ScanImport.SKIPPED;
                 String before=previous.baseline;

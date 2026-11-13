@@ -10,7 +10,19 @@ final class SelectionActions {
     static final String[] LABELS={"复制","移动","设置自定义排序","添加到相册","保存元数据","还原磁盘上的元数据","设置为文件夹缩略图","详情","在文件夹中显示"};
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
-        List<Long> ids=new ArrayList<>(selection);LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);for(int i=0;i<LABELS.length;i++)if(i!=4)popup.getMenu().add(0,i,i<2?i:i+1,i==6?coverLabel(q):LABELS[i]).setEnabled(!ids.isEmpty()&&((i!=6&&i!=8)||ids.size()==1));
+        List<Long> ids=new ArrayList<>(selection);LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);
+        if("smart".equals(q.mode)){
+            int archived=TrashUi.archivedCount(AppDatabase.get(a),ids);
+            if(archived>0){
+                if(archived==ids.size()){
+                    popup.getMenu().add("恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
+                    popup.getMenu().add("永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
+                }
+                popup.getMenu().add("详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
+                popup.show();return popup;
+            }
+        }
+        for(int i=0;i<LABELS.length;i++)if(i!=4)popup.getMenu().add(0,i,i<2?i:i+1,i==6?coverLabel(q):LABELS[i]).setEnabled(!ids.isEmpty()&&((i!=6&&i!=8)||ids.size()==1));
         popup.getMenu().add(0,9,2,"裁剪与旋转（另存）").setEnabled(ids.size()==1);
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
             popup.getMenu().add(0,10,11,"移入加密保险箱").setEnabled(!ids.isEmpty());

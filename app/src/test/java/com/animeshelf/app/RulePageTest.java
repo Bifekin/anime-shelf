@@ -23,11 +23,38 @@ public class RulePageTest {
  }
  @Test public void folderPageUsesFullPathsAndManualAddDoesNotCommitUntilBothConfirmations()throws Exception{
   try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-   SmartAlbumActivity a=host.get();a.name.setCursorVisible(false);a.name.clearFocus();a.openCondition(a.editor,null,new SmartRule.Condition("folder","in",""));SmartAlbumActivity.ConditionForm form=a.activeForm;settle();form.choose.performClick();settle();RulePage folders=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();assertNotSame(a.activeDialog,folders);assertEquals(-1,folders.getWindow().getAttributes().width);EditText path=find(folders.root,EditText.class);path.setCursorVisible(false);path.clearFocus();path.setText(StoragePaths.root("primary").getAbsolutePath()+"/Pictures/New_%");LinearLayout entry=(LinearLayout)path.getParent();entry.getChildAt(1).performClick();assertTrue(a.draft().conditions.isEmpty());CheckBox children=find(folders.root,CheckBox.class);children.setChecked(false);folders.confirm.performClick();settle();assertEquals("primary|Pictures/New_%",SmartValues.paths(form.value().value).iterator().next());assertFalse(SmartValues.descendants(form.value().value));assertTrue(a.draft().conditions.isEmpty());a.activeDialog.confirm.performClick();assertEquals("folder",a.collect().conditions.get(0).field);assertEquals(1,SmartValues.paths(a.collect().conditions.get(0).value).size());assertEquals(1,f.db.getAlbums().size());
+   SmartAlbumActivity a=host.get();a.name.setCursorVisible(false);a.name.clearFocus();
+   a.openCondition(a.editor,null,new SmartRule.Condition("folder","in",""));
+   SmartAlbumActivity.ConditionForm form=a.activeForm;settle();form.choose.performClick();settle();
+   RulePage folders=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   assertNotSame(a.activeDialog,folders);assertEquals(-1,folders.getWindow().getAttributes().width);
+   EditText path=find(folders.root,EditText.class);path.setCursorVisible(false);path.clearFocus();
+   path.setText("/sdcard/Pictures/旅行*");folders.confirm.performClick();
+   assertTrue(folders.isShowing());assertTrue(path.getError().toString().contains("嵌套文件夹"));
+   path.setText("/sdcard/Pictures/New_%");folders.confirm.performClick();settle();
+   assertEquals(java.util.Collections.singleton("primary|Pictures/New_%"),SmartValues.paths(form.value().value));
+   assertFalse(SmartValues.folderScope(form.value()).descendants);
+   assertTrue(a.draft().conditions.isEmpty());a.activeDialog.confirm.performClick();
+
+   a.editor.add.performClick();form=a.activeForm;
+   for(int i=0;i<form.keys.length;i++)if("nestedFolder".equals(form.keys[i]))form.field.setSelection(i);
+   settle();assertEquals("选择嵌套文件夹",form.choose.getText().toString());
+   form.choose.performClick();settle();
+   folders=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   assertNull(find(folders.root,CheckBox.class));
+   path=find(folders.root,EditText.class);path.setCursorVisible(false);path.setText("/sdcard/Pictures/旅行*");
+   folders.confirm.performClick();settle();
+   SmartValues.FolderScope scope=SmartValues.folderScope(form.value());
+   assertTrue(scope.descendants);assertEquals(java.util.Collections.singleton("primary|Pictures/旅行*"),scope.patterns);
+   assertTrue(form.folderPreview.getText().toString().contains("通配"));
+   assertEquals(1,a.draft().conditions.size());a.activeDialog.confirm.performClick();
+   assertEquals("folder",a.collect().conditions.get(0).field);
+   assertEquals("nestedFolder",a.collect().conditions.get(1).field);
+   assertEquals(1,f.db.getAlbums().size());
   }
  }
  @Test public void manualPathsRemainLiteralAndRejectTraversalOrUnsupportedVolumes(){
-  assertEquals("primary|Pictures/A_%",SmartValues.folderKey("/sdcard/Pictures/A_%/"));assertEquals("ABCD|Comic",SmartValues.folderKey("/storage/ABCD/Comic"));String primary=StoragePaths.root("primary").getAbsolutePath();assertEquals("primary|",SmartValues.folderKey(primary));assertEquals(primary+"/Pictures/A_%",SmartValues.folderLabel("primary|Pictures/A_%"));for(String bad:new String[]{"relative","/storage/../Pictures","/storage/emulated/0/../Other","/sdcard/A/*","/storage/emulated/10/Photos"})try{SmartValues.folderKey(bad);fail(bad);}catch(IllegalArgumentException expected){}
+  assertEquals("primary|Pictures/A_%",SmartValues.folderKey("/sdcard/Pictures/A_%/"));assertEquals("ABCD|Comic",SmartValues.folderKey("/storage/ABCD/Comic"));assertEquals("primary|A/*",SmartValues.folderKey("/sdcard/A/*"));String primary=StoragePaths.root("primary").getAbsolutePath();assertEquals("primary|",SmartValues.folderKey(primary));assertEquals(primary+"/Pictures/A_%",SmartValues.folderLabel("primary|Pictures/A_%"));for(String bad:new String[]{"relative","/storage/../Pictures","/storage/emulated/0/../Other","/storage/ABC?/Photos","/storage/emulated/10/Photos"})try{SmartValues.folderKey(bad);fail(bad);}catch(IllegalArgumentException expected){}
  }
  @Test public void storageRootMeansAllDescendantsOrOnlyActualRootFiles(){
   Models.MediaItem root=new Models.MediaItem();root.name="root.jpg";root.uri="content://rule/root";root.id=f.db.upsertMedia(root);Models.MediaItem named=new Models.MediaItem();named.name="named.jpg";named.uri="content://rule/named";named.relativePath="未分类/";named.id=f.db.upsertMedia(named);SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(java.util.Collections.singleton(SmartValues.folderKey("/sdcard")),false)));LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=r.toJson();assertEquals(java.util.Collections.singletonList(root.id),q.ids(f.db));r.conditions.get(0).value=SmartValues.folders(java.util.Collections.singleton("primary|"),true);q.rule=r.toJson();assertEquals(4,q.ids(f.db).size());

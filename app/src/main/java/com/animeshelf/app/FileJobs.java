@@ -12,36 +12,57 @@ import org.json.JSONObject;
 
 /** Durable user requests live separately from library backups and physical transfer journals. */
 final class FileJobs extends SQLiteOpenHelper {
+    static final int BULK_THRESHOLD=32;
+    private static final int WORK_PAGE=64;
     private static FileJobs instance;
     boolean interruptionNoticeShown;
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
     static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
-    FileJobs(Context c){super(c,"file_tasks.db",null,2);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
+    FileJobs(Context c){super(c,"file_tasks.db",null,3);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE tasks(id TEXT PRIMARY KEY,operation TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0)");
-        db.execSQL("CREATE TABLE items(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,position INTEGER NOT NULL,media_id INTEGER NOT NULL,source_uri TEXT,source_name TEXT,source_path TEXT,target_dir TEXT,target_name TEXT,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '')");
+        db.execSQL("CREATE TABLE items(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,position INTEGER NOT NULL,media_id INTEGER NOT NULL,source_uri TEXT,source_name TEXT,source_path TEXT,source_proof TEXT,target_dir TEXT,target_name TEXT,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE INDEX task_items ON items(task_id,position)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next){
-        if(old!=1||next!=2)throw new IllegalStateException("不支持的任务数据库版本");
-        db.execSQL("ALTER TABLE items ADD COLUMN source_path TEXT");
+        if(old==1)db.execSQL("ALTER TABLE items ADD COLUMN source_path TEXT");
+        if(old<3)db.execSQL("ALTER TABLE items ADD COLUMN source_proof TEXT");
     }
     static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
     static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
     static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";default:return operation;}}
-    static final class Item {String id,uri,name,sourcePath,dir,target,status,error;long media;}
+    static final class Item {String id,uri,name,sourcePath,sourceProof,dir,target,status,error;long media;int position;}
     static final class Summary {String id,operation,status;int total,done,failed;long updated,epoch;}
     String create(String operation,List<Long> ids,StorageAccess.Ref destination)throws Exception{
         return create(operation,ids,destination,UUID.randomUUID().toString());
     }
     String create(String operation,List<Long> ids,StorageAccess.Ref destination,String request)throws Exception{
-        List<Item> items=new ArrayList<>();AppDatabase db=AppDatabase.get(context);
-        for(long id:new LinkedHashSet<>(ids)){Models.MediaItem m=db.getMedia(id);if(m==null)throw new IOException("选择中的图片记录已变化，请重新选择");Item i=new Item();i.media=id;i.uri=m.uri;i.name=m.name;i.sourcePath=m.path;i.target=m.name;i.dir=destination==null?"":destination.token();items.add(i);}
-        return create(operation,items,request);
+        synchronized(SidecarManager.LOCK){
+            List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
+            List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
+            String targetDirectory=destination==null?"":destination.token();
+            for(int offset=0;offset<unique.size();offset+=WORK_PAGE){
+                List<Long> page=unique.subList(offset,Math.min(offset+WORK_PAGE,unique.size()));
+                Map<Long,Models.MediaItem> indexed=new HashMap<>();
+                String[] args=page.stream().map(String::valueOf).toArray(String[]::new);
+                for(Models.MediaItem media:files.db.rawMedia("SELECT * FROM media WHERE deleted IN(0,1) AND id IN("+BulkMetadataEdit.marks(page.size())+")",args))
+                    indexed.put(media.id,media);
+                for(long id:page){
+                    Models.MediaItem m=indexed.get(id);
+                    if(m==null)throw new IOException("选择中的图片记录已变化，请重新选择");
+                    Item item=new Item();item.media=id;item.uri=m.uri;item.name=m.name;item.sourcePath=m.path;
+                    item.target=m.name;item.dir=targetDirectory;
+                    if(!"PURGE".equals(operation))try{item.sourceProof=files.sourceSnapshot(m).toString();}
+                    catch(Exception inaccessible){item.error=SidecarManager.message(inaccessible);}
+                    items.add(item);
+                }
+            }
+            return create(operation,items,request);
+        }
     }
     String createRename(RenamePlan plan)throws Exception{
-        List<Item> items=new ArrayList<>();for(RenamePlan.Entry entry:plan.entries){Item i=new Item();i.media=entry.id;i.uri=entry.uri;i.name=entry.before;i.sourcePath=entry.path;i.target=entry.after;i.dir=entry.directory.token();i.status=entry.changed?"PENDING":"DONE";items.add(i);}return create("RENAME",items,UUID.randomUUID().toString());
+        List<Item> items=new ArrayList<>();for(RenamePlan.Entry entry:plan.entries){Item i=new Item();i.media=entry.id;i.uri=entry.uri;i.name=entry.before;i.sourcePath=entry.path;i.sourceProof=entry.sourceProof;i.target=entry.after;i.dir=entry.directory.token();i.status=entry.changed?"PENDING":"DONE";items.add(i);}return create("RENAME",items,UUID.randomUUID().toString());
     }
     private String create(String operation,List<Item> items,String task)throws Exception{
         if(!Arrays.asList("COPY","MOVE","RENAME","TRASH","RESTORE","PURGE").contains(operation)||items.isEmpty())throw new IOException("文件任务参数无效");
@@ -49,21 +70,27 @@ final class FileJobs extends SQLiteOpenHelper {
         try{
             try(Cursor c=sql.rawQuery("SELECT 1 FROM tasks WHERE id=?",new String[]{task})){if(c.moveToFirst()){sql.setTransactionSuccessful();return task;}}
             long now=System.currentTimeMillis();ContentValues v=new ContentValues();v.put("id",task);v.put("operation",operation);v.put("status","PENDING");v.put("epoch",epoch(context));v.put("created",now);v.put("updated",now);sql.insertOrThrow("tasks",null,v);
-            int position=0;for(Item i:items){v=new ContentValues();v.put("id",UUID.randomUUID().toString());v.put("task_id",task);v.put("position",position++);v.put("media_id",i.media);v.put("source_uri",i.uri);v.put("source_name",i.name);v.put("source_path",i.sourcePath);v.put("target_dir",i.dir);v.put("target_name",i.target);v.put("status",i.status==null?"PENDING":i.status);sql.insertOrThrow("items",null,v);}
+            int position=0;for(Item i:items){v=new ContentValues();v.put("id",UUID.randomUUID().toString());v.put("task_id",task);v.put("position",position++);v.put("media_id",i.media);v.put("source_uri",i.uri);v.put("source_name",i.name);v.put("source_path",i.sourcePath);v.put("source_proof",i.sourceProof);v.put("target_dir",i.dir);v.put("target_name",i.target);v.put("status",i.status==null?"PENDING":i.status);if(i.error!=null)v.put("error",i.error);sql.insertOrThrow("items",null,v);}
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}return task;
     }
     List<Item> items(String task){return items(task,false,0,Integer.MAX_VALUE);}
     List<Item> items(String task,boolean incomplete,int offset,int limit){
+        return readItems(task,incomplete,offset,limit,-1);
+    }
+    private List<Item> readItems(String task,boolean incomplete,int offset,int limit,int after){
         List<Item> result=new ArrayList<>();
-        String where="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path FROM items WHERE task_id=?"
-                +(incomplete?" AND status<>'DONE'":"")+" ORDER BY position";
-        try(Cursor c=getReadableDatabase().rawQuery(where+" LIMIT ? OFFSET ?",new String[]{task,""+limit,""+Math.max(0,offset)})){
+        String where="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?"
+                +(incomplete?" AND status<>'DONE'":"")+(after>=0?" AND position>?":"")+" ORDER BY position";
+        String[] args=after>=0?new String[]{task,""+after,""+limit,"0"}:new String[]{task,""+limit,""+Math.max(0,offset)};
+        try(Cursor c=getReadableDatabase().rawQuery(where+" LIMIT ? OFFSET ?",args)){
             while(c.moveToNext()){
                 long id=c.getLong(1);
                 Item item=new Item();
                 item.id=c.getString(0);item.media=id;item.uri=c.getString(2);item.name=c.getString(3);
                 item.dir=c.getString(4);item.target=c.getString(5);item.status=c.getString(6);item.error=c.getString(7);item.sourcePath=c.getString(8);
+                item.sourceProof=c.getString(9);
+                item.position=c.getInt(10);
                 result.add(item);
             }
         }
@@ -107,7 +134,7 @@ final class FileJobs extends SQLiteOpenHelper {
         }
         return result;
     }
-    synchronized boolean deleteLog(String task){
+    synchronized boolean deleteTask(String task){
         if(active.containsKey(task))return false;
         return getWritableDatabase().delete("tasks","id=?",new String[]{task})==1;
     }
@@ -157,7 +184,13 @@ final class FileJobs extends SQLiteOpenHelper {
         }catch(IllegalArgumentException ignored){return null;}
     }
     synchronized boolean running(String id){return active.containsKey(id);}
-    synchronized void cancel(String id){getWritableDatabase().execSQL("UPDATE tasks SET cancelled=1 WHERE id=?",new Object[]{id});TaskUi.Progress p=active.get(id);if(p!=null)p.cancelled=true;}
+    synchronized void prepareStart(String id){getWritableDatabase().execSQL("UPDATE tasks SET cancelled=0 WHERE id=?",new Object[]{id});}
+    synchronized void cancel(String id){
+        getWritableDatabase().execSQL("UPDATE tasks SET cancelled=1 WHERE id=?",new Object[]{id});
+        TaskUi.Progress p=active.get(id);
+        if(p!=null)p.cancelled=true;
+        else getWritableDatabase().execSQL("UPDATE tasks SET status='PAUSED',updated=? WHERE id=? AND status IN('PENDING','RUNNING')",new Object[]{System.currentTimeMillis(),id});
+    }
     void itemState(String id,String state,String error){getWritableDatabase().execSQL("UPDATE items SET status=?,error=? WHERE id=?",new Object[]{state,error,id});}
     void state(String id,String state){getWritableDatabase().execSQL("UPDATE tasks SET status=?,updated=? WHERE id=?",new Object[]{state,System.currentTimeMillis(),id});}
     void startFailed(String id,String reason){SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
@@ -179,60 +212,128 @@ final class FileJobs extends SQLiteOpenHelper {
         run(task,changed,false);
     }
     void run(String task,java.util.function.Consumer<String> changed,boolean numberConflicts)throws Exception{
+        prepareStart(task);
+        runQueued(task,changed,numberConflicts);
+    }
+    void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts)throws Exception{
         String operation;long taskEpoch;
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
             if(active.containsKey(task))return;
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch FROM tasks WHERE id=? AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')",new String[]{task})){
-                if(!c.moveToFirst())return;
+            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled FROM tasks WHERE id=? AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')",new String[]{task})){
+                if(!c.moveToFirst()||c.getInt(2)!=0)return;
                 operation=c.getString(0);taskEpoch=c.getLong(1);
             }
             active.put(task,p);
         }
+        FileOperations files=new FileOperations(context);
         try{
             if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");throw new IOException("图库已从备份恢复，旧文件任务已停用，请重新选择图片");}
-            getWritableDatabase().execSQL("UPDATE tasks SET cancelled=0 WHERE id=?",new Object[]{task});state(task,"RUNNING");
-            List<Item> items=items(task);int position=0;boolean failed=false;
-            FileOperations files=new FileOperations(context);
+            state(task,"RUNNING");
+            int total=summary(task).total;
+            boolean bulk=total>=BULK_THRESHOLD,failed=false;
+            files.bulk=bulk;
             TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
-            for(Item item:items){position++;if("DONE".equals(item.status))continue;if(p.cancelled)break;
-                changed.accept(position+" / "+items.size()+" · "+item.name);itemState(item.id,"RUNNING","");
-                try{synchronized(SidecarManager.LOCK){
-                    if(taskEpoch!=epoch(context))throw new IOException("图库已更换，旧任务已停用");
-                    files.taskItem=item.id;
-                    if(!completedJournal(item,files,p)){
-                        AppDatabase library=AppDatabase.get(context);
-                        Models.MediaItem media=library.getMedia(item.media);
-                        if("PURGE".equals(operation)&&media==null&&"RUNNING".equals(item.status)){itemState(item.id,"DONE","");continue;}
-                        if(media==null||!Objects.equals(item.uri,media.uri)||!Objects.equals(item.name,media.name))throw new IOException("文件位置或记录已改变，请核对后重新选择");
-                        p.check();
-                        switch(operation){
-                            case "COPY":case "MOVE":case "RENAME":
-                                transferItem(files,media,item,operation,numberConflicts,p);
-                                break;
-                            case "TRASH":files.trash(media,p);break;
-                            case "RESTORE":files.restore(media,p);break;
-                            case "PURGE":purger.purge(item.media,p);break;
-                        }
-                    }
-                }itemState(item.id,"DONE","");}catch(Exception error){failed=true;itemState(item.id,"FAILED",SidecarManager.message(error));if(p.cancelled)break;}
+            for(int after=-1;!p.cancelled&&taskEpoch==epoch(context);){
+                List<Item> page=readItems(task,true,0,WORK_PAGE,after);
+                if(page.isEmpty())break;
+                after=page.get(page.size()-1).position;
+                List<Item> outcomes=new ArrayList<>();
+                Map<Item,TrashPurger.Removed> removed=new LinkedHashMap<>();
+                boolean historyChecked=false;
+                if(bulk&&purger!=null){
+                    Set<Long> media=new HashSet<>();for(Item item:page)media.add(item.media);
+                    synchronized(SidecarManager.LOCK){if(taskEpoch==epoch(context))historyChecked=purger.validateBatchHistory(media);}
+                }
+                for(Item item:page){
+                    if(p.cancelled||taskEpoch!=epoch(context))break;
+                    if("DONE".equals(item.status))continue;
+                    changed.accept((item.position+1)+" / "+total+" · "+item.name);
+                    // PURGE needs a durable running marker because success removes its media and journal.
+                    if(!bulk||purger!=null)itemState(item.id,"RUNNING","");
+                    try{
+                        TrashPurger.Removed result=runItem(item,operation,taskEpoch,files,purger,p,bulk,historyChecked,numberConflicts);
+                        if(result!=null)removed.put(item,result);
+                        item.status="DONE";item.error="";
+                    }catch(Exception error){item.status="FAILED";item.error=SidecarManager.message(error);}
+                    if(bulk)outcomes.add(item);else itemState(item.id,item.status,item.error);
+                    failed|="FAILED".equals(item.status);
+                }
+                if(!removed.isEmpty())completePurges(purger,removed,taskEpoch);
+                if(!outcomes.isEmpty()){
+                    writeOutcomes(outcomes);
+                    for(Item item:outcomes)failed|="FAILED".equals(item.status);
+                }
             }
             state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":p.cancelled?"PAUSED":failed?"PARTIAL":"COMPLETE");
             AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
-        }finally{synchronized(this){active.remove(task);}}
+        }finally{files.flushMediaChanges();synchronized(this){active.remove(task);}}
+    }
+    private TrashPurger.Removed runItem(Item item,String operation,long taskEpoch,FileOperations files,
+                                      TrashPurger purger,TaskUi.Progress progress,boolean bulk,boolean historyChecked,boolean numberConflicts)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            if(taskEpoch!=epoch(context))throw new IOException("图库已更换，旧任务已停用");
+            files.taskItem=item.id;
+            files.expectedSource=item.sourceProof;
+            if(completedJournal(item,files,progress))return null;
+            Models.MediaItem media=files.db.getMedia(item.media);
+            if(purger!=null&&media==null&&"RUNNING".equals(item.status))return null;
+            if(media==null||!Objects.equals(item.uri,media.uri)||!Objects.equals(item.name,media.name)
+                    ||item.sourcePath!=null&&!Objects.equals(item.sourcePath,media.path))
+                throw new IOException("文件位置或记录已改变，请核对后重新选择");
+            progress.check();
+            if(purger!=null){
+                if(bulk)return purger.removeFiles(item.media,progress,historyChecked);
+                purger.purge(item.media,progress);
+                return null;
+            }
+            if(item.sourceProof==null&&hasLocation(item.error))throw new IOException(item.error+"，请重新选择文件");
+            switch(operation){
+                case "COPY":case "MOVE":case "RENAME":
+                    transferItem(files,media,item,operation,numberConflicts,progress);break;
+                case "TRASH":
+                    files.requireSourceSnapshot(media,item.sourceProof);files.trash(media,progress);break;
+                case "RESTORE":
+                    files.requireSourceSnapshot(media,item.sourceProof);files.restore(media,progress);break;
+            }
+            return null;
+        }
+    }
+    private void completePurges(TrashPurger purger,Map<Item,TrashPurger.Removed> removed,long taskEpoch){
+        synchronized(SidecarManager.LOCK){
+            if(taskEpoch!=epoch(context)){
+                for(Item item:removed.keySet()){item.status="FAILED";item.error="图库已更换，旧任务已停用";}
+                return;
+            }
+            try{purger.complete(removed.values());}
+            catch(Exception batchError){
+                for(Map.Entry<Item,TrashPurger.Removed> entry:removed.entrySet()){
+                    // Recovery may already have finalized an item between this page's file operations.
+                    if(purger.db.mediaState(entry.getKey().media)==-1)continue;
+                    try{purger.complete(Collections.singletonList(entry.getValue()));}
+                    catch(Exception error){entry.getKey().status="FAILED";entry.getKey().error=SidecarManager.message(error);}
+                }
+            }
+        }
+    }
+    private void writeOutcomes(List<Item> outcomes){
+        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
+        try{for(Item item:outcomes)itemState(item.id,item.status,item.error);sql.setTransactionSuccessful();}
+        finally{sql.endTransaction();}
     }
     private void transferItem(FileOperations files,Models.MediaItem media,Item item,String operation,
                               boolean numberConflicts,TaskUi.Progress progress)throws Exception{
         StorageAccess.Ref directory=files.storage.fromToken(item.dir);
         boolean move=!"COPY".equals(operation);
+        if(item.sourceProof==null)files.requireSourceSnapshot(media,null);
         try{
-            files.transfer(media,directory,item.target,move,false,progress);
+            files.transferLocked(media,directory,item.target,move,0,operation,progress);
         }catch(FileOperations.TargetConflict conflict){
             if(!numberConflicts||"RENAME".equals(operation)||conflict.getSuppressed().length!=0)throw conflict;
             progress.check();
             String numbered=files.numberedName(directory,item.name);
             getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
-            files.transfer(media,directory,numbered,move,false,progress);
+            files.transferLocked(media,directory,numbered,move,0,operation,progress);
         }
     }
 }

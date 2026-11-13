@@ -31,7 +31,7 @@ final class SmartAlbumReferences {
             try{List<TagUi.Choice> rows=choices(db,ordinaryOnly,current);a.runOnUiThread(()->{
                 if(a.isDestroyed())return;progress.dismiss();if(!usable.getAsBoolean())return;
                 Set<Long> initial=new HashSet<>();try{initial.add(Long.parseLong(original));}catch(Exception ignored){}
-                TagUi.Chooser chooser=new TagUi.Chooser(a,ordinaryOnly?"选择普通相册":"选择相册范围","按名称或上级相册查找",rows,initial,false,"选择",ids->{if(usable.getAsBoolean()&&!ids.isEmpty())selected.accept(""+ids.iterator().next());},null,null);register.accept(chooser.dialog);chooser.show();
+                TagUi.Chooser chooser=new TagUi.Chooser(a,ordinaryOnly?"选择普通相册":"选择来源相册","按名称或上级相册查找",rows,initial,false,"选择",ids->{if(usable.getAsBoolean()&&!ids.isEmpty())selected.accept(""+ids.iterator().next());},null,null);register.accept(chooser.dialog);chooser.show();
             });}catch(Exception error){a.runOnUiThread(()->{if(a.isDestroyed())return;progress.dismiss();if(usable.getAsBoolean())Ui.toast(a,SidecarManager.message(error));});}
         });
     }

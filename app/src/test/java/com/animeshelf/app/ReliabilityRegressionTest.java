@@ -151,7 +151,10 @@ public class ReliabilityRegressionTest {
             try{files.transfer(media,new StorageAccess.Ref(null,target),media.name,true,false,null);fail();}
             catch(Death expected){}
             jobs.itemState(item.id,"FAILED","任务中断");jobs.state(task,"PARTIAL");
-            assertTrue(jobs.deleteLog(task));
+            assertEquals(1,jobs.countLogs(true));
+            assertTrue(jobs.deleteTask(task));
+            assertEquals(0,jobs.countLogs(true));
+            jobs.runQueued(task,text->fail("Deleted tasks cannot resume"),false);
             assertNull(jobs.summary(task));assertTrue(jobs.items(task).isEmpty());
             assertTrue(new File(media.path).isFile());assertTrue(new File(target,media.name).isFile());
             assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE status='COMMITTED'"));

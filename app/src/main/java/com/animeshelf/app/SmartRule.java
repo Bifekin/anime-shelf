@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","相册范围","完整路径","GPS 信息","条件暂不可用","来源查询"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -23,6 +23,7 @@ public class SmartRule {
     }
     public static class Group {
         public String match="any";public boolean not;
+        boolean libraryScoped;
         public final List<Condition> conditions=new ArrayList<>();
         public final List<Group> groups=new ArrayList<>();
     }
@@ -41,17 +42,23 @@ public class SmartRule {
         String[][] texts={{"extension","LOWER(m.extension)"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
             {"cameraModel","m.camera_model"},{"lens","m.lens"}};
         for(String[] x:texts)TEXT.put(x[0],x[1]);
-        TEXT.put("fullPath","CASE WHEN COALESCE(m.path,'')<>'' THEN m.path WHEN COALESCE(m.relative_path,'')<>'' THEN (CASE WHEN m.volume='primary' COLLATE NOCASE THEN '"+StoragePaths.root("primary").getAbsolutePath().replace("'","''")+"/' ELSE '/storage/'||m.volume||'/' END)||m.folder_key||'/'||m.name ELSE '' END");
+    }
+    private static boolean textField(String field){return "fullPath".equals(field)||TEXT.containsKey(field);}
+    private static String fullPathExpression(){
+        String root=StoragePaths.root("primary").getAbsolutePath().replace('\\','/').replace("'","''");
+        return "(CASE WHEN COALESCE(m.path,'')<>'' THEN m.path WHEN COALESCE(m.relative_path,'')<>'' THEN "
+                +"(CASE WHEN m.volume COLLATE NOCASE IN('primary','external_primary') THEN '"+root+"/' ELSE '/storage/'||m.volume||'/' END)"
+                +"||m.folder_key||'/'||m.name ELSE '' END)";
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
         if("unavailable".equals(field))return new String[]{"eq"};
         if("hasGps".equals(field))return new String[]{"eq","neq","isEmpty","isNotEmpty"};
-        if("folder".equals(field))return new String[]{"in","notIn"};
+        if(SmartValues.isFolder(field))return new String[]{"in","notIn"};
         if("tag".equals(field))return new String[]{"allTags","anyTags","noTags","has","notHas","none","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith"};
         if("orientation".equals(field))return new String[]{"eq","neq","in","notIn"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef").contains(field))return new String[]{"eq","neq"};
-        if(TEXT.containsKey(field)||"extension".equals(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
+        if(textField(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
         if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
     }
@@ -100,7 +107,7 @@ public class SmartRule {
         }
         a=o.optJSONArray("groups");if(o.has("groups")&&a==null)throw new IllegalArgumentException("groups 应是数组");
         if(a!=null)for(int i=0;i<a.length();i++){
-            JSONObject n=a.getJSONObject(i);Group g=new Group();g.match=n.getString("match");g.not=n.optBoolean("not",false);
+            JSONObject n=a.getJSONObject(i);Group g=new Group();g.match=n.getString("match");g.not=n.optBoolean("not",false);g.libraryScoped=n.optBoolean("libraryScoped",false);
             readNode(n,g.conditions,g.groups,depth+1);gs.add(g);
         }
     }
@@ -109,7 +116,7 @@ public class SmartRule {
         int[] count={0};validateNode(match,conditions,groups,0,count);
         if(bindings(conditions,groups)>900)throw new IllegalArgumentException("条件值过多（最多 900 个），请减少目录或数值列表");
     }
-    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.parse(c.value).where().args.size();else if("folder".equals(c.field))count+=SmartValues.folderSql(c.value,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
+    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
     private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
         if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
         if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
@@ -119,12 +126,12 @@ public class SmartRule {
             if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
             if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
-            if("folder".equals(c.field)){SmartValues.paths(c.value);continue;}
+            if(SmartValues.isFolder(c.field)){SmartValues.folderScope(c);continue;}
             if(SmartTagRules.matches(c)){SmartTagRules.ids(c.value);continue;}
             String v=c.value==null?"":c.value.trim();
             if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;
             if(v.isEmpty())throw new IllegalArgumentException(fieldLabel(c.field)+"缺少值");
-            if(TEXT.containsKey(c.field)&&Arrays.asList("in","notIn").contains(c.op)){
+            if(textField(c.field)&&Arrays.asList("in","notIn").contains(c.op)){
                 try{JSONArray values=new JSONArray(v);if(values.length()==0||values.length()>200)throw new Exception();for(int n=0;n<values.length();n++)if(!(values.get(n) instanceof String)||values.getString(n).trim().isEmpty())throw new Exception();}catch(Exception e){throw new IllegalArgumentException("请选择至少一个有效的文本值");}continue;
             }
             if(c.op.startsWith("last")){if(!c.field.startsWith("date")||!v.matches("[1-9]\\d{0,3}"))throw new IllegalArgumentException("最近时段数量应为 1–9999");continue;}
@@ -155,13 +162,75 @@ public class SmartRule {
     private static JSONObject node(String match,boolean not,List<Condition> cs,List<Group> gs)throws Exception{
         JSONObject n=new JSONObject().put("match",match).put("not",not);JSONArray c=new JSONArray(),g=new JSONArray();
         for(Condition x:cs)c.put(new JSONObject().put("field",x.field).put("op",x.op).put("value",x.value));
-        for(Group x:gs)g.put(node(x.match,x.not,x.conditions,x.groups));
+        for(Group x:gs){JSONObject child=node(x.match,x.not,x.conditions,x.groups);if(x.libraryScoped)child.put("libraryScoped",true);g.put(child);}
         return n.put("conditions",c).put("groups",g);
     }
     public Sql toSql(){
         List<String> args=new ArrayList<>();
         try{validate();if(parentOnly)throw new IllegalArgumentException("需要上级相册范围");return new Sql(build(match,not,conditions,groups,args),args);}
         catch(IllegalArgumentException e){return new Sql("0=1",new ArrayList<>());}
+    }
+
+    Sql toLibrarySql(){
+        List<String> args=new ArrayList<>();
+        try{
+            validate();if(parentOnly)throw new IllegalArgumentException("需要上级相册范围");
+            if(!hasSpecialScopes(conditions,groups))
+                return new Sql(LibraryQuery.visibleMedia("all")+" AND "+build(match,not,conditions,groups,args),args);
+            return new Sql(scopeNode(match,not,conditions,groups,args).visible(),args);
+        }catch(IllegalArgumentException invalid){return new Sql("0=1",new ArrayList<>());}
+    }
+
+    private static boolean hasSpecialScopes(List<Condition> conditions,List<Group> groups){
+        for(Condition c:conditions)if("queryScope".equals(c.field)&&SmartSource.includesSpecialMedia(c.value))return true;
+        for(Group g:groups)if(hasSpecialScopes(g.conditions,g.groups))return true;
+        return false;
+    }
+
+    private static final class ScopeMatch {
+        final String predicate,admission;
+        ScopeMatch(String predicate,String admission){this.predicate=predicate;this.admission=admission;}
+        String visible(){
+            String normal=LibraryQuery.visibleMedia("all");
+            return "("+predicate+" AND ("+normal+(admission==null?"":" OR "+admission)+"))";
+        }
+    }
+
+    private static ScopeMatch scopeNode(String mode,boolean invert,List<Condition> conditions,List<Group> groups,List<String> args){
+        List<ScopeMatch> terms=new ArrayList<>();
+        for(Condition c:conditions){
+            int offset=args.size();
+            String predicate=indexedBindings(condition(c,args),offset);
+            boolean special=!invert&&"queryScope".equals(c.field)&&SmartSource.includesSpecialMedia(c.value);
+            terms.add(new ScopeMatch(invert?"NOT ("+predicate+")":predicate,special?predicate:null));
+        }
+        for(Group g:groups){
+            if(g.libraryScoped){
+                ScopeMatch source=scopeNode(g.match,g.not,g.conditions,g.groups,args);
+                terms.add(new ScopeMatch(invert?"NOT "+source.visible():source.visible(),invert?null:source.admission));
+            }else terms.add(scopeNode(g.match,g.not^invert,g.conditions,g.groups,args));
+        }
+        boolean all="all".equals(mode)^invert;
+        List<String> predicates=new ArrayList<>(),admissions=new ArrayList<>();
+        for(ScopeMatch term:terms){
+            predicates.add(term.predicate);
+            if(term.admission!=null){
+                // In an OR, the same branch must both match and explicitly admit the item.
+                admissions.add(all||term.admission.equals(term.predicate)?term.admission:"("+term.predicate+" AND "+term.admission+")");
+            }
+        }
+        return new ScopeMatch("("+String.join(all?" AND ":" OR ",predicates)+")",
+                admissions.isEmpty()?null:"("+String.join(" OR ",admissions)+")");
+    }
+
+    private static final java.util.regex.Pattern SQL_TOKENS=java.util.regex.Pattern.compile("'(?:''|[^'])*'|\\?");
+    private static String indexedBindings(String sql,int offset){
+        // A predicate may also occur in the admission check. Reuse its bind slots.
+        java.util.regex.Matcher tokens=SQL_TOKENS.matcher(sql);
+        StringBuffer indexed=new StringBuffer();
+        while(tokens.find())tokens.appendReplacement(indexed,java.util.regex.Matcher.quoteReplacement(
+                "?".equals(tokens.group())?"?"+(++offset):tokens.group()));
+        return tokens.appendTail(indexed).toString();
     }
     private static String build(String match,boolean not,List<Condition> cs,List<Group> gs,List<String> args){
         List<String> parts=new ArrayList<>();
@@ -173,8 +242,8 @@ public class SmartRule {
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
         if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
         if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
-        if("queryScope".equals(f)){Sql source=SmartSource.parse(c.value).where();a.addAll(source.args);return "("+source.where+")";}
-        if("folder".equals(f)){Sql folders=SmartValues.folderSql(c.value,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
+        if("queryScope".equals(f)){Sql source=SmartSource.where(c.value);a.addAll(source.args);return "("+source.where+")";}
+        if(SmartValues.isFolder(f)){Sql folders=SmartValues.folderSql(c,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
         if(SmartTagRules.matches(c)){Sql tags=SmartTagRules.sql(c);a.addAll(tags.args);return tags.where;}
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
@@ -190,9 +259,10 @@ public class SmartRule {
             List<String> comparisons=new ArrayList<>();for(String direction:orientationValues(c))comparisons.add("m.width"+("portrait".equals(direction)?"<":"landscape".equals(direction)?">":"=")+"m.height");
             return (Arrays.asList("neq","notIn").contains(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND ("+String.join(" OR ",comparisons)+"))";
         }
-        if(TEXT.containsKey(f)){
-            if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+TEXT.get(f)+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
-            return text(TEXT.get(f),op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
+        if(textField(f)){
+            String column="fullPath".equals(f)?fullPathExpression():TEXT.get(f);
+            if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+column+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
+            return text(column,op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
         }
         if("extension".equals(f)){
             String ext=v.startsWith(".")?v.substring(1):v;

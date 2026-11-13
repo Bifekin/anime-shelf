@@ -73,7 +73,7 @@ public class MediaAdapter extends BaseAdapter {
     public Set<Long> getSelected() {
         return selected;
     }
-    boolean removeMovedSelection(Set<Long> ids){
+    boolean removeSubmittedSelection(Set<Long> ids){
         if(!selectionMode||!selected.removeAll(ids))return false;
         setSelectionMode(!selected.isEmpty());
         return true;

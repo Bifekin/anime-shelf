@@ -14,6 +14,7 @@ import java.util.*;
 public final class MediaScanner {
     public interface Callback{void onProgress(int done,int total);void onDone(int found);void onError(String message);}
     final Context context;final AppDatabase db;
+    final TransferVisibility transfers;
     final Map<String,File> storageRoots=new HashMap<>();
     File storageRoot(String volume){
         return storageRoots.computeIfAbsent(volume,key->{
@@ -33,7 +34,7 @@ public final class MediaScanner {
     final java.util.EnumMap<SidecarManager.ScanImport,Integer> metadata=new java.util.EnumMap<>(SidecarManager.ScanImport.class);
     String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0);}
 
-    public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;}
+    public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;transfers=new TransferVisibility(d);}
     void check()throws InterruptedIOException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("扫描已暂停，已有进度已保存");}
     static boolean canRead(Context c,boolean video){
         if(StorageAccess.allFilesAccess())return true;
@@ -223,6 +224,7 @@ public final class MediaScanner {
                     +"AND deleted=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",collection+"/%"})){
                 while(previous.moveToNext()){
                     check();
+                    if(transfers.protects(previous.getLong(0)))continue;
                     boolean offline=!accessible.contains(previous.getString(1));
                     if(offline==(previous.getInt(2)!=0))continue;
                     if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
@@ -249,7 +251,7 @@ public final class MediaScanner {
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();int found=0;
             try{
                 for(Models.MediaItem m:batch){
-                    check();if(!readableNow(m))continue;
+                    check();if(transfers.hides(m.path)||!readableNow(m))continue;
                     if(affected!=null)trackFolderChange(m,affected,incremental);
                     reconcileIdentity(m);m.id=db.upsertMedia(m);applyFolderRules(m);
                     sql.execSQL("UPDATE media SET scan_token=? WHERE id=?",new Object[]{token,m.id});found++;
@@ -315,7 +317,7 @@ public final class MediaScanner {
                 m.mime=mime;m.size=q.getLong(3);m.dateModified=q.getLong(4);m.dateAdded=m.dateModified;m.video=mime.startsWith("video/");
                 m.path=mediaPath(volume,rel,name);
                 synchronized(SidecarManager.LOCK){
-                    if(!readableNow(m))continue;
+                    if(transfers.hides(m.path)||!readableNow(m))continue;
                 try(Cursor existing=db.getReadableDatabase().rawQuery("SELECT id,uri FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",new String[]{volume,FolderUtils.normalize(rel),name,""+m.size,""+m.dateModified})){
                     if(existing.moveToFirst()){
                         long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
@@ -333,7 +335,7 @@ public final class MediaScanner {
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
             try{for(Models.MediaItem before:previous){
-                check();Models.MediaItem current=db.getMedia(before.id);
+                check();if(transfers.protects(before.id))continue;Models.MediaItem current=db.getMedia(before.id);
                 if(current==null||!Objects.equals(current.uri,before.uri)||!Objects.equals(current.documentParent,parent)||seen.contains(current.uri))continue;
                 // A concurrent move, partial query or revoked grant is not proof
                 // of deletion. Only reconcile rows from the completed directory.

@@ -114,6 +114,7 @@ public final class MediaGridView extends GridView {
         if(fastScroll!=null&&fastScroll.touch(event))return true;
         if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
     }
+    void startRegularScroll(MotionEvent down){super.dispatchTouchEvent(down);}
     final class Rows extends BaseAdapter{
         public int getCount(){return prefixCount()+rows.size();}public MediaSections.Row getItem(int position){return position<prefixCount()?null:rows.get(position-prefixCount());}public long getItemId(int position){if(position<0||position>=getCount())return AdapterView.INVALID_ROW_ID;if(position<prefixCount())return Long.MIN_VALUE/2+position;MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
         public int getViewTypeCount(){return 3;}public int getItemViewType(int position){return position<prefixCount()?2:getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return position>=prefixCount()&&!getItem(position).header;}

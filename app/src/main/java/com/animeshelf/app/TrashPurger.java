@@ -42,38 +42,41 @@ final class TrashPurger {
     }
     public void purge(long id,TaskUi.Progress progress)throws Exception{
         synchronized(SidecarManager.LOCK){
-            requireDeleted(id);Models.MediaItem m=db.getMedia(id);StorageAccess.Ref dir=checkedDirectory(m);
-            if(progress!=null)progress.check();
-            long job=0;JSONObject manifest=null;
-            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id,payload FROM file_journal WHERE media_id=? AND operation='PURGE' AND status='PURGING' ORDER BY id DESC LIMIT 1",new String[]{""+id})){
-                if(q.moveToFirst()){job=q.getLong(0);manifest=new JSONObject(q.getString(1));}
-            }
-            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED') LIMIT 1",new String[]{""+id})){
-                if(q.moveToFirst())throw new IOException("该图片还有未完成的移动操作，请先恢复文件操作，防止留下原文件副本");
-            }
-            boolean fresh=manifest==null;
-            if(fresh){
-                manifest=prepare(m,dir);
-                // Ensure history can be detached before starting irreversible file work.
-                history(id,false);
-                job=files.journal(id,"PURGE",dir,dir,manifest);files.state(job,"PURGING");
-            }
-            finish(m,dir,manifest,progress,fresh);
+            complete(Collections.singletonList(removeFiles(id,progress,false)));
         }
+    }
+
+    // The PURGING manifest stays durable until both file and library cleanup finish.
+    Removed removeFiles(long id,TaskUi.Progress progress,boolean historyChecked)throws Exception{
+        requireDeleted(id);Models.MediaItem m=db.getMedia(id);StorageAccess.Ref dir=checkedDirectory(m);
+        if(progress!=null)progress.check();
+        JSONObject manifest=null;
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload FROM file_journal WHERE media_id=? AND operation='PURGE' AND status='PURGING' ORDER BY id DESC LIMIT 1",new String[]{""+id})){
+            if(q.moveToFirst())manifest=new JSONObject(q.getString(0));
+        }
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED') LIMIT 1",new String[]{""+id})){
+            if(q.moveToFirst())throw new IOException("该图片还有未完成的移动操作，请先恢复文件操作，防止留下原文件副本");
+        }
+        boolean fresh=manifest==null;
+        if(fresh){
+            manifest=prepare(m,dir);
+            // Ensure history can be detached before starting irreversible file work.
+            if(!historyChecked)history(Collections.singleton(id),false);
+            files.journal(id,"PURGE",dir,dir,manifest,"PURGING");
+        }
+        return finishFiles(m,dir,manifest,progress,fresh);
+    }
+
+    boolean validateBatchHistory(Set<Long> ids){
+        try{history(ids,false);return true;}
+        catch(Exception malformed){return false;}
     }
     JSONObject prepare(Models.MediaItem m,StorageAccess.Ref dir)throws Exception{
         Map<String,StorageAccess.Ref> members=storage.list(dir);JSONArray entries=new JSONArray();
         Set<String> permitted=new HashSet<>(Arrays.asList(m.name,SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
-        for(Map.Entry<String,StorageAccess.Ref> member:members.entrySet()){
-            String name=member.getKey();boolean allowed=false;for(String candidate:permitted)if(candidate.equalsIgnoreCase(name))allowed=true;
-            if(!allowed)throw new IOException("回收站目录含有其他文件，已停止清理："+name);
-            StorageAccess.Ref ref=member.getValue();
-            if(ref.file!=null&&(!ref.file.isFile()||java.nio.file.Files.isSymbolicLink(ref.file.toPath())||!ref.file.getCanonicalFile().getParentFile().equals(dir.file.getCanonicalFile())))throw new IOException("回收站文件类型异常，未删除");
-            JSONObject proof=files.proof(ref);
-            entries.put(new JSONObject().put("name",name).put("hash",proof.getString("sha256")).put("proof",proof));
-        }
         Set<String> uris=new LinkedHashSet<>();uris.add(m.uri);uris.add(Uri.fromFile(new File(m.path)).toString());JSONArray histories=new JSONArray();
-        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload,operation,source FROM file_journal WHERE media_id=? AND operation<>'PURGE'",new String[]{""+m.id})){
+        Map<String,JSONObject> verified=new HashMap<>();
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload,operation,source,status FROM file_journal WHERE media_id=? AND operation<>'PURGE' ORDER BY id",new String[]{""+m.id})){
             while(q.moveToNext()){
                 JSONObject old=new JSONObject(q.getString(0));for(String key:new String[]{"oldUri","sourceImage","destImage"}){
                     if("destImage".equals(key)&&"COPY".equals(q.getString(1)))continue;
@@ -87,11 +90,30 @@ final class TrashPurger {
                         File parent=new File(old.getString("oldPath")).getParentFile();if(parent!=null)histories.put(new JSONObject().put("directory",new StorageAccess.Ref(null,parent).token()).put("name",name));
                     }
                 }
+                if("TRASH".equals(q.getString(1))&&"COMPLETE".equals(q.getString(3))){
+                    verified.clear();
+                    for(String key:new String[]{"destImage","destXmp"}){
+                        JSONObject proof=old.optJSONObject(key+"Proof");
+                        if(proof!=null&&proof.has("sha256")&&proof.has("owner")&&proof.has("modified")&&proof.has("size"))
+                            verified.put(old.optString(key),proof);
+                    }
+                }
             }
+        }
+        File bucket=dir.file.getCanonicalFile();
+        for(Map.Entry<String,StorageAccess.Ref> member:members.entrySet()){
+            String name=member.getKey();boolean allowed=false;for(String candidate:permitted)if(candidate.equalsIgnoreCase(name))allowed=true;
+            if(!allowed)throw new IOException("回收站目录含有其他文件，已停止清理："+name);
+            StorageAccess.Ref ref=member.getValue();
+            if(!ref.file.isFile()||java.nio.file.Files.isSymbolicLink(ref.file.toPath())||!ref.file.getCanonicalFile().getParentFile().equals(bucket))throw new IOException("回收站文件类型异常，未删除");
+            JSONObject proof=verified.get(ref.token());
+            if(proof!=null)try{files.checkFileState(ref,proof);}catch(IOException changed){proof=null;}
+            if(proof==null)proof=files.proof(ref);
+            entries.put(new JSONObject().put("name",name).put("hash",proof.getString("sha256")).put("proof",proof));
         }
         return new JSONObject().put("directory",dir.token()).put("members",entries).put("uris",new JSONArray(uris)).put("histories",histories);
     }
-    void finish(Models.MediaItem m,StorageAccess.Ref dir,JSONObject manifest,TaskUi.Progress progress,boolean fresh)throws Exception{
+    private Removed finishFiles(Models.MediaItem m,StorageAccess.Ref dir,JSONObject manifest,TaskUi.Progress progress,boolean fresh)throws Exception{
         if(!manifest.getString("directory").equals(dir.token()))
             throw new IOException("回收站位置已变化，未继续删除");
         JSONArray expected=manifest.getJSONArray("members");
@@ -134,37 +156,78 @@ final class TrashPurger {
             files.checkFileState(ref,checked.get(name));
             storage.delete(ref);
         }
-        if(!storage.list(dir).isEmpty())throw new IOException("回收站目录仍有文件，未移除图片记录");
         if(progress!=null)progress.check();
         // Invalidate caches before removing the record, so failures remain retryable.
         List<String> uris=new ArrayList<>();JSONArray list=manifest.getJSONArray("uris");for(int i=0;i<list.length();i++)uris.add(list.getString(i));
+        return new Removed(m.id,dir.file,uris);
+    }
+
+    static final class Removed {
+        final long id;
+        final File bucket;
+        final List<String> uris;
+        Removed(long id,File bucket,List<String> uris){this.id=id;this.bucket=bucket;this.uris=uris;}
+    }
+
+    void complete(Collection<Removed> removed)throws Exception{
+        Set<String> uris=new HashSet<>();Set<Long> ids=new LinkedHashSet<>();
+        for(Removed item:removed){
+            String[] remaining=item.bucket.list();
+            if(remaining==null||remaining.length!=0)throw new IOException("回收站目录仍有文件或不可读取，未移除图片记录");
+            uris.addAll(item.uris);ids.add(item.id);
+        }
         ThumbnailLoader.invalidate(context,uris);
         SharedPreferences positions=context.getSharedPreferences("viewPositions",0);SharedPreferences.Editor edit=positions.edit();
-        for(String key:positions.getAll().keySet())for(String uri:uris)if(key.startsWith(uri+"@")){edit.remove(key);break;}edit.commit();
+        boolean changed=false;
+        for(String key:positions.getAll().keySet()){
+            int separator=key.lastIndexOf('@');
+            if(separator>=0&&uris.contains(key.substring(0,separator))){edit.remove(key);changed=true;}
+        }
+        if(changed&&!edit.commit())throw new IOException("无法清理图片的查看位置，请重试");
+        String[] args=ids.stream().map(String::valueOf).toArray(String[]::new);
+        String selected=" IN("+BulkMetadataEdit.marks(args.length)+")";
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
         try{
-            requireDeleted(m.id);history(m.id,true);
-            sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE cover_media_id=?",new Object[]{m.id});
-            sql.execSQL("UPDATE tags SET cover_media_id=0 WHERE cover_media_id=?",new Object[]{m.id});
-            sql.delete("file_journal","media_id=?",new String[]{""+m.id});
-            if(sql.delete("media","id=? AND deleted=1",new String[]{""+m.id})!=1)throw new IOException("图片记录已变化，未提交清理结果");
+            history(ids,true);
+            sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE cover_media_id"+selected,args);
+            sql.execSQL("UPDATE tags SET cover_media_id=0 WHERE cover_media_id"+selected,args);
+            sql.delete("file_journal","media_id"+selected,args);
+            if(sql.delete("media","deleted=1 AND id"+selected,args)!=ids.size())throw new IOException("图片记录已变化，未提交清理结果");
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
+        FileOperations.journalGeneration++;
         // Delete only an empty bucket, never recursively remove a directory.
-        try{if(storage.list(dir).isEmpty())storage.delete(dir);}catch(Exception ignored){}
+        for(Removed item:removed)try{item.bucket.delete();}catch(SecurityException ignored){}
     }
-    void history(long media,boolean apply)throws Exception{
+    private void history(Set<Long> ids,boolean apply)throws Exception{
         SQLiteDatabase sql=db.getWritableDatabase();List<Object[]> edits=new ArrayList<>();
-        String needle="%\"id\":"+media;
         String compact="replace(replace(replace(replace(payload,' ',''),char(9),''),char(10),''),char(13),'')";
-        try(Cursor q=sql.rawQuery("SELECT id,payload FROM edit_history WHERE "+compact+" LIKE ? OR "+compact+" LIKE ? OR "+compact+" LIKE '%\"operation\":\"album_add\"%'",new String[]{needle+",%",needle+"}%"})){
+        String query="SELECT id,payload FROM edit_history";
+        String[] args=null;
+        if(ids.size()==1){
+            String needle="%\"id\":"+ids.iterator().next();
+            query+=" WHERE "+compact+" LIKE ? OR "+compact+" LIKE ? OR "+compact+" LIKE '%\"operation\":\"album_add\"%'";
+            args=new String[]{needle+",%",needle+"}%"};
+        }
+        try(Cursor q=sql.rawQuery(query,args)){
             while(q.moveToNext()){
-                JSONObject item=new JSONObject(q.getString(1));
+                String payload=q.getString(1);
+                JSONObject item;
+                try{item=new JSONObject(payload);}catch(JSONException malformed){
+                    String stripped=payload.replaceAll("[ \\t\\r\\n]","");
+                    if(stripped.contains("\"operation\":\"album_add\""))throw malformed;
+                    for(long id:ids)if(stripped.contains("\"id\":"+id+",")||stripped.contains("\"id\":"+id+"}"))throw malformed;
+                    continue;
+                }
                 if("album_add".equals(item.optString("operation"))){
                     JSONArray old=item.getJSONArray("added"),next=new JSONArray();boolean removed=false;
-                    for(int i=0;i<old.length();i++)if(old.getLong(i)==media)removed=true;else next.put(old.getLong(i));
-                    if(removed)edits.add(new Object[]{q.getLong(0),next.length()==0?null:item.put("added",next).toString()});
-                }else if(item.optLong("id",-1)==media)edits.add(new Object[]{q.getLong(0),null});
+                    for(int i=0;i<old.length();i++){
+                        long id=old.getLong(i);
+                        if(ids.contains(id))removed=true;
+                        else if(apply)next.put(id);
+                    }
+                    if(apply&&removed)edits.add(new Object[]{q.getLong(0),next.length()==0?null:item.put("added",next).toString()});
+                }else if(apply&&ids.contains(item.optLong("id",-1)))edits.add(new Object[]{q.getLong(0),null});
             }
         }
         if(apply)for(Object[] row:edits)if(row[1]==null)sql.delete("edit_history","id=?",new String[]{""+row[0]});else sql.execSQL("UPDATE edit_history SET payload=? WHERE id=?",new Object[]{row[1],row[0]});

@@ -12,13 +12,30 @@ import java.util.function.LongConsumer;
 final class TagChipAdapter extends BaseAdapter {
     static final int COMPACT_TEXT_SIZE=13;
     static final class Chip {
-        final long id;final String label,description;final int state,change,color;final boolean dashed;
-        Chip(long key,String name,boolean selected,int color){this.color=color;id=key;label=name;state=selected?TagDraft.ALL:TagDraft.NONE;change=0;dashed=false;description=name+(selected?"，已加入组":"，未加入组");}
-        Chip(TagDraft draft,long key){this(draft,key,0);}
-        Chip(TagDraft draft,long key,int color){this.color=color;id=key;label=draft.label(key);state=draft.state(key);change=draft.changes.getOrDefault(key,0);dashed=state==TagDraft.NONE&&draft.original(key)==0&&draft.touched.contains(key);description=draft.tags.get(key).name+"，"+(state==TagDraft.ALL?"全部选中":state==TagDraft.SOME?"部分已有，保持原状":"全部不选")+"，"+draft.amount(key)+" / "+draft.media.size()+(change==TagDraft.ADD?"，本次添加":change==TagDraft.REMOVE?"，本次移除":dashed?"，本次已取消添加":"");}
+        final long id;
+        final String label,description;
+        final int state;
+        final boolean cancelledAddition,draftOutline;
+
+        Chip(long key,String name,boolean selected){
+            id=key;label=name;state=selected?TagDraft.ALL:TagDraft.NONE;
+            cancelledAddition=false;draftOutline=false;
+            description=name+(selected?"，已加入组":"，未加入组");
+        }
+
+        Chip(TagDraft draft,long key){
+            id=key;label=draft.label(key);state=draft.state(key);
+            int change=draft.changes.getOrDefault(key,TagDraft.KEEP);
+            draftOutline=draft.original(key)==0&&draft.touched.contains(key);
+            cancelledAddition=state==TagDraft.NONE&&draftOutline;
+            description=label+"，"+(state==TagDraft.ALL?"全部选中":state==TagDraft.SOME?"部分已有，保持原状":"全部不选")
+                    +"，"+draft.amount(key)+" / "+draft.media.size()
+                    +(change==TagDraft.ADD?"，本次添加":change==TagDraft.REMOVE?"，本次移除":cancelledAddition?"，本次已取消添加":"");
+        }
     }
-    static final class Row {String header,menuKey;boolean groupSelector;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
+    static final class Row {String header,menuKey;boolean groupSelector,markDraftChanges;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
     final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
+    LongConsumer editColor;
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
     TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){this(c,action,group,null);}
     TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){context=c;clicked=action;chooseGroup=group;this.menu=menu;}
@@ -59,7 +76,9 @@ final class TagChipAdapter extends BaseAdapter {
             int available=row.widths.get(i)-2*horizontal;
             if(view.getPaint().measureText(chip.label)>available)view.setTextSize(compact?12:13);
             view.setPadding(horizontal,vertical,horizontal,vertical);view.setMinHeight(Ui.dp(context,compact?32:36));view.setText(chip.label);view.setGravity(row.columns>0?Gravity.CENTER_VERTICAL|Gravity.START:Gravity.CENTER);view.setContentDescription(chip.description);view.setSelected(chip.state==TagDraft.ALL);
-            TagChipStyle.apply(view,chip.color,chip.state,chip.dashed);
+            TagChipStyle.apply(view,chip.state,row.markDraftChanges&&chip.draftOutline);
+            view.setOnLongClickListener(editColor!=null&&chip.id>0?v->{editColor.accept(chip.id);return true;}:null);
+            view.setLongClickable(editColor!=null&&chip.id>0);
             LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(row.widths.get(i),chipHeight);params.rightMargin=Ui.dp(context,6);view.setLayoutParams(params);
         }return holder.root;
     }

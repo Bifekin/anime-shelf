@@ -50,14 +50,15 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(task==null){selected=null;rendered="";render();return;}
         title.setText(FileJobs.label(task.operation));body.addView(SettingsUi.section(this,"任务状态"));body.addView(SettingsUi.note(this,status(task.status)+"\n完成 "+task.done+" / "+task.total+" · 未完成 "+task.failed));
         String id=task.id;
-        if(!running)row("删除日志","从任务列表移除这条记录",()->deleteLog(id));
+        boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
+        if(!running)row("删除任务",unfinishedTask?"放弃剩余操作并移出列表":"从文件任务列表移除",()->confirmDeleteTask(id,unfinishedTask));
         if(running)row("安全停止","完成当前文件后停止，可稍后继续",()->{FileJobs.get(this).cancel(id);render();});
-        else if(!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status)){
-            row("继续未完成项目","保留已完成的结果，按任务中的名称重试其余文件",()->{FileJobService.start(this,id);render();});
+        else if(unfinishedTask){
+            row("继续未完成项目","保留已完成的结果，按任务中的名称重试其余文件",()->{FileWorkUi.restart(this,id,false);render();});
             if(task.failed>0&&("COPY".equals(task.operation)||"MOVE".equals(task.operation)))
                 row("重名时编号并重试","遇到目标重名时为媒体和 XMP 一起编号",()->Ui.confirm(this,
                         "重名时编号并重试","重试未完成的项目。遇到目标名称冲突时，从 (1) 开始寻找可用名称，媒体和 XMP 使用同一编号，目标已有文件保留。",
-                        ()->{FileJobService.start(this,id,true);render();}));
+                        ()->{FileWorkUi.restart(this,id,true);render();}));
         }
         row(incomplete?"显示全部项目":"只看未完成项目",incomplete?"当前隐藏已完成文件":"当前显示任务中的所有文件",()->{incomplete=!incomplete;page=0;render();});
         body.addView(SettingsUi.section(this,"文件项目 · 第 "+(page+1)+" 页"));if(details.isEmpty())body.addView(SettingsUi.note(this,incomplete?"没有未完成的项目":"没有文件项目"));
@@ -78,7 +79,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
     private void showRecent(List<FileJobs.Summary> tasks,int totalPages){
         title.setText("文件任务");
-        row(unfinished?"仅显示未完成":"显示全部日志","点击切换日志范围",()->{unfinished=!unfinished;listPage=0;render();});
+        row(unfinished?"仅显示未完成":"显示全部任务","点击切换任务范围",()->{unfinished=!unfinished;listPage=0;render();});
         body.addView(SettingsUi.section(this,"最近任务 · 第 "+(listPage+1)+" 页"));
         if(tasks.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的任务":"还没有文件任务"));
         for(FileJobs.Summary task:tasks.subList(0,Math.min(pageSize,tasks.size()))){
@@ -197,12 +198,16 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             return "检查文件是否仍可访问、目录授权和剩余空间，再重试。";
         return "核对文件位置。若文件操作中断，可在设置的「恢复未完成的文件操作」中核对搬运状态，再重试。";
     }
-    private void deleteLog(String id){
-        Ui.confirm(this,"删除日志","确定删除这条任务日志？媒体文件保留。中断的搬运仍可在「恢复未完成的文件操作」中核对。",()->TaskUi.notice(this,"删除日志",p->{
-            FileJobs store=FileJobs.get(this);
-            if(!store.deleteLog(id)&&store.summary(id)!=null)
-                throw new IllegalStateException("任务正在处理，请停止后再删除日志");
-            return "已删除日志";
-        },()->{selected=null;listPage=0;render();}));
+    private void confirmDeleteTask(String id,boolean unfinishedTask){
+        String message=unfinishedTask
+                ?"放弃剩余操作并删除任务？任务会从列表移除，主菜单的未完成计数会更新。已完成的文件操作会保留。"
+                :"从列表删除这项任务？已完成的文件操作会保留。";
+        new AlertDialog.Builder(this).setTitle("删除任务").setMessage(message)
+                .setNegativeButton("取消",null).setPositiveButton("删除任务",(dialog,button)->TaskUi.notice(this,"删除任务",p->{
+                    FileJobs store=FileJobs.get(this);
+                    if(!store.deleteTask(id)&&store.summary(id)!=null)
+                        throw new IllegalStateException("任务正在处理，请先安全停止");
+                    return "已删除任务";
+                },()->{selected=null;listPage=0;render();})).show();
     }
 }

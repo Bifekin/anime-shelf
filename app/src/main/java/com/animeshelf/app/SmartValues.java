@@ -14,19 +14,120 @@ import org.json.*;
 /** Typed rule values. Pickers never write album definitions or media metadata. */
 final class SmartValues {
     static String folders(Collection<String> paths,boolean descendants){
-        if(paths.isEmpty()||paths.size()>200)throw new IllegalArgumentException("请选择 1–200 个文件夹");
-        try{JSONArray array=new JSONArray();for(String path:new LinkedHashSet<>(paths)){if(path==null||path.trim().isEmpty()||path.length()>4096)throw new IllegalArgumentException("文件夹路径无效");array.put(path);}return new JSONObject().put("paths",array).put("descendants",descendants).toString();}catch(JSONException e){throw new IllegalArgumentException("文件夹范围无效",e);}
+        return new FolderScope(paths,Collections.emptySet(),descendants).serialize();
     }
-    static LinkedHashSet<String> paths(String value){
-        try{JSONObject object=new JSONObject(value);JSONArray array=object.getJSONArray("paths");LinkedHashSet<String> paths=new LinkedHashSet<>();for(int n=0;n<array.length();n++){Object item=array.get(n);if(!(item instanceof String))throw new IllegalArgumentException("文件夹路径无效");paths.add((String)item);}folders(paths,object.getBoolean("descendants"));return paths;}catch(JSONException e){throw new IllegalArgumentException("请选择文件夹范围",e);}
+    static LinkedHashSet<String> paths(String value){return FolderScope.read(value).paths;}
+    static boolean isFolder(String field){return "folder".equals(field)||"nestedFolder".equals(field);}
+    static FolderScope folderScope(SmartRule.Condition condition){
+        FolderScope scope=FolderScope.read(condition.value);
+        if(!scope.descendants&&"nestedFolder".equals(condition.field))throw new IllegalArgumentException("嵌套文件夹条件包含子目录");
+        if(!scope.descendants&&!scope.patterns.isEmpty())
+            throw new IllegalArgumentException("请在嵌套文件夹条件中选择通配路径");
+        return scope;
     }
-    static boolean descendants(String value){try{return new JSONObject(value).getBoolean("descendants");}catch(Exception e){return false;}}
-    static SmartRule.Sql folderSql(String value,boolean exclude){
-        List<String> args=new ArrayList<>(),clauses=new ArrayList<>();boolean descendants=descendants(value);
-        for(String path:paths(value)){int separator=path.indexOf('|');String volume=separator<0?null:path.substring(0,separator),folder=separator<0?path:path.substring(separator+1);String clause="(";
-            if(volume!=null){clause+="m.volume=? COLLATE NOCASE AND ";args.add(volume);}if(folder.isEmpty()){clauses.add(clause+(descendants?"1=1":"COALESCE(m.relative_path,'')=''")+")");continue;}clause+="(m.folder_key=?";args.add(folder);
-            if(descendants){clause+=" OR instr(m.folder_key,?)=1";args.add(folder.isEmpty()?"":folder+"/");}clauses.add(clause+"))");
-        }return new SmartRule.Sql((exclude?"NOT ":"")+"("+String.join(" OR ",clauses)+")",args);
+
+    static final class FolderScope {
+        final LinkedHashSet<String> paths,patterns;
+        final boolean descendants;
+
+        FolderScope(Collection<String> paths,Collection<String> patterns,boolean descendants){
+            this.paths=new LinkedHashSet<>(paths);
+            this.patterns=new LinkedHashSet<>(patterns);
+            this.descendants=descendants;
+            int count=this.paths.size()+this.patterns.size();
+            if(count<1||count>200)throw new IllegalArgumentException("请选择 1–200 个文件夹或通配路径");
+            for(String path:this.paths)requirePath(path);
+            for(String pattern:this.patterns){
+                requirePath(pattern);
+                int separator=pattern.indexOf('|');
+                if(separator<=0||hasWildcard(pattern.substring(0,separator))||!hasWildcard(pattern.substring(separator+1)))
+                    throw new IllegalArgumentException("通配符只能写在存储卷下的目录名中");
+                String folder=pattern.substring(separator+1);
+                if(folder.split("/",-1).length>64||!folder.equals(FolderUtils.normalize(folder)))
+                    throw new IllegalArgumentException("通配路径无效或层级过多");
+                requireDirectoryComponents(folder);
+            }
+        }
+
+        private static void requirePath(String path){
+            if(path==null||path.trim().isEmpty()||path.length()>4096||path.indexOf('\0')>=0)
+                throw new IllegalArgumentException("文件夹路径无效");
+        }
+
+        static FolderScope read(String value){
+            try{
+                JSONObject object=new JSONObject(value);
+                List<String> patterns=object.has("patterns")?entries(object.getJSONArray("patterns")):Collections.emptyList();
+                return new FolderScope(entries(object.getJSONArray("paths")),patterns,object.getBoolean("descendants"));
+            }catch(JSONException e){throw new IllegalArgumentException("请选择文件夹范围",e);}
+        }
+
+        private static List<String> entries(JSONArray values)throws JSONException{
+            if(values.length()>200)throw new IllegalArgumentException("最多选择 200 个文件夹或通配路径");
+            List<String> out=new ArrayList<>();
+            for(int i=0;i<values.length();i++){
+                Object value=values.get(i);
+                if(!(value instanceof String))throw new IllegalArgumentException("文件夹路径无效");
+                out.add((String)value);
+            }
+            return out;
+        }
+
+        String serialize(){
+            try{
+                JSONObject value=new JSONObject().put("paths",new JSONArray(paths)).put("descendants",descendants);
+                if(!patterns.isEmpty())value.put("patterns",new JSONArray(patterns));
+                return value.toString();
+            }catch(JSONException e){throw new IllegalArgumentException("文件夹范围无效",e);}
+        }
+
+        String display(boolean fullPath){
+            String separator=fullPath?"\n":"、";
+            List<String> labels=new ArrayList<>();
+            for(String path:paths)labels.add(folderLabel(path));
+            for(String pattern:patterns)labels.add("通配 · "+folderLabel(pattern));
+            return String.join(separator,labels)+(fullPath?separator:"")
+                    +(descendants?"（含子目录）":"（仅直属媒体）");
+        }
+    }
+
+    static SmartRule.Sql folderSql(SmartRule.Condition condition,boolean exclude){
+        List<String> args=new ArrayList<>(),clauses=new ArrayList<>();
+        FolderScope scope=folderScope(condition);
+        for(String path:scope.paths){
+            int separator=path.indexOf('|');
+            String folder=path.substring(separator+1),clause="(";
+            if(separator>=0){clause+="m.volume=? COLLATE NOCASE AND ";args.add(path.substring(0,separator));}
+            if(folder.isEmpty()){
+                clauses.add(clause+(scope.descendants?"1=1":"COALESCE(m.relative_path,'')=''")+")");
+                continue;
+            }
+            clause+="(m.folder_key=?";
+            args.add(folder);
+            if(scope.descendants){clause+=" OR instr(m.folder_key,?)=1";args.add(folder+"/");}
+            clause+=")";
+            if("未分类".equals(folder))clause+=" AND COALESCE(m.relative_path,'')<>''";
+            clauses.add(clause+")");
+        }
+        for(String pattern:scope.patterns)clauses.add(patternClause(pattern,args));
+        return new SmartRule.Sql((exclude?"NOT ":"")+"("+String.join(" OR ",clauses)+")",args);
+    }
+
+    private static String patternClause(String key,List<String> args){
+        int separator=key.indexOf('|');
+        String folder=key.substring(separator+1);
+        int depth=folder.split("/").length;
+        // SQLite treats '[' as the start of a character class. Only '*' and '?' are wildcards here.
+        String glob=folder.replace("[","[[]");
+        args.add(key.substring(0,separator));
+        args.add(glob+"*");
+        args.add(glob);
+        // Test the ancestor at the pattern's depth so a wildcard cannot span '/'.
+        return "(m.volume=? COLLATE NOCASE AND COALESCE(m.relative_path,'')<>'' AND m.folder_key GLOB ?"
+                +" AND EXISTS (WITH RECURSIVE segments(tail,depth) AS ("
+                +"SELECT m.folder_key||'/',0 UNION ALL "
+                +"SELECT substr(tail,instr(tail,'/')+1),depth+1 FROM segments WHERE tail<>'' AND depth<"+depth+") "
+                +"SELECT 1 FROM segments WHERE depth="+depth+" AND substr(m.folder_key,1,length(m.folder_key)-length(tail)) GLOB ?))";
     }
     static String dateRange(LocalDate from,LocalDate to){
         if(from.isAfter(to))throw new IllegalArgumentException("结束日期不能早于开始日期");ZoneId zone=ZoneId.systemDefault();return new JSONArray().put(from.atStartOfDay(zone).toInstant().toEpochMilli()).put(to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()-1).toString();
@@ -41,7 +142,8 @@ final class SmartValues {
         if("hasGps".equals(c.field)){if("isEmpty".equals(c.op))return "尚未确认";if("isNotEmpty".equals(c.op))return "已确认";if(c.value==null||c.value.isEmpty())return "";return "1".equals(c.value)||"true".equalsIgnoreCase(c.value)?"带有 GPS 信息":"不带 GPS 信息";}
         String v=c.value;if(v==null||v.isEmpty())return "";try{
             if(SmartTagRules.matches(c))return SmartTagRules.ids(c.value).size()+" 个标签";
-            if("folder".equals(c.field)){List<String> names=new ArrayList<>();for(String path:paths(v))names.add(folderLabel(path));return String.join("、",names)+(descendants(v)?"（含子目录）":"（仅此目录）");}
+            if(isFolder(c.field))return folderScope(c).display(false);
+            if("queryScope".equals(c.field))return SmartSource.describe(SmartSource.parse(v));
             if(c.field.startsWith("date")&&"between".equals(c.op)){JSONArray range=new JSONArray(v);ZoneId zone=ZoneId.systemDefault();return Instant.ofEpochMilli(range.getLong(0)).atZone(zone).toLocalDate()+" 至 "+Instant.ofEpochMilli(range.getLong(1)).atZone(zone).toLocalDate();}
             if("orientation".equals(c.field)){List<String> labels=new ArrayList<>();for(String direction:SmartRule.orientationValues(c))labels.add("portrait".equals(direction)?"纵向":"landscape".equals(direction)?"横向":"方形");return String.join("、",labels);}
             if("in".equals(c.op)||"notIn".equals(c.op)){JSONArray list=new JSONArray(v);List<String> labels=new ArrayList<>();for(int n=0;n<list.length();n++)labels.add("rating".equals(c.field)?(list.getInt(n)==0?"未评分":list.get(n)+" 星"):list.getString(n));return String.join("、",labels);}
@@ -57,19 +159,124 @@ final class SmartValues {
         if("size".equals(field)||"duration".equals(field)){long[] units="size".equals(field)?new long[]{1073741824,1048576,1024,1}:new long[]{60000,1000,1};String[] labels="size".equals(field)?new String[]{"GB","MB","KB","B"}:new String[]{"分钟","秒","毫秒"};BigDecimal n=new BigDecimal(value);for(int i=0;i<units.length;i++)if(n.compareTo(BigDecimal.valueOf(units[i]))>=0||i==units.length-1)return n.divide(BigDecimal.valueOf(units[i]),2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()+" "+labels[i];}
         if("megapixels".equals(field))return value+" MP";return value;
     }
-    static void chooseFolders(Activity a,String original,java.util.function.BooleanSupplier active,Consumer<String> selected){chooseFolders(a,original,active,selected,dialog->{});}
     static String folderLabel(String key){int split=key.indexOf('|');if(split<0)return key;String volume=key.substring(0,split),path=key.substring(split+1);return StoragePaths.root(volume).getAbsolutePath()+(path.isEmpty()?"":"/"+path);}
-    static String folderKey(String input){String path=input.trim().replace('\\','/');String volume,relative;if(path.equals("/sdcard")||path.startsWith("/sdcard/")){volume="primary";relative=path.substring(7);}else if(path.equals(StoragePaths.root("primary").getAbsolutePath().replace('\\','/'))||path.startsWith(StoragePaths.root("primary").getAbsolutePath().replace('\\','/')+"/")){volume="primary";relative=path.substring(StoragePaths.root("primary").getAbsolutePath().replace('\\','/').length());}else if(path.startsWith("/storage/")){String rest=path.substring(9);int slash=rest.indexOf('/');volume=slash<0?rest:rest.substring(0,slash);relative=slash<0?"":rest.substring(slash);if(volume.isEmpty()||".".equals(volume)||"..".equals(volume)||"emulated".equals(volume))throw new IllegalArgumentException("请输入本机或存储卡的完整目录路径");}else throw new IllegalArgumentException("请输入 /storage/ 或 /sdcard/ 下的完整目录路径");
-        if(path.length()>4096||path.indexOf('*')>=0||path.indexOf('?')>=0||path.indexOf('\n')>=0||path.indexOf('\r')>=0)throw new IllegalArgumentException("请选择明确目录，是否包含子目录由复选项控制");for(String component:relative.split("/"))if("..".equals(component)||".".equals(component))throw new IllegalArgumentException("目录不能包含 . 或 ..");return volume+"|"+(relative.replace("/","").isEmpty()?"":FolderUtils.normalize(relative));
+    private static boolean hasWildcard(String path){return path.indexOf('*')>=0||path.indexOf('?')>=0;}
+
+    private static void requireDirectoryComponents(String relative){
+        for(String component:relative.split("/"))
+            if("..".equals(component)||".".equals(component))throw new IllegalArgumentException("目录不能包含 . 或 ..");
     }
-    static void chooseFolders(Activity a,String original,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<android.app.Dialog> register){
-        TaskUi.load(a,"读取文件夹",()->AppDatabase.get(a).getFolderTree(),roots->{if(!active.getAsBoolean())return;LinkedHashMap<String,String> choices=new LinkedHashMap<>();flatten(roots,choices);LinkedHashSet<String> checked=new LinkedHashSet<>();try{checked.addAll(paths(original));}catch(Exception ignored){}for(String path:checked)choices.putIfAbsent(path,folderLabel(path));
-            LinearLayout body=TagUi.column(a);body.setPadding(Ui.dp(a,8),0,Ui.dp(a,8),0);LinearLayout entry=new LinearLayout(a);EditText path=new EditText(a);path.setSingleLine(true);path.setTextSize(14);path.setHint("添加文件夹完整路径");entry.addView(path,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));android.widget.ImageButton add=ToolbarIcons.button(a,"add","添加文件夹路径",()->{});entry.addView(add);body.addView(entry);CheckBox include=new CheckBox(a);include.setText("包含所选文件夹的子目录");include.setChecked(original.isEmpty()||descendants(original));include.setTextColor(a.getColor(R.color.text));body.addView(include);
-            List<String> keys=new ArrayList<>(choices.keySet()),labels=new ArrayList<>();for(String key:keys)labels.add(folderLabel(key));ListView list=new ListView(a);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,labels);list.setAdapter(adapter);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));Runnable render=()->{adapter.notifyDataSetChanged();for(int n=0;n<keys.size();n++)list.setItemChecked(n,checked.contains(keys.get(n)));};render.run();list.setOnItemClickListener((p,v,n,id)->{String key=keys.get(n);if(list.isItemChecked(n))checked.add(key);else checked.remove(key);});add.setOnClickListener(v->{try{String key=folderKey(path.getText().toString());if(!keys.contains(key)){keys.add(key);labels.add(folderLabel(key));}checked.add(key);path.setText("");render.run();}catch(Exception e){path.setError(e.getMessage());}});
-            RulePage page=new RulePage(a,"选择文件夹",body);register.accept(page);page.getButton(-1).setOnClickListener(v->{if(!active.getAsBoolean()){page.cancel();return;}try{selected.accept(folders(new ArrayList<>(checked),include.isChecked()));page.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});page.show();
+
+    static String folderKey(String input){
+        String path=input.trim().replace('\\','/');
+        if(path.length()>4096||path.indexOf('\0')>=0||path.indexOf('\n')>=0||path.indexOf('\r')>=0)
+            throw new IllegalArgumentException("请输入一条有效的文件夹路径");
+        String primary=StoragePaths.root("primary").getAbsolutePath().replace('\\','/');
+        String volume,relative;
+        if(path.equals("/sdcard")||path.startsWith("/sdcard/")){
+            volume="primary";relative=path.substring(7);
+        }else if(path.equals(primary)||path.startsWith(primary+"/")){
+            volume="primary";relative=path.substring(primary.length());
+        }else if(path.startsWith("/storage/")){
+            String rest=path.substring(9);
+            int slash=rest.indexOf('/');
+            volume=slash<0?rest:rest.substring(0,slash);
+            relative=slash<0?"":rest.substring(slash);
+            if(volume.isEmpty()||".".equals(volume)||"..".equals(volume)||"emulated".equals(volume)||volume.indexOf('|')>=0||hasWildcard(volume))
+                throw new IllegalArgumentException("请输入本机或存储卡的完整目录路径，存储卷须明确");
+        }else throw new IllegalArgumentException("请输入 /storage/ 或 /sdcard/ 下的完整目录路径");
+        requireDirectoryComponents(relative);
+        return volume+"|"+(relative.replace("/","").isEmpty()?"":FolderUtils.normalize(relative));
+    }
+
+    private static final class FolderChoice {
+        final String key;
+        final boolean pattern;
+        FolderChoice(String key,boolean pattern){this.key=key;this.pattern=pattern;}
+        String label(){return (pattern?"通配 · ":"")+folderLabel(key);}
+    }
+
+    static void chooseFolders(Activity a,String original,boolean nested,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
+        TaskUi.load(a,"读取文件夹",()->AppDatabase.get(a).getFolderTree(),roots->{
+            if(!active.getAsBoolean())return;
+            LinkedHashSet<String> exactChoices=new LinkedHashSet<>();
+            flatten(roots,exactChoices);
+            LinkedHashSet<String> checked=new LinkedHashSet<>(),patterns=new LinkedHashSet<>();
+            if(!original.isEmpty())try{
+                FolderScope scope=FolderScope.read(original);
+                checked.addAll(scope.paths);if(nested)patterns.addAll(scope.patterns);
+            }catch(IllegalArgumentException ignored){}
+            exactChoices.addAll(checked);
+            LinkedHashSet<String> patternChoices=new LinkedHashSet<>(patterns);
+            List<FolderChoice> rows=new ArrayList<>();
+            for(String key:patternChoices)rows.add(new FolderChoice(key,true));
+            for(String key:exactChoices)rows.add(new FolderChoice(key,false));
+
+            LinearLayout body=TagUi.column(a);
+            body.setPadding(Ui.dp(a,8),0,Ui.dp(a,8),0);
+            LinearLayout entry=new LinearLayout(a);
+            EditText path=new EditText(a);
+            path.setSingleLine(true);path.setTextSize(14);path.setHint(nested?"完整目录路径或通配路径":"完整目录路径");
+            entry.addView(path,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));
+            ImageButton add=ToolbarIcons.button(a,"add","添加文件夹路径",()->{});
+            entry.addView(add);body.addView(entry);
+            TextView hint=Ui.muted(a,nested?"包含所选目录及其子目录。* 和 ? 在单级目录名内匹配，如 /sdcard/Pictures/旅行*。":"仅匹配所选目录直属的媒体。");
+            hint.setPadding(Ui.dp(a,8),Ui.dp(a,4),Ui.dp(a,8),Ui.dp(a,6));
+            body.addView(hint);
+
+            List<String> labels=new ArrayList<>();
+            for(FolderChoice row:rows)labels.add(row.label());
+            ListView list=new ListView(a);
+            list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+            ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,labels);
+            list.setAdapter(adapter);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+            Runnable render=()->{
+                adapter.notifyDataSetChanged();
+                for(int n=0;n<rows.size();n++){
+                    FolderChoice row=rows.get(n);
+                    list.setItemChecked(n,(row.pattern?patterns:checked).contains(row.key));
+                }
+            };
+            render.run();
+            list.setOnItemClickListener((p,v,n,id)->{
+                FolderChoice row=rows.get(n);
+                Set<String> selection=row.pattern?patterns:checked;
+                if(list.isItemChecked(n))selection.add(row.key);else selection.remove(row.key);
+            });
+
+            Runnable addPath=()->{
+                String key=folderKey(path.getText().toString());
+                boolean pattern=hasWildcard(key);
+                if(pattern&&!nested)throw new IllegalArgumentException("请在嵌套文件夹条件中使用通配符");
+                Set<String> target=pattern?patterns:checked;
+                if(!target.contains(key)&&checked.size()+patterns.size()>=200)
+                    throw new IllegalArgumentException("最多选择 200 个文件夹或通配路径");
+                if(pattern)new FolderScope(Collections.emptyList(),Collections.singleton(key),true);
+                if((pattern?patternChoices:exactChoices).add(key)){
+                    FolderChoice row=new FolderChoice(key,pattern);
+                    rows.add(row);labels.add(row.label());
+                }
+                target.add(key);
+                path.setText("");
+                render.run();
+            };
+            add.setOnClickListener(v->{try{addPath.run();}catch(IllegalArgumentException e){path.setError(e.getMessage());}});
+            RulePage page=new RulePage(a,nested?"选择嵌套文件夹":"选择文件夹",body);
+            register.accept(page);
+            page.getButton(-1).setOnClickListener(v->{
+                if(!active.getAsBoolean()){page.cancel();return;}
+                if(path.length()>0&&!path.getText().toString().trim().isEmpty()){
+                    try{addPath.run();}catch(IllegalArgumentException e){path.setError(e.getMessage());return;}
+                }
+                try{
+                    selected.accept(new FolderScope(checked,patterns,nested).serialize());
+                    page.dismiss();
+                }catch(IllegalArgumentException e){Ui.toast(a,e.getMessage());}
+            });
+            page.show();
         });
     }
-    static void flatten(List<Models.FolderNode> nodes,Map<String,String> out){for(Models.FolderNode n:nodes){out.put(n.path,n.path.replace('|',':'));flatten(n.children,out);}}
+    private static void flatten(List<Models.FolderNode> nodes,Set<String> out){for(Models.FolderNode n:nodes){out.add(n.path);flatten(n.children,out);}}
     static void chooseDate(Activity a,String op,String original,Consumer<String> selected){chooseDate(a,op,original,()->true,selected,dialog->{});}
     static void calendar(Activity a,LocalDate seed,java.util.function.BooleanSupplier active,Consumer<LocalDate> selected,Consumer<Dialog> register){
         DatePickerDialog dialog=new DatePickerDialog(a,(p,y,m,d)->{if(active.getAsBoolean())selected.accept(LocalDate.of(y,m+1,d));},seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth());

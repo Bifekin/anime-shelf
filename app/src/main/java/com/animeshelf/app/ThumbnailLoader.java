@@ -127,17 +127,21 @@ public final class ThumbnailLoader {
     public static void trim(){if(INSTANCE!=null)INSTANCE.clearMemory();}
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
     static void invalidate(Context context,Collection<String> uris)throws Exception{
-        ThumbnailLoader loader=get(context);Set<String> prefixes=new HashSet<>();
+        ThumbnailLoader loader=get(context);Set<String> prefixes=new HashSet<>();Set<String> targets=new HashSet<>(uris);
         for(String uri:uris)prefixes.add(StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-");
         synchronized(loader.requests){
             Iterator<Request> pending=loader.requests.values().iterator();
-            while(pending.hasNext()){Request request=pending.next();if(uris.contains(request.uri)){request.cancel.cancel();loader.workers.remove(request);pending.remove();}}
-            for(String key:loader.memory.snapshot().keySet())for(String uri:uris)if(key.startsWith(uri+"@")){loader.memory.remove(key);break;}
+            while(pending.hasNext()){Request request=pending.next();if(targets.contains(request.uri)){request.cancel.cancel();loader.workers.remove(request);pending.remove();}}
+            for(String key:loader.memory.snapshot().keySet()){
+                int last=key.lastIndexOf('@');
+                int separator=last>0?key.lastIndexOf('@',last-1):-1;
+                if(separator>=0&&targets.contains(key.substring(0,separator)))loader.memory.remove(key);
+            }
         }
         synchronized(loader.diskLock){
             File[] cached=loader.disk.listFiles();if(cached!=null)for(File file:cached){
                 String name=file.getName();boolean remove=(name.length()==69||name.length()==73)&&LEGACY_CACHE.matcher(name).matches(); // Old opaque keys cannot be assigned safely to a URI.
-                for(String prefix:prefixes)if(name.startsWith(prefix))remove=true;
+                if(name.length()>=65&&prefixes.contains(name.substring(0,65)))remove=true;
                 if(remove&&file.exists()&&!file.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
             }
         }

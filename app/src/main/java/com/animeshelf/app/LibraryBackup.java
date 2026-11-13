@@ -154,7 +154,7 @@ public final class LibraryBackup {
                 validateTrees(staged);
                 staged.setTransactionSuccessful();
             }finally{staged.endTransaction();}
-            LibrarySchema.install(staged);TagGroups.migrateLegacy(staged);staged.setVersion(AppDatabase.DB_VERSION);
+            LibrarySchema.install(staged);TagGroups.migrateLegacy(staged);TagColors.migrateGroups(staged);TagColors.fillMissing(staged);staged.setVersion(AppDatabase.DB_VERSION);
             summary.put("thumbnailCount",ThumbnailArchive.stage(context,uri,target));
             return summary.put("counts",counts).put("mediaCount",counts.optInt("media"));
         }catch(Exception e){staged.close();target.delete();ThumbnailArchive.discard(new File(target.getPath()+".thumbs"));throw e;}finally{if(staged.isOpen())staged.close();}

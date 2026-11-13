@@ -68,7 +68,7 @@ public class TagSectionUiTest {
         String longLabel=String.join("",Collections.nCopies(12,"非常长的标签"));
         List<TagChipAdapter.Chip> chips=new ArrayList<>();
         for(String name:Arrays.asList("短",longLabel,"短","短","短",longLabel)){
-            chips.add(new TagChipAdapter.Chip(chips.size()+1,name,false,0));
+            chips.add(new TagChipAdapter.Chip(chips.size()+1,name,false));
         }
         List<TagChipAdapter.Row> rows=new ArrayList<>();
         TagChipAdapter.section(rows,"全部标签",chips,342,new android.graphics.Paint(),24,6,4);

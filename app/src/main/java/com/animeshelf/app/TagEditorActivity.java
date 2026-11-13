@@ -13,8 +13,7 @@ import java.util.*;
 public final class TagEditorActivity extends BaseGalleryActivity {
     static final int REQUEST=7293;
     TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;HorizontalScrollView strip;
-    TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration,activeGroupColor;
-    Map<Long,Integer> groupColors=Collections.emptyMap();
+    TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
     static void open(Activity a,List<Long> selection){open(a,selection,0,false);}
     static void open(Activity a,List<Long> selection,long previous,boolean remove){
         if(selection.isEmpty())return;String token=SelectionStore.save(a,new ArrayList<>(new LinkedHashSet<>(selection)));
@@ -33,9 +32,13 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         addTag=new TextView(this);addTag.setId(R.id.tagEditorAdd);addTag.setTextColor(getColor(R.color.text));addTag.setTextSize(16);addTag.setGravity(Gravity.CENTER_VERTICAL);addTag.setPadding(Ui.dp(this,16),0,Ui.dp(this,12),0);addTag.setVisibility(View.GONE);addTag.setOnClickListener(v->create());root.addView(addTag,new LinearLayout.LayoutParams(-1,Ui.dp(this,48)));
         strip=new HorizontalScrollView(this);strip.setId(R.id.tagEditorPreview);strip.setHorizontalScrollBarEnabled(false);previews=new LinearLayout(this);previews.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,6),Ui.dp(this,8));strip.addView(previews);root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
-        list=new ListView(this);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,id->{if(draft!=null&&!saving){draft.toggle(id,removeOnly);rebuild();}},this::chooseGroup,this::sectionMenu);list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
+        list=new ListView(this);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,id->{if(draft!=null&&!saving){draft.toggle(id,removeOnly);rebuild();}},this::chooseGroup,this::sectionMenu);adapter.editColor=this::editColor;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){rebuild();list.setSelection(0);}});
         list.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{if(r-l!=oldR-oldL)rebuild();});load();
+    }
+    void editColor(long id){
+        if(draft==null||saving||!draft.tags.containsKey(id))return;
+        TagColors.edit(this,id,color->{if(alive()&&draft.tags.containsKey(id)){draft.tags.get(id).color=color;rebuild();}});
     }
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.worker.execute(()->{try{
@@ -47,13 +50,13 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         if(draft==null||saving||!alive())return;
         String text=search.getText().toString().trim();
         List<TagChipAdapter.Chip> all=new ArrayList<>();
-        for(long id:draft.candidates(TagGroups.ALL,text))all.add(new TagChipAdapter.Chip(draft,id,groupColors.getOrDefault(id,0)));
+        for(long id:draft.candidates(TagGroups.ALL,text))all.add(new TagChipAdapter.Chip(draft,id));
         int width=Math.max(1,(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,18));
         List<TagChipAdapter.Row> rows=new ArrayList<>();
         if(text.isEmpty()){
             List<TagChipAdapter.Chip> current=new ArrayList<>(),quick=new ArrayList<>();
-            for(long id:draft.tags.keySet())if(draft.current(id))current.add(new TagChipAdapter.Chip(draft,id,groupColors.getOrDefault(id,0)));
-            for(long id:shortcutIds)if(draft.tags.containsKey(id))quick.add(new TagChipAdapter.Chip(draft,id,activeGroupColor));
+            for(long id:draft.tags.keySet())if(draft.current(id))current.add(new TagChipAdapter.Chip(draft,id));
+            for(long id:shortcutIds)if(draft.tags.containsKey(id))quick.add(new TagChipAdapter.Chip(draft,id));
             addSection(rows,"当前标签","current",current,width);
             String title=activeGroupName.isEmpty()?"标签组":"标签组 · "+activeGroupName;
             int groupHeading=rows.size();
@@ -77,6 +80,9 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         int heading=rows.size();
         TagChipAdapter.section(rows,title,chips,width,paint,Ui.dp(this,layout==0?20:24),Ui.dp(this,6),layout);
         rows.get(heading).menuKey=section;
+        if("current".equals(section)){
+            for(int i=heading+1;i<rows.size();i++)rows.get(i).markDraftChanges=true;
+        }
     }
     private String layoutKey(String section){
         if("group".equals(section))return "tagEditorGroupLayout";
@@ -88,16 +94,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     void refreshGroups(long preferred){
         int token=++groupGeneration;TaskUi.worker.execute(()->{try{
             TagGroups store=new TagGroups(AppDatabase.get(this));List<TagGroups.Group> groups=store.groups();TagGroups.Group choice=null;for(TagGroups.Group g:groups)if(g.id==preferred)choice=g;if(choice==null&&!groups.isEmpty())choice=groups.get(0);final TagGroups.Group active=choice;List<Long> ids=active==null?Collections.emptyList():store.shortcuts(active.id);
-            Map<Long,Integer> colors=new HashMap<>();
-            try(android.database.Cursor rows=store.db.getReadableDatabase().rawQuery(
-                    "SELECT i.tag_id,g.id,g.chip_color FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id ORDER BY g.id",null)){
-                while(rows.moveToNext()){
-                    int color=rows.getInt(2);
-                    if(active!=null&&active.id==rows.getLong(1))colors.put(rows.getLong(0),color);
-                    else if(color!=0)colors.putIfAbsent(rows.getLong(0),color);
-                }
-            }
-            runOnUiThread(()->{if(!alive()||token!=groupGeneration)return;group=active==null?0:active.id;activeGroupName=active==null?"":active.name;hasGroups=!groups.isEmpty();groupColors=colors;activeGroupColor=active==null?0:active.chipColor;shortcutIds.clear();shortcutIds.addAll(ids);getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).apply();rebuild();});
+            runOnUiThread(()->{if(!alive()||token!=groupGeneration)return;group=active==null?0:active.id;activeGroupName=active==null?"":active.name;hasGroups=!groups.isEmpty();shortcutIds.clear();shortcutIds.addAll(ids);getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).apply();rebuild();});
         }catch(Exception error){runOnUiThread(()->{if(alive()&&token==groupGeneration)Ui.toast(this,SidecarManager.message(error));});}});
     }
     private void applySectionView(String section,int columns,int headerTop){

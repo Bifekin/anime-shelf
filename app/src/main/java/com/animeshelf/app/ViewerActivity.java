@@ -291,7 +291,12 @@ public class ViewerActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("emptyViewer",ids!=null&&ids.length==0);out.putBoolean("controlsVisible",controlsVisible);out.putBoolean("informationVisible",informationVisible);out.putInt("index",index);if(videoPlayer!=null&&media!=null&&media.video)out.putInt("videoPosition",videoPlayer.position());super.onSaveInstanceState(out);}
     void advanceAfterDelete(){
         java.util.ArrayList<Long> remaining=new java.util.ArrayList<>();int next=0;
-        for(int n=0;n<ids.length;n++)try(android.database.Cursor c=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+ids[n]})){if(c.moveToFirst()&&c.getInt(0)==0){if(n<index)next++;remaining.add(ids[n]);}}
+        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        java.util.Set<Long> scoped=tracksLibraryScope(source)?new java.util.HashSet<>(source.ids(db)):null;
+        for(int n=0;n<ids.length;n++){
+            if(scoped==null?db.mediaState(ids[n])!=0:!scoped.contains(ids[n]))continue;
+            if(n<index)next++;remaining.add(ids[n]);
+        }
         ids=remaining.stream().mapToLong(Long::longValue).toArray();index=Math.min(next,ids.length-1);
         if(ids.length>0){load();return;}
         ++loadGeneration;clearPendingFull();if(imageTask!=null)imageTask.cancel(true);videoPlayer.hide();releaseImage();pager.neighbors(false,false,null,null);previews.retain(java.util.Collections.emptyList());media=null;before=null;after=null;displayedVersion="";fullLoaded=false;slideshow=false;slideHandler.removeCallbacksAndMessages(null);actionsEnabled(false);
@@ -299,9 +304,11 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     @Override protected void onFilesChanged(){
         if(media==null)return;Models.MediaItem current=viewerItem(media.id);
-        try(android.database.Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+media.id})){if(current==null||!flags.moveToFirst()||flags.getInt(0)!=0&&!"trash".equals(LibraryQuery.parse(getIntent().getStringExtra("query")).filter)){advanceAfterDelete();return;}}
+        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        if(current==null||(tracksLibraryScope(source)?!source.contains(db,media.id):db.mediaState(media.id)!=0)){advanceAfterDelete();return;}
         if(!ViewerPreviews.key(current).equals(displayedVersion)||!current.name.equals(media.name)||current.rating!=media.rating||current.favorite!=media.favorite||current.offline!=media.offline)load();
     }
+    private boolean tracksLibraryScope(LibraryQuery query){return "smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter);}
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
     @Override protected void onPause(){if(videoPlayer!=null)videoPlayer.pause();super.onPause();}
     @Override protected void onStop(){stopped=true;slideshow=false;slideHandler.removeCallbacks(advance);slideHandler.removeCallbacks(upgrade);if(decodeRequest!=null)slideHandler.removeCallbacks(decodeRequest);if(videoPlayer!=null)videoPlayer.pause();super.onStop();}

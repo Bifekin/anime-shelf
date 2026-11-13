@@ -38,21 +38,48 @@ public class TagEditorUiTest {
             View recycled=a.adapter.getView(0,header,a.list);assertFalse(recycled.isClickable());assertFalse(a.isFinishing());assertEquals(View.GONE,a.status.getVisibility());
         }
     }
-    @Test public void activeGroupColorIsUsedForItsTagsThroughoutTheEditor(){
+    @Test public void currentGroupAndAllTagsShowTheSameStateForAColorCustomizedTag(){
         TagGroups groups=new TagGroups(fixture.db);
         int color=0xff29a58b;
-        long group=groups.saveDefinition(0,"自定义配色",Arrays.asList(fixture.all,fixture.some),0,0,color);
-        assertEquals(color,groups.get(group).chipColor);
+        long group=groups.saveDefinition(0,"角色组",Collections.singletonList(fixture.some),0,0);
+        long other=groups.saveDefinition(0,"其他组",Collections.singletonList(fixture.some),0,0);
+        assertTrue(TagColors.save(db,fixture.some,color));
+        c.getSharedPreferences("display",0).edit().putLong("tagEditorGroup",group).commit();
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
             drain();TagEditorActivity editor=host.get();
             assertEquals(group,editor.group);
-            int matching=0;
-            for(TagChipAdapter.Row row:editor.adapter.rows)for(TagChipAdapter.Chip chip:row.chips){
-                if(chip.id==fixture.all||chip.id==fixture.some){assertEquals(color,chip.color);matching++;}
-                if(chip.id==fixture.unrelated)assertEquals(0,chip.color);
-            }
-            assertEquals(6,matching);
+            verifyCopies(editor,editor.getColor(R.color.tag_partial_fill));
+            renderChip(editor,"group",fixture.some).performClick();
+            verifyCopies(editor,editor.getColor(R.color.tag_selected_fill));
+            editor.refreshGroups(other);drain();assertEquals(other,editor.group);
+            verifyCopies(editor,editor.getColor(R.color.tag_selected_fill));
+            renderChip(editor,"current",fixture.some).performClick();
+            verifyCopies(editor,Color.TRANSPARENT);
+            renderChip(editor,"all",fixture.some).performClick();
+            verifyCopies(editor,editor.getColor(R.color.tag_partial_fill));
+            assertFalse(editor.save.isEnabled());
+            assertEquals(color,db.getTag(fixture.some).color);
         }
+    }
+    private void verifyCopies(TagEditorActivity editor,int fill){
+        for(String section:new String[]{"current","group","all"}){
+            TextView chip=renderChip(editor,section,fixture.some);
+            assertEquals(section,fill,((GradientDrawable)chip.getBackground()).getColor().getDefaultColor());
+        }
+    }
+    private TextView renderChip(TagEditorActivity editor,String section,long id){
+        String active=null;
+        for(int i=0;i<editor.adapter.getCount();i++){
+            TagChipAdapter.Row row=editor.adapter.getItem(i);
+            if(row.header!=null)active=row.menuKey;
+            if(!section.equals(active))continue;
+            for(int j=0;j<row.chips.size();j++){
+                if(row.chips.get(j).id!=id)continue;
+                View rendered=editor.adapter.getView(i,null,editor.list);
+                return ((TagChipAdapter.Holder)rendered.getTag()).chips.get(j);
+            }
+        }
+        throw new AssertionError("Missing tag "+id+" in "+section);
     }
     @Test public void noGroupsLeavesAnEmptyGroupHeadingAndAllTagsBelowWithoutAnOverflowIcon(){
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
@@ -64,14 +91,50 @@ public class TagEditorUiTest {
     @Test public void cancelledTagsStayInCurrentSectionAndRenderEmptyInsteadOfRed(){
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
             drain();TagEditorActivity a=host.get();a.draft.toggle(fixture.unrelated,false);a.draft.toggle(fixture.unrelated,false);a.draft.toggle(fixture.all,false);a.rebuild();drain();boolean current=false,found=false;
-            for(TagChipAdapter.Row row:a.adapter.rows){if(row.header!=null)current=row.header.startsWith("当前标签");if(current)for(TagChipAdapter.Chip chip:row.chips)if(chip.id==fixture.unrelated){found=true;assertTrue(chip.dashed);assertEquals(TagDraft.NONE,chip.state);}}
-            assertTrue(found);TagDraft d=a.draft;List<TagChipAdapter.Row> rows=new ArrayList<>();android.graphics.Paint p=new android.graphics.Paint();p.setTextSize(14);TagChipAdapter.section(rows,"当前标签",Arrays.asList(new TagChipAdapter.Chip(d,fixture.all),new TagChipAdapter.Chip(d,fixture.unrelated)),300,p,24,6);TagChipAdapter renderer=new TagChipAdapter(a,id->{});renderer.items(rows);View view=renderer.getView(1,null,a.list);List<TextView> chips=((TagChipAdapter.Holder)view.getTag()).chips;assertEquals(((GradientDrawable)chips.get(0).getBackground()).getColor(),((GradientDrawable)chips.get(1).getBackground()).getColor());
+            for(TagChipAdapter.Row row:a.adapter.rows){
+                if(row.header!=null)current="current".equals(row.menuKey);
+                else assertEquals(current,row.markDraftChanges);
+                if(current)for(TagChipAdapter.Chip chip:row.chips)if(chip.id==fixture.unrelated){
+                    found=true;assertTrue(chip.cancelledAddition);assertEquals(TagDraft.NONE,chip.state);
+                }
+            }
+            assertTrue(found);
+            for(long id:new long[]{fixture.all,fixture.unrelated}){
+                TextView chip=renderChip(a,"current",id);
+                assertEquals(Color.TRANSPARENT,((GradientDrawable)chip.getBackground()).getColor().getDefaultColor());
+            }
         }
     }
-    @Test public void partialTagsUseStripedFillAndRemoveModeCannotCreateFromSearch(){
-        TagDraft d=fixture.draft();List<TagChipAdapter.Row> rows=new ArrayList<>();android.graphics.Paint p=new android.graphics.Paint();p.setTextSize(14);TagChipAdapter.section(rows,"当前标签",Collections.singletonList(new TagChipAdapter.Chip(d,fixture.some)),300,p,24,6);
+    @Test public void partialTagsUseSolidGrayFillAndRemoveModeCannotCreateFromSearch(){
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent().putExtra("remove",true)).setup()){
-            drain();TagEditorActivity a=host.get();TagChipAdapter adapter=new TagChipAdapter(a,id->{});adapter.items(rows);View row=adapter.getView(1,null,a.list);TextView chip=((TagChipAdapter.Holder)row.getTag()).chips.get(0);assertEquals(2,((android.graphics.drawable.LayerDrawable)chip.getBackground()).getNumberOfLayers());assertEquals("角色",chip.getText().toString());assertTrue(chip.getContentDescription().toString().contains("部分已有"));a.search.setText("不应新增");a.rebuild();drain();assertEquals(View.GONE,a.addTag.getVisibility());assertFalse(a.draft.dirty());
+            drain();TagEditorActivity a=host.get();TextView chip=renderChip(a,"current",fixture.some);assertEquals(a.getColor(R.color.tag_partial_fill),((GradientDrawable)chip.getBackground()).getColor().getDefaultColor());assertEquals("角色",chip.getText().toString());assertTrue(chip.getContentDescription().toString().contains("部分已有"));a.search.setText("不应新增");a.rebuild();drain();assertEquals(View.GONE,a.addTag.getVisibility());assertFalse(a.draft.dirty());
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void colorWheelPreviewsAndSavesTheChosenColor(){
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            int[] selected={0};
+            Activity activity=host.get();
+            TagColors.choose(activity,"颜色预览",Color.GREEN,value->selected[0]=value);
+            AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            View decor=dialog.getWindow().getDecorView();
+            GalleryInteractionTest.layout(decor,360,660);
+            View wheel=decor.findViewWithTag("tag-color-wheel");
+            assertNotNull(wheel);
+            assertTrue(wheel.getWidth()>100);
+            long time=android.os.SystemClock.uptimeMillis();
+            for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){
+                MotionEvent tap=MotionEvent.obtain(time,time,action,wheel.getWidth()-9,wheel.getHeight()/2f,0);
+                assertTrue(wheel.dispatchTouchEvent(tap));tap.recycle();
+            }
+            View preview=ActivitySmokeTest.text(decor,"颜色预览");
+            assertNotNull(preview);
+            int previewColor=((GradientDrawable)preview.getBackground()).getColor().getDefaultColor();
+            dialog.getButton(-1).performClick();
+            assertEquals(previewColor,selected[0]);
+            assertTrue(Color.red(selected[0])>240);
+            assertTrue(Color.green(selected[0])<35);
         }
     }
 }

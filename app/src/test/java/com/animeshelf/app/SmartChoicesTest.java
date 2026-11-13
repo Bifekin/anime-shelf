@@ -25,10 +25,30 @@ public class SmartChoicesTest {
     @Test public void negativePrefixAndSuffixUseLiteralEscapedMatching(){
         SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("name","notStartsWith","abc"));assertEquals(Collections.singleton(f.second),ids(r));r.conditions.get(0).op="notEndsWith";r.conditions.get(0).value="100%.jpg";assertEquals(Collections.singleton(f.second),ids(r));r.conditions.clear();r.conditions.add(new SmartRule.Condition("tag","notStartsWith","abc"));assertTrue(ids(r).isEmpty());
     }
-    @Test public void sourceScopeCannotBeAccidentallySelectedAsAnEmptyJsonField(){
+    @Test public void galleryScopeIsEditableWithoutLosingTheOriginalSourceSearch()throws Exception{
         LibraryQuery q=new LibraryQuery();q.filename="abc";
         try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class,new Intent(f.c,SmartAlbumActivity.class).putExtra("sourceQuery",q.json())).setup()){
-            SmartAlbumActivity a=host.get();SmartAlbumActivity.ConditionForm form=a.new ConditionForm(new SmartRule.Condition("rating","gte","4"));assertEquals(12,form.field.getCount());assertFalse(Arrays.asList(form.keys).contains("queryScope"));assertFalse(Arrays.asList(form.keys).contains("unavailable"));assertEquals("queryScope",a.collect().conditions.get(0).field);LibraryQuery result=new LibraryQuery();result.mode="smart";result.rule=a.collect().toJson();assertEquals(q.ids(f.db),result.ids(f.db));
+            SmartAlbumActivity a=host.get();
+            a.editor.cs.get(0).summary.performClick();
+            SmartAlbumActivity.ConditionForm form=a.activeForm;
+            assertEquals(15,form.field.getCount());
+            assertTrue(Arrays.asList(form.keys).containsAll(Arrays.asList("albumRef","queryScope","nestedFolder")));
+            assertEquals("图库范围",form.field.getSelectedItem());
+            assertEquals(android.view.View.GONE,form.value.getVisibility());
+            form.choose.performClick();SettingsLayoutTest.settle();
+            RulePage picker=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            android.widget.LinearLayout body=(android.widget.LinearLayout)picker.root.getChildAt(1);
+            android.widget.Spinner range=(android.widget.Spinner)body.getChildAt(1);
+            assertEquals(4,range.getCount());
+            assertEquals("全部媒体",range.getItemAtPosition(0));assertEquals("回收站",range.getItemAtPosition(1));
+            assertEquals("待保存元数据",range.getItemAtPosition(2));assertEquals("离线媒体",range.getItemAtPosition(3));
+            range.setSelection(2);
+            picker.confirm.performClick();a.activeDialog.confirm.performClick();
+            LibraryQuery scoped=SmartSource.parse(a.collect().conditions.get(0).value);
+            assertEquals("pending",scoped.filter);assertEquals("abc",scoped.filename);
+            assertEquals(Collections.singleton(f.first),ids(a.collect()));
+            f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED' WHERE media_id=?",new Object[]{f.first});
+            assertTrue(ids(a.collect()).isEmpty());
         }
     }
 }

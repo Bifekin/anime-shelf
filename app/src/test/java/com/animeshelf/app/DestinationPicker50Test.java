@@ -22,8 +22,31 @@ public class DestinationPicker50Test {
  @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);root=new File(c.getFilesDir(),"storage-"+UUID.randomUUID());pictures=new File(root,"Pictures");a=new File(pictures,"A");empty=new File(pictures,"Empty");assertTrue(a.mkdirs());assertTrue(empty.mkdir());ShadowEnvironment.setExternalStorageDirectory(root.toPath());photo=photo(pictures,"first.jpg");photo(a,"second.jpg");}
  long photo(File dir,String name)throws Exception{File file=new File(dir,name);Files.write(file.toPath(),new byte[]{1,2,3});Models.MediaItem m=new Models.MediaItem();m.path=file.getPath();m.uri=Uri.fromFile(file).toString();m.name=name;m.relativePath=dir.getPath()+"/";m.mime="image/jpeg";m.size=3;return db.upsertMedia(m);}
  ActivityController<DestinationPickerActivity> open(){return Robolectric.buildActivity(DestinationPickerActivity.class,new Intent(c,DestinationPickerActivity.class).putExtra("action","move")).setup();}
+ ActivityController<DestinationPickerActivity> open(String action){return Robolectric.buildActivity(DestinationPickerActivity.class,new Intent(c,DestinationPickerActivity.class).putExtra("action",action)).setup();}
  void settle(DestinationPickerActivity p)throws Exception{for(int n=0;n<5;n++){p.io.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
  String token(File file){return file.toURI().toASCIIString();}
+ @Test public void nestedPickerRemembersMoveAndCopySeparatelyAndFallsBackForMissingDirectory()throws Exception{
+  c.getSharedPreferences("display",0).edit().putBoolean("destinationNested",true).commit();
+  try(ActivityController<DestinationPickerActivity> h=open("move")){DestinationPickerActivity p=h.get();settle(p);p.enter(token(a));settle(p);p.confirm();settle(p);assertTrue(p.isFinishing());}
+  try(ActivityController<DestinationPickerActivity> h=open("copy")){DestinationPickerActivity p=h.get();settle(p);assertNotEquals(token(a),p.current().token);p.enter(token(empty));settle(p);p.confirm();settle(p);assertTrue(p.isFinishing());}
+  try(ActivityController<DestinationPickerActivity> h=open("move")){settle(h.get());assertEquals(token(a),h.get().current().token);}
+  try(ActivityController<DestinationPickerActivity> h=open("copy")){settle(h.get());assertEquals(token(empty),h.get().current().token);}
+  assertTrue(empty.delete());
+  try(ActivityController<DestinationPickerActivity> h=open("copy")){settle(h.get());assertNotEquals(token(empty),h.get().current().token);}
+ }
+ @Test public void flatPickerUsesTheGalleryOrderAndItsManualCover()throws Exception{
+  long custom=photo(a,"manual.jpg");photo(a,"another.jpg");
+  Models.MediaItem item=db.getMedia(custom);
+  String folder=item.volume+"|"+FolderUtils.normalize(item.relativePath);
+  CategoryCovers.folder(db,folder,custom);
+  c.getSharedPreferences("display",0).edit().putString("folderSort","count").putBoolean("folderAscending",false).commit();
+  List<Models.FolderNode> expected=FolderBrowser.orderedFlat(c,db.getFolderTree(true));
+  List<DestinationFolders.Entry> actual=new DestinationFolders(c).flat(Collections.emptyList());
+  assertEquals(expected.size(),actual.size());
+  for(int i=0;i<expected.size();i++){assertEquals(expected.get(i).path,actual.get(i).libraryPath);assertEquals(expected.get(i).coverUri,actual.get(i).cover);}
+  assertEquals(token(a),actual.get(0).token);
+  assertEquals(item.uri,actual.get(0).cover);
+ }
  @Test public void catalogUsesLibraryFoldersButNestedModeCanShowEmptyDirectories()throws Exception{DestinationFolders f=new DestinationFolders(c);assertEquals(2,f.flat(Collections.emptyList()).size());List<DestinationFolders.Entry> all=f.children(f.entry(new StorageAccess.Ref(null,pictures)),false,Collections.emptyList());assertEquals(2,all.size());assertEquals(1,f.children(f.entry(new StorageAccess.Ref(null,pictures)),true,Collections.emptyList()).size());assertEquals("A",f.children(f.entry(new StorageAccess.Ref(null,pictures)),true,Collections.emptyList()).get(0).name);}
  @Test public void flatConfirmationRequiresSelectionAndReturnsOnlyTheDestination()throws Exception{try(ActivityController<DestinationPickerActivity> h=open()){DestinationPickerActivity p=h.get();settle(p);p.confirm();assertFalse(p.isFinishing());assertEquals("请选择一个文件夹",ShadowToast.getTextOfLatestToast());p.selected=token(pictures);p.confirm();settle(p);assertTrue(p.isFinishing());assertEquals(Activity.RESULT_OK,Shadows.shadowOf(p).getResultCode());assertEquals(token(pictures),Shadows.shadowOf(p).getResultIntent().getStringExtra("directory"));assertTrue(FileJobs.get(c).list().isEmpty());}}
  @Test public void breadcrumbsRetainDeepestTrailButConfirmUsesHighlightedAncestor()throws Exception{try(ActivityController<DestinationPickerActivity> h=open()){DestinationPickerActivity p=h.get();settle(p);p.selected=token(pictures);p.toggleView();settle(p);assertEquals(token(pictures),p.trail.get(p.current));p.enter(token(a));settle(p);int deepest=p.current;p.jump(deepest-1);settle(p);assertEquals(token(a),p.trail.get(deepest));assertEquals(token(pictures),p.trail.get(p.current));assertEquals(android.graphics.Color.WHITE,((TextView)p.crumbs.getChildAt(p.current+1)).getCurrentTextColor());p.confirm();settle(p);assertEquals(token(pictures),Shadows.shadowOf(p).getResultIntent().getStringExtra("directory"));}}

@@ -22,6 +22,7 @@ public class DestinationPicker50RenderTest {
  View root(Activity a){return ((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0);}
  @Test public void renderFlatNestedCreationAndPhoneWidth()throws Exception{
   DestinationPicker50Test f=new DestinationPicker50Test();f.setup();
+  f.c.getSharedPreferences("display",0).edit().putInt("folderColumns",4).commit();
   for(int n=0;n<8;n++){File dir=new File(f.pictures,new String[]{"游戏记录","pixiv","Camera","Screenshots","旅行","Over Field","QQ","testapp"}[n]);assertTrue(dir.mkdir());f.photo(dir,"sample.jpg");}
   try(ActivityController<DestinationPickerActivity> h=f.open()){
    DestinationPickerActivity p=h.get();settle(p);p.selected=f.token(f.a);p.adapter.notifyDataSetChanged();p.render();draw(root(p),"01-flat-selected-tablet",800,1100);

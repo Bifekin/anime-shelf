@@ -56,6 +56,7 @@ public class TagGroupsTest {
         groups.add(group,tag);
         File backup=new File(context.getFilesDir(),"groups.zip");
 
+        db.getWritableDatabase().execSQL("UPDATE tags SET color=NULL WHERE id=?",new Object[]{tag});
         db.getWritableDatabase().setVersion(14);
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         LibraryBackup.write(db.getReadableDatabase(),bytes);
@@ -63,17 +64,56 @@ public class TagGroupsTest {
         db.getWritableDatabase().setVersion(AppDatabase.DB_VERSION);
         LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(backup)));
         assertEquals(Collections.singleton(group),groups.forTag(tag));
-        assertEquals(0,groups.get(group).chipColor);
+        assertNotEquals(0,db.getTag(tag).color);
 
         int accent=0xff35ac8c;
-        groups.saveDefinition(group,"收藏标签",Collections.singleton(tag),0,0,accent);
+        assertTrue(TagColors.save(db,tag,accent));
         bytes.reset();
         LibraryBackup.write(db.getReadableDatabase(),bytes);
         java.nio.file.Files.write(backup.toPath(),bytes.toByteArray());
         groups.delete(group);
         LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(backup)));
         assertEquals(Collections.singleton(group),groups.forTag(tag));
-        assertEquals(accent,groups.get(group).chipColor);
+        assertEquals(accent,db.getTag(tag).color);
+    }
+    @Test public void legacyColorsMigrateOnlyWhenColoredGroupsAgree(){
+        long single=db.createTag("一致"),mixed=db.createTag("不同"),explicit=db.createTag("已有颜色");
+        long a=groups.create("甲"),b=groups.create("乙");
+        groups.add(a,single);groups.add(a,mixed);groups.add(b,mixed);groups.add(a,explicit);
+        int red=0xffbc2245,blue=0xff346abc,green=0xff368e40;
+        db.getWritableDatabase().execSQL("UPDATE tags SET color=NULL WHERE id IN (?,?)",new Object[]{single,mixed});
+        db.getWritableDatabase().execSQL("UPDATE tag_groups SET chip_color=? WHERE id=?",new Object[]{red,a});
+        db.getWritableDatabase().execSQL("UPDATE tag_groups SET chip_color=? WHERE id=?",new Object[]{blue,b});
+        assertTrue(TagColors.save(db,explicit,green));
+        TagColors.migrateGroups(db.getWritableDatabase());
+        assertEquals(red,db.getTag(single).color);
+        assertEquals(0,db.getTag(mixed).color);
+        assertEquals(green,db.getTag(explicit).color);
+        assertEquals(0,scalar("SELECT COUNT(*) FROM tag_groups WHERE chip_color<>0"));
+    }
+    @Test public void upgradeSixteenAssignsMissingColorsOnceAndPreservesCustomColors()throws Exception{
+        long existing=db.createTag("已有配色"),missing=db.createTag("没有配色"),invalid=db.createTag("旧颜色无效");
+        long image=media("colored.png");
+        db.addTagToMedia(image,missing,"MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED' WHERE media_id=?",new Object[]{image});
+        assertTrue(TagColors.save(db,existing,0xff843fc1));
+        db.getWritableDatabase().execSQL("UPDATE tags SET color=NULL WHERE id=?",new Object[]{missing});
+        db.getWritableDatabase().execSQL("UPDATE tags SET color='invalid' WHERE id=?",new Object[]{invalid});
+        db.getWritableDatabase().setVersion(16);
+        reset();db=AppDatabase.get(context);
+        int generated=db.getTag(missing).color;
+        assertNotEquals(0,generated);
+        assertNotEquals(0,db.getTag(invalid).color);
+        assertEquals(0xff843fc1,db.getTag(existing).color);
+        assertEquals(generated,db.getTagsForMedia(image).get(0).color);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM sidecar_jobs WHERE status='SAVED'"));
+        reset();db=AppDatabase.get(context);
+        assertEquals(generated,db.getTag(missing).color);
+        long imported=db.createMetadataTag("外部标签");
+        int importedColor=db.getTag(imported).color;
+        assertNotEquals(0,importedColor);
+        assertEquals(imported,db.createMetadataTag("外部标签"));
+        assertEquals(importedColor,db.getTag(imported).color);
     }
     @Test public void renamingTagsKeepsGroupsAndRejectsDuplicateGroupNames()throws Exception{
         long from=db.createTag("旧角色"),to=db.createTag("新角色"),a=groups.create("角色"),b=groups.create("作品");groups.setForTag(from,Arrays.asList(a,b));groups.add(a,to);

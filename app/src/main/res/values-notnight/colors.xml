@@ -7,5 +7,7 @@
     <color name="popup_panel">#FFFFFF</color>
     <color name="settings_background">#F7F8FC</color>
     <color name="settings_secondary">#565D69</color>
-    <color name="tag_outline">#ADB1BA</color>
+    <color name="tag_outline">#767C88</color>
+    <color name="tag_state_text">#3E424C</color>
+    <color name="tag_partial_fill">#D9DBE0</color>
 </resources>

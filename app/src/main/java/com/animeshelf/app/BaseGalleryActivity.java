@@ -7,31 +7,13 @@ import android.content.res.Configuration;
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme;
     private boolean filesRegistered;
-    private final java.util.Map<String,java.util.Set<Long>> deletionTasks=new java.util.LinkedHashMap<>();
     private final android.content.BroadcastReceiver filesReceiver=new android.content.BroadcastReceiver(){@Override public void onReceive(Context context,android.content.Intent intent){if(!isFinishing()&&!isDestroyed()){
-        String task=intent.getStringExtra("finishedFileTask");
-        if(task!=null)checkDeletion(task);
         onFilesChanged();
     }}};
-    void trackDeletion(String task,java.util.Collection<Long> ids){
-        deletionTasks.put(task,new java.util.LinkedHashSet<>(ids));
-        checkDeletion(task);
+    static void clearSubmittedSelection(Activity activity,java.util.Collection<Long> ids){
+        if(activity instanceof BaseGalleryActivity)((BaseGalleryActivity)activity).clearSubmittedSelection(new java.util.HashSet<>(ids));
     }
-    private void checkDeletion(String task){
-        if(!deletionTasks.containsKey(task))return;
-        TaskUi.worker.execute(()->{
-            FileJobs.Summary result=FileJobs.get(this).summary(task);
-            runOnUiThread(()->{
-                if(isDestroyed()||isFinishing()||result==null)return;
-                if("COMPLETE".equals(result.status)){
-                    java.util.Set<Long> ids=deletionTasks.remove(task);
-                    if(ids!=null)fileSelectionCompleted(ids);
-                }else if("PARTIAL".equals(result.status)||"PAUSED".equals(result.status)||"LIBRARY_CHANGED".equals(result.status))deletionTasks.remove(task);
-            });
-        });
-    }
-    void fileSelectionCompleted(java.util.Set<Long> ids){}
-    void fileMoveCompleted(java.util.Set<Long> ids){}
+    void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
     @Override protected void onStart(){super.onStart();android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(filesReceiver,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(filesReceiver,filter);filesRegistered=true;}
     @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}super.onStop();}
@@ -68,7 +50,6 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
-        for(String task:deletionTasks.keySet())checkDeletion(task);
         if(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity)AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
         if(!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode)&&!isFinishing()){appliedTheme=mode;recreate();}

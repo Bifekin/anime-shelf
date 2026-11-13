@@ -51,6 +51,36 @@ public class Feedback45Test {
    drawer.dismiss();
   }
  }
+ @Test public void deletingFailedTaskRemovesItFromTheListAndDrawerCount()throws Exception{
+  FileJobs jobs=FileJobs.get(f.c);
+  String failed=jobs.create("MOVE",Collections.singletonList(f.first),null);
+  jobs.itemState(jobs.items(failed).get(0).id,"FAILED","目标已有同名文件");
+  jobs.state(failed,"PARTIAL");
+  String paused=jobs.create("COPY",Collections.singletonList(f.second),null);
+  jobs.state(paused,"PAUSED");
+  assertEquals(2,jobs.countLogs(true));
+  Intent details=new Intent(f.c,FileJobsActivity.class).putExtra("task",failed).putExtra("onlyUnfinished",true);
+  try(ActivityController<FileJobsActivity> host=Robolectric.buildActivity(FileJobsActivity.class,details).setup()){
+   FileJobsActivity activity=host.get();
+   SettingsLayoutTest.settle();
+   View delete=SettingsLayoutTest.text(activity.body,"删除任务");
+   assertNotNull(delete);
+   ((View)delete.getParent()).performClick();
+   AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertEquals("删除任务",confirm.getButton(-1).getText());
+   confirm.getButton(-1).performClick();
+   SettingsLayoutTest.settle();
+   assertNull(activity.selected);
+   assertNull(jobs.summary(failed));
+   assertNotNull(SettingsLayoutTest.text(activity.body,"复制文件"));
+   assertNull(SettingsLayoutTest.text(activity.body,"移动文件"));
+   NavigationMenu.show(activity,NavigationMenu.FILE_TASKS,index->{});
+   Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   SettingsLayoutTest.settle();
+   assertEquals("文件任务，1 项未完成",drawer.findViewById(R.id.navigationFileTasks).getContentDescription());
+   drawer.dismiss();
+  }
+ }
  @Test public void videoStartsOnlyAfterClickPausesInPlaceAndCentersInBothOrientations()throws Exception{
   Models.MediaItem item=f.db.getMedia(f.first);item.uri="content://test/video";item.video=true;item.mime="video/mp4";item.name="movie.mp4";item.width=1920;item.height=1080;long id=f.db.upsertMedia(item);
   try(ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){

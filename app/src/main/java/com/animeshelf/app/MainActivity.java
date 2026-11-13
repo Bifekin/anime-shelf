@@ -138,11 +138,8 @@ public class MainActivity extends BaseGalleryActivity {
         });
     }
 
-    @Override void fileSelectionCompleted(java.util.Set<Long> ids){
-        if(photosAdapter!=null&&photosAdapter.isSelectionMode()&&ids.containsAll(photosAdapter.getSelectedList()))completeFileSelection();
-    }
-    @Override void fileMoveCompleted(java.util.Set<Long> ids){
-        if(photosAdapter!=null&&photosAdapter.removeMovedSelection(ids))updateSelectionBar();
+    @Override void clearSubmittedSelection(java.util.Set<Long> ids){
+        if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
     @Override protected void onFilesChanged(){if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else showSection(tab);}
@@ -277,7 +274,7 @@ public class MainActivity extends BaseGalleryActivity {
         selectionActions.addView(b);
     }
 
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
         if(photosGrid==null)return;
         if(photosPager==null)photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{

@@ -19,7 +19,8 @@ public final class PagedGrid implements AutoCloseable {
     public LibraryQuery query=new LibraryQuery();
     public int total;
     public String selectionToken;
-    private int generation,windowStart,windowEnd,pendingSeek=-1;
+    private volatile int generation;
+    private int windowStart,windowEnd,pendingSeek=-1;
     private boolean busy,closed,initialized;
     private ScrollIndex index=new ScrollIndex();
     private java.text.SimpleDateFormat dateLabel;
@@ -85,7 +86,8 @@ public final class PagedGrid implements AutoCloseable {
         int previousStart=preserve?windowStart:0;
         worker.execute(()->{
             try{
-                ScrollIndex loaded=readIndex(spec);
+                ScrollIndex loaded=readIndex(spec,token);
+                if(loaded==null||token!=generation)return;
                 int count=loaded.ids.size();
                 int location=anchor==null||anchor[0]==Long.MIN_VALUE?previousFirst:loaded.position(anchor[0]);
                 if(location<0)location=previousFirst;
@@ -94,7 +96,9 @@ public final class PagedGrid implements AutoCloseable {
                 int end=Math.min(count,start+PAGE*2);
                 if(!preserve)end=Math.min(count,PAGE);
                 List<Models.MediaItem> page=readPage(spec,loaded,start,end);
+                if(token!=generation)return;
                 Map<String,Integer> sections=MediaSections.counts(db,spec);
+                if(token!=generation)return;
                 String saved=SelectionStore.save(activity,loaded.ids);
                 final int limit=end;
                 final int fallback=location;
@@ -118,13 +122,13 @@ public final class PagedGrid implements AutoCloseable {
         });
     }
 
-    private ScrollIndex readIndex(LibraryQuery spec){
+    private ScrollIndex readIndex(LibraryQuery spec,int token){
         String value;
         if(MediaSections.chronological(spec.sort))value=MediaSections.expression(spec.sort);
         else switch(spec.sort){
             case "rating":value="m.rating";break;
             case "size":value="m.size";break;
-            case "path":value="m.relative_path";break;
+            case "path":value="m.path,m.volume,m.relative_path,m.name";break;
             default:value="m.name";break;
         }
         SmartRule.Sql where=spec.where(db);
@@ -132,10 +136,14 @@ public final class PagedGrid implements AutoCloseable {
         try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id,"+value+" FROM "+spec.from()
                 +" WHERE "+where.where+" ORDER BY "+spec.order(),where.args.toArray(new String[0]))){
             while(rows.moveToNext()){
+                if((result.ids.size()&127)==0&&token!=generation)return null;
                 long id=rows.getLong(0);
                 result.positions.put(id,result.ids.size());
                 result.ids.add(id);
-                result.labels.add(rows.getString(1));
+                String label=rows.getString(1);
+                if("path".equals(spec.sort)&&(label==null||label.isEmpty())&&!rows.isNull(2)&&!rows.isNull(4))
+                    label=StoragePaths.media(rows.getString(2),rows.getString(3),rows.getString(4));
+                result.labels.add(label);
             }
         }
         return result;
@@ -276,12 +284,11 @@ public final class PagedGrid implements AutoCloseable {
                 int rating=value==null?0:Integer.parseInt(value);
                 return rating==0?"0 · 未评分":rating+" 星";
             case "size":return Ui.size(value==null?0:Long.parseLong(value));
-            case "path":
-                String path=FolderUtils.normalize(value);
-                return FolderUtils.name(path);
+            case "path":return value==null||value.isEmpty()?"文件路径未知":value;
             default:return value==null||value.isEmpty()?"第 "+(position+1)+" 张":value;
         }
     }
+    boolean showsFullPath(){return "path".equals(query.sort);}
 
     private boolean current(int token){return !closed&&token==generation&&!activity.isFinishing();}
     private void failed(int token,Exception error){

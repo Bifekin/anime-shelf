@@ -28,18 +28,29 @@ public final class LibraryQuery {
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     SmartRule.Sql where(){return where(null);}
-    SmartRule.Sql where(AppDatabase db){
+    SmartRule.Sql where(AppDatabase db){return where(db,false);}
+    SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState);}
+
+    static String visibleMedia(String filter){
+        if("trash".equals(filter))return "m.deleted=1";
+        return "m.deleted=0 AND m.excluded="+("excluded".equals(filter)?"1":"0")
+                +("offline".equals(filter)?"":" AND m.offline=0");
+    }
+
+    private SmartRule.Sql where(AppDatabase db,boolean inheritState){
         List<String> a=new ArrayList<>();
-        String w="m.deleted="+("trash".equals(filter)?"1":"0");
-        if(!"excluded".equals(filter)&&!"trash".equals(filter))w+=" AND m.excluded=0";
-        else if("excluded".equals(filter))w+=" AND m.excluded=1";
-        if(!"offline".equals(filter)&&!"trash".equals(filter))w+=" AND m.offline=0";
+        String w;
+        if("smart".equals(mode)){
+            SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toLibrarySql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));
+            w="("+r.where+")";a.addAll(r.args);
+            if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
+        }else w=inheritState?"1=1":visibleMedia(filter);
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
             case "tag":w+=" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";a.add(""+id);break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
-            case "smart":SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toSql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));w+=" AND ("+r.where+")";a.addAll(r.args);break;
+            case "smart":break;
             case "folder":
                 String path=folder;int separator=path.indexOf('|');
                 if(separator>=0){w+=" AND m.volume=? COLLATE NOCASE";a.add(path.substring(0,separator));path=path.substring(separator+1);}
@@ -99,6 +110,11 @@ public final class LibraryQuery {
     }
     public List<Long> imageIds(AppDatabase db){return ids(db,true);}
     public List<Long> ids(AppDatabase db){return ids(db,false);}
+    boolean contains(AppDatabase db,long id){
+        SmartRule.Sql scope=where(db);
+        List<String> args=new ArrayList<>(scope.args);args.add(Long.toString(id));
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM "+from()+" WHERE ("+scope.where+") AND m.id=?",args.toArray(new String[0]))){return c.moveToFirst();}
+    }
     private List<Long> ids(AppDatabase db,boolean images){
         SmartRule.Sql s=where(db);List<Long> ids=new ArrayList<>();
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from()+" WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}

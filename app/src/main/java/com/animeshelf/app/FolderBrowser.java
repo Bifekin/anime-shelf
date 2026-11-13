@@ -11,6 +11,11 @@ public final class FolderBrowser extends LinearLayout {
     public FolderBrowser(Activity a,boolean tree){this(a,tree,"");}
     public FolderBrowser(Activity a,boolean tree,String initialSearch){super(a);text=initialSearch;activity=a;nested=tree;setOrientation(VERTICAL);PullScanLayout frame=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));grid.setPadding(Ui.dp(a,2),Ui.dp(a,2),Ui.dp(a,2),Ui.dp(a,2));grid.setClipToPadding(false);adapter=new FolderAdapter(a);grid.setAdapter(adapter);frame.addView(grid,new FrameLayout.LayoutParams(-1,-1));empty=Ui.muted(a,"还没有文件夹\n从左上角菜单扫描手机图库");empty.setGravity(Gravity.CENTER);frame.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)frame.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(frame,new LayoutParams(-1,0,1));if(nested){TextView location=SettingsUi.note(a,"存储");location.setTextColor(android.graphics.Color.WHITE);location.setBackgroundColor(a.getColor(R.color.toolbar));location.setOnClickListener(v->reload());addView(location);}grid.setOnItemClickListener((p,v,n,id)->{Models.FolderNode f=adapter.getItem(n);if(selection!=null&&selection.active()){selection.toggle(f);return;}a.startActivity(new Intent(a,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath",f.path).putExtra(GalleryActivity.NESTED_FOLDER,nested).putExtra("title",f.name));});reload();}
     public static List<Models.FolderNode> flat(List<Models.FolderNode> roots){List<Models.FolderNode> out=new ArrayList<>();for(Models.FolderNode node:roots){if(node.directCount>0)out.add(node);out.addAll(flat(node.children));}return out;}
+    static List<Models.FolderNode> orderedFlat(android.content.Context context,List<Models.FolderNode> tree){
+        List<Models.FolderNode> rows=flat(tree);
+        CategoryOrder.flatFolders(context,rows);
+        return rows;
+    }
     public void reload(){
         int token=++generation;
         adapter.presentation(CategoryView.FOLDERS.configure(grid),nested);
@@ -19,8 +24,8 @@ public final class FolderBrowser extends LinearLayout {
             try{
                 AppDatabase db=AppDatabase.get(activity);
                 List<Models.FolderNode> tree=db.getFolderTree(false);
-                List<Models.FolderNode> rows=nested?tree:flat(tree);
-                if(nested)CategoryOrder.storageRoots(activity,db,rows);else CategoryOrder.flatFolders(activity,rows);
+                List<Models.FolderNode> rows=nested?tree:orderedFlat(activity,tree);
+                if(nested)CategoryOrder.storageRoots(activity,db,rows);
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
                     catalog=rows;

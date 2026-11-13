@@ -52,7 +52,7 @@ public final class Models {
     public static class Tag {
         public long id;
         public String name = "";
-        public int count;
+        public int count, color;
         public Long parentId;
         public int depth;
         public long createdAt;

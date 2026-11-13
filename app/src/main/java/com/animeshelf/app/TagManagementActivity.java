@@ -9,7 +9,7 @@ import java.util.*;
 /** Shared, recycled management rows for tags and organizational groups. */
 public final class TagManagementActivity extends BaseGalleryActivity {
     boolean groups;AppDatabase db;ListView list;TextView empty;final List<Row> rows=new ArrayList<>();int generation;
-    static final class Row {long id;String name;int count;}
+    static final class Row {long id;String name;int count,color;}
     public static void open(android.app.Activity a,boolean groups){a.startActivity(new Intent(a,TagManagementActivity.class).putExtra("groups",groups));}
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);groups=getIntent().getBooleanExtra("groups",false);db=AppDatabase.get(this);
@@ -25,7 +25,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     @Override protected void onFilesChanged(){reload();}
     void reload(){int token=++generation;TaskUi.worker.execute(()->{List<Row> data=new ArrayList<>();
         if(groups){for(TagGroups.Group g:new TagGroups(db).groups()){Row row=new Row();row.id=g.id;row.name=g.name;row.count=g.count;data.add(row);}}
-        else for(Models.Tag t:new TagGroups(db).tags(TagGroups.ALL,"",0)){Row row=new Row();row.id=t.id;row.name=t.name;row.count=t.count;data.add(row);}
+        else for(Models.Tag t:new TagGroups(db).tags(TagGroups.ALL,"",0)){Row row=new Row();row.id=t.id;row.name=t.name;row.count=t.count;row.color=t.color;data.add(row);}
         runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;rows.clear();rows.addAll(data);adapter.notifyDataSetChanged();});
     });}
     void changed(){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));MetadataQueue.changed(this);reload();}
@@ -38,9 +38,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         public int getCount(){return rows.size();}public Row getItem(int n){return rows.get(n);}public long getItemId(int n){return getItem(n).id;}
         public View getView(int n,View recycled,ViewGroup parent){Holder h=recycled!=null?(Holder)recycled.getTag():null;
             if(h==null){h=new Holder();h.row=new LinearLayout(TagManagementActivity.this);h.row.setGravity(Gravity.CENTER_VERTICAL);h.row.setPadding(Ui.dp(TagManagementActivity.this,12),0,Ui.dp(TagManagementActivity.this,4),0);h.row.setMinimumHeight(Ui.dp(TagManagementActivity.this,64));LinearLayout words=TagUi.column(TagManagementActivity.this);h.row.addView(words,new LinearLayout.LayoutParams(0,-2,1));h.name=Ui.muted(TagManagementActivity.this,"");h.name.setTextSize(16);h.name.setMaxLines(2);h.name.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(h.name);h.count=Ui.muted(TagManagementActivity.this,"");h.count.setPadding(0,Ui.dp(TagManagementActivity.this,3),0,0);words.addView(h.count);h.edit=ToolbarIcons.button(TagManagementActivity.this,"edit","重命名",()->{});h.edit.setImageDrawable(new ToolbarIcons.Icon("edit",getColor(R.color.text)));h.row.addView(h.edit);h.delete=ToolbarIcons.button(TagManagementActivity.this,"close","删除",()->{});h.delete.setImageDrawable(new ToolbarIcons.Icon("close",getColor(R.color.text)));h.row.addView(h.delete);h.row.setTag(h);}
-            Row row=getItem(n);h.name.setText(row.name);h.name.setTextColor(row.count>0?getColor(R.color.text):getColor(R.color.muted));h.name.setAlpha(row.count>0?1f:.55f);h.count.setText(groups?"组内标签："+row.count:"带标签："+row.count);h.count.setTextColor(getColor(R.color.accent));h.count.setAlpha(row.count>0?1f:.4f);h.edit.setContentDescription((groups?"编辑标签组：":"重命名：")+row.name);h.delete.setContentDescription("删除："+row.name);h.edit.setOnClickListener(v->edit(row));h.delete.setOnClickListener(v->remove(row));h.row.setOnClickListener(v->{if(groups)edit(row);});return h.row;
+            if(!groups&&h.color==null){h.color=ToolbarIcons.button(TagManagementActivity.this,"tag","标签颜色",()->{});h.row.addView(h.color,1);}
+            Row row=getItem(n);h.name.setText(row.name);h.name.setTextColor(row.count>0?getColor(R.color.text):getColor(R.color.muted));h.name.setAlpha(row.count>0?1f:.55f);h.count.setText(groups?"组内标签："+row.count:"带标签："+row.count);h.count.setTextColor(getColor(R.color.accent));h.count.setAlpha(row.count>0?1f:.4f);h.edit.setContentDescription((groups?"编辑标签组：":"重命名：")+row.name);h.delete.setContentDescription("删除："+row.name);h.edit.setOnClickListener(v->edit(row));h.delete.setOnClickListener(v->remove(row));h.row.setOnClickListener(v->{if(groups)edit(row);});
+            if(h.color!=null){h.color.setImageDrawable(new ToolbarIcons.Icon("tag",row.color==0?getColor(R.color.text):row.color));h.color.setContentDescription("标签颜色："+row.name);h.color.setOnClickListener(v->TagColors.edit(TagManagementActivity.this,row.id,value->reload()));}
+            return h.row;
         }
     };
-    static final class Holder {LinearLayout row;TextView name,count;ImageButton edit,delete;}
+    static final class Holder {LinearLayout row;TextView name,count;ImageButton edit,delete,color;}
     @Override protected void onDestroy(){generation++;super.onDestroy();}
 }

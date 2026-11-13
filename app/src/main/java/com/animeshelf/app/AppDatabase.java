@@ -14,7 +14,7 @@ import java.util.Map;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 15;
+    static final int DB_VERSION = 17;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -43,6 +43,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(!db.isReadOnly()){
             DuplicateFiles.ensure(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
         }
     }
@@ -156,6 +157,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<12)LibrarySchema.install(db);
         if(oldVersion<13){LibrarySchema.install(db);for(String retired:new String[]{"suggestions","templates","import_profiles","label_rules","import_staging"})db.execSQL("DROP TABLE IF EXISTS "+retired);}
         if(oldVersion<15)LibrarySchema.install(db);
+        if(oldVersion<16)TagColors.migrateGroups(db);
+        if(oldVersion<17)TagColors.fillMissing(db);
     }
 
     // ------------------------------------------------------------
@@ -281,8 +284,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.MediaItem> getMediaBySmart(SmartRule rule, int limit) {
         SmartRule.Sql sql = AlbumRules.sql(this,rule);
-        String where = "m.deleted=0 AND m.excluded=0 AND m.offline=0 AND " + sql.where;
-        return queryMedia(where, sql.args.toArray(new String[0]),
+        return queryMedia(sql.where, sql.args.toArray(new String[0]),
                 "m.date_added DESC, m.id DESC", limit);
     }
 
@@ -508,10 +510,10 @@ public class AppDatabase extends SQLiteOpenHelper {
     private int countSmart(SmartRule rule) {
         return countSmartSql(AlbumRules.sql(this,rule));
     }
-    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
+    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
     private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND " + sql.where,
+                "SELECT COUNT(*) FROM media m WHERE " + sql.where,
                 sql.args.toArray(new String[0]));
         int n = c.moveToFirst() ? c.getInt(0) : 0;
         c.close();
@@ -545,6 +547,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             int pi = c.getColumnIndexOrThrow("parent_id");
             t.parentId = c.isNull(pi) ? null : c.getLong(pi);
             t.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
+            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
             out.add(t);
         }
         c.close();
@@ -559,6 +562,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             t = new Models.Tag();
             t.id = c.getLong(c.getColumnIndexOrThrow("id"));
             t.name = c.getString(c.getColumnIndexOrThrow("name"));
+            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
             int pi = c.getColumnIndexOrThrow("parent_id");
             t.parentId = c.isNull(pi) ? null : c.getLong(pi);
         }
@@ -567,11 +571,22 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public long createTag(String name) {
+        return createTag(name,0);
+    }
+
+    long createTag(String name,int color) {
         if(name==null||name.trim().isEmpty())return -1;String clean=name.trim();
         try(Cursor alias=getReadableDatabase().rawQuery("SELECT tag_id FROM tag_aliases WHERE alias=?",new String[]{clean})){if(alias.moveToFirst())return alias.getLong(0);}
-        ContentValues v=new ContentValues();v.put("name",clean);v.putNull("parent_id");v.put("created_at",System.currentTimeMillis());
-        long id=getWritableDatabase().insertWithOnConflict("tags",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+        long id=getWritableDatabase().insertWithOnConflict("tags",null,tagValues(clean,color),SQLiteDatabase.CONFLICT_IGNORE);
         if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}return id;
+    }
+
+    private static ContentValues tagValues(String name,int color){
+        ContentValues values=new ContentValues();
+        values.put("name",name);
+        values.put("created_at",System.currentTimeMillis());
+        values.put("color",TagColors.hex(color==0?TagColors.randomColor():color));
+        return values;
     }
 
     /** Explicit adoption of disk metadata uses its literal names, not search aliases. */
@@ -579,7 +594,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("元数据标签名为空");
         SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
             long id=-1;try(Cursor q=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
-            if(id<0){ContentValues v=new ContentValues();v.put("name",clean);v.put("created_at",System.currentTimeMillis());id=sql.insertOrThrow("tags",null,v);}
+            if(id<0)id=sql.insertOrThrow("tags",null,tagValues(clean,0));
             sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();return id;
         }finally{sql.endTransaction();}
     }
@@ -630,6 +645,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             Models.Tag t = new Models.Tag();
             t.id = c.getLong(c.getColumnIndexOrThrow("id"));
             t.name = c.getString(c.getColumnIndexOrThrow("name"));
+            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
             out.add(t);
         }
         c.close();

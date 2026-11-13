@@ -86,7 +86,8 @@ final class MediaBrowseUi {
         if("pending".equals(query.filter)){
             popup.getMenu().add(0,5,5,"元数据保存状态");
         }
-        popup.getMenu().add(0,6,6,"保存为智能相册").setEnabled(SmartSource.supported(query));
+        if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
+            popup.getMenu().add(0,6,6,"保存为智能相册");
         popup.setOnMenuItemClickListener(item->{
             int n=item.getItemId();
             if(n==0)DisplayOptions.views(a,anchor,presentation);

@@ -82,6 +82,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         Spinner s=new Spinner(this);ArrayAdapter<String>a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);s.setAdapter(a);return s;
     }
+    private String editorField(SmartRule.Condition condition){
+        if("folder".equals(condition.field)&&!condition.value.isEmpty())try{
+            if(SmartValues.folderScope(condition).descendants)return "nestedFolder";
+        }catch(IllegalArgumentException ignored){}
+        return condition.field;
+    }
     class GroupEditor {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this),children=new LinearLayout(SmartAlbumActivity.this);
         final Spinner mode=spinner(new String[]{"全部满足","任意满足"});
@@ -104,18 +110,18 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     class ConditionEditor {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this);final TextView summary=Ui.title(SmartAlbumActivity.this,"",14);final GroupEditor parent;final ImageButton more;SmartRule.Condition condition;
         ConditionEditor(SmartRule.Condition c,GroupEditor parent){this.parent=parent;condition=new SmartRule.Condition(c.field,c.op,c.value);root.setGravity(Gravity.CENTER_VERTICAL);root.setPadding(Ui.dp(SmartAlbumActivity.this,4),Ui.dp(SmartAlbumActivity.this,12),0,Ui.dp(SmartAlbumActivity.this,12));root.setMinimumHeight(Ui.dp(SmartAlbumActivity.this,72));root.setBackground(new RuleDivider());summary.setTypeface(android.graphics.Typeface.DEFAULT);root.addView(summary,new LinearLayout.LayoutParams(0,-2,1));Runnable edit=()->{if(editable()&&parent.cs.contains(this))openCondition(parent,this,condition);};summary.setOnClickListener(v->edit.run());root.setOnClickListener(v->edit.run());more=ToolbarIcons.button(SmartAlbumActivity.this,"moreHorizontal","条件操作",()->menu());root.addView(more);root.setOnLongClickListener(v->{menu();return true;});render();}
-        boolean editable(){return !Arrays.asList("queryScope","unavailable").contains(condition.field);}
+        boolean editable(){return !"unavailable".equals(condition.field);}
         PopupMenu menu(){PopupMenu menu=new PopupMenu(SmartAlbumActivity.this,more);if(editable())menu.getMenu().add(0,1,0,"编辑条件");menu.getMenu().add(0,2,1,"删除条件");menu.setOnMenuItemClickListener(item->{if(!parent.cs.contains(this))return true;if(item.getItemId()==1&&editable())openCondition(parent,this,condition);else if(item.getItemId()==2){parent.cs.remove(this);parent.children.removeView(root);changed();}else return false;return true;});menu.show();return menu;}
         void render(){
-            String field=condition.field,operator=condition.op,label=SmartValues.display(condition),title=SmartRule.fieldLabel(field),op=SmartRule.opLabel(operator);
-            if(Arrays.asList("folder","extension","tagId","albumId","albumRef").contains(field)&&Arrays.asList("in","notIn","eq","neq").contains(operator))op=Arrays.asList("notIn","neq").contains(operator)?"不包括":"包括";
+            String field=editorField(condition),operator=condition.op,label=SmartValues.display(condition),title=SmartRule.fieldLabel(field),op=SmartRule.opLabel(operator);
+            if((SmartValues.isFolder(field)||Arrays.asList("extension","tagId","albumId","albumRef").contains(field))&&Arrays.asList("in","notIn","eq","neq").contains(operator))op=Arrays.asList("notIn","neq").contains(operator)?"不包括":"包括";
             if("rating".equals(field)){title="评级";if(Arrays.asList("in","notIn").contains(operator))op="in".equals(operator)?"是":"不是";}
             if("tagCount".equals(field))title="标签数";if("megapixels".equals(field))title="像素（MP）";
             if("orientation".equals(field))op=Arrays.asList("neq","notIn").contains(operator)?"不包括":"";
             if("video".equals(field)){title="媒体类型";if("eq".equals(operator))op="";}
             if("favorite".equals(field)){title="收藏夹";boolean yes="1".equals(condition.value)||"true".equalsIgnoreCase(condition.value);if("neq".equals(operator))yes=!yes;op="";label=yes?"属于收藏夹":"不属于收藏夹";}
             if("dateModified".equals(field)){title="最后修改日期";if("eq".equals(operator)&&condition.value.matches("\\d{4}-\\d{2}-\\d{2}"))op="当天";else if("lt".equals(operator))op="之前";else if("gt".equals(operator))op="之后";else if(operator.startsWith("last"))op="最近";}
-            try{if(SmartTagRules.matches(condition))label=SmartTagRules.label(db,condition.value);else if("queryScope".equals(field)){title="来源范围";op="";label=SmartSource.describe(SmartSource.parse(condition.value));}else if("unavailable".equals(field)){title="条件暂不可用";op="";label=condition.value;}else if("tagId".equals(field)){title="标签";Models.Tag tag=db.getTag(Long.parseLong(condition.value));label=tag==null?"已删除的标签":tag.name;}else if("albumId".equals(field)||"albumRef".equals(field)){title="相册";Models.Album album=AlbumRules.definition(db,Long.parseLong(condition.value));label=album==null?"已删除的相册":album.name;}}catch(Exception ignored){}
+            try{if(SmartTagRules.matches(condition))label=SmartTagRules.label(db,condition.value);else if("queryScope".equals(field)){op="";label=SmartSource.describe(SmartSource.parse(condition.value));}else if("unavailable".equals(field)){title="条件暂不可用";op="";label=condition.value;}else if("tagId".equals(field)){title="标签";Models.Tag tag=db.getTag(Long.parseLong(condition.value));label=tag==null?"已删除的标签":tag.name;}else if("albumId".equals(field)||"albumRef".equals(field)){Models.Album album=AlbumRules.definition(db,Long.parseLong(condition.value));label=album==null?"已删除的相册":album.name;}}catch(Exception ignored){}
             String heading=title+(op.isEmpty()?"":" · "+op),text=heading+(label.isEmpty()?"":"\n"+label);android.text.SpannableString styled=new android.text.SpannableString(text);styled.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),0,heading.length(),0);if(text.length()>heading.length())styled.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.muted)),heading.length(),text.length(),0);summary.setMaxLines(5);summary.setEllipsize(android.text.TextUtils.TruncateAt.END);summary.setLineSpacing(Ui.dp(SmartAlbumActivity.this,4),1);summary.setText(styled);summary.setContentDescription(text);more.setContentDescription("条件操作："+heading);
         }
         SmartRule.Condition value(){return new SmartRule.Condition(condition.field,condition.op,condition.value);}
@@ -133,12 +139,11 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         String[] ops;int lastField,pickerGeneration;String lastOp,inputFamily;final List<Dialog> dialogs=new ArrayList<>();
         ConditionForm(SmartRule.Condition c){
             dateUnit.setSelection(2);
-            List<String> visible=new ArrayList<>(Arrays.asList("folder","tag","tagCount","rating","orientation","video","extension","name","fullPath","megapixels","favorite","dateModified"));if(!visible.contains(c.field))visible.add(c.field);keys=visible.toArray(new String[0]);String[] labels=new String[keys.length];String[] common={"文件夹","标签","标签数","评级","方向","媒体类型","扩展名","文件名","完整路径","像素（MP）","收藏夹","最后修改日期"};for(int n=0;n<keys.length;n++)labels[n]=n<common.length?common[n]:SmartRule.fieldLabel(keys[n])+"（已有条件）";field=spinner(labels);
+            String initialField=editorField(c);List<String> visible=new ArrayList<>(Arrays.asList("folder","nestedFolder","albumRef","queryScope","tag","tagCount","rating","orientation","video","extension","name","fullPath","megapixels","favorite","dateModified"));if(!visible.contains(initialField))visible.add(initialField);keys=visible.toArray(new String[0]);String[] labels=new String[keys.length];String[] common={"文件夹","嵌套文件夹","来源相册","图库范围","标签","标签数","评级","方向","媒体类型","扩展名","文件名","完整路径","像素（MP）","收藏夹","最后修改日期"};for(int n=0;n<keys.length;n++)labels[n]=n<common.length?common[n]:SmartRule.fieldLabel(keys[n])+"（已有条件）";field=spinner(labels);
 
-            root.setPadding(Ui.dp(SmartAlbumActivity.this,12),0,Ui.dp(SmartAlbumActivity.this,12),0);root.setOrientation(LinearLayout.VERTICAL);LinearLayout line=new LinearLayout(SmartAlbumActivity.this);
-            for(int i=0;i<keys.length;i++)if(keys[i].equals(c.field))field.setSelection(i);
-            line.addView(field,new LinearLayout.LayoutParams(0,Ui.dp(SmartAlbumActivity.this,48),1));
-            root.addView(line);
+            root.setPadding(Ui.dp(SmartAlbumActivity.this,12),0,Ui.dp(SmartAlbumActivity.this,12),0);root.setOrientation(LinearLayout.VERTICAL);
+            for(int i=0;i<keys.length;i++)if(keys[i].equals(initialField))field.setSelection(i);
+            root.addView(field,new LinearLayout.LayoutParams(-1,Ui.dp(SmartAlbumActivity.this,48)));
             LinearLayout bottom=new LinearLayout(SmartAlbumActivity.this);bottom.setOrientation(LinearLayout.VERTICAL);bottom.addView(op,new LinearLayout.LayoutParams(-1,Ui.dp(SmartAlbumActivity.this,48)));
             value.setTextColor(getColor(R.color.text));value.setText(c.value);value.setTextSize(14);bottom.addView(value,new LinearLayout.LayoutParams(-1,Ui.dp(SmartAlbumActivity.this,52)));root.addView(bottom);
             lastField=field.getSelectedItemPosition();update(c.op);
@@ -151,7 +156,8 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             root.addView(readGps);readGps.setOnClickListener(v->GpsMetadataUi.read(SmartAlbumActivity.this));
             choose.setMinWidth(0);choose.setMinimumWidth(0);choose.setTextSize(14);root.addView(folderPreview,new LinearLayout.LayoutParams(-1,-2));root.addView(choose,new LinearLayout.LayoutParams(-2,Ui.dp(SmartAlbumActivity.this,48)));choose.setOnClickListener(v->{int generation=++pickerGeneration;String key=keys[field.getSelectedItemPosition()],operator=ops[Math.max(0,op.getSelectedItemPosition())];
                 java.util.function.BooleanSupplier active=()->activeForm==this&&!isDestroyed()&&!isFinishing()&&generation==pickerGeneration&&key.equals(keys[field.getSelectedItemPosition()])&&operator.equals(ops[Math.max(0,op.getSelectedItemPosition())]);java.util.function.Consumer<String> apply=selected->{if(active.getAsBoolean())value.setText(selected);};
-                if("folder".equals(key)){SmartValues.chooseFolders(SmartAlbumActivity.this,value.getText().toString(),active,apply,this::watchDialog);return;}
+                if(SmartValues.isFolder(key)){SmartValues.chooseFolders(SmartAlbumActivity.this,value.getText().toString(),"nestedFolder".equals(key),active,apply,this::watchDialog);return;}
+                if("queryScope".equals(key)){SmartSource.choose(SmartAlbumActivity.this,db,value.getText().toString(),active,apply,this::watchDialog);return;}
                 if("hasGps".equals(key)){new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("GPS 信息").setItems(new String[]{"带有 GPS 信息","不带 GPS 信息","尚未确认"},(d,n)->{if(!active.getAsBoolean())return;if(n==2){value.setText("");selectOp("isEmpty");}else{value.setText(n==0?"1":"0");if(Arrays.asList("isEmpty","isNotEmpty").contains(operator))selectOp("eq");}}).show();return;}
                 if(key.startsWith("date")){SmartValues.chooseDate(SmartAlbumActivity.this,operator,value.getText().toString(),active,apply,this::watchDialog);return;}
                 if("rating".equals(key)&&"between".equals(operator)){SmartValues.chooseNumber(SmartAlbumActivity.this,key,operator,value.getText().toString(),apply);return;}
@@ -173,13 +179,14 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         void watchDialog(Dialog dialog){dialogs.add(dialog);dialog.setOnDismissListener(d->dialogs.remove(dialog));}
         void update(String preferred){
             pickerGeneration++;String f=keys[field.getSelectedItemPosition()];ops=SmartRule.opsFor(f);
+            field.setVisibility("albumRef".equals(f)?View.GONE:View.VISIBLE);
             if("tag".equals(f)){List<String> choices=new ArrayList<>(Arrays.asList("allTags","anyTags","noTags","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","none"));if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
             if("dateModified".equals(f)){List<String> choices=new ArrayList<>(Arrays.asList("eq","lt","gt","recent","between"));if(preferred!=null&&preferred.startsWith("last")){dateUnit.setSelection("lastYears".equals(preferred)?0:"lastMonths".equals(preferred)?1:2);preferred="recent";}if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
             if("extension".equals(f)){List<String> choices=new ArrayList<>(Arrays.asList("in","notIn"));if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
             if(preferred==null&&Arrays.asList("rating","orientation","extension").contains(f))preferred="in";
             if(preferred==null&&Arrays.asList("name","fullPath").contains(f))preferred="contains";
             if(preferred==null&&Arrays.asList("favorite","video").contains(f)&&value.getText().length()==0)value.setText("0");
-            String[] labels=new String[ops.length];int selected=0;for(int i=0;i<ops.length;i++){labels[i]=Arrays.asList("folder","extension").contains(f)&&Arrays.asList("in","notIn").contains(ops[i])?("in".equals(ops[i])?"包括":"不包括"):"dateModified".equals(f)?("eq".equals(ops[i])?"当天":"lt".equals(ops[i])?"之前":"gt".equals(ops[i])?"之后":"recent".equals(ops[i])?"最近":SmartRule.opLabel(ops[i])):SmartRule.opLabel(ops[i]);if(ops[i].equals(preferred))selected=i;}
+            String[] labels=new String[ops.length];int selected=0;for(int i=0;i<ops.length;i++){labels[i]=(SmartValues.isFolder(f)||"extension".equals(f))&&Arrays.asList("in","notIn").contains(ops[i])?("in".equals(ops[i])?"包括":"不包括"):"albumRef".equals(f)?("eq".equals(ops[i])?"包括":"不包括"):"dateModified".equals(f)?("eq".equals(ops[i])?"当天":"lt".equals(ops[i])?"之前":"gt".equals(ops[i])?"之后":"recent".equals(ops[i])?"最近":SmartRule.opLabel(ops[i])):SmartRule.opLabel(ops[i]);if(ops[i].equals(preferred))selected=i;}
             value.setInputType(SmartRule.NUM.containsKey(f)&&!f.startsWith("date")?android.text.InputType.TYPE_CLASS_NUMBER|("tagCount".equals(f)?0:android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL):android.text.InputType.TYPE_CLASS_TEXT);value.setSingleLine(true);
             ArrayAdapter<String>a=new ArrayAdapter<>(SmartAlbumActivity.this,android.R.layout.simple_spinner_item,labels);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);op.setAdapter(a);op.setSelection(selected);value.setHint("megapixels".equals(f)?"百万像素（MP）":"tagCount".equals(f)?"标签数量":SmartRule.fieldHint(f));refreshValue();
         }
@@ -189,15 +196,15 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             if(inputFamily!=null&&!inputFamily.equals(family)&&((inputFamily.startsWith("tag")&&family.startsWith("tag"))||(Arrays.asList("relativeDate","dateRange","dateList","calendarDate").contains(inputFamily)&&Arrays.asList("relativeDate","dateRange","dateList","calendarDate").contains(family)))){inputFamily=family;value.setText("relativeDate".equals(family)?"7":"");c=value();}inputFamily=family;if(!Objects.equals(lastOp,c.op)){lastOp=c.op;pickerGeneration++;}
             boolean relative=c.field.startsWith("date")&&c.op.startsWith("last"),dateList=c.field.startsWith("date")&&Arrays.asList("in","notIn").contains(c.op);relativeDate.setVisibility(relative?View.VISIBLE:View.GONE);if(relative&&!dateQuantity.getText().toString().equals(c.value))dateQuantity.setText(c.value);
             boolean inline=Arrays.asList("favorite","video","orientation").contains(c.field),rating="rating".equals(c.field)&&Arrays.asList("eq","in","notIn").contains(c.op);
-            op.setVisibility((inline||rating)&&Arrays.asList("eq","in").contains(c.op)?View.GONE:View.VISIBLE);
+            op.setVisibility("queryScope".equals(c.field)||(inline||rating)&&Arrays.asList("eq","in").contains(c.op)?View.GONE:View.VISIBLE);
             readGps.setVisibility("hasGps".equals(c.field)?View.VISIBLE:View.GONE);readGps.setText(GpsPresence.allowed(SmartAlbumActivity.this)?"更新 GPS 有无状态":"读取 GPS 有无状态");
-            boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=SmartTagRules.matches(c)||Arrays.asList("folder","favorite","video","offline","hasGps","orientation","albumId","albumRef","tagId").contains(c.field)||(c.field.startsWith("date")&&!dateList)||rating||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));
+            boolean empty=Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op),typed=SmartTagRules.matches(c)||Arrays.asList("folder","nestedFolder","queryScope","favorite","video","offline","hasGps","orientation","albumId","albumRef","tagId").contains(c.field)||(c.field.startsWith("date")&&!dateList)||rating||("extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op));
             boolean directNumber=!rating&&Arrays.asList("tagCount","megapixels","rating").contains(c.field)&&!Arrays.asList("between","in","notIn").contains(c.op),text=Arrays.asList("name","fullPath").contains(c.field)||("tag".equals(c.field)&&!SmartTagRules.matches(c)&&!Arrays.asList("has","notHas").contains(c.op));
             value.setVisibility(empty||typed?View.GONE:View.VISIBLE);choose.setVisibility(empty||inline||directNumber||text||relative||dateList?View.GONE:View.VISIBLE);renderInline(c);
             String label=SmartTagRules.matches(c)?SmartTagRules.label(db,c.value):SmartValues.display(c);if("albumId".equals(c.field)||"albumRef".equals(c.field))try{Models.Album album=AlbumRules.definition(db,Long.parseLong(c.value));label=album==null?"已删除的相册":album.name;}catch(Exception ignored){}if("tagId".equals(c.field))try{Models.Tag tag=db.getTag(Long.parseLong(c.value));label=tag==null?"已删除的标签":tag.name;}catch(Exception ignored){}
-            boolean formats="extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op),calendar=c.field.startsWith("date")&&!relative&&!dateList;String action="folder".equals(c.field)?"选择文件夹":"tag".equals(c.field)?"选择标签":rating?"选择评级":formats?"选择扩展名":calendar?("between".equals(c.op)?"选择日期范围":"选择日期"):"选择值";
-            boolean preview="folder".equals(c.field)||rating||formats||SmartTagRules.matches(c)||calendar;folderPreview.setVisibility(preview&&!empty&&!c.value.isEmpty()?View.VISIBLE:View.GONE);
-            if("folder".equals(c.field))try{List<String> lines=new ArrayList<>();for(String path:SmartValues.paths(c.value))lines.add(SmartValues.folderLabel(path));folderPreview.setText(String.join("\n",lines)+(SmartValues.descendants(c.value)?"\n（包含子目录）":""));}catch(Exception e){folderPreview.setText("");}else folderPreview.setText(label);
+            boolean formats="extension".equals(c.field)&&Arrays.asList("in","notIn").contains(c.op),calendar=c.field.startsWith("date")&&!relative&&!dateList;String action=SmartValues.isFolder(c.field)?"选择"+SmartRule.fieldLabel(c.field):"queryScope".equals(c.field)?"选择图库范围":"albumRef".equals(c.field)?"选择来源相册":"tag".equals(c.field)?"选择标签":rating?"选择评级":formats?"选择扩展名":calendar?("between".equals(c.op)?"选择日期范围":"选择日期"):"选择值";
+            boolean preview=SmartValues.isFolder(c.field)||"queryScope".equals(c.field)||rating||formats||SmartTagRules.matches(c)||calendar;folderPreview.setVisibility(preview&&!empty&&!c.value.isEmpty()?View.VISIBLE:View.GONE);
+            if(SmartValues.isFolder(c.field))try{folderPreview.setText(SmartValues.folderScope(c).display(true));}catch(IllegalArgumentException e){folderPreview.setText("");}else folderPreview.setText(label);
             choose.setText(preview||label.isEmpty()?action:action+" · "+label);
         }
         void renderInline(SmartRule.Condition c){

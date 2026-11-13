@@ -44,6 +44,72 @@ public class TrashDeletionTest {
         Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getAbsolutePath();m.uri=Uri.fromFile(file).toString();m.relativePath="Test/";m.volume="primary";m.mime="image/png";m.size=file.length();m.id=db.upsertMedia(m);return db.getMedia(m.id);
     }
     int count(String table){try(Cursor q=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM "+table,null)){q.moveToFirst();return q.getInt(0);}}
+    private static final class InterruptedBatch extends Error {}
+
+    @Test public void bulkFolderMoveResumesFromUnflushedResultsAndAcrossPages()throws Exception{
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<66;i++)ids.add(media("move-"+i+".png").id);
+        File destination=new File(directory,"destination");assertTrue(destination.mkdir());
+        File conflict=new File(destination,"move-65.png");Files.write(conflict.toPath(),new byte[]{7});
+        FileJobs jobs=FileJobs.get(context);
+        String task=jobs.create("MOVE",ids,new StorageAccess.Ref(null,destination));
+        try{
+            jobs.run(task,progress->{if(progress.startsWith("4 /"))throw new InterruptedBatch();});
+            fail("Expected interruption before the first result batch commits");
+        }catch(InterruptedBatch expected){}
+        assertEquals(0,jobs.summary(task).done);
+        assertFalse(new File(directory,"move-0.png").exists());
+        jobs.run(task,progress->{if(progress.startsWith("8 /"))jobs.cancel(task);});
+        assertEquals("PAUSED",jobs.summary(task).status);
+        assertEquals(7,jobs.summary(task).done);
+        assertTrue(new File(directory,"move-7.png").exists());
+        jobs.run(task,progress->{});
+        assertEquals(65,jobs.summary(task).done);
+        assertEquals(1,jobs.summary(task).failed);
+        assertArrayEquals(new byte[]{7},Files.readAllBytes(conflict.toPath()));
+        assertTrue(new File(directory,"move-65.png").exists());
+        jobs.run(task,progress->{},true);
+        assertEquals("COMPLETE",jobs.summary(task).status);
+        assertEquals(66,jobs.summary(task).done);
+        assertEquals("move-65 (1).png",db.getMedia(ids.get(65)).name);
+        for(long id:ids)assertEquals(destination,new File(db.getMedia(id).path).getParentFile());
+    }
+
+    @Test public void bulkTrashAndPurgeKeepUnselectedAndFailedFilesAndResumeAfterInterruption()throws Exception{
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<FileJobs.BULK_THRESHOLD+1;i++)ids.add(media("purge-"+i+".png").id);
+        Models.MediaItem keep=media("keep.png");
+        long album=db.createAlbum("保留相册",null,false,null);
+        List<Long> members=new ArrayList<>(ids);members.add(keep.id);
+        new LibraryOps(context).addAlbum(album,members,null);
+        FileJobs jobs=FileJobs.get(context);
+        String trash=jobs.create("TRASH",ids,null);jobs.run(trash,text->{});
+        assertEquals(ids.size(),jobs.summary(trash).done);
+        File first=new File(db.getMedia(ids.get(0)).path);
+        long blockedId=ids.get(ids.size()-1);
+        File blocked=new File(db.getMedia(blockedId).path);
+        File other=new File(blocked.getParentFile(),"unrelated.txt");Files.write(other.toPath(),new byte[]{7});
+        String purge=jobs.create("PURGE",ids,null);
+        try{
+            jobs.run(purge,progress->{if(progress.startsWith("3 /"))throw new InterruptedBatch();});
+            fail("Expected an interruption after removing files");
+        }catch(InterruptedBatch expected){}
+        assertFalse(first.exists());
+        assertNotNull(db.getMedia(ids.get(0)));
+        jobs.run(purge,text->{});
+        assertEquals(ids.size()-1,jobs.summary(purge).done);
+        assertEquals(1,jobs.summary(purge).failed);
+        assertTrue(blocked.isFile());assertTrue(other.isFile());assertTrue(new File(keep.path).isFile());
+        Files.delete(other.toPath());
+        jobs.run(purge,text->{});
+        assertEquals("COMPLETE",jobs.summary(purge).status);
+        assertEquals(1,count("media"));assertEquals(1,count("album_items"));assertEquals(0,count("file_journal"));
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT payload FROM edit_history",null)){
+            assertTrue(q.moveToFirst());
+            JSONArray added=new JSONObject(q.getString(0)).getJSONArray("added");
+            assertEquals(1,added.length());assertEquals(keep.id,added.getLong(0));
+        }
+    }
     @Test public void cascadeMustNotRecreateSidecarJobForDeletedParent()throws Exception{
         Models.MediaItem item=media("tagged.png");db.addTagToMedia(item.id,"保留标签词典","MANUAL",1);db.setRating(item.id,4);
         db.getWritableDatabase().delete("media","id=?",new String[]{""+item.id});

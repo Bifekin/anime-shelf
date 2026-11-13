@@ -5,14 +5,21 @@ plugins {
 android {
     namespace 'com.animeshelf.app'
     compileSdk 36
+    ndkVersion '27.3.13750724'
 
     defaultConfig {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 98
-        versionName '2.0.2'
+        versionCode 107
+        versionName '2.0.11'
         manifestPlaceholders = [galleryLabel: '@string/app_name']
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path file('src/main/jni/Android.mk')
+        }
     }
 
     buildTypes {
