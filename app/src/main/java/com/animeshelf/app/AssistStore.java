@@ -21,6 +21,8 @@ final class AssistStore {
     static String cached(AssistEngine engine){
         return "EXISTS(SELECT 1 FROM "+engine.table+" w WHERE "+revision(engine)+")";
     }
+    static final String ANY_CACHED=Arrays.stream(AssistEngine.values()).map(AssistStore::cached)
+            .collect(java.util.stream.Collectors.joining(" OR "));
 
     static boolean hasScoresAt(SQLiteDatabase db,long id,String uri){
         for(AssistEngine engine:AssistEngine.values()){
@@ -258,7 +260,7 @@ final class AssistStore {
                     if(tag!=0&&destination==null)throw new IllegalArgumentException("标签已不存在，请刷新候选");
                     String name=destination==null?c.name:destination.name;
                     if((rating?!level.key.equals(AssistRank.ratingLevel(name)):AssistRank.reservedRating(name))||(!artist&&!rating&&(authors.contains(tag)||AssistRank.artistPrefix(name)))
-                            ||(artist&&(engine!=AssistEngine.PIXAI||characters.contains(tag))))
+                            ||(artist&&(!engine.supportsArtists()||characters.contains(tag))))
                         throw new IllegalArgumentException("请使用对应的候选类型确认标签");
                     List<Models.MediaItem> eligible=new ArrayList<>();
                     for(Models.MediaItem m:c.images){

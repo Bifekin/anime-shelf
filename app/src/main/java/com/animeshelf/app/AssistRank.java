@@ -10,11 +10,15 @@ import java.util.function.BooleanSupplier;
 final class AssistRank {
     static final int LIMIT_PER_IMAGE=18;
     private static final int ARTIST_MIN=38, ARTIST_GAP=20;
+    private static final Map<AssistEngine,List<Feature>> VOCABULARIES=new EnumMap<>(AssistEngine.class);
     static final class Feature {
         final int id,category;
-        final String key,label;
-        Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));}
-        String key(){return category==4?"character:"+key:category==1?"artist:"+key:ratingCandidate(this)?"rating:"+key:key;}
+        final String key,label,qualified;
+        Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;
+            label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));
+            qualified=category==4?"character:"+key:category==1?"artist:"+key:category==9&&id<0?"rating:"+key:key;
+        }
+        String key(){return qualified;}
     }
     private static final Map<String,String> ROLES=Map.ofEntries(
             Map.entry("hatsune_miku","初音未来"),Map.entry("hakurei_reimu","博丽灵梦"),Map.entry("kirisame_marisa","雾雨魔理沙"),
@@ -38,7 +42,8 @@ final class AssistRank {
     static List<Feature> load(Context context)throws IOException{
         return load(context,AssistEngine.WD);
     }
-    static List<Feature> load(Context context,AssistEngine engine)throws IOException{
+    static synchronized List<Feature> load(Context context,AssistEngine engine)throws IOException{
+        List<Feature> cached=VOCABULARIES.get(engine);if(cached!=null)return cached;
         List<Feature> result=new ArrayList<>();
         try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open(engine.vocabulary),StandardCharsets.UTF_8))){
             for(String line;(line=in.readLine())!=null;){
@@ -48,7 +53,7 @@ final class AssistRank {
             }
         }
         if(result.size()!=engine.outputs)throw new IOException("模型词表不完整");
-        return result;
+        cached=Collections.unmodifiableList(result);VOCABULARIES.put(engine,cached);return cached;
     }
     static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
@@ -112,8 +117,9 @@ final class AssistRank {
         final int[] top;
         final float norm;
         Profile(byte[] scores,List<Feature> features){
-            this.scores=scores;int[] buffer=new int[features.size()];int n=0;float squared=0;
+            this.scores=scores;int[] buffer=new int[128];int n=0;float squared=0;
             for(Feature f:features)if(selectable(f)&&value(scores,f.id)>60){
+                if(n==buffer.length)buffer=Arrays.copyOf(buffer,n*2);
                 int v=value(scores,f.id)-60;buffer[n++]=f.id;squared+=v*v;
             }
             top=Arrays.copyOf(buffer,n);norm=(float)Math.sqrt(squared);
@@ -163,14 +169,14 @@ final class AssistRank {
         return result;
     }
     /** A credible guess needs both an absolute score and separation from the next artist. */
-    static Feature topArtist(byte[] raw,List<Feature> artists){
+    static Feature topArtist(AssistEngine engine,byte[] raw,List<Feature> artists){
         Feature first=null;int high=0,runnerUp=0;
         for(Feature f:artists){
             int v=value(raw,f.id);
             if(v>high){runnerUp=high;high=v;first=f;}
             else if(v>runnerUp)runnerUp=v;
         }
-        return high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP?first:null;
+        return (engine==AssistEngine.HARUKA?high>=64:high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP)?first:null;
     }
     record Prediction(Feature feature,int score) {}
 
@@ -182,14 +188,14 @@ final class AssistRank {
             int score=value(raw,feature.id);
             if(selectable(feature)&&score>=engine.general)general.add(new Prediction(feature,score));
             else if(role(feature)&&score>=engine.role)roles.add(new Prediction(feature,score));
-            else if(engine==AssistEngine.PIXAI&&artist(feature))artists.add(feature);
+            else if(engine.supportsArtists()&&artist(feature))artists.add(feature);
         }
         Comparator<Prediction> order=Comparator.comparingInt(Prediction::score).reversed()
                 .thenComparingInt(prediction->prediction.feature().id);
         general.sort(order);roles.sort(order);
         List<Prediction> result=new ArrayList<>(general.subList(0,Math.min(LIMIT_PER_IMAGE,general.size())));
         result.addAll(roles.subList(0,Math.min(3,roles.size())));
-        Feature author=topArtist(raw,artists);
+        Feature author=topArtist(engine,raw,artists);
         if(author!=null)result.add(new Prediction(author,value(raw,author.id)));
         result.addAll(ratings(raw,vocabulary));
         return result;
@@ -206,7 +212,7 @@ final class AssistRank {
         Set<Long> roles=characterTags(store);
         for(Feature f:features)if(role(f)&&links.containsKey(f.key()))roles.add(links.get(f.key()));
         List<Feature> artistFeatures=new ArrayList<>();
-        if(store.engine==AssistEngine.PIXAI)for(Feature f:features)if(artist(f)){
+        if(store.engine.supportsArtists())for(Feature f:features)if(artist(f)){
             artistFeatures.add(f);Long id=links.get(f.key());if(id!=null&&!roles.contains(id)){manual.add(id);authors.add(id);}
         }
         Map<Long,Boolean> preferences=store.personal();
@@ -256,7 +262,7 @@ final class AssistRank {
                 if(name==null)continue;
                 Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
             }
-            Feature author=Collections.disjoint(have,authors)?topArtist(raw,artistFeatures):null;
+            Feature author=Collections.disjoint(have,authors)?topArtist(store.engine,raw,artistFeatures):null;
             if(author!=null&&!ignoredFeatures.contains(author.key())&&!rejected.contains(author.key())){
                 long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
                 if(name!=null&&!reservedRating(name)&&(tag==0||!ignoredTags.contains(tag)&&!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
@@ -295,14 +301,26 @@ final class AssistRank {
     private static List<Prediction> ratings(byte[] raw,List<Feature> features){
         int explicit=0,questionable=0,sensitive=0;
         for(Feature f:features)if(f.category==9){
-            if("explicit".equals(f.key)||"rating:e".equals(f.key))explicit=value(raw,f.id);
-            if("questionable".equals(f.key)||"rating:q".equals(f.key))questionable=value(raw,f.id);
-            if("sensitive".equals(f.key)||"rating:s".equals(f.key))sensitive=value(raw,f.id);
+            switch(ratingIndex(f.key)){
+                case 1->sensitive=value(raw,f.id);
+                case 2->questionable=value(raw,f.id);
+                case 3->explicit=value(raw,f.id);
+                default->{}
+            }
         }
         List<Prediction> result=new ArrayList<>(2);
         if(explicit>=166)result.add(new Prediction(R18,explicit));
         if(questionable>=166||sensitive>=204)result.add(new Prediction(R16,Math.max(questionable,sensitive)));
         return result;
+    }
+    static int ratingIndex(String key){
+        return switch(key){
+            case "general","safe","rating:g","rating_g"->0;
+            case "sensitive","rating:s","rating_s"->1;
+            case "questionable","rating:q","rating_q"->2;
+            case "explicit","rating:e","rating_e"->3;
+            default->-1;
+        };
     }
     private static void addRating(Map<String,Row> rows,long image,Feature level,long tag,int score,Set<Long> have,Set<Long> excluded,
                                   Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
@@ -357,7 +375,7 @@ final class AssistRank {
             while(c.moveToNext()&&!stopped.getAsBoolean()){
                 long id=c.getLong(0);if(skip.contains(id))continue;
                 byte[] raw=AssistStore.unpack(c.getBlob(1),features.size());if(raw==null)continue;
-                Feature author=artistTag?topArtist(raw,artists):null;
+                Feature author=artistTag?topArtist(store.engine,raw,artists):null;
                 int score=0;for(Feature f:match)if((artist(f)?f==author:value(raw,f.id)>=(role(f)?store.engine.role:store.engine.general))
                         &&!rejected.get(f.key()).contains(id))score=Math.max(score,value(raw,f.id));
                 if(!samples.positive.isEmpty()){

@@ -15,7 +15,6 @@ public final class AssistActivity extends BaseGalleryActivity {
     private String selection,spec;
     private List<Long> ids;
     private List<Models.MediaItem> images=Collections.emptyList();
-    private List<AssistRank.Feature> features;
     private AssistStore store;
     private AssistEngine engine;
     private AssistRank.Result result=new AssistRank.Result();
@@ -58,9 +57,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         render();
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
-    private void loadEngine(AssistEngine selected)throws java.io.IOException{
-        List<AssistRank.Feature> labels=AssistRank.load(this,selected);
-        engine=selected;features=labels;store=new AssistStore(AppDatabase.get(this),engine);
+    private void loadEngine(AssistEngine selected){
+        engine=selected;store=new AssistStore(AppDatabase.get(this),engine);
         spec=engine.request(AssistScanService.selection(selection));
     }
     @Override protected void onStart(){
@@ -84,9 +82,10 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void refresh(){
         if(!alive())return;
         int request=++generation;
-        AssistStore currentStore=store;List<AssistRank.Feature> currentFeatures=features;
+        AssistStore currentStore=store;
         TaskUi.worker.execute(()->{
             try{
+                List<AssistRank.Feature> currentFeatures=AssistRank.load(this,currentStore.engine);
                 List<Models.MediaItem> current=currentStore.index.media(ids);
                 AssistRank.Result found=AssistRank.recommend(currentStore,currentFeatures,current,()->request!=generation);
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
@@ -118,7 +117,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     static void modelDialog(Activity a,AssistEngine engine,Runnable official,Runnable mirror,Runnable local){
         new AlertDialog.Builder(a).setTitle("准备 "+engine.title)
-                .setMessage((engine==AssistEngine.WD?"首次使用需要下载约 379 MB 的 WD Tagger。":"首次使用需要下载约 548 MB 的 PixAI INT8 模型。大图识别较慢，建议先试一小批。")
+                .setMessage("首次使用需要下载约 "+Math.round(WdModel.size(engine)/1000000f)+" MB 的模型。"
+                        +(engine==AssistEngine.PIXAI?"此模型识别较慢，建议先试一小批。":"")
                         +" 图片只在本机处理，也可以导入同一版本的模型文件。")
                 .setPositiveButton("下载模型", (d,w)->official.run()).setNeutralButton("使用镜像",(d,w)->mirror.run())
                 .setNegativeButton("导入文件",(d,w)->local.run()).show();
@@ -155,7 +155,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             for(AssistRank.Row row:result.characters)if(!ignored.contains(row.key()))
                 append(labels,actions,row,()->discover(row));
         }
-        if(engine==AssistEngine.PIXAI){
+        if(engine.supportsArtists()){
             int count=(int)result.artists.stream().filter(r->!ignored.contains(r.key())).count();
             labels.add((showArtists?"▾ ":"▸ ")+"画师候选 ("+count+")");actions.add(()->{showArtists=!showArtists;render();});
             if(showArtists){
@@ -163,7 +163,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 for(AssistRank.Row row:result.artists)if(!ignored.contains(row.key()))
                     append(labels,actions,row,()->discover(row));
             }
-        }else{labels.add("画师候选 · 使用 PixAI");actions.add(this::chooseEngine);}
+        }else{labels.add("画师候选 · 使用 Haruka 或 PixAI");actions.add(this::chooseEngine);}
         int ratingCount=(int)result.ratings.stream().filter(r->!ignored.contains(r.key())).count();
         labels.add((showRatings?"▾ ":"▸ ")+"分级候选 ("+ratingCount+")");actions.add(()->{showRatings=!showRatings;render();});
         if(showRatings){
@@ -228,10 +228,21 @@ public final class AssistActivity extends BaseGalleryActivity {
         ListView list=new ListView(a);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,350)));
         AlertDialog dialog=new AlertDialog.Builder(a).setTitle(title).setView(body).setNegativeButton("取消",null).create();
         List<T> visible=new ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger generation=new java.util.concurrent.atomic.AtomicInteger();
         Runnable filter=()->{
-            String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);visible.clear();List<String> labels=new ArrayList<>();
-            for(T t:values){String label=name.apply(t);if(label.toLowerCase(Locale.ROOT).contains(q)){visible.add(t);labels.add(label);if(visible.size()>=160)break;}}
-            list.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_list_item_1,labels));
+            String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);int request=generation.incrementAndGet();
+            Runnable collect=()->{
+                if(generation.get()!=request)return;
+                List<T> matched=new ArrayList<>();List<String> labels=new ArrayList<>();
+                for(T t:values){
+                    if(generation.get()!=request)return;
+                    String label=name.apply(t);if(label.toLowerCase(Locale.ROOT).contains(q)){matched.add(t);labels.add(label);if(matched.size()>=160)break;}
+                }
+                a.runOnUiThread(()->{if(dialog.isShowing()&&generation.get()==request){
+                    visible.clear();visible.addAll(matched);list.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_list_item_1,labels));
+                }});
+            };
+            if(!q.isEmpty()&&values.size()>1500){list.setAdapter(null);visible.clear();TaskUi.worker.execute(collect);}else collect.run();
         };
         query.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -239,7 +250,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             public void afterTextChanged(android.text.Editable editable){}
         });
         list.setOnItemClickListener((p,v,pos,id)->{T item=visible.get(pos);dialog.dismiss();selected.accept(item);});
-        filter.run();dialog.show();
+        dialog.setOnDismissListener(d->generation.incrementAndGet());dialog.show();filter.run();
     }
     private void choose(AssistRank.Row row,long tag,String feature,String name){
         if(name.isEmpty()){Ui.toast(this,"请输入标签名称");return;}
@@ -356,23 +367,23 @@ public final class AssistActivity extends BaseGalleryActivity {
                         tags.removeIf(tag->hidden.contains(tag.id)||AssistRank.reservedRating(tag.name));
                         if(tags.isEmpty()){Ui.toast(this,"没有可添加的标签");return;}
                         searchable(this,"忽略已有标签",tags,t->t.name,t->ignoreGlobally(new AssistStore.Ignore(t.id,null,t.name),true));
-                    });else{
+                    });else work(()->{
                         Set<String> hidden=new HashSet<>();for(AssistStore.Ignore rule:saved)if(rule.feature()!=null)hidden.add(rule.feature());
                         List<AssistRank.Feature> available=new ArrayList<>();
-                        for(AssistRank.Feature f:features)if(AssistRank.linkable(f)&&!hidden.contains(f.key()))available.add(f);
+                        for(AssistRank.Feature f:AssistRank.load(this,engine))if(AssistRank.linkable(f)&&!hidden.contains(f.key()))available.add(f);
                         for(AssistRank.Feature f:List.of(AssistRank.R16,AssistRank.R18))if(!hidden.contains(f.key()))available.add(f);
-                        searchable(this,"忽略模型特征 · "+engine.title,available,f->{
+                        return available;
+                    },available->searchable(this,"忽略模型特征 · "+engine.title,available,f->{
                             String title=new AssistStore.Ignore(0,f.key(),f.label).title();
                             return f.label.equals(f.key)?title:title+" · "+f.key;
-                        },f->ignoreGlobally(new AssistStore.Ignore(0,f.key(),f.label),true));
-                    }
+                        },f->ignoreGlobally(new AssistStore.Ignore(0,f.key(),f.label),true)));
                 }).setNegativeButton("关闭",null).show());
     }
     private String pendingImport;
     private void chooseEngine(){
         if(AssistScanService.running||busy||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
         new AlertDialog.Builder(this).setTitle("识别模型")
-                .setSingleChoiceItems(new String[]{AssistEngine.WD.title,AssistEngine.PIXAI.title+"（较慢）"},engine.ordinal(),(d,i)->{
+                .setSingleChoiceItems(Arrays.stream(AssistEngine.values()).map(model->model.title).toArray(String[]::new),engine.ordinal(),(d,i)->{
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
                         loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
@@ -382,6 +393,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void exclusions(){
         work(()->{
+            List<AssistRank.Feature> features=AssistRank.load(this,engine);
             Map<String,List<Models.MediaItem>> grouped=new LinkedHashMap<>();
             for(Models.MediaItem m:images){
                 for(long id:store.tagsFor(m.id,true))grouped.computeIfAbsent("t"+id,k->new ArrayList<>()).add(m);

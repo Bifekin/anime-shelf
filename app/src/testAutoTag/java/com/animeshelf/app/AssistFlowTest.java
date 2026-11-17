@@ -24,6 +24,7 @@ public class AssistFlowTest {
     @Before public void reset()throws Exception{
         new ActivitySmokeTest().setup();
         context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);store=new AssistStore(db);
+        AssistEngine.WD.select(context);
         features=AssistRank.load(context);store.start("run","scope");
     }
     private Models.MediaItem picture(String name,String path,String... scores){
@@ -43,6 +44,21 @@ public class AssistFlowTest {
     private AssistRank.Result forImages(Models.MediaItem... m){return AssistRank.recommend(store,features,Arrays.asList(m),()->false);}
     private List<String> labels(List<AssistRank.Row> rows){List<String> names=new ArrayList<>();for(AssistRank.Row row:rows)names.add(row.title);return names;}
     private Set<Long> tags(Models.MediaItem m){return store.tagsFor(m.id,false);}
+    @Test public void harukaAddsIndependentRatingAndArtistCandidatesWithoutChangingFormalTags()throws Exception{
+        Models.MediaItem image=picture("haruka","Pictures/");
+        AssistStore haruka=new AssistStore(db,AssistEngine.HARUKA);
+        features=AssistRank.load(context,haruka.engine);
+        String request=haruka.engine.request("selection:test");
+        assertEquals(haruka.engine,AssistEngine.ofRequest(request));assertEquals("selection:test",AssistEngine.payload(request));
+        haruka.start("haruka",request);
+        assertTrue(haruka.cache(image,"digest",AssistStore.pack(values("blue_sky=230","hatsune_miku=241","kantoku=82",
+                "rating_e=195","rating_q=190","rating_g=10","rating_s=8")),"haruka"));
+        AssistRank.Result result=AssistRank.recommend(haruka,features,List.of(image),()->false);
+        assertEquals(List.of("蓝天"),labels(result.novel));assertEquals(List.of("初音未来"),labels(result.characters));
+        assertEquals(List.of("kantoku"),labels(result.artists));assertEquals(List.of("R16","R18"),labels(result.ratings));
+        assertTrue(tags(image).isEmpty());assertEquals(0,db.getMedia(image.id).rating);
+        haruka.engine.select(context);assertEquals(AssistEngine.HARUKA,AssistEngine.selected(context));
+    }
     @Test public void disjointBatchesFindUnseenTagsAndNeverUseRatingOrCharacterAsTag()throws Exception{
         long sky=db.createTag("蓝天");
         Models.MediaItem a=picture("a","Pictures/Day/","blue_sky=244","twintails=230");

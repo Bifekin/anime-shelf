@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** The model collections are fixed. A photo can appear in both. */
+/** One collection per model; a photo can appear in multiple collections. */
 final class ModelRecommendationBrowser extends GridView {
     private static final String SORT_KEY="modelRecommendations";
     private final Activity activity;

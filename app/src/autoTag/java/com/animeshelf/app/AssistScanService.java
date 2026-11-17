@@ -110,6 +110,13 @@ public final class AssistScanService extends Service {
         if(ids!=null)ids=new ArrayList<>(new LinkedHashSet<>(ids));
         int[] known=ids==null?store.counts(query):store.counts(ids);
         int total=known[0],cached=known[1],done=0,failed=0;
+        android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+        android.app.ActivityManager memory=getSystemService(android.app.ActivityManager.class);
+        android.app.ActivityManager.MemoryInfo available=new android.app.ActivityManager.MemoryInfo();
+        if(memory!=null)memory.getMemoryInfo(available);
+        boolean conserve=available.lowMemory||power!=null&&(power.isPowerSaveMode()
+                ||power.getCurrentThermalStatus()>=android.os.PowerManager.THERMAL_STATUS_MODERATE);
+        int threads=cpuThreads(total-cached,Runtime.getRuntime().availableProcessors(),conserve);
         store.progress(token,cached,0,total);
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0;
         byte[] buffer=new byte[128*1024];WdModel model=null;
@@ -128,7 +135,7 @@ public final class AssistScanService extends Service {
                     if(digest==null||stop.getAsBoolean())break;
                     byte[] scores=store.digest(digest);
                     if(scores==null){
-                        if(model==null){model=new WdModel(this,store.engine);activeModel=model;}
+                        if(model==null){model=new WdModel(this,store.engine,threads);activeModel=model;}
                         try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
                     }
                     if(scores==null)break;
@@ -143,6 +150,10 @@ public final class AssistScanService extends Service {
             }
         }finally{activeModel=null;if(model!=null)model.close();}
         store.progress(token,cached+done,failed,total);return new int[]{done,failed};
+    }
+    static int cpuThreads(int remaining,int cores,boolean conserve){
+        if(conserve||remaining<4||cores<4)return 1;
+        return remaining>=16&&cores>=8?4:2;
     }
     @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
     @Override public void onDestroy(){if(running)requestPause(this);worker.shutdownNow();super.onDestroy();}

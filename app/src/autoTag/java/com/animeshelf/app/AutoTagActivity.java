@@ -168,7 +168,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
                     .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
                     .setNegativeButton("取消",null);
-            if(enabled==null)dialog.setMessage("画师候选使用 PixAI 的画师词表。解除手动关联不会修改已经确认的画师标签。");
+            if(enabled==null)dialog.setMessage("画师候选使用当前模型的画师词表，需要 Haruka 或 PixAI。解除手动关联不会修改已经确认的画师标签。");
             else dialog.setMessage("示例推荐会参考已确认的示例和排除记录。解除关联只移除手动设置。")
                     .setPositiveButton(enabled?"关闭示例推荐":"开启示例推荐",(d,w)->work(()->{assist.personal(tag,!enabled);return true;},ok->Ui.toast(this,"设置已保存")));
             dialog.show();
@@ -180,7 +180,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             AssistStore assist=new AssistStore(db,engine());
             if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请单独维护");
             boolean artist=AssistRank.artistTags(assist,draft).contains(tag),role=AssistRank.characterTags(assist).contains(tag);
-            if(artist&&assist.engine!=AssistEngine.PIXAI)throw new IllegalArgumentException("画师关联需要 PixAI，请在推荐标签页切换模型");
+            if(artist&&!assist.engine.supportsArtists())throw new IllegalArgumentException("画师关联需要 Haruka 或 PixAI，请在推荐标签页切换模型");
             List<AssistRank.Feature> out=new ArrayList<>();
             for(AssistRank.Feature f:AssistRank.load(this,assist.engine))if(AssistRank.linkable(f)&&(!artist||AssistRank.artist(f))&&(!role||AssistRank.role(f)))out.add(f);
             out.sort(Comparator.comparing(f->f.label));
@@ -273,8 +273,8 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             List<AssistRank.Feature> vocabulary=AssistRank.load(this,engine);
             List<AssistRank.Feature> linked=AssistRank.featuresFor(assist,vocabulary,tag);
             boolean artist=AssistRank.artistTags(assist,draft).contains(tag)||linked.stream().anyMatch(AssistRank::artist);
-            if(artist&&engine!=AssistEngine.PIXAI)throw new IllegalArgumentException("画师候选需要 PixAI，请在推荐标签页切换模型");
-            if(artist&&linked.stream().noneMatch(AssistRank::artist))throw new IllegalArgumentException("请先在右上角关联 PixAI 的画师名称");
+            if(artist&&!engine.supportsArtists())throw new IllegalArgumentException("画师候选需要 Haruka 或 PixAI，请在推荐标签页切换模型");
+            if(artist&&linked.stream().noneMatch(AssistRank::artist))throw new IllegalArgumentException("请先在右上角关联当前模型的画师名称");
             AssistRank.Backfill recognition=AssistRank.backfill(assist,vocabulary,current,tag,sample,hidden,stopped);
             Map<Long,Integer> wd=recognition.scores();
             AutoTagRank.Result visual=artist?new AutoTagRank.Result(Collections.emptyList(),0,0):AutoTagRank.rank(store,current,tag,sample,hidden,stopped);

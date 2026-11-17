@@ -430,8 +430,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     private void thumbnailStates(List<Models.MediaItem> rows){
-        String modelRead=BuildConfig.AUTO_TAG?",(m.is_video=0 AND ("+AssistStore.cached(AssistEngine.WD)
-                +" OR "+AssistStore.cached(AssistEngine.PIXAI)+"))":",0";
+        String modelRead=BuildConfig.AUTO_TAG?",(m.is_video=0 AND ("+AssistStore.ANY_CACHED+"))":",0";
         for(int start=0;start<rows.size();start+=240){
             List<String> args=new ArrayList<>();java.util.Map<Long,Models.MediaItem> items=new java.util.HashMap<>();
             for(int i=start;i<Math.min(start+240,rows.size());i++){

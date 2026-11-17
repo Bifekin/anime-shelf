@@ -14,7 +14,7 @@ import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Optional, portable WD and PixAI scores. Imported scores need a verified media identity. */
+/** Optional model scores. Imported scores need a verified media identity. */
 final class ModelRecommendationArchive {
     static final String FLAG="hasModelRecommendations", PAYLOAD="modelRecommendations";
     static final String PENDING="restored-score:";
@@ -22,9 +22,10 @@ final class ModelRecommendationArchive {
 
     static boolean available(SQLiteDatabase db){
         if(!BuildConfig.AUTO_TAG)return false;
-        try(Cursor cursor=db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (?,?)",
-                new String[]{AssistEngine.WD.table,AssistEngine.PIXAI.table})){
-            return cursor.moveToFirst()&&cursor.getInt(0)==2;
+        String[] tables=Arrays.stream(AssistEngine.values()).map(engine->engine.table).toArray(String[]::new);
+        try(Cursor cursor=db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("
+                +BulkMetadataEdit.marks(tables.length)+")",tables)){
+            return cursor.moveToFirst()&&cursor.getInt(0)==tables.length;
         }
     }
     static boolean hasData(SQLiteDatabase db){
@@ -130,21 +131,28 @@ final class ModelRecommendationArchive {
     static void reconnect(Context context,AppDatabase library,BooleanSupplier stopped)throws Exception{
         SQLiteDatabase db=library.getWritableDatabase();
         byte[] buffer=new byte[128*1024];
-        String wd=AssistEngine.WD.table,pixai=AssistEngine.PIXAI.table,pending="'"+PENDING+"'";
-        // At most one read per image even when both models have a pending result.
-        String sql="SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height,w.digest,p.digest,("+AutoTagStore.LIVE+") FROM ("
-                +"SELECT * FROM (SELECT media_id FROM "+wd+" WHERE uri="+pending+" AND media_id>? ORDER BY media_id LIMIT 48)"
-                +" UNION SELECT * FROM (SELECT media_id FROM "+pixai+" WHERE uri="+pending+" AND media_id>? ORDER BY media_id LIMIT 48)) waiting"
-                +" JOIN media m ON m.id=waiting.media_id"
-                +" LEFT JOIN "+wd+" w ON w.media_id=m.id AND w.uri="+pending
-                +" LEFT JOIN "+pixai+" p ON p.media_id=m.id AND p.uri="+pending
-                +" ORDER BY waiting.media_id LIMIT 48";
+        AssistEngine[] engines=AssistEngine.values();String pending="'"+PENDING+"'";
+        // At most one read per image, even when several models have pending results.
+        StringBuilder columns=new StringBuilder(),joins=new StringBuilder();StringJoiner waiting=new StringJoiner(" UNION ");
+        for(int i=0;i<engines.length;i++){
+            String table=engines[i].table,alias="score"+i;
+            columns.append(',').append(alias).append(".digest");
+            joins.append(" LEFT JOIN ").append(table).append(' ').append(alias).append(" ON ").append(alias)
+                    .append(".media_id=m.id AND ").append(alias).append(".uri=").append(pending);
+            waiting.add("SELECT * FROM (SELECT media_id FROM "+table+" WHERE uri="+pending+" AND media_id>? ORDER BY media_id LIMIT 48)");
+        }
+        String sql="SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height,("+AutoTagStore.LIVE+")"+columns
+                +" FROM ("+waiting+") waiting JOIN media m ON m.id=waiting.media_id"+joins+" ORDER BY waiting.media_id LIMIT 48";
         long last=0;
         while(!stopped.getAsBoolean()){
             List<Pending> page=new ArrayList<>();
-            try(Cursor rows=db.rawQuery(sql,new String[]{""+last,""+last})){
-                while(rows.moveToNext())page.add(new Pending(rows.getLong(0),rows.getString(1),rows.getLong(2),
-                        rows.getLong(3),rows.getInt(4),rows.getInt(5),rows.getString(6),rows.getString(7),rows.getInt(8)!=0));
+            String[] args=new String[engines.length];Arrays.fill(args,""+last);
+            try(Cursor rows=db.rawQuery(sql,args)){
+                while(rows.moveToNext()){
+                    String[] digests=new String[engines.length];for(int i=0;i<digests.length;i++)digests[i]=rows.getString(7+i);
+                    page.add(new Pending(rows.getLong(0),rows.getString(1),rows.getLong(2),rows.getLong(3),
+                            rows.getInt(4),rows.getInt(5),rows.getInt(6)!=0,digests));
+                }
             }
             if(page.isEmpty())break;
             for(Pending row:page){
@@ -155,8 +163,7 @@ final class ModelRecommendationArchive {
                 try{actual=StorageAccess.hash(context,Uri.parse(row.uri()),stopped,buffer);}
                 catch(IOException|SecurityException unavailable){continue;}
                 if(actual==null||stopped.getAsBoolean())return;
-                reconnectScore(db,AssistEngine.WD,row,row.wd(),actual);
-                reconnectScore(db,AssistEngine.PIXAI,row,row.pixai(),actual);
+                for(int i=0;i<engines.length;i++)reconnectScore(db,engines[i],row,row.digests()[i],actual);
             }
         }
     }
@@ -175,7 +182,7 @@ final class ModelRecommendationArchive {
         db.update(engine.table,values,condition,args);
     }
 
-    private record Pending(long id,String uri,long bytes,long modified,int width,int height,String wd,String pixai,boolean live) {}
+    private record Pending(long id,String uri,long bytes,long modified,int width,int height,boolean live,String[] digests) {}
     private static boolean validDigest(String digest){return digest!=null&&digest.matches("[0-9a-f]{64}");}
 
 }

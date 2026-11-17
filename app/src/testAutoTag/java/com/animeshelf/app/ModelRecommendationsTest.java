@@ -42,6 +42,7 @@ public class ModelRecommendationsTest {
         Models.MediaItem both=picture("both",1),stale=picture("stale",2);
         score(both,AssistEngine.WD,"blue_sky",240);
         score(both,AssistEngine.PIXAI,"blue_sky",220,"short_hair",210);
+        score(both,AssistEngine.HARUKA,"blue_sky",215,"rating_g",200);
         score(stale,AssistEngine.PIXAI,"blue_sky",220);
         db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{stale.id});
 
@@ -57,19 +58,22 @@ public class ModelRecommendationsTest {
             menu.findViewById(R.id.navigationModelRecommendations).performClick();
             ActivitySmokeTest.drain();
             GridView cards=(GridView)((ViewGroup)activity.findViewById(R.id.content)).getChildAt(0);
-            assertEquals(2,cards.getCount());
+            assertEquals(3,cards.getCount());
             cards.performItemClick(null,0,cards.getAdapter().getItemId(0));
             Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(GalleryActivity.class.getName(),opened.getComponent().getClassName());
             LibraryQuery query=LibraryQuery.parse(opened.getStringExtra("query"));
-            assertEquals(AssistEngine.PIXAI.id,query.rule);
+            assertEquals(AssistEngine.HARUKA.id,query.rule);
             assertEquals(List.of(both.id),query.ids(db));
         }
         ModelRecommendationDetails.Comparison comparison=ModelRecommendationDetails.read(context,both.id);
         ModelRecommendationDetails.Row sky=comparison.rows().stream().filter(row->row.label().equals("蓝天")).findFirst().orElseThrow();
-        assertEquals(Integer.valueOf(240),sky.wd());assertEquals(Integer.valueOf(220),sky.pixai());
+        assertEquals(Integer.valueOf(240),sky.score(AssistEngine.WD));assertEquals(Integer.valueOf(220),sky.score(AssistEngine.PIXAI));
+        assertEquals(Integer.valueOf(215),sky.score(AssistEngine.HARUKA));
         ModelRecommendationDetails.Row hair=comparison.rows().stream().filter(row->row.label().equals("短发")).findFirst().orElseThrow();
-        assertNull(hair.wd());assertEquals(Integer.valueOf(210),hair.pixai());
+        assertNull(hair.score(AssistEngine.WD));assertEquals(Integer.valueOf(210),hair.score(AssistEngine.PIXAI));
+        assertEquals(Integer.valueOf(200),comparison.rows().stream().filter(row->row.label().equals("普通（G）"))
+                .findFirst().orElseThrow().score(AssistEngine.HARUKA));
         assertTrue(ModelRecommendationDetails.read(context,stale.id).rows().isEmpty());
         assertTrue(db.getTagsForMedia(both.id).isEmpty());
         try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
@@ -89,6 +93,7 @@ public class ModelRecommendationsTest {
         Models.MediaItem same=picture("same",1),changed=picture("changed",2);
         score(same,AssistEngine.WD,"blue_sky",240);
         score(same,AssistEngine.PIXAI,"short_hair",210);
+        score(same,AssistEngine.HARUKA,"rating_g",200);
         score(changed,AssistEngine.WD,"blue_sky",240);
         db.addTagToMedia(same.id,"手工标签","MANUAL",1);
         Uri full=archive(true),plain=archive(false);
@@ -99,8 +104,8 @@ public class ModelRecommendationsTest {
         restore(full,false,0);
         assertEquals(0,countScores());
 
-        restore(full,true,3);
-        assertEquals(3,countScores());
+        restore(full,true,4);
+        assertEquals(4,countScores());
         assertNull(new AssistStore(db).cachedScore(same.id));
         File moved=new File(context.getCacheDir(),"moved.jpg");
         Files.move(new File(same.path).toPath(),moved.toPath());
@@ -112,7 +117,8 @@ public class ModelRecommendationsTest {
         ModelRecommendationArchive.reconnect(context,db,()->false);
         assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.WD).ids(db));
         assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.PIXAI).ids(db));
-        assertEquals(2,countScores());
+        assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.HARUKA).ids(db));
+        assertEquals(3,countScores());
         assertEquals("手工标签",db.getTagsForMedia(same.id).get(0).name);
         assertFalse(new File(context.getCacheDir(),"moved.xmp").exists());
     }
@@ -142,11 +148,12 @@ public class ModelRecommendationsTest {
         Models.MediaItem image=picture("trash",1);
         score(image,AssistEngine.WD,"blue_sky",240);
         score(image,AssistEngine.PIXAI,"short_hair",210);
+        score(image,AssistEngine.HARUKA,"rating_g",200);
         FileOperations files=new FileOperations(context);
         files.trash(image,null);
         LibraryQuery trash=new LibraryQuery();trash.filter="trash";
         assertTrue(trash.page(db,0,1).get(0).modelRead);
-        assertEquals(2,countScores());
+        assertEquals(3,countScores());
         for(AssistEngine engine:AssistEngine.values()){
             LibraryQuery collection=ModelRecommendationBrowser.query(engine);
             assertEquals(0,collection.count(db));
@@ -210,7 +217,7 @@ public class ModelRecommendationsTest {
     }
 
     private int countScores(){
-        return NavigationMenu.scalar(db,"SELECT (SELECT count(*) FROM assist_scores)+(SELECT count(*) FROM assist_pixai_scores)");
+        return NavigationMenu.scalar(db,"SELECT (SELECT count(*) FROM assist_scores)+(SELECT count(*) FROM assist_pixai_scores)+(SELECT count(*) FROM assist_haruka_scores)");
     }
     private Uri archive(boolean models)throws Exception{
         File file=File.createTempFile("recommendations-",".zip",context.getCacheDir());
