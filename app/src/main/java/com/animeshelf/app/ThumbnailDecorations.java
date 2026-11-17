@@ -11,8 +11,8 @@ import java.util.Collections;
 
 /** One set of artwork and proportions for the gallery and its order editor. */
 final class ThumbnailDecorations {
-    private static final int[] BADGES={R.id.badgeFav,R.id.badgeTags,R.id.badgeMetadataPending,R.id.badgeOffline};
-    private static final String[] SYMBOLS={"heart","tag","sync","offline"};
+    private static final int[] BADGES={R.id.badgeFav,R.id.badgeTags,R.id.badgeModelRead,R.id.badgeMetadataPending,R.id.badgeOffline};
+    private static final String[] SYMBOLS={"heart","tag","modelRead","sync","offline"};
 
     static int side(GridView grid,int columns){
         int width=grid.getWidth()>0?grid.getWidth():grid.getResources().getDisplayMetrics().widthPixels;
@@ -37,7 +37,7 @@ final class ThumbnailDecorations {
             stateSize.setMargins(inset,inset,inset,inset);
             state.setLayoutParams(stateSize);
         }
-        boolean[] flags={item.favorite,item.hasTags,item.metadataPending,item.offline};
+        boolean[] flags={item.favorite,item.hasTags,item.modelRead,item.metadataPending,item.offline};
         for(int i=0;i<BADGES.length;i++){
             View badge=tile.findViewById(BADGES[i]);
             ViewGroup.LayoutParams size=badge.getLayoutParams();
@@ -52,7 +52,7 @@ final class ThumbnailDecorations {
                 :"CONFLICT".equals(item.metadataSaveState)?"元数据冲突，待处理":"元数据待保存");
         TextView video=tile.findViewById(R.id.badgeVideo);
         FrameLayout.LayoutParams videoSize=(FrameLayout.LayoutParams)video.getLayoutParams();
-        int videoTop=scale(tile,side,item.favorite||item.hasTags||item.metadataPending||item.offline?22:6);
+        int videoTop=scale(tile,side,item.favorite||item.hasTags||item.modelRead||item.metadataPending||item.offline?22:6);
         if(videoSize.topMargin!=videoTop){videoSize.topMargin=videoTop;video.setLayoutParams(videoSize);}
         video.setText("视频");
         video.setVisibility(visible&&item.video&&!item.offline?View.VISIBLE:View.GONE);

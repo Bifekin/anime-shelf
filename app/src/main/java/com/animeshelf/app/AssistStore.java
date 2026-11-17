@@ -18,6 +18,37 @@ final class AssistStore {
                 +" AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
                 +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height";
     }
+    static String cached(AssistEngine engine){
+        return "EXISTS(SELECT 1 FROM "+engine.table+" w WHERE "+revision(engine)+")";
+    }
+
+    static boolean hasScoresAt(SQLiteDatabase db,long id,String uri){
+        for(AssistEngine engine:AssistEngine.values()){
+            try(Cursor rows=db.rawQuery("SELECT 1 FROM "+engine.table+" WHERE media_id=? AND model=? AND uri=?",
+                    new String[]{""+id,engine.id,uri})){
+                if(rows.moveToFirst())return true;
+            }
+        }
+        return false;
+    }
+
+    /** Called inside the verified trash/restore commit. No model work or score blob reads. */
+    static void relocateTrashScores(SQLiteDatabase db,Models.MediaItem from,Models.MediaItem to,
+                                    long sourceModified,String digest,String legacyUri){
+        for(AssistEngine engine:AssistEngine.values()){
+            db.execSQL("UPDATE "+engine.table+" SET uri=?,modified=? WHERE media_id=? AND model=?"
+                            +" AND bytes=? AND width=? AND height=? AND ("
+                            +"(uri=? AND ((? IS NULL AND modified=?) OR digest=?)) OR (uri=? AND digest=?))",
+                    new Object[]{to.uri,to.dateModified,from.id,engine.id,to.size,to.width,to.height,
+                            from.uri,digest,sourceModified,digest,legacyUri,digest});
+            if(legacyUri!=null&&!legacyUri.equals(from.uri)&&legacyUri.equals(to.uri)){
+                // An old score at the original path could appear current again by URI alone.
+                db.execSQL("DELETE FROM "+engine.table+" WHERE media_id=? AND model=? AND uri=?"
+                                +" AND (? IS NULL OR digest IS NULL OR digest<>? OR bytes<>? OR width<>? OR height<>?)",
+                        new Object[]{from.id,engine.id,legacyUri,digest,digest,to.size,to.width,to.height});
+            }
+        }
+    }
     String join(){return " LEFT JOIN "+engine.table+" w ON "+revision(engine);}
     SQLiteDatabase db(){return library.getWritableDatabase();}
     static void installScores(SQLiteDatabase db){

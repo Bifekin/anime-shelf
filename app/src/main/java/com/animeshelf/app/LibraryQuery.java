@@ -68,7 +68,7 @@ public final class LibraryQuery {
             case "modelRecommendations":
                 AssistEngine engine=AssistEngine.byId(rule);
                 if(!BuildConfig.AUTO_TAG||engine==null)w+=" AND 0";
-                else w+=" AND m.is_video=0 AND EXISTS(SELECT 1 FROM "+engine.table+" w WHERE "+AssistStore.revision(engine)+")";
+                else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
                 break;
             case "filter":break;
             default:throw new IllegalArgumentException("未知浏览类型");

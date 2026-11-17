@@ -117,6 +117,75 @@ public class ModelRecommendationsTest {
         assertFalse(new File(context.getCacheDir(),"moved.xmp").exists());
     }
 
+    @Test public void thumbnailShowsEitherModelAndClearsTheBadgeWhenRecycled()throws Exception{
+        picture("blank",1);
+        Models.MediaItem wd=picture("wd",2),pixai=picture("pixai",3),stale=picture("stale",4);
+        score(wd,AssistEngine.WD); // Even if no feature passes the recommendation threshold.
+        score(pixai,AssistEngine.PIXAI,"short_hair",210);
+        score(stale,AssistEngine.WD,"blue_sky",240);
+        db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{stale.id});
+        LibraryQuery query=new LibraryQuery();query.sort="name";
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            MediaAdapter adapter=new MediaAdapter(host.get());adapter.setItems(query.page(db,0,10));
+            GridView grid=new GridView(host.get());View tile=null;
+            for(int i=0;i<adapter.getCount();i++){
+                Models.MediaItem image=adapter.getItem(i);tile=adapter.getView(i,tile,grid);
+                View badge=tile.findViewById(R.id.badgeModelRead);
+                assertSame(tile.findViewById(R.id.badgeStateRow),badge.getParent());
+                assertEquals(image.name,image.id==wd.id||image.id==pixai.id?View.VISIBLE:View.GONE,badge.getVisibility());
+            }
+            assertEquals(4,adapter.getCount());
+        }
+    }
+
+    @Test public void trashHidesBothModelsUntilRestoreAndPurgeRemovesTheirScores()throws Exception{
+        Models.MediaItem image=picture("trash",1);
+        score(image,AssistEngine.WD,"blue_sky",240);
+        score(image,AssistEngine.PIXAI,"short_hair",210);
+        FileOperations files=new FileOperations(context);
+        files.trash(image,null);
+        LibraryQuery trash=new LibraryQuery();trash.filter="trash";
+        assertTrue(trash.page(db,0,1).get(0).modelRead);
+        assertEquals(2,countScores());
+        for(AssistEngine engine:AssistEngine.values()){
+            LibraryQuery collection=ModelRecommendationBrowser.query(engine);
+            assertEquals(0,collection.count(db));
+            collection.filter="trash";assertEquals(0,collection.count(db));
+            assertNotNull(new AssistStore(db,engine).cachedScore(image.id));
+        }
+        files.restore(image,null);
+        for(AssistEngine engine:AssistEngine.values()){
+            assertEquals(List.of(image.id),ModelRecommendationBrowser.query(engine).ids(db));
+        }
+        assertTrue(new File(image.path).isFile());
+        files.trash(image,null);
+        new TrashPurger(context).purge(image.id,null);
+        assertEquals(0,countScores());assertNull(db.getMedia(image.id));
+    }
+
+    @Test public void restoresTrialNineScoresOnlyWhenTheTrashFileStillMatches()throws Exception{
+        Models.MediaItem same=picture("same-old",1),changed=picture("changed-old",2);
+        FileOperations files=new FileOperations(context){
+            @Override boolean nativeMovesAvailable(){return true;}
+            @Override boolean moveLocal(File from,File to)throws java.io.IOException{
+                Files.move(from.toPath(),to.toPath());return true;
+            }
+        };
+        for(Models.MediaItem image:List.of(same,changed)){
+            score(image,AssistEngine.WD,"blue_sky",240);
+            files.trash(image,null);
+            db.getWritableDatabase().execSQL("UPDATE assist_scores SET uri=?,modified=? WHERE media_id=?",
+                    new Object[]{image.uri,image.dateModified,image.id});
+        }
+        File edited=new File(db.getMedia(changed.id).path);
+        Files.write(edited.toPath(),new byte[]{99,3,4});
+        assertTrue(edited.setLastModified(changed.dateModified));
+        files.restore(same,null);files.restore(changed,null);
+        assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.WD).ids(db));
+        assertNull(new AssistStore(db).cachedScore(changed.id));
+        assertArrayEquals(new byte[]{99,3,4},Files.readAllBytes(new File(changed.path).toPath()));
+    }
+
     @Test public void restoreChoiceIsOfferedOnlyForArchivesWithModelData()throws Exception{
         score(picture("archived",1),AssistEngine.WD,"blue_sky",240);
         Uri full=archive(true),plain=archive(false);
@@ -168,7 +237,8 @@ public class ModelRecommendationsTest {
         Models.MediaItem item=new Models.MediaItem();
         item.name=file.getName();item.path=file.getPath();item.uri=Uri.fromFile(file).toString();
         item.relativePath="Pictures/";item.volume="primary";item.mime="image/jpeg";
-        item.size=file.length();item.dateModified=10;item.width=64;item.height=64;
+        assertTrue(file.setLastModified(1701234567000L));
+        item.size=file.length();item.dateModified=file.lastModified();item.width=64;item.height=64;
         return db.getMedia(db.upsertMedia(item));
     }
     private void score(Models.MediaItem image,AssistEngine engine,Object... features)throws Exception{

@@ -28,7 +28,7 @@ public final class Models {
         public boolean favorite;
         public int rating;
         public boolean analyzed,metadataRead;
-        public boolean hasTags,metadataPending;
+        public boolean hasTags,metadataPending,modelRead;
         public String metadataSaveState="SAVED";
     }
 

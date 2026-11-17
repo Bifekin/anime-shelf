@@ -374,6 +374,9 @@ public class FileOperations {
         synchronized(SidecarManager.LOCK){return db.getMedia(transferLocked(db.getMedia(m.id),dest,name,move,trash?1:0,trash?"TRASH":move?"MOVE":"COPY",p));}
     }
     long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p)throws Exception{
+        return transferLocked(m,dest,name,move,targetState,operation,p,null);
+    }
+    private long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p,String legacyTrashUri)throws Exception{
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND operation='PURGE' AND status='PURGING'",new String[]{""+m.id})){if(q.moveToFirst())throw new IOException("此图片已开始永久清理，请先完成剩余清理");}
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED')",new String[]{""+m.id})){if(q.moveToFirst())throw new IOException("此图片有未完成的文件任务，请先恢复任务后重试");}
@@ -459,6 +462,14 @@ public class FileOperations {
             next.dateModified=keepModified;
             long verifiedSize=payload.optLong("imageSize",imageProof.optLong("size",newImage.size()));
             next.size=verifiedSize;
+            String scoreDigest=imageProof.optString("sha256",null);
+            if(BuildConfig.AUTO_TAG&&legacyTrashUri!=null&&!legacyTrashUri.equals(m.uri)&&scoreDigest==null
+                    &&AssistStore.hasScoresAt(db.getReadableDatabase(),m.id,legacyTrashUri)){
+                // Trial 9 kept the score at the original address. A fast rename supplies only file identity.
+                try{scoreDigest=digest(newImage);}
+                catch(IOException|SecurityException unreadable){scoreDigest=null;}
+                if(scoreDigest!=null)checkFileState(newImage,imageProof);
+            }
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
             try{
                 if(move){
@@ -469,6 +480,8 @@ public class FileOperations {
                     values.put("date_modified",keepModified);values.put("size",verifiedSize);
                     values.put("deleted",targetState);values.put("trashed_at",targetState==1?System.currentTimeMillis():0);
                     sql.update("media",values,"id=?",new String[]{""+m.id});
+                    if(BuildConfig.AUTO_TAG&&archive&&!m.video)
+                        AssistStore.relocateTrashScores(sql,m,next,sourceModified,scoreDigest,legacyTrashUri);
                 }else{
                     // Clone the current library snapshot, including technical metadata,
                     // without re-importing an older or externally changed XMP.
@@ -556,7 +569,7 @@ public class FileOperations {
         if(old==null)throw new IOException("缺少可核实的回收站来源，文件已保留");
         Models.MediaItem original=new Models.MediaItem();original.path=old.getString("oldPath");original.volume=old.getString("oldVolume");original.relativePath=old.getString("oldRelative");original.documentParent=old.optString("oldParent");
         StorageAccess.Ref target=storage.writableDirectory(original);
-        transferLocked(m,target,old.getString("oldName"),true,0,"RESTORE",p);
+        transferLocked(m,target,old.getString("oldName"),true,0,"RESTORE",p,old.optString("oldUri",null));
         }
     }
     private void verifyCommitted(JSONObject payload,String key,String hashKey)throws Exception{

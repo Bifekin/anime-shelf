@@ -50,7 +50,7 @@ public class AssistFlowTest {
         assertEquals(List.of("蓝天"),labels(forImages(a).known));assertEquals(List.of("双马尾"),labels(forImages(a).novel));
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a)))));
         AssistRank.Result two=forImages(b);
-        assertTrue(two.known.isEmpty());assertEquals(Set.of("夜景","短发","和服"),new HashSet<>(labels(two.novel)));
+        assertTrue(two.known.isEmpty());assertEquals(List.of("短发","和服","夜景"),labels(two.novel));
         assertEquals(List.of("R18"),labels(two.ratings));assertEquals(Set.of(b.id),two.ratings.get(0).scores.keySet());assertTrue(tags(b).isEmpty());
     }
     @Test public void confirmOnlySelectedAndUndoLeavesOriginalOrReaddedRelations()throws Exception{
@@ -176,9 +176,9 @@ public class AssistFlowTest {
         Models.MediaItem b=picture("second","Pictures/","hatsune_miku=243","hakurei_reimu=210");
         AssistRank.Result result=forImages(a,b);
         assertTrue(result.known.isEmpty());assertTrue(result.novel.isEmpty());
-        assertEquals(List.of("初音未来","博丽灵梦"),labels(result.characters));
-        assertEquals(Set.of(a.id,b.id),result.characters.get(0).scores.keySet());
-        assertEquals(Set.of(a.id),result.characters.get(1).scores.keySet());
+        assertEquals(List.of("博丽灵梦","初音未来"),labels(result.characters));
+        assertEquals(Set.of(a.id),result.characters.get(0).scores.keySet());
+        assertEquals(Set.of(a.id,b.id),result.characters.get(1).scores.keySet());
         assertEquals(2,store.apply(List.of(new AssistStore.Confirmation(role,"character:hatsune_miku","初音未来",List.of(b)),
                 new AssistStore.Confirmation(0,"character:hakurei_reimu","博丽灵梦",List.of(a)))));
         long newRole=store.mappings().get("character:hakurei_reimu");
@@ -188,7 +188,7 @@ public class AssistFlowTest {
         store.reject("character:hakurei_reimu",0,List.of(a),false);
         assertEquals(List.of("初音未来"),labels(forImages(a,b).characters));
         store.reject("character:hakurei_reimu",0,List.of(a),true);
-        assertEquals(List.of("初音未来","博丽灵梦"),labels(forImages(a,b).characters));
+        assertEquals(List.of("博丽灵梦","初音未来"),labels(forImages(a,b).characters));
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),role,List.of(),Set.of(),()->false).scores().keySet());
     }
     @Test public void artistCandidatesRequireAConfidentLeadAndRespectReview()throws Exception{
@@ -253,10 +253,10 @@ public class AssistFlowTest {
         long r16=db.createTag("r-16"),manual=db.createTag("收藏标签");
         db.addTagToMedia(known.id,r16,"MANUAL",1);db.addTagToMedia(a.id,manual,"MANUAL",1);
         AssistRank.Result found=forImages(a,b,c,known,unknown);
-        assertEquals(List.of("R18","R16"),labels(found.ratings));assertTrue(found.novel.isEmpty());assertTrue(found.known.isEmpty());
-        assertEquals(Set.of(a.id,b.id,known.id),found.ratings.get(0).scores.keySet());assertEquals(Set.of(a.id,c.id),found.ratings.get(1).scores.keySet());
+        assertEquals(List.of("R16","R18"),labels(found.ratings));assertTrue(found.novel.isEmpty());assertTrue(found.known.isEmpty());
+        assertEquals(Set.of(a.id,c.id),found.ratings.get(0).scores.keySet());assertEquals(Set.of(a.id,b.id,known.id),found.ratings.get(1).scores.keySet());
         store.reject("rating:R18",0,List.of(a),false);
-        AssistRank.Result rejected=forImages(a,b);assertEquals(Set.of(b.id),rejected.ratings.get(0).scores.keySet());assertEquals(Set.of(a.id),rejected.ratings.get(1).scores.keySet());
+        AssistRank.Result rejected=forImages(a,b);assertEquals(Set.of(a.id),rejected.ratings.get(0).scores.keySet());assertEquals(Set.of(b.id),rejected.ratings.get(1).scores.keySet());
         store.reject("rating:R18",0,List.of(a),true);
         AssistStore.Ignore rule=new AssistStore.Ignore(0,"rating:R18","R18");store.ignore(rule,true);assertEquals(List.of("R16"),labels(forImages(a,b,c).ratings));store.ignore(rule,false);
         assertEquals(4,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R18","R18",List.of(a,known)),

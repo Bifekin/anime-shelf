@@ -102,7 +102,6 @@ final class AssistRank {
         Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
         void add(long id,int score){scores.merge(id,score,Math::max);}
         String key(){if(feature!=null&&(artist(feature)||ratingCandidate(feature)))return feature.key();return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);}
-        int peak(){return Collections.max(scores.values());}
     }
     static final class Result {
         final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>(),ratings=new ArrayList<>();
@@ -278,9 +277,12 @@ final class AssistRank {
         }
         for(Row row:rows.values())(ratingCandidate(row.feature)?result.ratings:row.feature!=null&&artist(row.feature)?result.artists:row.feature!=null&&role(row.feature)?result.characters:
                 row.tag>0?result.known:result.novel).add(row);
-        Comparator<Row> order=Comparator.comparingInt(Row::peak).reversed().thenComparing(Row::key);
+        java.text.Collator names=java.text.Collator.getInstance(Locale.CHINA);
+        names.setStrength(java.text.Collator.PRIMARY);
+        Comparator<Row> order=Comparator.comparing((Row row)->row.title,names)
+                .thenComparing(row->row.title).thenComparing(Row::key);
         result.known.sort(order);result.novel.sort(order);result.characters.sort(order);result.artists.sort(order);
-        result.ratings.sort(Comparator.comparing((Row row)->row.title).reversed());
+        result.ratings.sort(order);
         return result;
     }
     private static void addRatings(Map<String,Row> rows,long image,byte[] raw,List<Feature> features,long r16,long r18,
