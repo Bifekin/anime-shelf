@@ -66,6 +66,10 @@ final class ModelTasks {
     void preparing(String token,int percent){
         db().execSQL("UPDATE model_tasks SET preparing=? WHERE token=? AND state='RUNNING'",new Object[]{percent,token});
     }
+    void note(String token,String message){
+        db().execSQL("UPDATE model_tasks SET message=?,updated=? WHERE token=? AND state='RUNNING'",
+                new Object[]{message,System.currentTimeMillis(),token});
+    }
     void pause(String token){db().execSQL("UPDATE model_tasks SET state='PAUSING' WHERE token=? AND state='RUNNING'",new Object[]{token});}
     void progress(String token,int done,int failed,int total){
         db().execSQL("UPDATE model_tasks SET done=?,failed=?,total=?,preparing=-1,updated=? WHERE token=? AND state IN ('RUNNING','PAUSING')",
@@ -80,7 +84,9 @@ final class ModelTasks {
     }
     boolean usesSelection(String selection){
         String scope="selection:"+selection;
-        try(Cursor c=db().rawQuery("SELECT 1 FROM model_tasks WHERE kind=? AND scope IN (?,?) LIMIT 1",new String[]{RECOGNITION,scope,"pixai:"+scope})){
+        List<String> args=new ArrayList<>();args.add(RECOGNITION);
+        for(AssistEngine engine:AssistEngine.values())args.add(engine.request(scope));
+        try(Cursor c=db().rawQuery("SELECT 1 FROM model_tasks WHERE kind=? AND scope IN ("+BulkMetadataEdit.marks(args.size()-1)+") LIMIT 1",args.toArray(new String[0]))){
             return c.moveToFirst();
         }
     }

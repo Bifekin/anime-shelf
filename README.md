@@ -4,7 +4,9 @@
 
 当前工作版为 **v107**，版本名为 `2.0.11-review`，包名为 `com.animeshelf.app.review`。应用参考 F-Stop 的整理工作流。操作说明见 [APP 指南](docs/APP指南.md)，构建和续接说明见 [开发交接](docs/开发交接.md)。
 
-试验分支 `experiment/auto-tagging` 提供可与 v107 并装的 ARM64 辅助标注版本。标签编辑器可预览和批量应用 R16 / R18 分级候选、角色、PixAI 画师和普通标签，也可以管理全局忽略并用本地索引回查旧图。主菜单「任务 → 模型任务」可查看进度并暂停、续跑。「集合 → 模型推荐标签」可按 WD ViT v3 或 PixAI 浏览已识别图片，图片详情可对比两种模型的候选。备份和还原可分别选择是否包含这些本地识别结果。见 [模型任务](docs/工作版107模型任务试验验证.md)、[批量分级候选](docs/工作版107批量分级候选试验验证.md)和[候选预览、全局忽略与缓存](docs/工作版107推荐预览与忽略试验验证.md)。
+试验分支 `experiment/auto-tagging` 提供可与 v107 并装的 ARM64 辅助标注版本。日常模型默认 Haruka Base 448，保留 WD ViT v3 和 PixAI。标签编辑器可预览和批量应用 R16 / R18 分级候选、角色、画师和普通标签，也可以管理全局忽略并用本地索引回查旧图。主菜单「任务 → 模型任务」可查看进度并暂停、续跑。「集合 → 模型推荐标签」可按三个模型浏览已识别图片，图片详情可对比候选。备份和还原可分别选择是否包含这些本地识别结果。
+
+**最新加速试验为 12**，以 CPU 试验 11 为基础，针对小米 15 Ultra（骁龙 8 Elite）增加 Haruka 的 NPU／GPU 测速和选择。独立包名 `com.animeshelf.app.autotag.gpu`，可保留 CPU 版并装。固定输入图在 12 张本地测试图上与原模型输出完全一致；手机端驱动兼容性、FP16 误差和提速幅度仍待真机验证。详见[试验 12 说明与验证](docs/辅助标注试验12-Haruka加速.md)。
 
 ## 工作版 v107
 
@@ -199,6 +201,8 @@ sh ./gradlew testDebugUnitTest assembleReview lintReview
 ```
 
 工作包：`app/build/outputs/apk/review/app-review.apk`，包名 `com.animeshelf.app.review`，可与 `com.animeshelf.app` 并存。
+
+辅助标注 CPU 试验 11：`assembleAutoTag`；Haruka 加速试验 12：`assembleAutoTagGpu testAutoTagGpuUnitTest lintAutoTagGpu`。加速包只包含 ARM64，使用 ORT 1.29.0、QNN EP 2.7.0 和 QAIRT 2.51.0；CPU 包保留 ORT 1.22.0。GPU／NPU 执行器位于单独进程，异常或超时回退 CPU。模型原始权重仍按需导入或下载。
 
 压缩构建可使用 `assembleRelease lintRelease`。当前 release 配置沿用开发签名，**不是正式发布签名方案**；仓库不包含签名私钥。不同电脑的开发证书可能不同，不能直接覆盖已有安装包，需先规划签名与数据迁移。
 

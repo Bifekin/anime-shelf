@@ -11,7 +11,7 @@ import java.nio.FloatBuffer;
 import java.util.*;
 import java.util.function.*;
 
-final class WdModel implements AutoCloseable {
+final class WdModel implements TagInference {
     static final String URL="https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/790b0e9/model.onnx";
     static final String SHA="35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6";
     static final String PIXAI_URL="https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778/model_int8.onnx";
@@ -39,6 +39,10 @@ final class WdModel implements AutoCloseable {
     private final long[] shape;
     private OrtSession.RunOptions activeRun;
     WdModel(Context context,AssistEngine engine,int threads)throws Exception{
+        this(context,engine,threads,file(context,engine),null);
+    }
+    interface Configure {void apply(OrtSession.SessionOptions options)throws Exception;}
+    WdModel(Context context,AssistEngine engine,int threads,File model,Configure configure)throws Exception{
         this.engine=engine;pixai=engine==AssistEngine.PIXAI;edge=pixai?1008:448;
         input=new float[edge*edge*3];colors=new int[edge*edge];
         tensorBuffer=ByteBuffer.allocateDirect(input.length*Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -48,13 +52,14 @@ final class WdModel implements AutoCloseable {
             options.addConfigEntry("session.intra_op.allow_spinning","0");
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);
             options.setMemoryPatternOptimization(false);
-            session=env.createSession(file(context,engine).getAbsolutePath(),options);
+            if(configure!=null)configure.apply(options);
+            session=env.createSession(model.getAbsolutePath(),options);
         }catch(Exception|OutOfMemoryError e){options.close();throw e;}
     }
-    synchronized void cancel(){
+    @Override public synchronized void cancel(){
         if(activeRun!=null)try{activeRun.setTerminate(true);}catch(OrtException ignored){}
     }
-    byte[] infer(Context context,Uri uri,BooleanSupplier stopped)throws Exception{
+    @Override public byte[] infer(Context context,Uri uri,BooleanSupplier stopped)throws Exception{
         ImageDecoder.Source source="file".equals(uri.getScheme())?ImageDecoder.createSource(new File(Objects.requireNonNull(uri.getPath()))):
                 ImageDecoder.createSource(context.getContentResolver(),uri);
         Bitmap original=ImageDecoder.decodeBitmap(source,(decoder,info,ignored)->{
@@ -93,13 +98,19 @@ final class WdModel implements AutoCloseable {
             synchronized(this){if(stopped.getAsBoolean())return null;activeRun=run;}
             try(OrtSession.Result result=session.run(Collections.singletonMap("input",tensor),Collections.singleton(name),run)){
                 float[] output=((float[][])result.get(name).orElseThrow().getValue())[0];
-                if(output.length!=engine.outputs)throw new IOException("模型输出与词表不一致");
-                byte[] scores=new byte[engine.outputs];
-                for(int i=0;i<scores.length;i++)scores[i]=engine==AssistEngine.HARUKA?HarukaInput.score(output[i]):
-                        (byte)Math.round(255*Math.max(0,Math.min(1,output[i])));
-                return AssistStore.pack(scores);
+                return packScores(engine,output);
             }finally{synchronized(this){activeRun=null;}}
         }
     }
+    static byte[] packScores(AssistEngine engine,float[] output)throws IOException{
+        if(output.length!=engine.outputs)throw new IOException("模型输出与词表不一致");
+        byte[] scores=new byte[engine.outputs];
+        for(int i=0;i<scores.length;i++){
+            if(!Float.isFinite(output[i]))throw new IOException("模型返回无效数值，未保存本张识别结果");
+            scores[i]=engine==AssistEngine.HARUKA?HarukaInput.score(output[i]):(byte)Math.round(255*Math.max(0,Math.min(1,output[i])));
+        }
+        return AssistStore.pack(scores);
+    }
+    String endProfiling()throws OrtException{return session.endProfiling();}
     @Override public void close()throws OrtException{try{session.close();}finally{options.close();}}
 }

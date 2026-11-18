@@ -11,7 +11,10 @@ dependencyResolutionManagement {
         if (providers.gradleProperty("autoTagDependencyCache").isPresent()) {
             maven {
                 url = uri(providers.gradleProperty("autoTagDependencyCache").get())
-                content { includeModule("com.microsoft.onnxruntime", "onnxruntime-android") }
+                content {
+                    includeModule("com.microsoft.onnxruntime", "onnxruntime-android")
+                    includeGroup("com.qualcomm.qti")
+                }
             }
         }
         google()

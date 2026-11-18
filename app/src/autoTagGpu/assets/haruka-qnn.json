@@ -1,0 +1,27 @@
+{
+  "source_sha256": "b28b2297e3b17609ee4f1bb211f4f84906cfa9b35fad7f51a99bd492c774d2f5",
+  "graph_sha256": "2acb6b781d1b1ec41cad43cce085e7b8c88067e2b7f9820c2760244efffe7ce3",
+  "graph_bytes": 12771710,
+  "external_bytes": 809321944,
+  "embedded_bytes": 12606448,
+  "operators": {
+    "Conv": 1,
+    "Reshape": 81,
+    "Transpose": 102,
+    "Concat": 49,
+    "Add": 128,
+    "LayerNormalization": 41,
+    "MatMul": 114,
+    "Slice": 98,
+    "Mul": 101,
+    "Unsqueeze": 51,
+    "Neg": 24,
+    "Softmax": 14,
+    "Sigmoid": 14,
+    "ReduceSum": 1,
+    "ReduceMean": 1,
+    "Div": 1,
+    "Squeeze": 1,
+    "Gemm": 1
+  }
+}

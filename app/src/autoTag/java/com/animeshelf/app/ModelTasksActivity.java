@@ -97,6 +97,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         for(Entry e:detail==null?rows:List.of(detail))state.append(e.task.id).append(e.status).append(e.progress()).append(e.task.message).append(e.scope).append(e.task.updated);
         if(stamp.contentEquals(state))return;stamp=state.toString();int y=scroll.getScrollY();body.removeAllViews();
         if(detail==null){
+            if(BuildConfig.MODEL_ACCEL)row("Haruka 加速设置","CPU／GPU／NPU · 测速记录与后端选择",()->TagInference.settings(this));
             row(unfinished?"仅显示未完成":"显示全部任务",count+" 项未完成 · 点击切换范围",()->{unfinished=!unfinished;go(0,0);});
             body.addView(SettingsUi.section(this,"最近任务 · 第 "+(page+1)+" 页"));
             if(rows.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的模型任务":"还没有模型任务"));

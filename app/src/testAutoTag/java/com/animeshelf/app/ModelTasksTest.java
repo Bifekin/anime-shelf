@@ -19,6 +19,15 @@ public class ModelTasksTest {
         new ActivitySmokeTest().setup();context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);tasks=new ModelTasks(db);
     }
     @After public void clearService(){AssistScanService.liveToken=null;AssistScanService.running=false;AssistScanService.pausing=false;}
+    @Test public void harukaSelectionAndBackendDiagnosticsSurviveProgressAndRetry(){
+        String spec=AssistEngine.HARUKA.request("selection:haruka-batch");
+        tasks.start(ModelTasks.RECOGNITION,"haruka",spec);assertTrue(tasks.usesSelection("haruka-batch"));
+        tasks.note("haruka","Haruka · NPU＋CPU 平均 0.50 秒");tasks.progress("haruka",4,0,20);
+        assertEquals("Haruka · NPU＋CPU 平均 0.50 秒",tasks.attempt(ModelTasks.RECOGNITION,"haruka").message);
+        tasks.finish("haruka","PAUSED","已暂停\nHaruka · NPU＋CPU 平均 0.50 秒");
+        tasks.note("haruka","旧回调不得覆盖");assertTrue(tasks.attempt(ModelTasks.RECOGNITION,"haruka").message.contains("0.50 秒"));
+        tasks.start(ModelTasks.RECOGNITION,"haruka-next",spec);assertTrue(tasks.usesSelection("haruka-batch"));
+    }
     @Test public void interruptedAndPartialTasksStayInHistoryAcrossOtherBatchesAndRetry(){
         String first=ModelTasks.RECOGNITION,visual=ModelTasks.VISUAL;
         tasks.start(first,"a","selection:a");long id=tasks.attempt(first,"a").id;

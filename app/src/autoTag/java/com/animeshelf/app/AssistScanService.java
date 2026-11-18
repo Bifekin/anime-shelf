@@ -15,8 +15,9 @@ public final class AssistScanService extends Service {
     private static final int NOTICE=187;
     static volatile boolean running,pausing;
     static volatile String liveToken;
-    private static volatile WdModel activeModel;
+    private static volatile TagInference activeModel;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private String inferenceSummary="";
     static String selection(String selection){return "selection:"+selection;}
     static String scope(String query,long tag){
         try{return new JSONObject().put("query",query).put("tag",tag).toString();}
@@ -38,7 +39,7 @@ public final class AssistScanService extends Service {
     }
     static void requestPause(Context c){
         if(!running)return;pausing=true;
-        WdModel model=activeModel;if(model!=null)model.cancel();
+        TagInference model=activeModel;if(model!=null)model.cancel();
         AutoTagScanService.changed(c);
     }
     @Override public IBinder onBind(Intent intent){return null;}
@@ -92,6 +93,7 @@ public final class AssistScanService extends Service {
         }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
         catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，可以切换到 WD ViT v3";}
         finally{
+            if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{
                 String summary=message;
                 new Handler(Looper.getMainLooper()).post(()->{
@@ -119,7 +121,7 @@ public final class AssistScanService extends Service {
         int threads=cpuThreads(total-cached,Runtime.getRuntime().availableProcessors(),conserve);
         store.progress(token,cached,0,total);
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0;
-        byte[] buffer=new byte[128*1024];WdModel model=null;
+        byte[] buffer=new byte[128*1024];TagInference model=null;
         try{
             for(int start=0;!stop.getAsBoolean();start+=48){
                 List<Models.MediaItem> page=ids==null?store.missing(query,last,ceiling):start>=ids.size()?Collections.emptyList():
@@ -135,7 +137,9 @@ public final class AssistScanService extends Service {
                     if(digest==null||stop.getAsBoolean())break;
                     byte[] scores=store.digest(digest);
                     if(scores==null){
-                        if(model==null){model=new WdModel(this,store.engine,threads);activeModel=model;}
+                        if(model==null){model=TagInference.open(this,store.engine,threads,total-cached,text->{
+                            tasksMessage(store,token,text);report(manager,spec,text,true);
+                        });activeModel=model;}
                         try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
                     }
                     if(scores==null)break;
@@ -154,6 +158,10 @@ public final class AssistScanService extends Service {
     static int cpuThreads(int remaining,int cores,boolean conserve){
         if(conserve||remaining<4||cores<4)return 1;
         return remaining>=16&&cores>=8?4:2;
+    }
+    private void tasksMessage(AssistStore store,String token,String text){
+        inferenceSummary=text;
+        new ModelTasks(store.library).note(token,text);AutoTagScanService.changed(this);
     }
     @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
     @Override public void onDestroy(){if(running)requestPause(this);worker.shutdownNow();super.onDestroy();}

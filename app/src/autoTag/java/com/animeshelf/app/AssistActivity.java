@@ -337,6 +337,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         PopupMenu m=new PopupMenu(this,anchor);
         m.getMenu().add("模型任务").setOnMenuItemClickListener(i->{startActivity(new Intent(this,ModelTasksActivity.class));return true;});
         m.getMenu().add("切换识别模型").setOnMenuItemClickListener(i->{chooseEngine();return true;});
+        if(BuildConfig.MODEL_ACCEL)m.getMenu().add("GPU／NPU 加速设置").setOnMenuItemClickListener(i->{TagInference.settings(this);return true;});
         m.getMenu().add("撤销上一批新增标签").setOnMenuItemClickListener(i->{
             TagUi.confirm(this,"撤销上一批辅助标注？","只移除这次批量应用新增的标签关联。",()->work(()->{int n=store.undo();if(n>0)changed();return n;},
                     n->{if(n>0)reportChange();Ui.toast(this,"已撤销 "+n+" 项");refresh();}));return true;});
