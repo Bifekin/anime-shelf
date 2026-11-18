@@ -194,7 +194,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void scanWd(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(AutoTagScanService.running){Ui.toast(this,"请先暂停视觉索引扫描");return;}
-        if(!WdModel.installed(this,engine())){
+        if(!AssistModel.installed(this,engine())){
             AssistActivity.modelDialog(this,engine(),()->AssistScanService.launch(this,wdRequest(),null,false),
                     ()->AssistScanService.launch(this,wdRequest(),null,true),()->startActivityForResult(AssistActivity.importIntent(),IMPORT_WD));
         }else AssistScanService.launch(this,wdRequest(),null,false);

@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 final class AssistRank {
     static final int LIMIT_PER_IMAGE=18;
     private static final int ARTIST_MIN=38, ARTIST_GAP=20;
-    private static final Map<AssistEngine,List<Feature>> VOCABULARIES=new EnumMap<>(AssistEngine.class);
+    private static final Map<String,List<Feature>> VOCABULARIES=new HashMap<>();
     static final class Feature {
         final int id,category;
         final String key,label,qualified;
@@ -40,10 +40,10 @@ final class AssistRank {
             Map.entry("black_hair","黑发"),Map.entry("white_hair","白发"),Map.entry("blonde_hair","金发"));
     static final Feature R16=new Feature(-1,"R16",9),R18=new Feature(-1,"R18",9);
     static List<Feature> load(Context context)throws IOException{
-        return load(context,AssistEngine.WD);
+        return load(context,AssistEngine.HARUKA);
     }
     static synchronized List<Feature> load(Context context,AssistEngine engine)throws IOException{
-        List<Feature> cached=VOCABULARIES.get(engine);if(cached!=null)return cached;
+        List<Feature> cached=VOCABULARIES.get(engine.vocabulary);if(cached!=null)return cached;
         List<Feature> result=new ArrayList<>();
         try(BufferedReader in=new BufferedReader(new InputStreamReader(context.getAssets().open(engine.vocabulary),StandardCharsets.UTF_8))){
             for(String line;(line=in.readLine())!=null;){
@@ -53,7 +53,7 @@ final class AssistRank {
             }
         }
         if(result.size()!=engine.outputs)throw new IOException("模型词表不完整");
-        cached=Collections.unmodifiableList(result);VOCABULARIES.put(engine,cached);return cached;
+        cached=Collections.unmodifiableList(result);VOCABULARIES.put(engine.vocabulary,cached);return cached;
     }
     static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
@@ -176,7 +176,7 @@ final class AssistRank {
             if(v>high){runnerUp=high;high=v;first=f;}
             else if(v>runnerUp)runnerUp=v;
         }
-        return (engine==AssistEngine.HARUKA?high>=64:high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP)?first:null;
+        return (engine.haruka()?high>=64:high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP)?first:null;
     }
     record Prediction(Feature feature,int score) {}
 

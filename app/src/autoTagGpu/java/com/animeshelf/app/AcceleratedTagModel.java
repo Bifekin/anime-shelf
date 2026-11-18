@@ -13,7 +13,7 @@ final class AcceleratedTagModel implements TagInference {
     private final int threads,remaining;
     private final Consumer<String> status;
     private final AccelerationPolicy policy;
-    private volatile WdModel cpu;
+    private volatile AssistModel cpu;
     private volatile AcceleratorClient remote;
     private volatile boolean cancelled;
     private boolean decided,warmed;
@@ -22,22 +22,22 @@ final class AcceleratedTagModel implements TagInference {
     private final List<byte[]> baseline=new ArrayList<>();
     private long cpuNs;
     AcceleratedTagModel(Context c,AssistEngine engine,int threads,int remaining,Consumer<String> status)throws Exception{
-        this.context=c.getApplicationContext();this.engine=engine;this.threads=threads;this.remaining=remaining;this.status=status;policy=new AccelerationPolicy(c);
+        this.context=c.getApplicationContext();this.engine=engine;this.threads=threads;this.remaining=remaining;this.status=status;policy=new AccelerationPolicy(c,engine);
         String pending=policy.pending();
         if(pending!=null){policy.block(pending);status.accept("上次 "+pending+" 初始化或测速被中断，本次跳过；可在加速设置重新比较");}
-        if(engine!=AssistEngine.HARUKA||policy.mode==3||!AccelerationPolicy.elite()){
-            decided=true;status.accept(engine.title+" · CPU"+(engine==AssistEngine.HARUKA&&!AccelerationPolicy.elite()?"（当前加速包针对骁龙 8 Elite）":""));
+        if(!engine.haruka()||policy.mode==3||!AccelerationPolicy.elite()){
+            decided=true;status.accept(engine.title+" · CPU"+(engine.haruka()&&!AccelerationPolicy.elite()?"（当前加速包针对骁龙 8 Elite）":""));
         }else if(conserve()){
-            decided=true;status.accept("Haruka · CPU（当前处于省电、温度较高或内存不足状态）");
+            decided=true;status.accept(engine.shortTitle()+" · CPU（当前处于省电、温度较高或内存不足状态）");
         }else if("CPU".equals(policy.saved())){decided=true;status.accept(policy.summary());}
-        else if(policy.saved()==null&&policy.mode==0&&remaining<8){decided=true;status.accept("Haruka · CPU（不足 8 张，避免首次加速编译等待）");}
+        else if(policy.saved()==null&&policy.mode==0&&remaining<8){decided=true;status.accept(engine.shortTitle()+" · CPU（不足 8 张，避免首次加速编译等待）");}
         if(policy.saved()!=null&&!"CPU".equals(policy.saved())&&!decided){
             // Opening is deferred to infer(), where pause can interrupt the native-process wait.
             selected=policy.saved();
         }else cpu=cpuModel();
     }
-    private WdModel cpuModel()throws Exception{
-        return engine==AssistEngine.HARUKA?new WdModel(context,engine,threads,HarukaGraph.file(context),null):new WdModel(context,engine,threads);
+    private AssistModel cpuModel()throws Exception{
+        return engine.haruka()?new AssistModel(context,engine,threads,HarukaGraph.file(context,engine),null):new AssistModel(context,engine,threads);
     }
     private boolean conserve(){
         PowerManager p=context.getSystemService(PowerManager.class);
@@ -46,8 +46,8 @@ final class AcceleratedTagModel implements TagInference {
         return info.lowMemory||p!=null&&(p.isPowerSaveMode()||p.getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_MODERATE);
     }
     private AcceleratorClient open(String backend,BooleanSupplier stop)throws Exception{
-        status.accept("Haruka · 正在准备 "+backend+"，首次编译可能需要数分钟；可以离开页面或暂停");
-        policy.begin(backend);AcceleratorClient client=new AcceleratorClient(context,backend,threads,stop);remote=client;return client;
+        status.accept(engine.shortTitle()+" · 正在准备 "+backend+"，首次编译可能需要数分钟；可以离开页面或暂停");
+        policy.begin(backend);AcceleratorClient client=new AcceleratorClient(context,engine,backend,threads,stop);remote=client;return client;
     }
     @Override public byte[] infer(Context c,Uri uri,BooleanSupplier stopped)throws Exception{
         BooleanSupplier stop=()->cancelled||stopped.getAsBoolean();if(stop.getAsBoolean())return null;
@@ -72,7 +72,7 @@ final class AcceleratedTagModel implements TagInference {
     private void compare(BooleanSupplier stop)throws Exception{
         decided=true;cpu.close();cpu=null;
         long best=cpuNs;String winner="CPU";
-        StringBuilder report=new StringBuilder("Haruka · 同图热身后对照 "+examples.size()+" 张\nCPU 平均 "+AccelerationPolicy.duration(cpuNs/examples.size()));
+        StringBuilder report=new StringBuilder(engine.shortTitle()+" · 同图热身后对照 "+examples.size()+" 张\nCPU 平均 "+AccelerationPolicy.duration(cpuNs/examples.size()));
         for(String backend:policy.order()){
             if(stop.getAsBoolean())break;
             if(policy.blocked(backend)){report.append("\n").append(backend).append("：已跳过上次失败的后端");continue;}
@@ -105,10 +105,10 @@ final class AcceleratedTagModel implements TagInference {
     private void fallback(String backend,Throwable error)throws Exception{
         AcceleratorClient client=remote;remote=null;if(client!=null)client.close();
         policy.block(backend);selected="CPU";decided=true;
-        String reason="Haruka · CPU 回退\n"+backend+"："+AccelerationPolicy.message(error);policy.save("CPU",reason);status.accept(reason);
+        String reason=engine.shortTitle()+" · CPU 回退\n"+backend+"："+AccelerationPolicy.message(error);policy.save("CPU",reason);status.accept(reason);
         cpu=cpuModel();
     }
-    @Override public void cancel(){cancelled=true;AcceleratorClient client=remote;if(client!=null)client.cancel();WdModel model=cpu;if(model!=null)model.cancel();}
+    @Override public void cancel(){cancelled=true;AcceleratorClient client=remote;if(client!=null)client.cancel();AssistModel model=cpu;if(model!=null)model.cancel();}
     @Override public void close()throws Exception{
         AcceleratorClient client=remote;remote=null;try{if(client!=null)client.close();}finally{policy.clearPending();if(cpu!=null)cpu.close();}
     }

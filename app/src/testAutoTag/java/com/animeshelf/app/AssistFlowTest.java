@@ -24,7 +24,7 @@ public class AssistFlowTest {
     @Before public void reset()throws Exception{
         new ActivitySmokeTest().setup();
         context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);store=new AssistStore(db);
-        AssistEngine.WD.select(context);
+        AssistEngine.HARUKA.select(context);
         features=AssistRank.load(context);store.start("run","scope");
     }
     private Models.MediaItem picture(String name,String path,String... scores){
@@ -44,6 +44,18 @@ public class AssistFlowTest {
     private AssistRank.Result forImages(Models.MediaItem... m){return AssistRank.recommend(store,features,Arrays.asList(m),()->false);}
     private List<String> labels(List<AssistRank.Row> rows){List<String> names=new ArrayList<>();for(AssistRank.Row row:rows)names.add(row.title);return names;}
     private Set<Long> tags(Models.MediaItem m){return store.tagsFor(m.id,false);}
+    @Test public void defaultIsBaseAndLargeAddsCandidatesWithoutOverwritingBase()throws Exception{
+        context.getSharedPreferences("assist",0).edit().clear().commit();assertEquals(AssistEngine.HARUKA,AssistEngine.selected(context));
+        Models.MediaItem image=picture("detail","Pictures/","blue_sky=240");
+        AssistStore large=new AssistStore(db,AssistEngine.HARUKA_LARGE);
+        assertNull(large.cachedScore(image.id));large.start("large",large.engine.request("selection:detail"));
+        assertTrue(large.cache(image,"detail",AssistStore.pack(values("kimono=235","kantoku=82")),"large"));
+        AssistRank.Result result=AssistRank.recommend(large,AssistRank.load(context,large.engine),List.of(image),()->false);
+        assertEquals(List.of("和服"),labels(result.novel));assertEquals(List.of("kantoku"),labels(result.artists));
+        assertEquals(List.of("蓝天"),labels(forImages(image).novel));assertTrue(tags(image).isEmpty());
+        String spec=large.engine.request("selection:detail");assertEquals(AssistEngine.HARUKA_LARGE,AssistEngine.ofRequest(spec));
+        assertEquals("selection:detail",AssistEngine.payload(spec));
+    }
     @Test public void harukaAddsIndependentRatingAndArtistCandidatesWithoutChangingFormalTags()throws Exception{
         Models.MediaItem image=picture("haruka","Pictures/");
         AssistStore haruka=new AssistStore(db,AssistEngine.HARUKA);
@@ -62,7 +74,7 @@ public class AssistFlowTest {
     @Test public void disjointBatchesFindUnseenTagsAndNeverUseRatingOrCharacterAsTag()throws Exception{
         long sky=db.createTag("蓝天");
         Models.MediaItem a=picture("a","Pictures/Day/","blue_sky=244","twintails=230");
-        Models.MediaItem b=picture("b","Pictures/Night/","night=232","short_hair=230","kimono=242","character_name=255","artist_name=254","explicit=228");
+        Models.MediaItem b=picture("b","Pictures/Night/","night=232","short_hair=230","kimono=242","rating_e=228");
         assertEquals(List.of("蓝天"),labels(forImages(a).known));assertEquals(List.of("双马尾"),labels(forImages(a).novel));
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a)))));
         AssistRank.Result two=forImages(b);
@@ -189,7 +201,7 @@ public class AssistFlowTest {
     @Test public void roleCandidatesStaySeparateAndCanBeConfirmedForOnlyOneImage()throws Exception{
         long role=db.createTag("初音未来");
         Models.MediaItem a=picture("first","Pictures/","hatsune_miku=244","hakurei_reimu=231","character_name=254","artist_name=253");
-        Models.MediaItem b=picture("second","Pictures/","hatsune_miku=243","hakurei_reimu=210");
+        Models.MediaItem b=picture("second","Pictures/","hatsune_miku=243","hakurei_reimu=80");
         AssistRank.Result result=forImages(a,b);
         assertTrue(result.known.isEmpty());assertTrue(result.novel.isEmpty());
         assertEquals(List.of("博丽灵梦","初音未来"),labels(result.characters));
@@ -245,7 +257,7 @@ public class AssistFlowTest {
         assertTrue(AssistRank.artistTags(pixai,TagDraft.load(db,List.of())).contains(wlop));assertEquals(Set.of(wlop),tags(b));
     }
     @Test public void modelSwitchKeepsBothCachesAndConfirmedRating()throws Exception{
-        Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","explicit=240");
+        Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","rating_e=240");
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R18","R18",List.of(a)))));
         long rating=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
         AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);
@@ -263,9 +275,9 @@ public class AssistFlowTest {
         assertEquals(Set.of(rating),tags(a));
     }
     @Test public void ratingGroupsApplyOnlyCheckedImagesAndUndoPreservesExistingTags()throws Exception{
-        Models.MediaItem a=picture("first","Pictures/","explicit=244","questionable=240"),b=picture("second","Pictures/","explicit=233"),
-                c=picture("third","Pictures/","questionable=225"),known=picture("fourth","Pictures/","explicit=240"),
-                unknown=picture("fifth","Pictures/","general=254","questionable=100");
+        Models.MediaItem a=picture("first","Pictures/","rating_e=244","rating_q=240"),b=picture("second","Pictures/","rating_e=233"),
+                c=picture("third","Pictures/","rating_q=225"),known=picture("fourth","Pictures/","rating_e=240"),
+                unknown=picture("fifth","Pictures/","rating_g=254","rating_q=100");
         long r16=db.createTag("r-16"),manual=db.createTag("收藏标签");
         db.addTagToMedia(known.id,r16,"MANUAL",1);db.addTagToMedia(a.id,manual,"MANUAL",1);
         AssistRank.Result found=forImages(a,b,c,known,unknown);
@@ -287,8 +299,8 @@ public class AssistFlowTest {
         assertEquals(4,store.undo());assertEquals(Set.of(manual),tags(a));assertTrue(tags(c).isEmpty());assertEquals(Set.of(r16),tags(known));
     }
     @Test public void ratingCandidateCanBeConfirmedAsABatchFromTheRecommendationScreen()throws Exception{
-        Models.MediaItem a=picture("a","Pictures/","explicit=248"),b=picture("b","Pictures/","explicit=244"),
-                c=picture("c","Pictures/","questionable=240");
+        Models.MediaItem a=picture("a","Pictures/","rating_e=248"),b=picture("b","Pictures/","rating_e=244"),
+                c=picture("c","Pictures/","rating_q=240");
         Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id,c.id)));
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();View root=screen.findViewById(android.R.id.content);
@@ -308,12 +320,13 @@ public class AssistFlowTest {
         }
     }
     @Test public void upgradeMigratesOnlyCurrentConfirmedRatingsWithoutReplacingManualTags(){
-        Models.MediaItem a=picture("one","Pictures/","explicit=244"),b=picture("changed","Pictures/","explicit=230"),
-                c=picture("manual","Pictures/","explicit=230"),d=picture("old","Pictures/","questionable=234");
+        Models.MediaItem a=picture("one","Pictures/","rating_e=244"),b=picture("changed","Pictures/","rating_e=230"),
+                c=picture("manual","Pictures/","rating_e=230"),d=picture("old","Pictures/","rating_q=234");
         long manual=db.createTag("R16");db.addTagToMedia(c.id,manual,"MANUAL",1);
         store.db().execSQL("CREATE TABLE assist_media_rating(media_id INTEGER PRIMARY KEY,uri TEXT,bytes INTEGER,modified INTEGER,width INTEGER,height INTEGER,rating TEXT)");
-        store.db().execSQL("INSERT INTO assist_media_rating SELECT media_id,uri,bytes,modified,width,height,'R18' FROM assist_scores WHERE media_id IN(?,?,?)",new Object[]{a.id,b.id,c.id});
+        store.db().execSQL("INSERT INTO assist_media_rating SELECT media_id,uri,bytes,modified,width,height,'R18' FROM assist_haruka_scores WHERE media_id IN(?,?,?)",new Object[]{a.id,b.id,c.id});
         store.db().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{b.id});
+        store.db().execSQL("CREATE TABLE assist_scores AS SELECT * FROM assist_haruka_scores");
         store.db().execSQL("CREATE TABLE assist_rating(media_id INTEGER PRIMARY KEY,rating TEXT)");
         store.db().execSQL("INSERT INTO assist_rating VALUES(?,'R16')",new Object[]{d.id});
         db.close();

@@ -12,10 +12,14 @@ final class AccelerationPolicy {
     final SharedPreferences prefs;
     final String key;
     final int mode;
-    AccelerationPolicy(Context c){
+    final AssistEngine engine;
+    AccelerationPolicy(Context c){this(c,AssistEngine.HARUKA);}
+    AccelerationPolicy(Context c,AssistEngine engine){
+        this.engine=engine;
         prefs=c.getSharedPreferences("haruka_acceleration",0);mode=Math.max(0,Math.min(3,prefs.getInt("mode",0)));
-        key=REVISION+"/"+Build.FINGERPRINT+"/"+mode;
+        key=revision(engine)+"/"+Build.FINGERPRINT+"/"+mode;
     }
+    static String revision(AssistEngine engine){return engine==AssistEngine.HARUKA?REVISION:engine.id+"-qnn2.7-ort1.29-r1";}
     static String soc(){return Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE;}
     static boolean elite(){return Build.VERSION.SDK_INT>=31&&soc().toUpperCase(Locale.ROOT).startsWith("SM8750");}
     String saved(){return prefs.getString(key+"/backend",null);}
@@ -26,6 +30,11 @@ final class AccelerationPolicy {
     void clearPending(){prefs.edit().remove(key+"/pending").commit();}
     void block(String backend){prefs.edit().putBoolean(key+"/blocked/"+backend,true).remove(key+"/pending").remove(key+"/backend").commit();}
     void save(String backend,String summary){prefs.edit().putString(key+"/backend",backend).putString(key+"/summary",summary).remove(key+"/pending").commit();}
+    void reset(){
+        SharedPreferences.Editor edit=prefs.edit();
+        for(String name:prefs.getAll().keySet())if(name.startsWith(revision(engine)+"/"))edit.remove(name);
+        edit.apply();
+    }
     List<String> order(){return mode==1?List.of("NPU"):mode==2?List.of("GPU"):List.of("NPU","GPU");}
     static boolean faster(long cpu,long candidate){return cpu>0&&candidate>0&&candidate<cpu*.9;}
     static String message(Throwable error){
@@ -43,8 +52,9 @@ final class AccelerationPolicy {
     }
     static String duration(long ns){return String.format(Locale.ROOT,"%.2f 秒",ns/1e9);}
     static void show(Activity a){
-        AccelerationPolicy policy=new AccelerationPolicy(a);
-        String details="Haruka Base 448 · "+soc()+"\n仅对 Haruka 启用。自动模式在至少 8 张待识别图片时测速；首次编译可能需要数分钟，可以离开页面或暂停。"
+        AssistEngine engine=AssistEngine.selected(a);if(!engine.haruka())engine=AssistEngine.HARUKA;
+        AccelerationPolicy policy=new AccelerationPolicy(a,engine);
+        String details=engine.shortTitle()+" 448 · "+soc()+"\nBase 与 Large 分别记住测速结果。自动模式首次在至少 8 张待识别图片时测速；首次编译可能需要数分钟，可以离开页面或暂停。"
                 +"\nNPU／GPU 采用浮点推理，与 CPU 对照通过后才使用。自动模式仅保留快 10% 以上的后端。其他设备默认使用 CPU。"
                 +"\n\n最近结果：\n"+(policy.summary().isEmpty()?"尚未比较":policy.summary());
         DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("Haruka 加速设置").setSingleChoiceItems(MODES,Math.max(0,Math.min(3,policy.mode)),(d,n)->{
@@ -54,7 +64,7 @@ final class AccelerationPolicy {
                 .setNegativeButton("关闭",null).show()))
                 .setNeutralButton("重新比较",(d,w)->{
                     if(AssistScanService.running){Ui.toast(a,"请先暂停当前识别任务");return;}
-                    policy.prefs.edit().clear().putInt("mode",policy.mode).apply();Ui.toast(a,"已清除测速记录；下次识别重新比较");
+                    policy.reset();Ui.toast(a,"已清除 "+policy.engine.shortTitle()+" 测速记录；下次识别重新比较");
                 }).setNegativeButton("关闭",null).show());
     }
 }

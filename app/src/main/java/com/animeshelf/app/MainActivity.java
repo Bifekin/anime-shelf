@@ -38,6 +38,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends BaseGalleryActivity {
 
     private static final int REQ_MEDIA = 100;
+    static final long BACK_EXIT_INTERVAL_MS=2_000;
+    private long backMenuOpenedAt=-1;
 
     private AppDatabase db;
     private FrameLayout content;
@@ -114,7 +116,7 @@ public class MainActivity extends BaseGalleryActivity {
         if (!firstResume)onFilesChanged();
         firstResume = false;
     }
-    @Override protected void onPause(){foreground=false;super.onPause();}
+    @Override protected void onPause(){foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -154,7 +156,7 @@ public class MainActivity extends BaseGalleryActivity {
         else if(albumBrowser!=null&&albumBrowser.header!=null&&albumBrowser.header.expanded())albumBrowser.search();
         else if(folderBrowser!=null&&folderBrowser.header!=null&&folderBrowser.header.expanded())folderBrowser.search();
         else if(tab==0&&browseUi!=null&&browseUi.expanded())browseUi.toggle();
-        else super.onBackPressed();
+        else navigation(true);
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.hasExtra("section"))showSection(intent.getIntExtra("section",3));}
     private void toolbarIcon(int id,String icon,String label,Runnable action){android.widget.ImageButton b=findViewById(id);b.setImageDrawable(new ToolbarIcons.Icon(icon,android.graphics.Color.WHITE));b.setContentDescription(label);b.setTooltipText(label);b.setOnClickListener(v->action.run());}
@@ -342,7 +344,14 @@ public class MainActivity extends BaseGalleryActivity {
         if(tab==6)return NavigationMenu.MODEL_RECOMMENDATIONS;
         switch(filter){case "favorites":return NavigationMenu.FAVORITES;case "videos":return NavigationMenu.VIDEOS;case "untagged":return NavigationMenu.UNTAGGED;case "offline":return NavigationMenu.OFFLINE;case "pending":return NavigationMenu.PENDING;case "trash":return NavigationMenu.TRASH;default:return NavigationMenu.ALL;}
     }
-    private void navigation(){NavigationMenu.show(this,selectedNavigation(),this::navigate);}
+    private void navigation(){navigation(false);}
+    private void navigation(boolean fromBack){
+        backMenuOpenedAt=fromBack?android.os.SystemClock.elapsedRealtime():-1;
+        NavigationMenu.show(this,selectedNavigation(),index->{backMenuOpenedAt=-1;navigate(index);},()->{
+            long opened=backMenuOpenedAt;backMenuOpenedAt=-1;
+            if(opened>=0&&android.os.SystemClock.elapsedRealtime()-opened<=BACK_EXIT_INTERVAL_MS)finish();
+        });
+    }
     void navigate(int index){
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}

@@ -132,7 +132,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private void resume(AutoTagStore.Scan task,Uri uri,boolean mirror){
         if(AssistScanService.running||AutoTagScanService.running){Ui.toast(this,"已有模型任务正在处理，请先暂停或等待完成");return;}
         boolean assist=recognition(task);AssistEngine engine=assist?AssistEngine.ofRequest(task.scope):null;
-        if(uri==null&&!(assist?WdModel.installed(this,engine):AutoTagModel.installed(this))){
+        if(uri==null&&!(assist?AssistModel.installed(this,engine):AutoTagModel.installed(this))){
             Runnable download=()->launch(task,null,false),alternate=()->launch(task,null,true),pick=()->{
                 importTask=task.id;startActivityForResult(AssistActivity.importIntent(),IMPORT);
             };

@@ -11,7 +11,7 @@ final class AssistStore {
     final AppDatabase library;
     final AutoTagStore index;
     final AssistEngine engine;
-    AssistStore(AppDatabase library){this(library,AssistEngine.WD);}
+    AssistStore(AppDatabase library){this(library,AssistEngine.HARUKA);}
     AssistStore(AppDatabase library,AssistEngine engine){this.library=library;this.engine=engine;index=new AutoTagStore(library);}
     static String revision(AssistEngine engine){
         return "w.media_id=m.id AND w.model='"+engine.id+"' AND m.uri=w.uri"
@@ -72,6 +72,7 @@ final class AssistStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_ignore_tags(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_ignore_features(feature TEXT PRIMARY KEY NOT NULL,label TEXT NOT NULL)");
         migrateRatings(db);
+        db.execSQL("DROP TABLE IF EXISTS assist_scores");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_batch(id INTEGER PRIMARY KEY AUTOINCREMENT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_added(batch_id INTEGER NOT NULL REFERENCES assist_batch(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id,tag_id),FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_added_relation ON assist_added(media_id,tag_id)");
@@ -92,7 +93,7 @@ final class AssistStore {
         db.execSQL("INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) SELECT id,? FROM tag_groups WHERE name='分级'",new Object[]{tag});
     }
     private static void migrateRatings(SQLiteDatabase db){
-        boolean current=hasTable(db,"assist_media_rating"),old=hasTable(db,"assist_rating");
+        boolean current=hasTable(db,"assist_media_rating"),old=hasTable(db,"assist_rating")&&hasTable(db,"assist_scores");
         if(!current&&!old)return;
         db.beginTransactionNonExclusive();try{
             // Only explicit confirmations for the same file were kept in these tables.

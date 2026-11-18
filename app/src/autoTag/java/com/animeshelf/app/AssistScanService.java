@@ -83,7 +83,7 @@ public final class AssistScanService extends Service {
             String payload=AssistEngine.payload(spec);
             if(payload.startsWith("selection:"))try{SelectionStore.keepForModelTask(this,payload.substring(10));}
                 catch(java.io.FileNotFoundException e){throw new java.io.IOException("原来的选图记录已丢失，请从图库重新选择图片",e);}
-            if(!WdModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
+            if(!AssistModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
                 tasks.preparing(token,p);report(manager,spec,(uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%",true);
             }})||stopped.getAsBoolean())return;
             int[] result=process(store,spec,token,stopped,manager,newScores);
@@ -91,7 +91,7 @@ public final class AssistScanService extends Service {
                 state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
         }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
-        catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，可以切换到 WD ViT v3";}
+        catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，请释放内存或切换到 Haruka Base 448";}
         finally{
             if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{

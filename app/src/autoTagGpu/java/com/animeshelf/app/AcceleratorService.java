@@ -15,7 +15,8 @@ public final class AcceleratorService extends Service {
     static final int HELLO=1,OPEN=2,INFER=3;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Messenger incoming=new Messenger(new Handler(Looper.getMainLooper(),this::message));
-    private WdModel model;
+    private AssistModel model;
+    private AssistEngine engine;
     private boolean profiled,delegated;
     @Override public IBinder onBind(Intent intent){return incoming.getBinder();}
     private boolean message(Message request){
@@ -25,7 +26,11 @@ public final class AcceleratorService extends Service {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             Bundle result=new Bundle();
             try{
-                if(what==OPEN){open(args.getString("backend"),args.getInt("threads",2));}
+                if(what==OPEN){
+                    engine=AssistEngine.byId(args.getString("engine"));
+                    if(engine==null||!engine.haruka())throw new IOException("不支持的加速模型");
+                    open(args.getString("backend"),args.getInt("threads",2));
+                }
                 else if(what==INFER){
                     if(model==null)throw new IOException("加速进程尚未准备完成");
                     result.putByteArray("scores",model.infer(this,Uri.parse(args.getString("uri")),()->Thread.currentThread().isInterrupted()));
@@ -60,8 +65,8 @@ public final class AcceleratorService extends Service {
             config.put("enable_htp_fp16_precision","1");config.put("htp_performance_mode","balanced");
             config.put("htp_graph_finalization_optimization_mode","1");
         }
-        File fixed=HarukaGraph.file(this);
-        File cache=new File(getFilesDir(),"haruka-compiled-"+AccelerationPolicy.REVISION+"-"+Integer.toHexString(Build.FINGERPRINT.hashCode())+"-"+backend+".onnx");
+        File fixed=HarukaGraph.file(this,engine);
+        File cache=new File(getFilesDir(),"haruka-compiled-"+AccelerationPolicy.revision(engine)+"-"+Integer.toHexString(Build.FINGERPRINT.hashCode())+"-"+backend+".onnx");
         File ready=new File(cache.getPath()+".ready");
         boolean compiled=cache.isFile()&&ready.isFile();
         try{model=create(compiled?cache:fixed,cache,device,config,threads,!compiled);}
@@ -70,8 +75,8 @@ public final class AcceleratorService extends Service {
         }
         if(cache.isFile()&&!ready.isFile())try(FileOutputStream out=new FileOutputStream(ready)){out.write(1);out.getFD().sync();}
     }
-    private WdModel create(File graph,File cache,OrtEpDevice device,Map<String,String> config,int threads,boolean cacheOutput)throws Exception{
-        return new WdModel(this,AssistEngine.HARUKA,threads,graph,options->{
+    private AssistModel create(File graph,File cache,OrtEpDevice device,Map<String,String> config,int threads,boolean cacheOutput)throws Exception{
+        return new AssistModel(this,engine,threads,graph,options->{
             options.enableProfiling(new File(getCacheDir(),"haruka-qnn").getAbsolutePath());
             if(cacheOutput){
                 options.addConfigEntry("ep.context_enable","1");options.addConfigEntry("ep.context_embed_mode","0");

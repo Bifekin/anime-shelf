@@ -30,13 +30,13 @@ public class ModelTasksTest {
     }
     @Test public void interruptedAndPartialTasksStayInHistoryAcrossOtherBatchesAndRetry(){
         String first=ModelTasks.RECOGNITION,visual=ModelTasks.VISUAL;
-        tasks.start(first,"a","selection:a");long id=tasks.attempt(first,"a").id;
+        tasks.start(first,"a",AssistEngine.HARUKA.request("selection:a"));long id=tasks.attempt(first,"a").id;
         tasks.progress("a",3,0,12);tasks.pause("a");tasks.finish("a","PAUSED","已暂停");
         tasks.start(first,"b","pixai:selection:b");tasks.progress("b",1,0,6);
         tasks.start(visual,"c","{}");tasks.progress("c",4,1,5);tasks.finish("c","PARTIAL","有 1 张失败");
         db.close();assertEquals(3,tasks.count());assertEquals(3,tasks.get(id).done);
         assertEquals("INTERRUPTED",tasks.attempt(first,"b").state);
-        tasks.start(first,"a2","selection:a");assertEquals(id,tasks.attempt(first,"a2").id);
+        tasks.start(first,"a2",AssistEngine.HARUKA.request("selection:a"));assertEquals(id,tasks.attempt(first,"a2").id);
         tasks.progress("a",12,0,12);assertEquals(0,tasks.get(id).done);
         tasks.progress("a2",12,0,12);tasks.finish("a2","DONE","完成");assertEquals(2,tasks.count());
         assertEquals(3,tasks.list(false,0,20).size());assertEquals(2,tasks.list(true,0,20).size());
@@ -46,7 +46,7 @@ public class ModelTasksTest {
         String key=SelectionStore.save(context,List.of(13L,27L));SelectionStore.keepForModelTask(context,key);
         assertTrue(new File(new File(context.getCacheDir(),"selections"),key).delete());assertEquals(List.of(13L,27L),SelectionStore.read(context,key));
         db.getWritableDatabase().execSQL("CREATE TABLE assist_scan(slot INTEGER,token TEXT,scope TEXT,state TEXT,done INTEGER,failed INTEGER,total INTEGER,message TEXT)");
-        db.getWritableDatabase().execSQL("INSERT INTO assist_scan VALUES(1,'old',?,'RUNNING',2,0,8,'')",new Object[]{"selection:"+key});
+        db.getWritableDatabase().execSQL("INSERT INTO assist_scan VALUES(1,'old',?,'RUNNING',2,0,8,'')",new Object[]{AssistEngine.HARUKA.request("selection:"+key)});
         db.close();AutoTagStore.Scan migrated=tasks.attempt(ModelTasks.RECOGNITION,"old");
         assertEquals("INTERRUPTED",migrated.state);assertEquals(2,migrated.done);assertEquals(8,migrated.total);assertTrue(tasks.usesSelection(key));
         db.close();assertEquals(1,tasks.list(false,0,20).size());

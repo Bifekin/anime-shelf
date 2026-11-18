@@ -91,10 +91,6 @@ public final class AssistActivity extends BaseGalleryActivity {
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
                     images=current;result=found;render();showProgress(job);
-                    if(engine==AssistEngine.WD&&!AssistScanService.running&&!AutoTagScanService.running&&WdModel.installed(this,engine)&&found.indexed<current.size()
-                            &&(job==null||"DONE".equals(job.state)&&!spec.equals(job.scope))&&!getIntent().getBooleanExtra("autoStarted",false)){
-                        getIntent().putExtra("autoStarted",true);AssistScanService.launch(this,spec,null,false);
-                    }
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation)status.setText(SidecarManager.message(e));});}
         });
@@ -113,11 +109,11 @@ public final class AssistActivity extends BaseGalleryActivity {
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
         scan.setText(AssistScanService.running?"暂停识别":result.indexed==images.size()?"刷新推荐":
-                !WdModel.installed(this,engine)?"准备本地模型":mine&&(!"DONE".equals(job.state))?"继续识别":"识别这批图片");
+                !AssistModel.installed(this,engine)?"准备本地模型":mine&&(!"DONE".equals(job.state))?"继续识别":"识别这批图片");
     }
     static void modelDialog(Activity a,AssistEngine engine,Runnable official,Runnable mirror,Runnable local){
         new AlertDialog.Builder(a).setTitle("准备 "+engine.title)
-                .setMessage("首次使用需要下载约 "+Math.round(WdModel.size(engine)/1000000f)+" MB 的模型。"
+                .setMessage("首次使用需要下载约 "+Math.round(AssistModel.size(engine)/1000000f)+" MB 的模型。"
                         +(engine==AssistEngine.PIXAI?"此模型识别较慢，建议先试一小批。":"")
                         +" 图片只在本机处理，也可以导入同一版本的模型文件。")
                 .setPositiveButton("下载模型", (d,w)->official.run()).setNeutralButton("使用镜像",(d,w)->mirror.run())
@@ -127,7 +123,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(result.indexed==images.size()){refresh();return;}
-        if(!WdModel.installed(this,engine)){
+        if(!AssistModel.installed(this,engine)){
             modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
                     ()->startActivityForResult(importIntent(),IMPORT));return;
         }

@@ -16,7 +16,7 @@ interface TagInference extends AutoCloseable {
         }catch(java.lang.reflect.InvocationTargetException wrapped){
             Throwable cause=wrapped.getCause();if(cause instanceof Exception)throw (Exception)cause;if(cause instanceof Error)throw (Error)cause;throw wrapped;
         }
-        return new WdModel(context,engine,threads);
+        return new AssistModel(context,engine,threads);
     }
     static void settings(android.app.Activity activity){
         try{Class.forName("com.animeshelf.app.AccelerationPolicy").getDeclaredMethod("show",android.app.Activity.class).invoke(null,activity);}

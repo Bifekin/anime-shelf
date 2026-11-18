@@ -7,15 +7,18 @@ import java.security.MessageDigest;
 /** Static graph shares verified raw weights with the original download. */
 final class HarukaGraph {
     static final String SHA="2acb6b781d1b1ec41cad43cce085e7b8c88067e2b7f9820c2760244efffe7ce3";
-    static File file(Context c)throws Exception{
-        if(!WdModel.installed(c,AssistEngine.HARUKA))throw new IOException("请先导入 Haruka 模型");
-        File target=new File(c.getFilesDir(),"haruka-qnn-"+SHA.substring(0,12)+".onnx");
-        if(target.isFile()&&SHA.equals(digest(target)))return target;
+    static final String LARGE_SHA="de40be1428067fd2102bf56521f1747f3570d7dada168dd92fa4531b86b7e17f";
+    static File file(Context c,AssistEngine engine)throws Exception{
+        if(!engine.haruka()||!AssistModel.installed(c,engine))throw new IOException("请先导入 "+engine.shortTitle()+" 模型");
+        String sha=engine==AssistEngine.HARUKA?SHA:LARGE_SHA;
+        String asset=engine==AssistEngine.HARUKA?"haruka-qnn.onnx":"haruka-large-qnn.onnx";
+        File target=new File(c.getFilesDir(),"haruka-qnn-"+sha.substring(0,12)+".onnx");
+        if(target.isFile()&&sha.equals(digest(target)))return target;
         File temporary=new File(c.getFilesDir(),target.getName()+".tmp");
-        try(InputStream in=c.getAssets().open("haruka-qnn.onnx");FileOutputStream out=new FileOutputStream(temporary)){
+        try(InputStream in=c.getAssets().open(asset);FileOutputStream out=new FileOutputStream(temporary)){
             byte[] buffer=new byte[128*1024];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);out.getFD().sync();
         }
-        if(!SHA.equals(digest(temporary))||!temporary.renameTo(target))throw new IOException("Haruka 加速图校验失败");
+        if(!sha.equals(digest(temporary))||!temporary.renameTo(target))throw new IOException("Haruka 加速图校验失败");
         return target;
     }
     static String digest(File file)throws Exception{

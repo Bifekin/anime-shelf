@@ -32,7 +32,19 @@ public final class NavigationMenu {
     private static final int[] TASKS=BuildConfig.AUTO_TAG?new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS}:new int[]{METADATA_TASKS,FILE_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){
-        Dialog dialog=new Dialog(activity);
+        show(activity,selected,select,null);
+    }
+    static void show(Activity activity,int selected,IntConsumer select,Runnable back){
+        Dialog dialog=new Dialog(activity){
+            @Override public void onBackPressed(){
+                dismiss();if(back!=null)back.run();
+            }
+        };
+        dialog.setOnKeyListener((d,key,event)->{
+            if(key!=KeyEvent.KEYCODE_BACK)return false;
+            if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled())dialog.onBackPressed();
+            return true;
+        });
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         ScrollView scroll=new ScrollView(activity);
         scroll.setFillViewport(true);

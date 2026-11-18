@@ -23,9 +23,9 @@ public class AccelerationTest {
     }
     @Test public void overflowAndNanMustNotBecomeAReusableEmptyRecommendation()throws Exception{
         float[] logits=new float[AssistEngine.HARUKA.outputs];logits[5]=Float.NaN;
-        assertThrows(IOException.class,()->WdModel.packScores(AssistEngine.HARUKA,logits));
-        logits[5]=Float.POSITIVE_INFINITY;assertThrows(IOException.class,()->WdModel.packScores(AssistEngine.HARUKA,logits));
-        logits[5]=0;assertNotNull(AssistStore.unpack(WdModel.packScores(AssistEngine.HARUKA,logits),AssistEngine.HARUKA.outputs));
+        assertThrows(IOException.class,()->AssistModel.packScores(AssistEngine.HARUKA,logits));
+        logits[5]=Float.POSITIVE_INFINITY;assertThrows(IOException.class,()->AssistModel.packScores(AssistEngine.HARUKA,logits));
+        logits[5]=0;assertNotNull(AssistStore.unpack(AssistModel.packScores(AssistEngine.HARUKA,logits),AssistEngine.HARUKA.outputs));
     }
     @Test public void widespreadVisibleProbabilityDriftIsRejectedEvenWithTinyMeanError(){
         byte[] a=new byte[AssistEngine.HARUKA.outputs];Arrays.fill(a,0,20,(byte)100);
@@ -75,5 +75,20 @@ public class AccelerationTest {
         try(InputStream in=context.getAssets().open("haruka-qnn.onnx")){byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1)digest.update(b,0,n);}
         StringBuilder hash=new StringBuilder();for(byte b:digest.digest())hash.append(String.format(Locale.ROOT,"%02x",b&255));
         assertEquals(HarukaGraph.SHA,hash.toString());
+    }
+    @Test public void largeAndBaseKeepIndependentChoicesAndRetryHistory(){
+        AccelerationPolicy base=new AccelerationPolicy(context,AssistEngine.HARUKA);
+        AccelerationPolicy large=new AccelerationPolicy(context,AssistEngine.HARUKA_LARGE);
+        base.save("NPU","Base 0.30 秒");large.begin("GPU");large.block("GPU");large.save("CPU","Large 回退");
+        assertEquals("NPU",new AccelerationPolicy(context).saved());assertFalse(base.blocked("GPU"));
+        assertEquals("CPU",new AccelerationPolicy(context,AssistEngine.HARUKA_LARGE).saved());
+        large.reset();assertNull(large.saved());assertFalse(large.blocked("GPU"));assertEquals("NPU",base.saved());
+    }
+    @Test public void largeGraphUsesItsOwnVerifiedWeights()throws Exception{
+        java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+        try(InputStream in=context.getAssets().open("haruka-large-qnn.onnx")){byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1)digest.update(b,0,n);}
+        StringBuilder hash=new StringBuilder();for(byte b:digest.digest())hash.append(String.format(Locale.ROOT,"%02x",b&255));
+        assertEquals(HarukaGraph.LARGE_SHA,hash.toString());
+        assertNotEquals(HarukaGraph.SHA,HarukaGraph.LARGE_SHA);
     }
 }

@@ -30,8 +30,11 @@ def fields(data, start, end):
         else:raise ValueError(kind)
 
 def main(args):
+    source_sha = 'e97dc5be1d3fa8a38b4bd4dffe8702b2bdc0be5757e4be6531a459b5995a8fa2' if args.large else SHA
+    weights = 'haruka-large-e97dc5be-rgb448-v1.onnx' if args.large else WEIGHTS
+    graph_name = 'haruka-large-qnn' if args.large else 'haruka-qnn'
     original=pathlib.Path(args.model).resolve();out=pathlib.Path(args.output);out.mkdir(parents=True,exist_ok=True)
-    assert hashlib.file_digest(original.open('rb'),'sha256').hexdigest()==SHA
+    assert hashlib.file_digest(original.open('rb'),'sha256').hexdigest()==source_sha
     offsets={}
     with original.open('rb') as file, mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as data:
         for number,start,end in fields(data,0,len(data)):
@@ -69,22 +72,23 @@ def main(args):
         if t.name in offsets and hashlib.sha256(t.raw_data).hexdigest()==original_hash[t.name]:
             offset,length=offsets[t.name]
             t.ClearField('raw_data');t.data_location=onnx.TensorProto.EXTERNAL
-            for key,value in [('location',WEIGHTS),('offset',str(offset)),('length',str(length))]:
+            for key,value in [('location',weights),('offset',str(offset)),('length',str(length))]:
                 t.external_data.add(key=key,value=value)
             external+=length
         else:embedded+=len(t.raw_data)
-    assert external>750_000_000 and embedded<16_000_000, (external,embedded)
-    graph=out/'haruka-qnn.onnx';graph.write_bytes(m.SerializeToString())
-    info=dict(source_sha256=SHA,graph_sha256=hashlib.sha256(graph.read_bytes()).hexdigest(),
+    assert external>(1_600_000_000 if args.large else 750_000_000) and embedded<(32_000_000 if args.large else 16_000_000), (external,embedded)
+    graph=out/(graph_name+'.onnx');graph.write_bytes(m.SerializeToString())
+    info=dict(source_sha256=source_sha,graph_sha256=hashlib.sha256(graph.read_bytes()).hexdigest(),
               graph_bytes=graph.stat().st_size,external_bytes=external,embedded_bytes=embedded,
+              inputs=[v.name for v in m.graph.input],outputs=[v.name for v in m.graph.output],
               operators=dict(collections.Counter(n.op_type for n in m.graph.node)))
-    (out/'haruka-qnn.json').write_text(json.dumps(info,indent=2),encoding='utf-8');print(info)
+    (out/(graph_name+'.json')).write_text(json.dumps(info,indent=2),encoding='utf-8');print(info,flush=True)
     # Reopen using the actual external-data layout before shipping the graph.
-    linked=out/WEIGHTS
+    linked=out/weights
     if not linked.exists():shutil.copyfile(original,linked)
     check_options=ort.SessionOptions();check_options.intra_op_num_threads=2
     check=ort.InferenceSession(str(graph),check_options,providers=['CPUExecutionProvider'])
     assert check.get_outputs()[0].shape==[1,98782]
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('model');parser.add_argument('output');main(parser.parse_args())
+    parser=argparse.ArgumentParser();parser.add_argument('model');parser.add_argument('output');parser.add_argument('--large',action='store_true');main(parser.parse_args())
