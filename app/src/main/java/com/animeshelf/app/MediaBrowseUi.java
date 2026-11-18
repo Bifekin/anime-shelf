@@ -88,6 +88,8 @@ final class MediaBrowseUi {
         }
         if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
             popup.getMenu().add(0,6,6,"保存为智能相册");
+        if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
+            popup.getMenu().add(0,7,7,"查找待补标图片");
         popup.setOnMenuItemClickListener(item->{
             int n=item.getItemId();
             if(n==0)DisplayOptions.views(a,anchor,presentation);
@@ -95,6 +97,7 @@ final class MediaBrowseUi {
             else if(n==2)customOrder.run();
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
+            else if(n==7)a.startActivity(new android.content.Intent().setClassName(a,"com.animeshelf.app.AutoTagActivity").putExtra("tag",query.id));
             return true;
         });if(customize!=null)customize.accept(popup);popup.show();return popup;
     }

@@ -65,6 +65,11 @@ public final class LibraryQuery {
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.MATCH;if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
+            case "modelRecommendations":
+                AssistEngine engine=AssistEngine.byId(rule);
+                if(!BuildConfig.AUTO_TAG||engine==null)w+=" AND 0";
+                else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
+                break;
             case "filter":break;
             default:throw new IllegalArgumentException("未知浏览类型");
         }

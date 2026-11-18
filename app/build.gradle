@@ -30,6 +30,22 @@ android {
             manifestPlaceholders = [galleryLabel: '次元相册·工作版']
             signingConfig signingConfigs.debug
         }
+        autoTag {
+            initWith debug
+            applicationIdSuffix '.autotag'
+            versionNameSuffix '-autotag.14'
+            ndk { abiFilters 'arm64-v8a' }
+            manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
+            signingConfig signingConfigs.debug
+            buildConfigField 'boolean', 'AUTO_TAG', 'true'
+        }
+        autoTagGpu {
+            initWith autoTag
+            applicationIdSuffix '.autotag.gpu'
+            versionNameSuffix '-autotag.14-gpu'
+            manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
+            buildConfigField 'boolean', 'AUTO_TAG', 'true'
+        }
         release {
             minifyEnabled true
             shrinkResources true
@@ -47,6 +63,14 @@ android {
     buildFeatures {
         buildConfig true
     }
+    buildTypes.configureEach {
+        if (!(name in ['autoTag','autoTagGpu'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
+        buildConfigField 'boolean', 'MODEL_ACCEL', name=='autoTagGpu'?'true':'false'
+    }
+    sourceSets {
+        autoTagGpu { java.srcDirs += 'src/autoTag/java'; assets.srcDirs += 'src/autoTag/assets' }
+        testAutoTagGpu { java.srcDirs += 'src/testAutoTag/java' }
+    }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
     }
@@ -62,7 +86,23 @@ android {
     }
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
+    variant.outputs.each { it.versionCode.set(120) }
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
+    variant.outputs.each { it.versionCode.set(120) }
+    variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
+    // Snapdragon 8 Elite uses Hexagon v79. Other SoCs can still use CPU/GPU.
+    ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
+     '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+}
+
 dependencies {
+    autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    autoTagGpuImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
+    autoTagGpuImplementation 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0'
+    autoTagGpuImplementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'

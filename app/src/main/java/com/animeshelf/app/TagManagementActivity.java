@@ -41,6 +41,10 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             if(!groups&&h.color==null){h.color=ToolbarIcons.button(TagManagementActivity.this,"tag","标签颜色",()->{});h.row.addView(h.color,1);}
             Row row=getItem(n);h.name.setText(row.name);h.name.setTextColor(row.count>0?getColor(R.color.text):getColor(R.color.muted));h.name.setAlpha(row.count>0?1f:.55f);h.count.setText(groups?"组内标签："+row.count:"带标签："+row.count);h.count.setTextColor(getColor(R.color.accent));h.count.setAlpha(row.count>0?1f:.4f);h.edit.setContentDescription((groups?"编辑标签组：":"重命名：")+row.name);h.delete.setContentDescription("删除："+row.name);h.edit.setOnClickListener(v->edit(row));h.delete.setOnClickListener(v->remove(row));h.row.setOnClickListener(v->{if(groups)edit(row);});
             if(h.color!=null){h.color.setImageDrawable(new ToolbarIcons.Icon("tag",row.color==0?getColor(R.color.text):row.color));h.color.setContentDescription("标签颜色："+row.name);h.color.setOnClickListener(v->TagColors.edit(TagManagementActivity.this,row.id,value->reload()));}
+            if(BuildConfig.AUTO_TAG&&!groups)h.row.setOnClickListener(v->{
+                LibraryQuery query=new LibraryQuery();query.mode="tag";query.id=row.id;
+                startActivity(new Intent(TagManagementActivity.this,GalleryActivity.class).putExtra("query",query.json()).putExtra("title","# "+row.name));
+            });
             return h.row;
         }
     };

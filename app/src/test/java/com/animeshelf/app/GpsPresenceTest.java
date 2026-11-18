@@ -55,12 +55,23 @@ public class GpsPresenceTest {
         Models.MediaItem m=media(jpeg("scan.jpg",false));Models.MediaItem missing=new Models.MediaItem();missing.name="unknown.jpg";missing.uri="file:///not-here.jpg";missing.id=db.upsertMedia(missing);int[] done={-1},progress={0};String[] error={null};MediaScanner.Callback cb=new MediaScanner.Callback(){public void onProgress(int n,int total){progress[0]=n;}public void onDone(int n){done[0]=n;}public void onError(String s){error[0]=s;}};
         new MediaScanner(c,db).scanGps(cb);assertNotNull(error[0]);assertEquals(-1,done[0]);assertNull(flag(m.id));Shadows.shadowOf((Application)c).grantPermissions(Manifest.permission.ACCESS_MEDIA_LOCATION);assertTrue("Permission must be granted before raw metadata I/O",GpsPresence.allowed(c));error[0]=null;new MediaScanner(c,db).scanGps(cb);assertNull(error[0]);assertEquals(1,done[0]);assertEquals(2,progress[0]);assertEquals(Boolean.FALSE,flag(m.id));assertNull(flag(missing.id));MediaScanner cancelled=new MediaScanner(c,db);cancelled.cancelled=true;done[0]=-1;cancelled.scanGps(cb);assertEquals(-1,done[0]);assertTrue(error[0].contains("暂停"));
     }
-    @Test public void upgradeFromElevenAndOldBackupPreserveDependenciesWithUnknownDefault()throws Exception{
+    @Test public void oldBackupIsRejectedWithoutChangingTheCurrentLibrary()throws Exception{
         Models.MediaItem m=media(jpeg("old.jpg",false));db.addTagToMedia(m.id,"原标签","MANUAL",1);long album=db.createAlbum("原相册",null,false,null);db.addToAlbum(album,Collections.singletonList(m.id));SQLiteDatabase old=SQLiteDatabase.openOrCreateDatabase(new File(c.getCacheDir(),"old-gps-schema.db"),null);File archive=new File(c.getCacheDir(),"gps-old.zip");
         try{try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",null)){while(rows.moveToNext()){String sql=rows.getString(1);if("media".equals(rows.getString(0)))sql=sql.replace(", gps_present INTEGER CHECK(gps_present IN(0,1) OR gps_present IS NULL)","").replace(",gps_present INTEGER CHECK(gps_present IN(0,1) OR gps_present IS NULL)","");old.execSQL(sql);}}
             try(Cursor columns=old.rawQuery("PRAGMA table_info(media)",null)){while(columns.moveToNext())assertNotEquals("gps_present",columns.getString(1));}for(String table:LibraryBackup.TABLES)try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT * FROM "+table,null)){while(rows.moveToNext()){ContentValues values=new ContentValues();android.database.DatabaseUtils.cursorRowToContentValues(rows,values);if("media".equals(table))values.remove("gps_present");old.insertOrThrow(table,null,values);}}old.setVersion(11);try(OutputStream out=new FileOutputStream(archive)){LibraryBackup.write(old,out,c);}db.onUpgrade(old,11,12);try(Cursor q=old.rawQuery("SELECT gps_present,date_modified FROM media WHERE id=?",new String[]{""+m.id})){assertTrue(q.moveToFirst());assertTrue(q.isNull(0));assertEquals(m.dateModified,q.getLong(1));}assertEquals(1,old.compileStatement("SELECT COUNT(*) FROM media_tags").simpleQueryForLong());
         }finally{old.close();}
-        org.json.JSONObject staged=LibraryBackup.inspect(c,Uri.fromFile(archive));db.getWritableDatabase().execSQL("UPDATE media SET gps_present=1");LibraryBackup.restore(c,staged);assertNull(flag(m.id));assertEquals("原标签",db.getTagsForMedia(m.id).get(0).name);assertEquals(0,db.getAlbum(album).count);assertEquals(1,db.getReadableDatabase().compileStatement("SELECT COUNT(*) FROM album_items").simpleQueryForLong());db.getWritableDatabase().execSQL("UPDATE media SET offline=0 WHERE id=?",new Object[]{m.id});assertEquals(1,db.getAlbum(album).count);
+        db.getWritableDatabase().execSQL("UPDATE media SET gps_present=1");
+        assertThrows(IOException.class,()->LibraryBackup.inspect(c,Uri.fromFile(archive)));
+        assertEquals(Boolean.TRUE,flag(m.id));assertEquals("原标签",db.getTagsForMedia(m.id).get(0).name);assertEquals(1,db.getAlbum(album).count);
+    }
+    @Test public void currentBackupRoundTripsGpsAndTags()throws Exception{
+        Models.MediaItem m=media(jpeg("current.jpg",false));db.addTagToMedia(m.id,"当前标签","MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE media SET gps_present=1 WHERE id=?",new Object[]{m.id});
+        File archive=new File(c.getCacheDir(),"gps-current.zip");
+        try(OutputStream out=new FileOutputStream(archive)){LibraryBackup.write(db.getReadableDatabase(),out,c);}
+        org.json.JSONObject staged=LibraryBackup.inspect(c,Uri.fromFile(archive));
+        db.getWritableDatabase().execSQL("UPDATE media SET gps_present=0 WHERE id=?",new Object[]{m.id});
+        LibraryBackup.restore(c,staged);assertEquals(Boolean.TRUE,flag(m.id));assertEquals("当前标签",db.getTagsForMedia(m.id).get(0).name);
     }
     @Test public void editorUsesTypedChoiceAndOptInPermissionRatherThanDeviceLocation()throws Exception{
         try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){

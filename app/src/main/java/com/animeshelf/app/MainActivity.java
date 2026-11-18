@@ -38,6 +38,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends BaseGalleryActivity {
 
     private static final int REQ_MEDIA = 100;
+    static final long BACK_EXIT_INTERVAL_MS=2_000;
+    private long backMenuOpenedAt=-1;
 
     private AppDatabase db;
     private FrameLayout content;
@@ -46,6 +48,7 @@ public class MainActivity extends BaseGalleryActivity {
     private long tagGroup=TagGroups.ALL;
     private TagBrowser tagBrowser;
     private FolderBrowser folderBrowser;private RatingBrowser ratingBrowser;private String[] savedFolderSelection;
+    private ModelRecommendationBrowser modelRecommendations;
     private int sectionGeneration;
     private String albumSearch="";private AlbumBrowser albumBrowser;private boolean albumSearchExpanded;private long[] savedAlbumSelection;
     private String folderSearch="",tagSearch="";private boolean folderSearchExpanded;
@@ -113,7 +116,7 @@ public class MainActivity extends BaseGalleryActivity {
         if (!firstResume)onFilesChanged();
         firstResume = false;
     }
-    @Override protected void onPause(){foreground=false;super.onPause();}
+    @Override protected void onPause(){foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -142,7 +145,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
-    @Override protected void onFilesChanged(){if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else showSection(tab);}
+    @Override protected void onFilesChanged(){if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
 
     @Override public void onBackPressed(){
         if(folderBrowser!=null&&folderBrowser.selection!=null&&folderBrowser.selection.active())folderBrowser.selection.cancel();
@@ -153,7 +156,7 @@ public class MainActivity extends BaseGalleryActivity {
         else if(albumBrowser!=null&&albumBrowser.header!=null&&albumBrowser.header.expanded())albumBrowser.search();
         else if(folderBrowser!=null&&folderBrowser.header!=null&&folderBrowser.header.expanded())folderBrowser.search();
         else if(tab==0&&browseUi!=null&&browseUi.expanded())browseUi.toggle();
-        else super.onBackPressed();
+        else navigation(true);
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.hasExtra("section"))showSection(intent.getIntExtra("section",3));}
     private void toolbarIcon(int id,String icon,String label,Runnable action){android.widget.ImageButton b=findViewById(id);b.setImageDrawable(new ToolbarIcons.Icon(icon,android.graphics.Color.WHITE));b.setContentDescription(label);b.setTooltipText(label);b.setOnClickListener(v->action.run());}
@@ -164,8 +167,8 @@ public class MainActivity extends BaseGalleryActivity {
         if(search==null)return;boolean show=search.getVisibility()!=View.VISIBLE;search.setVisibility(show?View.VISIBLE:View.GONE);android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if(show){search.requestFocus();search.post(()->keyboard.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));}else{keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);search.setText("");}
     }
-    private void sortCurrent(){if(ratingBrowser!=null){ratingBrowser.sort();return;}if(tab==0)DisplayOptions.show(this,this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
-    private void viewCurrent(){if(ratingBrowser!=null){ratingBrowser.presentation();return;}if(tab==0)DisplayOptions.views(this,findViewById(R.id.btnView),photosGrid::refreshPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
+    private void sortCurrent(){if(modelRecommendations!=null)modelRecommendations.sort();else if(ratingBrowser!=null)ratingBrowser.sort();else if(tab==0)DisplayOptions.show(this,this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
+    private void viewCurrent(){if(modelRecommendations!=null)modelRecommendations.presentation();else if(ratingBrowser!=null)ratingBrowser.presentation();else if(tab==0)DisplayOptions.views(this,findViewById(R.id.btnView),photosGrid::refreshPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
     private void moreCurrent(){
         if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,photosGrid::refreshPresentation,()->{
             CustomOrder.show(this,photosPager.query,java.util.Collections.emptyList(),this::loadPhotos);
@@ -179,18 +182,21 @@ public class MainActivity extends BaseGalleryActivity {
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
         toolbarIcon(R.id.btnSearch,"search","搜索",this::searchCurrent);toolbarIcon(R.id.btnSort,"sort","排序",this::sortCurrent);toolbarIcon(R.id.btnView,"grid","展示方式",this::viewCurrent);
         if(photoSelectionTop!=null){((ViewGroup)photoSelectionTop.getParent()).removeView(photoSelectionTop);photoSelectionTop=null;}
-        if(index<0||index>5)index=3;
+        if(index<0||index>(BuildConfig.AUTO_TAG?6:5))index=3;
         if(albumBrowser!=null){albumSearch=albumBrowser.text;albumSearchExpanded=albumBrowser.header.expanded();albumBrowser.selection.cancel();albumBrowser.header.close();}
         if(folderBrowser!=null){if(folderBrowser.selection!=null)folderBrowser.selection.cancel();folderSearch=folderBrowser.text;if(folderBrowser.header!=null){folderSearchExpanded=folderBrowser.header.expanded();folderBrowser.header.close();}}
         if(tagBrowser!=null){tagSearch=tagBrowser.search.getText().toString();tagSearchVisible=tagBrowser.searchVisible();tagBrowser.detachHeader();}
         searchHandler.removeCallbacks(refreshSearch);
-        tab=index;ratingBrowser=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
+        tab=index;ratingBrowser=null;modelRecommendations=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
         ((TextView)findViewById(R.id.btnNavigation)).setText("☰");findViewById(R.id.btnNavigation).setContentDescription("分类导航");
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
-        findViewById(R.id.btnSearch).setVisibility(index==5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
+        findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
-        title.setText(new String[]{"全部媒体","相册","标签组","文件夹","嵌套文件夹","评分"}[index]);
-        if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else showRatings();
+        title.setText(new String[]{"全部媒体","相册","标签组","文件夹","嵌套文件夹","评分","模型推荐标签"}[index]);
+        if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else if(index==5)showRatings();else{
+            modelRecommendations=new ModelRecommendationBrowser(this);
+            content.addView(modelRecommendations,new FrameLayout.LayoutParams(-1,-1));
+        }
     }
 
     // ============================================================
@@ -335,13 +341,23 @@ public class MainActivity extends BaseGalleryActivity {
 
     private int selectedNavigation(){
         if(tab==1)return NavigationMenu.ALBUMS;if(tab==2)return NavigationMenu.TAGS;if(tab==3)return NavigationMenu.FOLDERS;if(tab==4)return NavigationMenu.NESTED;if(tab==5)return NavigationMenu.RATINGS;
+        if(tab==6)return NavigationMenu.MODEL_RECOMMENDATIONS;
         switch(filter){case "favorites":return NavigationMenu.FAVORITES;case "videos":return NavigationMenu.VIDEOS;case "untagged":return NavigationMenu.UNTAGGED;case "offline":return NavigationMenu.OFFLINE;case "pending":return NavigationMenu.PENDING;case "trash":return NavigationMenu.TRASH;default:return NavigationMenu.ALL;}
     }
-    private void navigation(){NavigationMenu.show(this,selectedNavigation(),this::navigate);}
+    private void navigation(){navigation(false);}
+    private void navigation(boolean fromBack){
+        backMenuOpenedAt=fromBack?android.os.SystemClock.elapsedRealtime():-1;
+        NavigationMenu.show(this,selectedNavigation(),index->{backMenuOpenedAt=-1;navigate(index);},()->{
+            long opened=backMenuOpenedAt;backMenuOpenedAt=-1;
+            if(opened>=0&&android.os.SystemClock.elapsedRealtime()-opened<=BACK_EXIT_INTERVAL_MS)finish();
+        });
+    }
     void navigate(int index){
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}
         if(index==NavigationMenu.FILE_TASKS){startActivity(new Intent(this,FileJobsActivity.class));return;}
+        if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_TASKS){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelTasksActivity"));return;}
+        if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_RECOMMENDATIONS){showSection(6);return;}
         if(index==NavigationMenu.PROTECTION){startActivity(new Intent(this,VaultActivity.class));return;}
         if(index==NavigationMenu.ALBUMS)showSection(1);else if(index==NavigationMenu.FOLDERS)showSection(3);else if(index==NavigationMenu.NESTED)showSection(4);else if(index==NavigationMenu.TAGS)showSection(2);else if(index==NavigationMenu.RATINGS)showSection(5);
         else if(index==NavigationMenu.BOOKMARKS)startActivity(new Intent(this,ToolsActivity.class).putExtra("bookmarks",true));else if(index==NavigationMenu.SETTINGS)startActivity(new Intent(this,ToolsActivity.class));else if(index==NavigationMenu.IMPORT)importMedia();

@@ -13,6 +13,14 @@ final class MediaSymbols extends Drawable {
  public void draw(Canvas canvas){int save=canvas.save();Rect b=getBounds();canvas.translate(b.left,b.top);canvas.scale(b.width()/24f,b.height()/24f);
   paint.setAlpha(alpha);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStyle(Paint.Style.FILL);paint.setShadowLayer(.8f,0,.7f,0x99000000);
   if("tag".equals(kind)){paint.setColor(0xff167ed0);paint.setAlpha(alpha);canvas.drawPath(TAG,paint);paint.clearShadowLayer();paint.setColor(Color.WHITE);paint.setAlpha(alpha);canvas.drawCircle(17.7f,6.4f,1.3f,paint);line(canvas,7.7f,13.8f,13.8f,7.7f,1.5f);}
+  else if("modelRead".equals(kind)){
+   paint.setColor(0xff7544bd);paint.setAlpha(alpha);canvas.drawRoundRect(2,2,22,22,5,5,paint);
+   paint.clearShadowLayer();paint.setColor(Color.WHITE);paint.setAlpha(alpha);
+   canvas.drawRoundRect(7,7,17,17,2,2,paint);
+   line(canvas,10,5,10,7,1.3f);line(canvas,14,5,14,7,1.3f);line(canvas,10,17,10,19,1.3f);line(canvas,14,17,14,19,1.3f);
+   line(canvas,5,10,7,10,1.3f);line(canvas,5,14,7,14,1.3f);line(canvas,17,10,19,10,1.3f);line(canvas,17,14,19,14,1.3f);
+   paint.setColor(0xff7544bd);paint.setAlpha(alpha);line(canvas,9.4f,12,11.3f,13.8f,1.4f);line(canvas,11.3f,13.8f,14.7f,10.3f,1.4f);
+  }
   else if("sync".equals(kind)){
    paint.setColor(0xffd8147f);paint.setAlpha(alpha);paint.setStrokeWidth(3.2f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStyle(Paint.Style.STROKE);
    canvas.drawArc(5,5,19,19,205,140,false,paint);canvas.drawArc(5,5,19,19,25,140,false,paint);

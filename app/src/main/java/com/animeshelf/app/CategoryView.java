@@ -10,7 +10,7 @@ import android.widget.PopupWindow;
 
 /** Presentation options for the collection cards on the main screens. */
 enum CategoryView {
-    FOLDERS("folder",2), ALBUMS("album",3), TAGS("tag",2), RATINGS("rating",3);
+    FOLDERS("folder",2), ALBUMS("album",3), TAGS("tag",2), RATINGS("rating",3), MODEL_RECOMMENDATIONS("modelRecommendations",2);
 
     static final int GRID=0, LIST=1, LARGE=2;
     private final String key;

@@ -45,6 +45,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
+            if(BuildConfig.AUTO_TAG)AutoTagStore.install(db);
         }
     }
 
@@ -429,8 +430,21 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     private void thumbnailStates(List<Models.MediaItem> rows){
-        for(int start=0;start<rows.size();start+=240){List<String> marks=new ArrayList<>(),args=new ArrayList<>();java.util.Map<Long,Models.MediaItem> items=new java.util.HashMap<>();for(int i=start;i<Math.min(start+240,rows.size());i++){Models.MediaItem m=rows.get(i);marks.add("?");args.add(""+m.id);items.put(m.id,m);}
-            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id),COALESCE(j.status,'SAVED') FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){while(states.moveToNext()){Models.MediaItem m=items.get(states.getLong(0));if(m!=null){m.hasTags=states.getInt(1)!=0;m.metadataSaveState=states.getString(2);m.metadataPending=!"SAVED".equals(m.metadataSaveState);}}}
+        String modelRead=BuildConfig.AUTO_TAG?",(m.is_video=0 AND ("+AssistStore.ANY_CACHED+"))":",0";
+        for(int start=0;start<rows.size();start+=240){
+            List<String> args=new ArrayList<>();java.util.Map<Long,Models.MediaItem> items=new java.util.HashMap<>();
+            for(int i=start;i<Math.min(start+240,rows.size());i++){
+                Models.MediaItem m=rows.get(i);args.add(""+m.id);items.put(m.id,m);
+            }
+            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id),"
+                    +"COALESCE(j.status,'SAVED')"+modelRead+" FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.id IN("
+                    +BulkMetadataEdit.marks(args.size())+")",args.toArray(new String[0]))){
+                while(states.moveToNext()){
+                    Models.MediaItem m=items.get(states.getLong(0));
+                    m.hasTags=states.getInt(1)!=0;m.metadataSaveState=states.getString(2);
+                    m.metadataPending=!"SAVED".equals(m.metadataSaveState);m.modelRead=states.getInt(3)!=0;
+                }
+            }
         }
     }
 

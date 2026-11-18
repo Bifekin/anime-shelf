@@ -18,24 +18,30 @@ public final class LibraryBackup {
     public static void beforeUpgrade(Context c,SQLiteDatabase db,int version){
         File dir=new File(c.getFilesDir(),"migration-backups");dir.mkdirs();
         File file=new File(dir,"schema-"+version+"-"+System.currentTimeMillis()+".zip");
-        try(FileOutputStream out=new FileOutputStream(file)){write(db,out,c);}
+        try(FileOutputStream out=new FileOutputStream(file)){write(db,out,c,false,true);}
         catch(Exception e){throw new IllegalStateException("升级前备份失败，原数据库保持原状",e);}
     }
     public static void export(Context c,Uri uri)throws Exception{export(c,uri,false);}
     public static void export(Context c,Uri uri,boolean thumbnails)throws Exception{
+        export(c,uri,thumbnails,false);
+    }
+    static void export(Context c,Uri uri,boolean thumbnails,boolean modelRecommendations)throws Exception{
         synchronized(SidecarManager.LOCK){
         AppDatabase library=AppDatabase.get(c);
         SQLiteDatabase db=library.getWritableDatabase();
         try(OutputStream out=c.getContentResolver().openOutputStream(uri,"wt")){
             if(out==null)throw new IOException("无法创建备份");
             db.beginTransactionNonExclusive();
-            try{write(db,out,c,thumbnails);db.setTransactionSuccessful();}finally{db.endTransaction();}
+            try{write(db,out,c,thumbnails,modelRecommendations);db.setTransactionSuccessful();}finally{db.endTransaction();}
         }
         }
     }
     static void write(SQLiteDatabase db,OutputStream output)throws Exception{write(db,output,null);}
     static void write(SQLiteDatabase db,OutputStream output,Context context)throws Exception{write(db,output,context,false);}
     static void write(SQLiteDatabase db,OutputStream output,Context context,boolean thumbnails)throws Exception{
+        write(db,output,context,thumbnails,false);
+    }
+    static void write(SQLiteDatabase db,OutputStream output,Context context,boolean thumbnails,boolean modelRecommendations)throws Exception{
         Set<Long> unsupportedIds=new HashSet<>();
         try(Cursor hidden=db.rawQuery("SELECT id FROM media WHERE deleted<>0",null)){
             while(hidden.moveToNext())unsupportedIds.add(hidden.getLong(0));
@@ -44,6 +50,8 @@ public final class LibraryBackup {
         JsonWriter w=new JsonWriter(new OutputStreamWriter(zip,StandardCharsets.UTF_8));
         w.beginObject().name("format").value("AnimeShelf").name("version").value(2).name("schema").value(db.getVersion())
             .name("createdAt").value(System.currentTimeMillis());
+        boolean includeModels=modelRecommendations&&ModelRecommendationArchive.hasData(db);
+        if(includeModels)w.name(ModelRecommendationArchive.FLAG).value(true);
         if(context!=null)w.name("display").value(new JSONObject(context.getSharedPreferences("display",0).getAll()).toString());
         if(context!=null){JSONObject settings=new JSONObject();boolean exists;try(Cursor q=db.rawQuery("SELECT 1 FROM sqlite_master WHERE name='library_settings' AND type='table'",null)){exists=q.moveToFirst();}if(exists)try(Cursor q=db.rawQuery("SELECT key,value FROM library_settings WHERE (key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder')",null)){while(q.moveToNext()){String key=q.getString(0),value=q.getString(1);if(!key.startsWith("ratingCover:")||!unsupportedReference(unsupportedIds,value))settings.put(key,value);}}w.name("organization").value(settings.toString());}
         FolderMigration.writeManifest(context,db,w);
@@ -68,7 +76,10 @@ public final class LibraryBackup {
                     }w.endObject();
                 }
             }w.endArray();
-        }w.endObject().endObject();w.flush();zip.closeEntry();if(thumbnails&&context!=null)ThumbnailArchive.write(context,zip,thumbnailPrefixes(db),db);zip.finish();zip.flush();
+        }
+        w.endObject();
+        if(includeModels)ModelRecommendationArchive.write(db,w);
+        w.endObject();w.flush();zip.closeEntry();if(thumbnails&&context!=null)ThumbnailArchive.write(context,zip,thumbnailPrefixes(db),db);zip.finish();zip.flush();
     }
     private static boolean unsupportedReference(Set<Long> ids,String value){
         try{return ids.contains(Long.parseLong(value));}catch(NumberFormatException ignored){return false;}
@@ -97,6 +108,9 @@ public final class LibraryBackup {
         }catch(JSONException invalid){return false;}
     }
     public static JSONObject inspect(Context context,Uri uri)throws Exception{
+        return inspect(context,uri,true);
+    }
+    static JSONObject inspect(Context context,Uri uri,boolean modelRecommendations)throws Exception{
         File directory=new File(context.getCacheDir(),"restore-staging");directory.mkdirs();
         File target=new File(directory,UUID.randomUUID()+".db");
         SQLiteDatabase live=AppDatabase.get(context).getReadableDatabase();
@@ -110,7 +124,7 @@ public final class LibraryBackup {
             }
             staged.beginTransaction();
             JSONObject summary=new JSONObject().put("stage",target.getCanonicalPath()),counts=new JSONObject();Set<String> seen=new HashSet<>();
-            boolean validFormat=false,validVersion=false,found=false;int schema=0;
+            boolean validFormat=false,validVersion=false,found=false,modelFlag=false,modelPayload=false;int schema=0,modelCount=0;
             try{
                 staged.execSQL("PRAGMA defer_foreign_keys=ON");
                 try(InputStream in=context.getContentResolver().openInputStream(uri);ZipInputStream z=new ZipInputStream(in)){
@@ -123,6 +137,13 @@ public final class LibraryBackup {
                             if("format".equals(key))validFormat="AnimeShelf".equals(r.nextString());
                             else if("version".equals(key)){validVersion=r.nextInt()==2;if(!validVersion)throw new IOException("备份格式不支持，请选择新版备份");}
                             else if("schema".equals(key))schema=r.nextInt();
+                            else if(ModelRecommendationArchive.FLAG.equals(key))modelFlag=r.nextBoolean();
+                            else if(ModelRecommendationArchive.PAYLOAD.equals(key)){
+                                if(modelPayload)throw new IOException("备份包含重复的模型推荐标签数据");
+                                modelPayload=true;
+                                if(BuildConfig.AUTO_TAG&&modelRecommendations)modelCount=ModelRecommendationArchive.read(staged,r);
+                                else r.skipValue();
+                            }
                             else if("migration".equals(key))FolderMigration.readManifest(r,staged);
                             else if("organization".equals(key)){String settings=r.nextString();new JSONObject(settings);summary.put("organization",settings);}
                             else if("display".equals(key)){String display=r.nextString();new JSONObject(display);summary.put("display",display);}
@@ -150,13 +171,16 @@ public final class LibraryBackup {
                     }
                 }
                 if(!found||!validFormat||!validVersion||(schema<14||schema>AppDatabase.DB_VERSION)||!seen.contains("media"))throw new IOException("备份格式或版本不兼容");
+                if(modelFlag!=modelPayload)throw new IOException("模型推荐标签备份不完整");
                 try(Cursor q=staged.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("备份关联数据不完整");}
                 validateTrees(staged);
                 staged.setTransactionSuccessful();
             }finally{staged.endTransaction();}
             LibrarySchema.install(staged);TagGroups.migrateLegacy(staged);TagColors.migrateGroups(staged);TagColors.fillMissing(staged);staged.setVersion(AppDatabase.DB_VERSION);
             summary.put("thumbnailCount",ThumbnailArchive.stage(context,uri,target));
-            return summary.put("counts",counts).put("mediaCount",counts.optInt("media"));
+            return summary.put("counts",counts).put("mediaCount",counts.optInt("media"))
+                    .put("modelRecommendationCount",modelCount)
+                    .put("restoreModelRecommendations",BuildConfig.AUTO_TAG&&modelRecommendations&&modelPayload);
         }catch(Exception e){staged.close();target.delete();ThumbnailArchive.discard(new File(target.getPath()+".thumbs"));throw e;}finally{if(staged.isOpen())staged.close();}
     }
     static void validateTrees(SQLiteDatabase db)throws Exception{
@@ -196,6 +220,7 @@ public final class LibraryBackup {
                 db.beginTransaction();
                 try{
                     db.execSQL("PRAGMA defer_foreign_keys=ON");db.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+                    if(BuildConfig.AUTO_TAG)db.delete("model_tasks",null,null);
                     db.delete("metadata_save_runs",null,null);db.delete("sidecar_receipts",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
                     for(String table:TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
@@ -209,6 +234,8 @@ public final class LibraryBackup {
                     // Provider row IDs belong to the old device/library. Free
                     // those URIs so scanning must match the recorded identity.
                     db.execSQL("UPDATE media SET uri='restored://media/'||id WHERE uri LIKE 'content://media/%'");
+                    if(BuildConfig.AUTO_TAG&&backup.optBoolean("restoreModelRecommendations"))
+                        ModelRecommendationArchive.restore(db);
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("恢复后的数据关联不完整");}
                     db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");db.setTransactionSuccessful();
                 }finally{db.endTransaction();}

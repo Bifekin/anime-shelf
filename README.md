@@ -2,7 +2,13 @@
 
 面向大量本地图片，尤其是动漫图片的 Android 相册管理应用。重视标签整理、组合筛选、文件可靠性和离线使用。
 
-当前工作版为 **v107**，版本名为 `2.0.11-review`，包名为 `com.animeshelf.app.review`。应用参考 F-Stop 的整理工作流。操作说明见 [APP 指南](docs/APP指南.md)，构建和续接说明见 [开发交接](docs/开发交接.md)。
+当前主线为 **`main`**，已整合 v107 图库管理与辅助标注／加速试验 14。最新交付版本为 `2.0.11-autotag.14-gpu`（versionCode 120，ARM64），包名 `com.animeshelf.app.autotag.gpu`。应用参考 F-Stop 的整理工作流。操作说明见 [APP 指南](docs/APP指南.md)，构建和续接说明见 [开发交接](docs/开发交接.md)。
+
+辅助标注已合入 `main`，`experiment/auto-tagging` 分支弃用，后续直接从 `main` 开发。日常模型默认 Haruka Base 448，保留 PixAI v1.0；WD ViT v3 与 Haruka Large 已移除。标签编辑器可预览和批量应用 R16 / R18 分级候选、角色、画师和普通标签，也可以管理全局忽略并用本地索引回查旧图。主菜单「任务 → 模型任务」可查看进度并暂停、续跑。「集合 → 模型推荐标签」可按两个模型浏览已识别图片，图片详情可对比候选。备份和还原可分别选择是否包含这些本地识别结果。
+
+**最新加速试验为 14**，包名仍为 `com.animeshelf.app.autotag.gpu`，按全新安装使用，不增加 Large 数据或接口兼容。推荐页精简已记住设备的日志，读取识别缓存时明确提示；顶部应用图标和撤销弹窗提供标签及数量摘要，忽略选项收入二级菜单，预览返回直接回到推荐页。保留已验证的 Base 加速流程和 PixAI，移除 Large 接口、下载和加速资源。详见[试验 14 说明与验证](docs/辅助标注试验14-推荐页优化.md)。
+
+日常构建使用 `:app:assembleAutoTagGpu`，或运行 `scripts/build-handoff.ps1`。`assembleReview` 仍是独立的 v107 图库工作包，不包含辅助标注功能。交接包附带模型运行依赖的 Maven 仓库，模型权重继续在 APP 内按需下载。
 
 ## 工作版 v107
 
@@ -197,6 +203,8 @@ sh ./gradlew testDebugUnitTest assembleReview lintReview
 ```
 
 工作包：`app/build/outputs/apk/review/app-review.apk`，包名 `com.animeshelf.app.review`，可与 `com.animeshelf.app` 并存。
+
+辅助标注 CPU 试验 11：`assembleAutoTag`；Haruka 加速试验 12：`assembleAutoTagGpu testAutoTagGpuUnitTest lintAutoTagGpu`。加速包只包含 ARM64，使用 ORT 1.29.0、QNN EP 2.7.0 和 QAIRT 2.51.0；CPU 包保留 ORT 1.22.0。GPU／NPU 执行器位于单独进程，异常或超时回退 CPU。模型原始权重仍按需导入或下载。
 
 压缩构建可使用 `assembleRelease lintRelease`。当前 release 配置沿用开发签名，**不是正式发布签名方案**；仓库不包含签名私钥。不同电脑的开发证书可能不同，不能直接覆盖已有安装包，需先规划签名与数据迁移。
 

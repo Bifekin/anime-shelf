@@ -37,7 +37,14 @@ public final class ToolbarIcons {
             else if("folder".equals(type)||"nested".equals(type)){if("nested".equals(type))canvas.drawRoundRect(2,3,18,17,1,1,p);p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(4,7,22,21,1,1,p);canvas.drawRect(4,5,12,10,p);}
             else if("photos".equals(type)||"album".equals(type)){canvas.drawRoundRect(5,3,21,20,1,1,p);if("photos".equals(type)){canvas.drawLine(2,6,2,23,p);canvas.drawLine(2,23,18,23,p);}canvas.drawCircle(10,8,1.2f,p);canvas.drawLine(7,17,12,12,p);canvas.drawLine(12,12,16,17,p);canvas.drawLine(16,17,19,14,p);}
             else if("tag".equals(type)){Path path=new Path();path.moveTo(3,11);path.lineTo(11,3);path.lineTo(21,3);path.lineTo(21,13);path.lineTo(13,21);path.close();canvas.drawPath(path,p);canvas.drawCircle(17,7,1,p);}
-            else if("metadataTasks".equals(type)||"fileTasks".equals(type)){
+            else if("modelRecommendations".equals(type)){
+                Path tag=new Path();tag.moveTo(3,13);tag.lineTo(10,6);tag.lineTo(16,6);
+                tag.lineTo(16,12);tag.lineTo(9,19);tag.close();canvas.drawPath(tag,p);
+                canvas.drawCircle(13,9,.9f,p);
+                canvas.drawLine(20,3,20,9,p);canvas.drawLine(17,6,23,6,p);
+                canvas.drawLine(14,21,20,15,p);
+            }
+            else if("metadataTasks".equals(type)||"fileTasks".equals(type)||"modelTasks".equals(type)){
                 canvas.drawRoundRect(4,2.5f,20,21.5f,2,2,p);
                 if("metadataTasks".equals(type)){
                     Path tag=new Path();
@@ -45,6 +52,9 @@ public final class ToolbarIcons {
                     tag.lineTo(16.5f,11.5f);tag.lineTo(11.5f,16.5f);tag.close();
                     canvas.drawPath(tag,p);
                     canvas.drawPoint(14.2f,9.8f,p);
+                }else if("modelTasks".equals(type)){
+                    canvas.drawRoundRect(8,8,16,16,1,1,p);
+                    for(int n:new int[]{10,14}){canvas.drawLine(n,6,n,8,p);canvas.drawLine(n,16,n,18,p);canvas.drawLine(6,n,8,n,p);canvas.drawLine(16,n,18,n,p);}
                 }else{
                     for(int y:new int[]{9,15}){
                         canvas.drawLine(7,y,8.5f,y+1.4f,p);

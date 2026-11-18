@@ -19,9 +19,25 @@ final class SelectionStore {
     }
     static List<Long> read(Context c,String key)throws IOException{
         if(key==null||!key.matches("[0-9a-f-]{36}"))throw new IOException("选择记录无效");
+        File file=new File(new File(c.getFilesDir(),"model-selections"),key);
+        if(!file.isFile())file=new File(new File(c.getCacheDir(),"selections"),key);
         List<Long> ids=new ArrayList<>();
-        try(DataInputStream in=new DataInputStream(new FileInputStream(new File(new File(c.getCacheDir(),"selections"),key)))){
+        try(DataInputStream in=new DataInputStream(new FileInputStream(file))){
             int n=in.readInt();if(n<0||n>1000000)throw new IOException("选择记录损坏");for(int i=0;i<n;i++)ids.add(in.readLong());
-        }new File(new File(c.getCacheDir(),"selections"),key).setLastModified(System.currentTimeMillis());return ids;
+        }file.setLastModified(System.currentTimeMillis());return ids;
+    }
+    static synchronized void keepForModelTask(Context c,String key)throws IOException{
+        if(key==null||!key.matches("[0-9a-f-]{36}"))throw new IOException("选择记录无效");
+        File dir=new File(c.getFilesDir(),"model-selections"),target=new File(dir,key);
+        if(target.isFile())return;
+        dir.mkdirs();File source=new File(new File(c.getCacheDir(),"selections"),key);
+        android.util.AtomicFile file=new android.util.AtomicFile(target);FileOutputStream out=null;
+        try(FileInputStream in=new FileInputStream(source)){
+            out=file.startWrite();byte[] buffer=new byte[32768];for(int n;(n=in.read(buffer))!=-1;)out.write(buffer,0,n);
+            file.finishWrite(out);
+        }catch(IOException e){if(out!=null)file.failWrite(out);throw e;}
+    }
+    static synchronized void releaseModelTask(Context c,String key){
+        if(key!=null&&key.matches("[0-9a-f-]{36}"))new android.util.AtomicFile(new File(new File(c.getFilesDir(),"model-selections"),key)).delete();
     }
 }
