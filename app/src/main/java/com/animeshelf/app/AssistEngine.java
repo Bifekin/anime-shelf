@@ -4,7 +4,6 @@ import android.content.Context;
 
 enum AssistEngine {
     HARUKA("haruka-base-b28b2297-rgb448-v1","assist_haruka_scores","haruka-tags.tsv","Haruka Base 448 · 默认",90,90,98782),
-    HARUKA_LARGE("haruka-large-e97dc5be-rgb448-v1","assist_haruka_large_scores","haruka-tags.tsv","Haruka Large 448 · 细节试验",90,90,98782),
     PIXAI("pixai-v1-71b78283-rgb1008-v1","assist_pixai_scores","pixai-tags.tsv","PixAI v1.0 · 角色与画师",77,179,30877);
 
     final String id,table,vocabulary,title;
@@ -30,6 +29,6 @@ enum AssistEngine {
         return null;
     }
     boolean supportsArtists(){return true;}
-    boolean haruka(){return this==HARUKA||this==HARUKA_LARGE;}
-    String shortTitle(){return switch(this){case PIXAI->"PixAI";case HARUKA->"Haruka Base";case HARUKA_LARGE->"Haruka Large";};}
+    boolean haruka(){return this==HARUKA;}
+    String shortTitle(){return switch(this){case PIXAI->"PixAI";case HARUKA->"Haruka Base";};}
 }

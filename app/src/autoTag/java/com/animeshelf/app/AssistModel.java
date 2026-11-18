@@ -16,16 +16,14 @@ final class AssistModel implements TagInference {
     static final String PIXAI_SHA="71b78283846a3a5e6f9ad5a492f50bcf68013faee6e9e5ad8847c5cee4c79f8b";
     static final String HARUKA_URL="https://huggingface.co/KaraKaraWitch/haruka-tagger/resolve/a65f3de8a32da3a40eec6b41bd45b47ad1a1e7be/haruka-tagger.onnx";
     static final String HARUKA_SHA="b28b2297e3b17609ee4f1bb211f4f84906cfa9b35fad7f51a99bd492c774d2f5";
-    static final String LARGE_URL="https://huggingface.co/KaraKaraWitch/haruka-tagger-large/resolve/b52a430be90818f51cf961207da64bc35326d650/haruka-tagger.onnx";
-    static final String LARGE_SHA="e97dc5be1d3fa8a38b4bd4dffe8702b2bdc0be5757e4be6531a459b5995a8fa2";
-    static final int PIXAI_SIZE=548285507, HARUKA_SIZE=822251226, LARGE_SIZE=1710854826;
+    static final int PIXAI_SIZE=548285507, HARUKA_SIZE=822251226;
     static File file(Context c,AssistEngine engine){return new File(c.getFilesDir(),engine.id+".onnx");}
-    static int size(AssistEngine engine){return switch(engine){case PIXAI->PIXAI_SIZE;case HARUKA->HARUKA_SIZE;case HARUKA_LARGE->LARGE_SIZE;};}
+    static int size(AssistEngine engine){return switch(engine){case PIXAI->PIXAI_SIZE;case HARUKA->HARUKA_SIZE;};}
     static boolean installed(Context c,AssistEngine engine){return file(c,engine).length()==size(engine);}
     static boolean install(Context c,AssistEngine engine,Uri uri,boolean mirror,BooleanSupplier stop,IntConsumer progress)throws Exception{
         return AutoTagModel.install(c,file(c,engine),size(engine),
-                switch(engine){case PIXAI->PIXAI_SHA;case HARUKA->HARUKA_SHA;case HARUKA_LARGE->LARGE_SHA;},
-                switch(engine){case PIXAI->PIXAI_URL;case HARUKA->HARUKA_URL;case HARUKA_LARGE->LARGE_URL;},uri,mirror,stop,progress);
+                switch(engine){case PIXAI->PIXAI_SHA;case HARUKA->HARUKA_SHA;},
+                switch(engine){case PIXAI->PIXAI_URL;case HARUKA->HARUKA_URL;},uri,mirror,stop,progress);
     }
     private final OrtEnvironment env=OrtEnvironment.getEnvironment();
     private final OrtSession session;

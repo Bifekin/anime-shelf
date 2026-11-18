@@ -29,7 +29,7 @@ final class AcceleratedTagModel implements TagInference {
             decided=true;status.accept(engine.title+" · CPU"+(engine.haruka()&&!AccelerationPolicy.elite()?"（当前加速包针对骁龙 8 Elite）":""));
         }else if(conserve()){
             decided=true;status.accept(engine.shortTitle()+" · CPU（当前处于省电、温度较高或内存不足状态）");
-        }else if("CPU".equals(policy.saved())){decided=true;status.accept(policy.summary());}
+        }else if("CPU".equals(policy.saved())){decided=true;status.accept(usage("CPU"));}
         else if(policy.saved()==null&&policy.mode==0&&remaining<8){decided=true;status.accept(engine.shortTitle()+" · CPU（不足 8 张，避免首次加速编译等待）");}
         if(policy.saved()!=null&&!"CPU".equals(policy.saved())&&!decided){
             // Opening is deferred to infer(), where pause can interrupt the native-process wait.
@@ -52,7 +52,7 @@ final class AcceleratedTagModel implements TagInference {
     @Override public byte[] infer(Context c,Uri uri,BooleanSupplier stopped)throws Exception{
         BooleanSupplier stop=()->cancelled||stopped.getAsBoolean();if(stop.getAsBoolean())return null;
         if(!"CPU".equals(selected)&&remote==null){
-            try{open(selected,stop);decided=true;status.accept(policy.summary());}
+            try{open(selected,stop);decided=true;status.accept(usage(selected));}
             catch(Exception|LinkageError error){if(stop.getAsBoolean()){policy.clearPending();return null;}fallback(selected,error);}
         }
         if(remote!=null){
@@ -69,6 +69,7 @@ final class AcceleratedTagModel implements TagInference {
         }
         return stop.getAsBoolean()?null:scores;
     }
+    static String usage(String backend){return "本次使用 "+backend+("CPU".equals(backend)?"":"＋CPU");}
     private void compare(BooleanSupplier stop)throws Exception{
         decided=true;cpu.close();cpu=null;
         long best=cpuNs;String winner="CPU";

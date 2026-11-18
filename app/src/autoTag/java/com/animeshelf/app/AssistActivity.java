@@ -21,7 +21,10 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final Map<String,AssistStore.Confirmation> staged=new LinkedHashMap<>();
     private final Set<String> ignored=new HashSet<>();
     private TextView status;
-    private Button scan,apply;
+    private Button scan;
+    private ImageButton apply;
+    private TextView confirmed;
+    private String sessionTaskToken;
     private ListView rows;
     private boolean discovery,showCharacters,showArtists,showRatings,busy,registered;
     private volatile int generation;
@@ -42,6 +45,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         showArtists=state!=null&&state.getBoolean("artists");
         showRatings=state!=null&&state.getBoolean("ratings");
         if(state!=null)pendingImport=state.getString("import");
+        if(state!=null)sessionTaskToken=state.getString("sessionTaskToken");
         Object retained=getLastNonConfigurationInstance();
         if(retained instanceof ReviewState){
             ReviewState previous=(ReviewState)retained;staged.putAll(previous.staged);ignored.addAll(previous.ignored);
@@ -49,11 +53,13 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(state!=null&&state.getBoolean("libraryChanged")){libraryChanged=true;setResult(RESULT_OK);}
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));setContentView(root);Ui.blueChrome(this,root);
         LinearLayout toolbar=Ui.toolbar(this,"推荐标签",null,null);root.addView(toolbar);toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());
+        apply=ToolbarIcons.button(this,"check","应用已确认标签",this::apply);
+        apply.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));toolbar.addView(apply);
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","辅助标注选项",()->{});toolbar.addView(menu);menu.setOnClickListener(v->menu(menu));
         status=Ui.muted(this,"正在读取本批图片…");status.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));root.addView(status);
         scan=Ui.button(this,"识别这批图片");root.addView(scan);scan.setOnClickListener(v->scan());
         rows=new ListView(this);rows.setDividerHeight(Ui.dp(this,1));root.addView(rows,new LinearLayout.LayoutParams(-1,0,1));
-        apply=Ui.button(this,"应用已确认标签");root.addView(apply);apply.setOnClickListener(v->apply());
+        confirmed=Ui.muted(this,"");confirmed.setGravity(Gravity.CENTER);confirmed.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));root.addView(confirmed);
         render();
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
@@ -78,7 +84,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         ReviewState(Map<String,AssistStore.Confirmation> staged,Set<String> ignored){this.staged=new LinkedHashMap<>(staged);this.ignored=new HashSet<>(ignored);}
     }
     @Override public Object onRetainNonConfigurationInstance(){return new ReviewState(staged,ignored);}
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
         int request=++generation;
@@ -101,15 +107,27 @@ public final class AssistActivity extends BaseGalleryActivity {
         });
     }
     private void showProgress(AutoTagStore.Scan job){
-        boolean mine=job!=null&&spec.equals(job.scope),live=mine&&job.token.equals(AssistScanService.liveToken);
+        boolean mine=job!=null&&spec.equals(job.scope),live=mine&&AssistScanService.running&&job.token.equals(AssistScanService.liveToken);
+        if(live&&job.active())sessionTaskToken=job.token;
         String note=AssistScanService.running?
                 (AssistScanService.pausing?"正在暂停…":live?(job.preparing>=0?"准备模型 "+job.preparing+"%":"识别中 · 已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
                 mine?(job.active()?"上次识别已中断，可继续":job.message):"";
+        if(live&&job.active()&&!AssistScanService.pausing&&job.preparing<0&&!job.message.isEmpty())note+="\n"+job.message;
+        if(result.indexed>0&&!live&&(job==null||!job.token.equals(sessionTaskToken))){
+            String previous=AssistScanService.running?note:mine&&!"DONE".equals(job.state)?withoutTiming(note):"";
+            note="已读取本地识别缓存，无需重新推理"+(previous.isEmpty()?"":"\n"+previous);
+        }
         status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
         scan.setText(AssistScanService.running?"暂停识别":result.indexed==images.size()?"刷新推荐":
                 !AssistModel.installed(this,engine)?"准备本地模型":mine&&(!"DONE".equals(job.state))?"继续识别":"识别这批图片");
+    }
+    private static String withoutTiming(String message){
+        List<String> kept=new ArrayList<>();
+        for(String line:message.split("\n"))if(!line.contains("同图热身后对照")&&!line.startsWith("CPU 平均 ")
+                &&!line.startsWith("NPU＋CPU 平均 ")&&!line.startsWith("GPU＋CPU 平均 ")&&!line.startsWith("本次使用 "))kept.add(line);
+        return String.join("\n",kept);
     }
     static void modelDialog(Activity a,AssistEngine engine,Runnable official,Runnable mirror,Runnable local){
         new AlertDialog.Builder(a).setTitle("准备 "+engine.title)
@@ -122,7 +140,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
-        if(result.indexed==images.size()){refresh();return;}
+        if(result.indexed==images.size()){sessionTaskToken=null;refresh();return;}
         if(!AssistModel.installed(this,engine)){
             modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
                     ()->startActivityForResult(importIntent(),IMPORT));return;
@@ -175,8 +193,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         rows.setOnItemLongClickListener((parent,view,position,id)->{
             AssistRank.Row row=knownRows.get(position);if(busy||row==null)return false;discover(row);return true;
         });
-        int n=staged.values().stream().mapToInt(c->c.images.size()).sum();
-        apply.setText(n==0?"应用已确认标签":"应用已确认标签 · "+n+" 项");apply.setEnabled(!busy&&n>0);
+        long n=staged.values().stream().filter(c->!c.images.isEmpty()).map(c->c.name).distinct().count();
+        confirmed.setText("已确认标签 · "+n+" 项");apply.setEnabled(!busy&&n>0);apply.setAlpha(apply.isEnabled()?1f:.4f);
     }
     private void append(List<String> labels,List<Runnable> actions,AssistRank.Row row,Runnable action){
         AssistStore.Confirmation c=staged.get(row.key());
@@ -198,16 +216,20 @@ public final class AssistActivity extends BaseGalleryActivity {
             labels.add(create);actions.add(()->TagUi.input(this,create,"标签名称",row.title,value->choose(row,0,row.feature.key(),value.trim())));
             labels.add("关联已有标签");actions.add(()->chooseExisting(artist,tag->choose(row,tag.id,row.feature.key(),tag.name)));
         }
-        labels.add("本次忽略");actions.add(()->{ignored.add(row.key());staged.remove(row.key());render();});
-        labels.add("全局忽略");actions.add(()->ignoreGlobally(new AssistStore.Ignore(rating?0:row.tag,row.feature==null?null:row.feature.key(),row.title),false));
+        labels.add("忽略这个标签");actions.add(()->ignoreMenu(row,rating));
         new AlertDialog.Builder(this).setTitle(row.title).setItems(labels.toArray(new String[0]),(d,w)->actions.get(w).run()).setNegativeButton("取消",null).show();
+    }
+    private void ignoreMenu(AssistRank.Row row,boolean rating){
+        new AlertDialog.Builder(this).setTitle("忽略这个标签").setItems(new String[]{"本次忽略","全局忽略"},(d,w)->{
+            if(w==0){ignored.add(row.key());staged.remove(row.key());render();}
+            else ignoreGlobally(new AssistStore.Ignore(rating?0:row.tag,row.feature==null?null:row.feature.key(),row.title),false);
+        }).setNegativeButton("取消",null).show();
     }
     private void previewCandidate(AssistRank.Row row){
         List<Models.MediaItem> matches=new ArrayList<>();
         for(Models.MediaItem m:images)if(row.scores.containsKey(m.id))matches.add(m);
         matches.sort(Comparator.<Models.MediaItem>comparingInt(m->row.scores.get(m.id)).reversed());
-        AlertDialog dialog=grid(row.title+" · 预览",matches,null,null,null,null,null);
-        dialog.setOnDismissListener(d->{if(alive()&&!busy)discover(row);});
+        grid(row.title+" · 预览",matches,null,null,null,null,null);
     }
     private void chooseExisting(boolean artist,Consumer<Models.Tag> selected){
         work(()->{
@@ -334,9 +356,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         m.getMenu().add("模型任务").setOnMenuItemClickListener(i->{startActivity(new Intent(this,ModelTasksActivity.class));return true;});
         m.getMenu().add("切换识别模型").setOnMenuItemClickListener(i->{chooseEngine();return true;});
         if(BuildConfig.MODEL_ACCEL)m.getMenu().add("GPU／NPU 加速设置").setOnMenuItemClickListener(i->{TagInference.settings(this);return true;});
-        m.getMenu().add("撤销上一批新增标签").setOnMenuItemClickListener(i->{
-            TagUi.confirm(this,"撤销上一批辅助标注？","只移除这次批量应用新增的标签关联。",()->work(()->{int n=store.undo();if(n>0)changed();return n;},
-                    n->{if(n>0)reportChange();Ui.toast(this,"已撤销 "+n+" 项");refresh();}));return true;});
+        m.getMenu().add("撤销上一批标注").setOnMenuItemClickListener(i->{undoBatch();return true;});
         m.getMenu().add("管理本批已排除项").setOnMenuItemClickListener(i->{exclusions();return true;});
         m.getMenu().add("全局忽略管理").setOnMenuItemClickListener(i->{manageIgnores();return true;});
         m.getMenu().add("重新显示本次忽略").setEnabled(!ignored.isEmpty()).setOnMenuItemClickListener(i->{ignored.clear();render();return true;});
@@ -384,7 +404,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
                         loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
-                        result=new AssistRank.Result();ignored.clear();render();showProgress(null);refresh();
+                        result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();
                     }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
                 }).setNegativeButton("取消",null).show();
     }
@@ -416,11 +436,26 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void apply(){
         if(staged.isEmpty()||busy)return;
         List<AssistStore.Confirmation> pending=new ArrayList<>(staged.values());
-        int expected=pending.stream().mapToInt(c->c.images.size()).sum();
-        boolean artists=pending.stream().anyMatch(c->c.feature!=null&&c.feature.startsWith("artist:"));
-        TagUi.confirm(this,"应用 "+expected+" 项标签？",(artists?"画师是按画风推测，请先核对署名或来源。\n":"")+"保存到图库，图片元数据仍由你手动写入。",()->work(()->{
+        work(()->store.summarize(pending),summary->{
+        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注，请刷新推荐");return;}
+        TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),()->work(()->{
             int n=store.apply(pending);if(n>0)changed();return n;
-        },n->{staged.clear();if(n>0)reportChange();Ui.toast(this,"已应用 "+n+" 项，右上角可撤销");refresh();}));
+        },n->{staged.clear();if(n>0)reportChange();Ui.toast(this,"已应用 "+n+" 项标注，右上角可撤销");refresh();}));
+        });
+    }
+    private void undoBatch(){
+        work(store::lastBatch,summary->{
+            if(summary.tags().isEmpty()){Ui.toast(this,"上一批没有可撤销的标注");return;}
+            TagUi.confirm(this,"撤销上一批标注","只移除上一次批量应用的标注标签\n\n"+batchText(summary.tags()),()->
+                    work(()->{int n=store.undo(summary.id());if(n>0)changed();return n;},n->{
+                        if(n>0)reportChange();Ui.toast(this,"已撤销 "+n+" 项标注");refresh();
+                    }));
+        });
+    }
+    private static String batchText(List<AssistStore.BatchTag> tags){
+        StringBuilder text=new StringBuilder();
+        for(AssistStore.BatchTag tag:tags){if(text.length()>0)text.append('\n');text.append(tag.added()?"新增 · ":"").append(tag.name()).append(" · ").append(tag.count()).append(" 张");}
+        return text.toString();
     }
     private void changed(){
         MetadataQueue.changed(this);sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));

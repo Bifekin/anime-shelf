@@ -54,7 +54,7 @@ final class AccelerationPolicy {
     static void show(Activity a){
         AssistEngine engine=AssistEngine.selected(a);if(!engine.haruka())engine=AssistEngine.HARUKA;
         AccelerationPolicy policy=new AccelerationPolicy(a,engine);
-        String details=engine.shortTitle()+" 448 · "+soc()+"\nBase 与 Large 分别记住测速结果。自动模式首次在至少 8 张待识别图片时测速；首次编译可能需要数分钟，可以离开页面或暂停。"
+        String details=engine.shortTitle()+" 448 · "+soc()+"\n自动模式首次在至少 8 张待识别图片时测速；首次编译可能需要数分钟，可以离开页面或暂停。"
                 +"\nNPU／GPU 采用浮点推理，与 CPU 对照通过后才使用。自动模式仅保留快 10% 以上的后端。其他设备默认使用 CPU。"
                 +"\n\n最近结果：\n"+(policy.summary().isEmpty()?"尚未比较":policy.summary());
         DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("Haruka 加速设置").setSingleChoiceItems(MODES,Math.max(0,Math.min(3,policy.mode)),(d,n)->{

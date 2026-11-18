@@ -36,7 +36,7 @@ final class AcceleratorClient implements AutoCloseable {
             check(stopped);Bundle hello=request(AcceleratorService.HELLO,new Bundle(),10_000,stopped);pid=hello.getInt("pid");
             if(pid<=0||pid==android.os.Process.myPid())throw new IOException("加速进程隔离检查失败");
             Bundle args=new Bundle();args.putString("backend",backend);args.putString("engine",engine.id);args.putInt("threads",threads);
-            request(AcceleratorService.OPEN,args,engine==AssistEngine.HARUKA_LARGE?600_000:180_000,stopped);
+            request(AcceleratorService.OPEN,args,180_000,stopped);
         }catch(Exception|LinkageError error){close();throw error;}
     }
     byte[] infer(Uri uri,BooleanSupplier stopped)throws Exception{

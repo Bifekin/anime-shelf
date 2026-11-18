@@ -44,18 +44,6 @@ public class AssistFlowTest {
     private AssistRank.Result forImages(Models.MediaItem... m){return AssistRank.recommend(store,features,Arrays.asList(m),()->false);}
     private List<String> labels(List<AssistRank.Row> rows){List<String> names=new ArrayList<>();for(AssistRank.Row row:rows)names.add(row.title);return names;}
     private Set<Long> tags(Models.MediaItem m){return store.tagsFor(m.id,false);}
-    @Test public void defaultIsBaseAndLargeAddsCandidatesWithoutOverwritingBase()throws Exception{
-        context.getSharedPreferences("assist",0).edit().clear().commit();assertEquals(AssistEngine.HARUKA,AssistEngine.selected(context));
-        Models.MediaItem image=picture("detail","Pictures/","blue_sky=240");
-        AssistStore large=new AssistStore(db,AssistEngine.HARUKA_LARGE);
-        assertNull(large.cachedScore(image.id));large.start("large",large.engine.request("selection:detail"));
-        assertTrue(large.cache(image,"detail",AssistStore.pack(values("kimono=235","kantoku=82")),"large"));
-        AssistRank.Result result=AssistRank.recommend(large,AssistRank.load(context,large.engine),List.of(image),()->false);
-        assertEquals(List.of("和服"),labels(result.novel));assertEquals(List.of("kantoku"),labels(result.artists));
-        assertEquals(List.of("蓝天"),labels(forImages(image).novel));assertTrue(tags(image).isEmpty());
-        String spec=large.engine.request("selection:detail");assertEquals(AssistEngine.HARUKA_LARGE,AssistEngine.ofRequest(spec));
-        assertEquals("selection:detail",AssistEngine.payload(spec));
-    }
     @Test public void harukaAddsIndependentRatingAndArtistCandidatesWithoutChangingFormalTags()throws Exception{
         Models.MediaItem image=picture("haruka","Pictures/");
         AssistStore haruka=new AssistStore(db,AssistEngine.HARUKA);
@@ -310,9 +298,9 @@ public class AssistFlowTest {
             GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
             matches.performItemClick(null,1,b.id);grid.getButton(AlertDialog.BUTTON_POSITIVE).performClick();ActivitySmokeTest.drain();
             assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
-            ActivitySmokeTest.text(root,"应用已确认标签 · 1 项").performClick();
+            AssistReviewTest.description(root,"应用已确认标签").performClick();ActivitySmokeTest.drain();
             AlertDialog apply=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals("应用 1 项标签？",org.robolectric.Shadows.shadowOf(apply).getTitle());
+            assertEquals("应用 1 项标签",org.robolectric.Shadows.shadowOf(apply).getTitle());
             apply.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             ActivitySmokeTest.drain();long r18=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");

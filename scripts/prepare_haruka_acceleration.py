@@ -30,9 +30,9 @@ def fields(data, start, end):
         else:raise ValueError(kind)
 
 def main(args):
-    source_sha = 'e97dc5be1d3fa8a38b4bd4dffe8702b2bdc0be5757e4be6531a459b5995a8fa2' if args.large else SHA
-    weights = 'haruka-large-e97dc5be-rgb448-v1.onnx' if args.large else WEIGHTS
-    graph_name = 'haruka-large-qnn' if args.large else 'haruka-qnn'
+    source_sha = SHA
+    weights = WEIGHTS
+    graph_name = 'haruka-qnn'
     original=pathlib.Path(args.model).resolve();out=pathlib.Path(args.output);out.mkdir(parents=True,exist_ok=True)
     assert hashlib.file_digest(original.open('rb'),'sha256').hexdigest()==source_sha
     offsets={}
@@ -76,7 +76,7 @@ def main(args):
                 t.external_data.add(key=key,value=value)
             external+=length
         else:embedded+=len(t.raw_data)
-    assert external>(1_600_000_000 if args.large else 750_000_000) and embedded<(32_000_000 if args.large else 16_000_000), (external,embedded)
+    assert external>750_000_000 and embedded<16_000_000, (external,embedded)
     graph=out/(graph_name+'.onnx');graph.write_bytes(m.SerializeToString())
     info=dict(source_sha256=source_sha,graph_sha256=hashlib.sha256(graph.read_bytes()).hexdigest(),
               graph_bytes=graph.stat().st_size,external_bytes=external,embedded_bytes=embedded,
@@ -91,4 +91,4 @@ def main(args):
     assert check.get_outputs()[0].shape==[1,98782]
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('model');parser.add_argument('output');parser.add_argument('--large',action='store_true');main(parser.parse_args())
+    parser=argparse.ArgumentParser();parser.add_argument('model');parser.add_argument('output');main(parser.parse_args())

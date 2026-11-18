@@ -1,0 +1,143 @@
+package com.animeshelf.app;
+
+import android.app.*;
+import android.content.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
+public class AssistReviewTest {
+    Context context;AppDatabase db;AssistStore store;String selection,spec;
+    List<Models.MediaItem> images=new ArrayList<>();
+    @Before public void setup()throws Exception{
+        new ActivitySmokeTest().setup();context=RuntimeEnvironment.getApplication();db=AppDatabase.get(context);store=new AssistStore(db);
+        AssistEngine.HARUKA.select(context);store.start("fixtures","fixtures");
+        AssistScanService.running=false;AssistScanService.liveToken=null;AssistScanService.pausing=false;
+    }
+    @After public void stop(){AssistScanService.running=false;AssistScanService.liveToken=null;AssistScanService.pausing=false;}
+    Models.MediaItem image(String name,String... scores)throws Exception{
+        Models.MediaItem image=new Models.MediaItem();image.name=name;image.uri="content://test/"+name;image.width=100;image.height=100;image.size=1024;image.dateModified=10;
+        image=db.getMedia(db.upsertMedia(image));byte[] raw=new byte[AssistEngine.HARUKA.outputs];
+        List<AssistRank.Feature> vocabulary=AssistRank.load(context);
+        for(String score:scores){String[] parts=score.split("=");AssistRank.Feature f=vocabulary.stream().filter(x->x.key.equals(parts[0])).findFirst().orElseThrow();raw[f.id]=(byte)Integer.parseInt(parts[1]);}
+        assertTrue(store.cache(image,name,AssistStore.pack(raw),"fixtures"));images.add(image);return image;
+    }
+    void select(){selection=SelectionStore.save(context,images.stream().map(m->m.id).toList());spec=AssistEngine.HARUKA.request(AssistScanService.selection(selection));}
+    ActivityController<AssistActivity> open(){
+        if(selection==null)select();
+        var host=Robolectric.buildActivity(AssistActivity.class,new Intent(context,AssistActivity.class).putExtra("selection",selection)).setup();settle();return host;
+    }
+    static void settle(){ActivitySmokeTest.drain();ActivitySmokeTest.drain();}
+    static View description(View root,String name){
+        if(name.contentEquals(Objects.toString(root.getContentDescription(),"")))return root;
+        if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){View found=description(group.getChildAt(i),name);if(found!=null)return found;}
+        return null;
+    }
+    static <T extends View> T child(View root,Class<T> type){
+        if(type.isInstance(root))return type.cast(root);
+        if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){T found=child(group.getChildAt(i),type);if(found!=null)return found;}
+        return null;
+    }
+    static void row(ListView list,String text){
+        for(int i=0;i<list.getCount();i++)if(list.getAdapter().getItem(i).toString().contains(text)){list.performItemClick(null,i,list.getAdapter().getItemId(i));return;}
+        fail("Missing row: "+text);
+    }
+    static AlertDialog dialog(){return ShadowAlertDialog.getLatestAlertDialog();}
+    static TextView containing(View root,String text){
+        if(root instanceof TextView view&&view.getText().toString().contains(text))return view;
+        if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){TextView found=containing(group.getChildAt(i),text);if(found!=null)return found;}
+        return null;
+    }
+    static String message(){return ((TextView)dialog().findViewById(android.R.id.message)).getText().toString();}
+    static void call(AssistActivity activity,String method)throws Exception{var m=AssistActivity.class.getDeclaredMethod(method);m.setAccessible(true);m.invoke(activity);settle();}
+    @Test public void toolbarApplySummarizesDistinctTagsAndUndoListsOnlyAddedRelations()throws Exception{
+        long sky=db.createTag("蓝天"),original=db.createTag("原有标签");
+        Models.MediaItem a=image("a","blue_sky=240","kimono=240"),b=image("b","blue_sky=240","kimono=240");
+        db.addTagToMedia(b.id,sky,"MANUAL",1);db.addTagToMedia(a.id,original,"MANUAL",1);
+        try(var host=open()){
+            AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
+            View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
+            row(rows,"蓝天 · 推荐");settle();dialog().getButton(-1).performClick();settle();
+            row(rows,"发现新特征");row(rows,"和服 · 推荐");row(dialog().getListView(),"新建标签");
+            dialog().getButton(-1).performClick();settle();dialog().getButton(-1).performClick();settle();
+            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
+            assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
+            assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
+            assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · 和服 · 2 张"));
+            assertNull(TagDraft.load(db,List.of()).names.get("和服"));
+            dialog().getButton(-1).performClick();settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
+            assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
+            call(activity,"undoBatch");assertEquals("撤销上一批标注",Shadows.shadowOf(dialog()).getTitle());
+            assertTrue(message().contains("只移除上一次批量应用的标注标签"));assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("和服 · 2 张"));
+            dialog().getButton(-1).performClick();settle();
+            assertEquals(Set.of(original),store.tagsFor(a.id,false));assertEquals(Set.of(sky),store.tagsFor(b.id,false));assertNotNull(db.getTag(kimono));
+        }
+    }
+    @Test public void previewAndIgnoreSubmenuReturnDirectlyToRecommendations()throws Exception{
+        image("a","kimono=240");
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            row(rows,"发现新特征");row(rows,"和服 · 推荐");ListView actions=dialog().getListView();
+            List<String> labels=new ArrayList<>();for(int i=0;i<actions.getCount();i++)labels.add(actions.getAdapter().getItem(i).toString());
+            assertTrue(labels.contains("忽略这个标签"));assertFalse(labels.contains("本次忽略"));assertFalse(labels.contains("全局忽略"));
+            row(actions,"预览");AlertDialog preview=dialog();preview.getButton(-2).performClick();settle();
+            assertSame(preview,dialog());assertFalse(dialog().isShowing());
+            row(rows,"和服 · 推荐");row(dialog().getListView(),"忽略这个标签");AlertDialog submenu=dialog();
+            assertEquals(2,submenu.getListView().getCount());submenu.getButton(-2).performClick();settle();
+            assertSame(submenu,dialog());assertFalse(dialog().isShowing());
+            row(rows,"和服 · 推荐");row(dialog().getListView(),"忽略这个标签");row(dialog().getListView(),"本次忽略");settle();
+            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());
+            assertEquals("▾ 发现新特征 (0)",rows.getAdapter().getItem(1));
+        }
+    }
+    @Test public void cachedPageHidesHardwareHistoryButCurrentProbeRetainsItsReport()throws Exception{
+        image("a","kimono=240");select();
+        String report="Haruka Base · 同图热身后对照 2 张\nCPU 平均 3.01 秒\nNPU＋CPU 平均 0.30 秒\nGPU＋CPU 平均 0.45 秒\n本次使用 NPU＋CPU";
+        store.start("previous",spec);store.finish("previous","DONE","本次新增识别 1 张\n"+report);
+        try(var host=open()){
+            AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);
+            TextView status=containing(root,"本批");assertNotNull(status);assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
+            assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均"));
+            store.start("probe",spec);store.progress("probe",0,0,1);new ModelTasks(db).note("probe",report);
+            AssistScanService.running=true;AssistScanService.liveToken="probe";call(activity,"refresh");
+            assertTrue(status.getText().toString().contains("同图热身"));assertTrue(status.getText().toString().contains("GPU＋CPU 平均"));
+            store.finish("probe","DONE","本次新增识别 1 张\n"+report);AssistScanService.running=false;call(activity,"refresh");
+            assertTrue(status.getText().toString().contains("CPU 平均"));
+            store.start("reuse",spec);store.progress("reuse",0,0,1);new ModelTasks(db).note("reuse","本次使用 NPU＋CPU");
+            AssistScanService.running=true;AssistScanService.liveToken="reuse";call(activity,"refresh");
+            assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));assertFalse(status.getText().toString().contains("平均"));
+            store.finish("reuse","DONE","本次新增识别 1 张\n本次使用 NPU＋CPU");AssistScanService.running=false;call(activity,"refresh");
+            ActivitySmokeTest.text(root,"刷新推荐").performClick();settle();
+            assertTrue(status.getText().toString().contains("已读取本地识别缓存"));assertFalse(status.getText().toString().contains("本次使用"));
+            store.start("failed",spec);store.finish("failed","PARTIAL","图片读取失败，可重试\n"+report);call(activity,"refresh");
+            assertTrue(status.getText().toString().contains("图片读取失败"));assertFalse(status.getText().toString().contains("平均"));assertFalse(status.getText().toString().contains("本次使用"));
+        }
+    }
+    @Test public void summaryMergesAliasesAndUndoRejectsAChangedBatch()throws Exception{
+        long sky=db.createTag("蓝天"),extra=db.createTag("其他");Models.MediaItem a=image("a","blue_sky=240","sky=240"),b=image("b","blue_sky=240","sky=240");
+        db.addTagToMedia(b.id,sky,"MANUAL",1);
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            row(rows,"蓝天 · 推荐");settle();dialog().getButton(-1).performClick();settle();
+            row(rows,"发现新特征");row(rows,"天空 · 推荐");row(dialog().getListView(),"新建标签");
+            child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();dialog().getButton(-1).performClick();settle();
+            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
+            assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();
+        }
+        List<AssistStore.Confirmation> choices=List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a,b)),new AssistStore.Confirmation(0,"blue_sky","蓝天",List.of(a)));
+        assertEquals(List.of(new AssistStore.BatchTag("蓝天",1,false)),store.summarize(choices));
+        assertEquals(1,store.apply(choices));AssistStore.BatchSummary first=store.lastBatch();
+        assertEquals(List.of(new AssistStore.BatchTag("蓝天",1,false)),first.tags());
+        assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(extra,null,"其他",List.of(a)))));
+        assertThrows(IllegalStateException.class,()->store.undo(first.id()));assertEquals(Set.of(sky,extra),store.tagsFor(a.id,false));
+    }
+}

@@ -153,6 +153,7 @@ public final class AssistScanService extends Service {
                 }
             }
         }finally{activeModel=null;if(model!=null)model.close();}
+        if(model==null&&failed==0&&cached+done>0&&!stop.getAsBoolean())tasksMessage(store,token,"已读取本地识别缓存，无需重新推理");
         store.progress(token,cached+done,failed,total);return new int[]{done,failed};
     }
     static int cpuThreads(int remaining,int cores,boolean conserve){
