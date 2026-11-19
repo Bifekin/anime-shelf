@@ -45,7 +45,7 @@ public final class AutoTagScanService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("request");
-        if(spec==null||AssistScanService.running){stopSelf(id);return START_NOT_STICKY;}
+        if(spec==null||AssistScanService.running||ImageSearchService.running()){stopSelf(id);return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"自动补标索引",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pause=false;

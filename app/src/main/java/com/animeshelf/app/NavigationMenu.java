@@ -14,9 +14,10 @@ import java.util.function.IntConsumer;
 /** Primary navigation; counters use the same predicates as destination galleries. */
 public final class NavigationMenu {
     public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18,MODEL_TASKS=19,MODEL_RECOMMENDATIONS=20;
-    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务","模型推荐标签"};
-    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations"};
-    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations};
+    public static final int IMAGE_SEARCH=21;
+    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务","模型推荐标签","以图搜图"};
+    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","sync","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations","photos"};
+    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations,R.id.navigationImageSearch};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
     public static Map<Integer,Integer> counts(AppDatabase db){
         Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED};
@@ -28,7 +29,7 @@ public final class NavigationMenu {
             ?new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS}
             :new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED};
     private static final int[] BROWSE={ALL,FAVORITES,PENDING,TRASH,OFFLINE,VIDEOS};
-    private static final int[] TOOLS={SEARCH,IMPORT,PROTECTION};
+    private static final int[] TOOLS=BuildConfig.IMAGE_SEARCH?new int[]{SEARCH,IMAGE_SEARCH,IMPORT,PROTECTION}:new int[]{SEARCH,IMPORT,PROTECTION};
     private static final int[] TASKS=BuildConfig.AUTO_TAG?new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS}:new int[]{METADATA_TASKS,FILE_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){

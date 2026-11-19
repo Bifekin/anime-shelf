@@ -1,0 +1,175 @@
+package com.animeshelf.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.Uri;
+import android.os.IBinder;
+import android.os.SystemClock;
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+
+/** Uses the existing model task history and yields at image boundaries to file operations. */
+public final class ImageSearchService extends Service {
+    private static final String CHANNEL="image_search_index";
+    private static final int NOTICE=190;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    static volatile String liveToken;
+    static volatile boolean pausing;
+
+    static boolean running() { return liveToken!=null; }
+    static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
+
+    static boolean launch(Context context, LibraryQuery scope, Uri imported) {
+        if (modelBusy()) {
+            Ui.toast(context,"已有模型任务正在处理，请先暂停或等待完成");
+            return false;
+        }
+        Intent intent=new Intent(context,ImageSearchService.class).putExtra("scope",scope.json());
+        if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            context.startForegroundService(intent);
+            Ui.toast(context,"图像搜索索引已启动，可以返回图库");
+            return true;
+        } catch (RuntimeException error) {
+            Ui.toast(context,"暂时无法启动图像搜索索引");
+            return false;
+        }
+    }
+
+    static void requestPause(Context context) {
+        String token=liveToken;
+        if (token==null) return;
+        pausing=true;
+        TaskUi.worker.execute(()->{
+            new ModelTasks(AppDatabase.get(context)).pause(token);
+            AutoTagScanService.changed(context);
+        });
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent,int flags,int id) {
+        if (running()) return START_NOT_STICKY;
+        String spec=intent==null?null:intent.getStringExtra("scope");
+        if (spec==null || modelBusy()) {
+            stopSelf(id);
+            return START_NOT_STICKY;
+        }
+        String token=UUID.randomUUID().toString();
+        pausing=false;
+        liveToken=token;
+        NotificationManager notifications=getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"图像搜索索引",NotificationManager.IMPORTANCE_LOW));
+        startForeground(NOTICE,notification("正在准备"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        worker.execute(()->scan(id,token,spec,intent.getData(),notifications));
+        return START_NOT_STICKY;
+    }
+
+    private Notification notification(String detail) {
+        Intent intent=new Intent(this,ModelTasksActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent open=PendingIntent.getActivity(this,NOTICE,intent,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
+                .setContentTitle("图像搜索索引").setContentText(detail).setContentIntent(open).setOngoing(true).build();
+    }
+
+    private void scan(int id,String token,String scope,Uri imported,NotificationManager notifications) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        ImageSearchEngine engine=new ImageSearchEngine(this);
+        ModelTasks tasks=new ModelTasks(engine.index.library);
+        String state="PAUSED", message="已暂停，可继续扫描";
+        int done=0, failed=0, total=0;
+        long[] lastCheck={0};
+        boolean[] interrupted={false};
+        BooleanSupplier stop=()->{
+            if (pausing || Thread.currentThread().isInterrupted()) return true;
+            long now=SystemClock.elapsedRealtime();
+            if (now-lastCheck[0]>=400) {
+                AutoTagStore.Scan attempt=tasks.attempt(ModelTasks.IMAGE_SEARCH,token);
+                interrupted[0]=attempt==null || !"RUNNING".equals(attempt.state);
+                lastCheck[0]=now;
+            }
+            return interrupted[0];
+        };
+        try {
+            tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
+            AutoTagScanService.changed(this);
+            LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
+            total=engine.index.coverage(query).total();
+            if (!ImageSearchModel.install(this,imported,stop,percent->{
+                if (percent%5==0) {
+                    tasks.preparing(token,percent);
+                    AutoTagScanService.changed(this);
+                }
+            })) {
+                if (!stop.getAsBoolean()) throw new IOException("无法保存模型文件");
+                return;
+            }
+            long ceiling=engine.index.ceiling(), after=0, reported=0;
+            byte[] buffer=new byte[128*1024];
+            try (ImageSearchModel model=new ImageSearchModel(this)) {
+                while (!stop.getAsBoolean()) {
+                    List<Models.MediaItem> items=engine.index.pending(query,after,ceiling);
+                    if (items.isEmpty()) break;
+                    for (Models.MediaItem item:items) {
+                        if (!AutoTagScanService.waitForIdle(this,stop)) break;
+                        after=item.id;
+                        try {
+                            if (engine.build(item,model,token,buffer,stop)) done++; else failed++;
+                        } catch (IOException | SecurityException | IllegalArgumentException error) {
+                            failed++;
+                        }
+                        long now=SystemClock.elapsedRealtime();
+                        if (now-reported>=1000) {
+                            tasks.progress(token,done,failed,total);
+                            AutoTagScanService.changed(this);
+                            if (android.os.Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    ==android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                notifications.notify(NOTICE,notification("本次已处理 "+done+" 张 · 未能处理 "+failed+" 张"));
+                            reported=now;
+                        }
+                    }
+                }
+            }
+            if (!stop.getAsBoolean()) {
+                ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
+                state=coverage.ready()==coverage.total()?"DONE":"PARTIAL";
+                message="已索引 "+coverage.ready()+" / "+coverage.total()+" 张";
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (Exception error) {
+            if (!stop.getAsBoolean()) { state="ERROR"; message=SidecarManager.message(error); }
+        } finally {
+            try {
+                tasks.progress(token,done,failed,total);
+                tasks.finish(token,state,message);
+            } finally {
+                liveToken=null;
+                AutoTagScanService.changed(this);
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf(id);
+            }
+        }
+    }
+
+    @Override public void onTimeout(int id,int type) {
+        pausing=true;
+        stopSelf(id);
+    }
+
+    @Override public void onDestroy() {
+        pausing=true;
+        worker.shutdownNow();
+        super.onDestroy();
+    }
+}

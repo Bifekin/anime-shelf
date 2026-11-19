@@ -280,7 +280,11 @@ public class ViewerActivity extends BaseGalleryActivity {
     void more(){
         if(readOnly())return;
         if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)if(n!=8)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().add(0,10,10,"分享");menu.getMenu().add(0,12,12,"幻灯片放映");if(!media.video&&!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)menu.getMenu().add(0,14,14,"查找相似图片");
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.ImageSearchActivity")
+                    .putExtra("imageSearchSource",media.id).putExtra("imageSearchScope",getIntent().getStringExtra("imageSearchScope")!=null
+                            ?getIntent().getStringExtra("imageSearchScope"):source.json()));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
             case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;
             case 13:VaultActivity.fromGallery(this,current);break;case 10:share();break;case 11:delete();break;case 12:toggleSlideshow();break;case 7:CategoryCovers.current(this,source,media.id,()->{});break;case 8:info();break;

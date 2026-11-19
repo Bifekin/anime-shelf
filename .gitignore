@@ -24,6 +24,12 @@
 !/docs/APP指南.md
 !/docs/开发交接.md
 !/docs/工作版*验证.md
+!/docs/图像搜索V1*.md
+!/scripts/
+/scripts/*
+!/scripts/benchmark_image_search.py
+!/scripts/ImageSearchDesktopProbe.java
+!/scripts/export_image_search_sscd.py
 # Never commit credentials, local settings, generated data or build output.
 **/build/
 **/.gradle/

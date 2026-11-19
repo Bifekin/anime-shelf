@@ -1,0 +1,8 @@
+<resources>
+    <item name="navigationImageSearch" type="id" />
+    <string name="image_search_scope">范围 · %1$s</string>
+    <string name="image_search_index_error">无法读取索引 · %1$s</string>
+    <string name="image_search_query_error">搜索失败 · %1$s</string>
+    <string name="image_search_similar">相似图片 %1$d</string>
+    <string name="image_search_copies">同图版本 %1$d</string>
+</resources>

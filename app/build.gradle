@@ -46,6 +46,12 @@ android {
             manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
+        imageSearch {
+            initWith autoTag
+            applicationIdSuffix '.imagesearch'
+            versionNameSuffix '-image-search.1'
+            manifestPlaceholders = [galleryLabel: '次元相册·搜图试验']
+        }
         release {
             minifyEnabled true
             shrinkResources true
@@ -64,12 +70,21 @@ android {
         buildConfig true
     }
     buildTypes.configureEach {
-        if (!(name in ['autoTag','autoTagGpu'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
+        if (!(name in ['autoTag','autoTagGpu','imageSearch'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
         buildConfigField 'boolean', 'MODEL_ACCEL', name=='autoTagGpu'?'true':'false'
+        buildConfigField 'boolean', 'IMAGE_SEARCH', name=='imageSearch'?'true':'false'
     }
     sourceSets {
         autoTagGpu { java.srcDirs += 'src/autoTag/java'; assets.srcDirs += 'src/autoTag/assets' }
         testAutoTagGpu { java.srcDirs += 'src/testAutoTag/java' }
+        imageSearch {
+            manifest.srcFile 'src/autoTag/AndroidManifest.xml'
+            java.srcDirs += 'src/autoTag/java'
+            assets.srcDirs += 'src/autoTag/assets'
+            def models = providers.gradleProperty('imageSearchModelAssets').orNull
+            if (models) assets.srcDir models
+        }
+        testImageSearch { java.srcDirs += 'src/testAutoTag/java' }
     }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
@@ -89,6 +104,9 @@ android {
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }
 }
+androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
+    variant.outputs.each { it.versionCode.set(126) }
+}
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }
     variant.packaging.jniLibs.useLegacyPackaging.set(true)
@@ -100,6 +118,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag
 
 dependencies {
     autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    imageSearchImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     autoTagGpuImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
     autoTagGpuImplementation 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0'
     autoTagGpuImplementation 'com.qualcomm.qti:qnn-runtime:2.51.0'

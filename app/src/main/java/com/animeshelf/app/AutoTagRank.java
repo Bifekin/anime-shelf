@@ -13,6 +13,9 @@ final class AutoTagRank {
 
     static byte[] quantize(float[] source){
         if(source.length!=AutoTagStore.DIMS)throw new IllegalArgumentException("视觉模型输出尺寸不符");
+        return quantizeUnit(source);
+    }
+    static byte[] quantizeUnit(float[] source){
         double length=0;for(float f:source)length+=(double)f*f;
         if(!Double.isFinite(length)||length==0)throw new IllegalArgumentException("视觉模型没有生成有效特征");
         byte[] vector=new byte[source.length];double scale=127/Math.sqrt(length);
