@@ -28,7 +28,7 @@ final class ImageSearchEngine {
     record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
                VisualAlignment.Box matchBox, float rank) {}
     private record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
-                             float copy, float shape, float rank) {}
+                             float copy, float rank) {}
     private record Entry(Candidate candidate, float score) {}
     private record Stamp(long dev,long inode,long bytes,long seconds,long nanos,long changed,long changedNanos) {}
 
@@ -136,8 +136,7 @@ final class ImageSearchEngine {
                 } catch (IOException | SecurityException ignored) { continue; }
             }
             boolean same=region==null && VisualAlignment.copyEvidence(f,evidence,candidate.copy);
-            if (evidence==null && !same && candidate.semantic<(region!=null?.43f:.40f) && candidate.copy<.54f
-                    && candidate.shape<.55f) continue;
+            if (!same && !hasDisplayEvidence(region!=null,f,evidence,candidate.semantic,candidate.copy)) continue;
             VisualAlignment.Box queryBox=null, matchBox=null;
             String explanation="视觉相近";
             float rank=candidate.rank;
@@ -152,6 +151,18 @@ final class ImageSearchEngine {
         }
         hits.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
         return new ArrayList<>(hits.subList(0,Math.min(LIMIT,hits.size())));
+    }
+
+    static boolean hasDisplayEvidence(boolean crop,VisualFingerprint.Similarity fingerprint,
+                                      VisualAlignment.Evidence alignment,float semantic,float copy) {
+        if (fingerprint.identical()) return true;
+        if (alignment!=null && alignment.inliers()>=8 && alignment.agreement()>=.54f) return true;
+        if (alignment!=null && alignment.inliers()>=12 && alignment.agreement()>=.42f && copy>=.42f) return true;
+        // Local DINO matches compare several regions, so a DINO-only crop needs stronger evidence.
+        if (crop) return semantic>=.85f || copy>=.67f
+                || (semantic>=.58f && copy>=.235f && semantic+copy>=.92f);
+        return semantic>=.82f || copy>=.69f || (semantic>=.61f && copy>=.38f)
+                || (fingerprint.wholeDistance()<=6 && fingerprint.colors()>=.88f && (semantic>=.65f || copy>=.45f));
     }
 
     private VisualFingerprint.Frame frame(Uri uri, RectF region) throws IOException {
@@ -171,7 +182,7 @@ final class ImageSearchEngine {
                 long id=rows.getLong(0);
                 boolean exact=query.digest()!=null && query.digest().equals(rows.getString(1));
                 if (exact) {
-                    if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,1,5));
+                    if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,5));
                     continue;
                 }
                 VisualFingerprint.Similarity f=lookup.compare(rows.getBlob(2));
@@ -179,7 +190,7 @@ final class ImageSearchEngine {
                 float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
                 float rank=Math.max(0,visual)*(crop?.45f:.65f)+Math.max(0,copy)*(crop?.60f:.32f)+Math.max(0,shape)*.18f
                         +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
-                Candidate candidate=new Candidate(id,f,false,visual,copy,shape,rank);
+                Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
                 semantic.add(candidate,visual);
                 local.add(candidate,f.corners());
                 copies.add(candidate,copy);

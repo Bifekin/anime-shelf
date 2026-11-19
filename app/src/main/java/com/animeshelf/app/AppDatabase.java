@@ -355,8 +355,12 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.FolderNode> getFolderTree(){return getFolderTree(true);}
     List<Models.FolderNode> getFolderTree(boolean covers) {
+        return getFolderTree(covers,false);
+    }
+    List<Models.FolderNode> getFolderTree(boolean covers,boolean imagesOnly) {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0 GROUP BY volume,folder ORDER BY volume,folder";
+        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
+                +(imagesOnly?" AND is_video=0":"")+" GROUP BY volume,folder ORDER BY volume,folder";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";

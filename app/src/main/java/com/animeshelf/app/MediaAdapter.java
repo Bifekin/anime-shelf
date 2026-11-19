@@ -17,14 +17,20 @@ public class MediaAdapter extends BaseAdapter {
 
     private final Context context;
     private final ThumbnailLoader loader;
+    private final boolean animatePress;
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
     private boolean selectionMode;
     long dataVersion;
 
     public MediaAdapter(Context context) {
+        this(context,true);
+    }
+
+    MediaAdapter(Context context,boolean animatePress) {
         this.context = context;
         this.loader = ThumbnailLoader.get(context);
+        this.animatePress = animatePress;
     }
 
     public void setItems(List<Models.MediaItem> list) {
@@ -108,7 +114,7 @@ public class MediaAdapter extends BaseAdapter {
         View v = convertView;
         if (v == null) {
             v = LayoutInflater.from(context).inflate(R.layout.item_media, parent, false);
-            ThumbnailPress.attach(v,v.findViewById(R.id.image));
+            if (animatePress) ThumbnailPress.attach(v,v.findViewById(R.id.image));
             ThumbnailDecorations.initialize(v);
         }
         int side=context.getResources().getDisplayMetrics().widthPixels;

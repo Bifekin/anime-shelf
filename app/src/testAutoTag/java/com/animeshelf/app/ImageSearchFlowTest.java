@@ -2,18 +2,35 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.app.AlertDialog;
 import android.database.Cursor;
 import android.graphics.RectF;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.GridView;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.util.ReflectionHelpers;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
@@ -44,11 +61,16 @@ public class ImageSearchFlowTest {
     }
 
     private ImageSearchIndex.Features features(String digest,int axis) {
+        return features(digest,0xff223344,axis==0?127:0,axis==1?127:0);
+    }
+
+    private ImageSearchIndex.Features features(String digest,int color,int x,int y) {
         int[] image=new int[80*80];
-        java.util.Arrays.fill(image,0xff223344);
+        java.util.Arrays.fill(image,color);
         VisualFingerprint fingerprint=new VisualFingerprint(new VisualFingerprint.Frame(80,80,image));
         byte[] dino=new byte[ImageSearchModel.DIMS*ImageSearchModel.BLOCKS];
-        dino[axis]=127;
+        dino[0]=(byte)x;
+        dino[1]=(byte)y;
         return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),dino,null);
     }
 
@@ -143,6 +165,160 @@ public class ImageSearchFlowTest {
         assertTrue(hits.get(0).same());
         assertEquals(similar.id,hits.get(1).media().id);
         assertFalse(hits.get(1).same());
+    }
+
+    @Test public void uncorroboratedWeakScoresAndHashDoNotQualify() {
+        VisualFingerprint.Similarity weak=new VisualFingerprint.Similarity(false,13,7,.9f,.1f);
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.51f,.54f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.75f,.20f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(true,weak,null,.79f,.19f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,0,0));
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.62f,.42f));
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(true,weak,null,.70f,.30f));
+        VisualAlignment.Evidence aligned=new VisualAlignment.Evidence(null,null,11,.40f,.68f,true);
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(false,weak,aligned,.38f,.22f));
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void indexedQueryWithOnlyWeakCandidatesShowsEmptyMessage() throws Exception {
+        Models.MediaItem query=readableImage("empty-query");
+        Models.MediaItem weak=image("unrelated","Pictures/A/");
+        assertTrue(index.save(query,features("query-sha",0)));
+        assertTrue(index.save(weak,features("weak-sha",0xffaabbcc,55,113)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            ImageSearchGrid grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(0,grid.images.getCount());
+            assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"没有相似图片"));
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tappingAResultShowsComparisonAndCanOpenViewerWhileSearchWorkerIsBusy() throws Exception {
+        Models.MediaItem query=readableImage("tap-query"),result=readableImage("tap-result");
+        assertTrue(index.save(query,features("same-sha",0)));
+        assertTrue(index.save(result,features("same-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        CountDownLatch blocked=new CountDownLatch(1),release=new CountDownLatch(1);
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            ImageSearchGrid grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(1,grid.images.getCount());
+            GalleryInteractionTest.layout(grid,360,400);
+            View tile=grid.findViewWithTag(result.id);
+            assertNotNull(tile);
+            host.windowFocusChanged(true);
+            ExecutorService searchWorker=ReflectionHelpers.getField(activity,"worker");
+            searchWorker.submit(()->{
+                blocked.countDown();
+                release.await();
+                return null;
+            });
+            try {
+                assertTrue(blocked.await(5,TimeUnit.SECONDS));
+                tapTile(grid,tile);
+                AlertDialog comparison=ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(comparison);
+                assertTrue(comparison.isShowing());
+                assertNotNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"图库图"));
+                ExecutorService previews=ReflectionHelpers.getField(activity,"comparisonWorker");
+                previews.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(comparison.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled());
+                assertNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"无法载入预览"));
+                comparison.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
+                assertNotNull(opened);
+                assertEquals(ViewerActivity.class.getName(),opened.getComponent().getClassName());
+                assertArrayEquals(new long[]{result.id},opened.getLongArrayExtra("ids"));
+                assertEquals(0,opened.getIntExtra("index",-1));
+            } finally { release.countDown(); }
+        } finally { release.countDown(); }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void chooseImageUsesLibraryFoldersAndReturnsPickedImage() throws Exception {
+        Models.MediaItem query=readableImage("folder-source");
+        Models.MediaItem video=image("only-video","Movies/VideoOnly/");
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{video.id});
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=host.get();
+            View choose=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"从文件夹选图");
+            assertNotNull(choose);
+            choose.performClick();
+            var request=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertEquals(ImageSearchPickerActivity.class.getName(),request.intent.getComponent().getClassName());
+            try (ActivityController<ImageSearchPickerActivity> pickerHost=Robolectric
+                    .buildActivity(ImageSearchPickerActivity.class,request.intent).setup().visible()) {
+                ImageSearchPickerActivity picker=pickerHost.get();
+                FolderBrowser folders=ReflectionHelpers.getField(picker,"folders");
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while (folders.adapter.getCount()==0 && System.nanoTime()<deadline) {
+                    Thread.sleep(15);
+                    Shadows.shadowOf(Looper.getMainLooper()).idle();
+                }
+                assertEquals(1,folders.adapter.getCount());
+                assertEquals("primary|Pictures/A",folders.adapter.getItem(0).path);
+                pickerHost.windowFocusChanged(true);
+                GalleryInteractionTest.layout(folders.grid,360,400);
+                tapTile(folders.grid,folders.grid.getChildAt(0));
+                ExecutorService pickerWorker=ReflectionHelpers.getField(picker,"worker");
+                pickerWorker.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                ImageSearchGrid images=ReflectionHelpers.getField(picker,"grid");
+                assertEquals(1,images.images.getCount());
+                GalleryInteractionTest.layout(images,360,400);
+                tapTile(images,images.getChildAt(0));
+                assertEquals(android.app.Activity.RESULT_OK,Shadows.shadowOf(picker).getResultCode());
+                Intent returned=Shadows.shadowOf(picker).getResultIntent();
+                assertEquals(query.id,returned.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0));
+                activity.onActivityResult(request.requestCode,android.app.Activity.RESULT_OK,returned);
+                settleSearch(activity);
+                assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"更换查询图"));
+            }
+        }
+    }
+
+    private static void tapTile(GridView grid,View tile) {
+        assertNotNull(tile);
+        float x=tile.getLeft()+tile.getWidth()/2f,y=tile.getTop()+tile.getHeight()/2f;
+        long time=SystemClock.uptimeMillis();
+        MotionEvent down=MotionEvent.obtain(time,time,MotionEvent.ACTION_DOWN,x,y,0);
+        MotionEvent up=MotionEvent.obtain(time,time+30,MotionEvent.ACTION_UP,x,y,0);
+        try {
+            assertTrue(grid.dispatchTouchEvent(down));
+            assertTrue(grid.dispatchTouchEvent(up));
+        } finally { down.recycle();up.recycle(); }
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(300,TimeUnit.MILLISECONDS);
+    }
+
+    private Models.MediaItem readableImage(String name) throws Exception {
+        File file=File.createTempFile(name,".jpg",context.getCacheDir());
+        try (InputStream sample=getClass().getResourceAsStream("/plain.jpg")) {
+            assertNotNull(sample);
+            Files.copy(sample,file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        Models.MediaItem media=new Models.MediaItem();
+        media.name=name+".jpg";
+        media.uri=Uri.fromFile(file).toString();
+        media.relativePath="Pictures/A/";
+        media.dateModified=file.lastModified();
+        media.size=file.length();
+        media.width=200;
+        media.height=200;
+        return db.getMedia(db.upsertMedia(media));
+    }
+
+    private static void settleSearch(ImageSearchActivity activity) throws Exception {
+        ExecutorService worker=ReflectionHelpers.getField(activity,"worker");
+        for (int i=0;i<3;i++) {
+            worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
     }
 
     @Test public void localSearchUsesOverlapVectorsAndIgnoresEmptyLetterbox() {

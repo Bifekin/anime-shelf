@@ -6,13 +6,18 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.RectF;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -24,22 +29,25 @@ import java.util.concurrent.Future;
 public final class ImageSearchActivity extends BaseGalleryActivity {
     private static final int PICK=311, IMPORT_MODEL=312;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService comparisonWorker=Executors.newSingleThreadExecutor();
     private ImageSearchEngine engine;
     private long sourceId;
     private Uri source;
     private LibraryQuery initialScope,scope,importScope;
     private RectF crop;
     private Bitmap preview;
-    private MediaGridView grid;
-    private MediaAdapter adapter;
+    private ImageSearchGrid grid;
     private ImageSearchPreview queryPreview;
-    private Button scopeButton,cropButton,resetCrop,scanButton,similarButton,copiesButton;
+    private Button pickButton,scopeButton,resetCrop,scanButton,similarButton,copiesButton;
     private TextView status,resultsStatus;
+    private LinearLayout queryActions,tabs;
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
     private boolean onlyCopies,active,wasIndexing;
     private int lastReady=-1;
     private long[] restoreAnchor;
     private Future<?> searchWork;
+    private AlertDialog comparisonDialog;
+    private String searchStatus;
     private int generation,previewGeneration;
     private final BroadcastReceiver changes=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) { updateCoverage(); }
@@ -65,48 +73,53 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         root.addView(SettingsUi.toolbar(this,"以图搜图"));
 
         LinearLayout queryRow=new LinearLayout(this);
-        queryRow.setPadding(dp(12),dp(8),dp(12),dp(4));
+        queryRow.setGravity(Gravity.CENTER_VERTICAL);
+        queryRow.setPadding(dp(10),dp(8),dp(10),dp(8));
+        Ui.bg(queryRow,getColor(R.color.surface),12);
         queryPreview=new ImageSearchPreview(this);
         queryPreview.setContentDescription("查询图");
-        queryRow.addView(queryPreview,new LinearLayout.LayoutParams(dp(112),dp(96)));
+        LinearLayout.LayoutParams thumb=new LinearLayout.LayoutParams(dp(82),dp(82));
+        thumb.setMarginEnd(dp(10));
+        queryRow.addView(queryPreview,thumb);
         LinearLayout actions=TagUi.column(this);
-        actions.setPadding(dp(8),0,0,0);
         queryRow.addView(actions,new LinearLayout.LayoutParams(0,-2,1));
-        actions.addView(button("选择图片",this::pick));
-        LinearLayout cropRow=new LinearLayout(this);
-        cropButton=addButton(cropRow,"框选区域",this::editCrop);
-        resetCrop=addButton(cropRow,"整图",()->{crop=null;showPreview();search(false);});
-        actions.addView(cropRow);
-        root.addView(queryRow);
+        pickButton=button("从文件夹选图",this::pick);
+        styleButton(pickButton,R.color.accent,R.color.ink);
+        actions.addView(pickButton,new LinearLayout.LayoutParams(-1,-2));
+        queryActions=new LinearLayout(this);
+        addButton(queryActions,"框选区域",this::editCrop);
+        resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();search(false);});
+        LinearLayout.LayoutParams regionActions=new LinearLayout.LayoutParams(-1,-2);
+        regionActions.topMargin=dp(6);
+        actions.addView(queryActions,regionActions);
+        LinearLayout.LayoutParams queryCard=new LinearLayout.LayoutParams(-1,-2);
+        queryCard.setMargins(dp(12),dp(12),dp(12),dp(10));
+        root.addView(queryRow,queryCard);
 
         LinearLayout controls=new LinearLayout(this);
-        controls.setPadding(dp(8),0,dp(8),0);
-        scopeButton=addButton(controls,"范围",this::chooseScope);
-        scanButton=addButton(controls,"扫描剩余图片",this::scan);
+        controls.setPadding(dp(12),0,dp(12),0);
+        scopeButton=addButton(controls,"搜索范围",this::chooseScope);
+        scanButton=addButton(controls,"扫描剩余",this::scan);
+        scanButton.setEnabled(false);
         root.addView(controls);
         status=SettingsUi.note(this,"正在读取索引");
-        status.setPadding(dp(16),dp(2),dp(16),dp(5));
+        status.setPadding(dp(16),dp(6),dp(16),dp(10));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
 
-        LinearLayout tabs=new LinearLayout(this);
-        tabs.setPadding(dp(8),0,dp(8),0);
+        tabs=new LinearLayout(this);
+        tabs.setPadding(dp(12),0,dp(12),dp(6));
         similarButton=addButton(tabs,"相似图片",()->switchTab(false));
         copiesButton=addButton(tabs,"同图版本",()->switchTab(true));
         root.addView(tabs);
-        resultsStatus=SettingsUi.note(this,"选择一张图片开始搜索");
-        resultsStatus.setPadding(dp(16),dp(3),dp(16),dp(6));
+        resultsStatus=SettingsUi.note(this,"");
+        resultsStatus.setGravity(Gravity.CENTER);
+        resultsStatus.setTextSize(14);
+        resultsStatus.setPadding(dp(16),dp(10),dp(16),dp(10));
         resultsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(resultsStatus);
-        grid=new MediaGridView(this);
-        grid.setId(View.generateViewId());
-        adapter=new MediaAdapter(this);
-        grid.setMediaAdapter(adapter);
-        LibraryQuery presentation=new LibraryQuery();
-        presentation.grouping="none";
-        grid.configure(presentation);
-        grid.refreshPresentation();
-        grid.setOnMediaClickListener(this::compare);
+        grid=new ImageSearchGrid(this);
+        grid.setOnItemClickListener((parent,tile,position,id)->compare(position));
         root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);
         SettingsUi.chrome(this,root);
@@ -119,13 +132,30 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private Button button(String label,Runnable action) {
         Button button=Ui.button(this,label);
-        button.setMinHeight(dp(44));
+        button.setMinHeight(dp(48));
+        button.setTextSize(14);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        styleButton(button,R.color.surface2,R.color.text);
         button.setOnClickListener(view->action.run());
         return button;
     }
 
+    private void styleButton(Button button,int background,int foreground) {
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(getColor(foreground),38)),
+                Ui.roundRect(getColor(background),dp(10)),null));
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},
+                new int[]{getColor(R.color.muted),getColor(foreground)}));
+    }
+
     private Button addButton(LinearLayout row,String label,Runnable action) {
         Button button=button(label,action);
+        if (row.getChildCount()>0) {
+            View previous=row.getChildAt(row.getChildCount()-1);
+            LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)previous.getLayoutParams();
+            params.setMarginEnd(dp(6));
+            previous.setLayoutParams(params);
+        }
         row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
         return button;
     }
@@ -150,6 +180,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     @Override protected void onDestroy() {
         generation++;
         previewGeneration++;
+        if (comparisonDialog!=null) comparisonDialog.dismiss();
+        comparisonWorker.shutdownNow();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -172,9 +204,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void pick() {
-        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-        try { startActivityForResult(intent,PICK); }
-        catch (RuntimeException error) { Ui.toast(this,"无法打开选图器"); }
+        startActivityForResult(new Intent(this,ImageSearchPickerActivity.class),PICK);
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
@@ -184,12 +214,17 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             importScope=null;
             if (result==RESULT_OK && requested!=null && data!=null && data.getData()!=null)
                 ImageSearchService.launch(this,requested,data.getData());
-        } else if (request==PICK && result==RESULT_OK && data!=null && data.getData()!=null) {
-            sourceId=0;
-            source=data.getData();
+        } else if (request==PICK && result==RESULT_OK && data!=null) {
+            long picked=data.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0);
+            if (picked<=0) return;
+            sourceId=picked;
+            source=null;
             crop=null;
-            initialScope=new LibraryQuery();
-            setScope(initialScope);
+            preview=null;
+            results=new ArrayList<>();
+            searchStatus=null;
+            showPreview();
+            render(null);
             loadPreview();
         }
     }
@@ -224,8 +259,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     preview=null;
                     showPreview();
                     results.clear();
+                    searchStatus=SidecarManager.message(error);
                     render(null);
-                    resultsStatus.setText(SidecarManager.message(error));
                 });
             }
         });
@@ -233,9 +268,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void showPreview() {
         queryPreview.show(preview,crop,false);
-        queryPreview.setVisibility(preview==null?View.GONE:View.VISIBLE);
-        cropButton.setEnabled(preview!=null);
-        resetCrop.setEnabled(crop!=null && preview!=null);
+        boolean hasImage=preview!=null;
+        queryPreview.setVisibility(hasImage?View.VISIBLE:View.GONE);
+        queryActions.setVisibility(hasImage?View.VISIBLE:View.GONE);
+        resetCrop.setVisibility(crop==null?View.GONE:View.VISIBLE);
+        pickButton.setText(hasImage?"更换查询图":"从文件夹选图");
     }
 
     private void editCrop() {
@@ -270,11 +307,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         long id=sourceId;
         worker.execute(()->{
             Models.MediaItem item=id==0?null:engine.index.media(id);
-            if (item!=null && !"folder".equals(initialScope.mode)) {
+            if (item!=null) {
                 LibraryQuery folder=new LibraryQuery();
                 folder.mode="folder";
-                folder.folder=item.volume+"|"+FolderUtils.normalize(item.relativePath);
-                choices.add(folder);
+                folder.folder=item.volume+"|"+(item.relativePath.isEmpty()?"":FolderUtils.normalize(item.relativePath));
+                if (choices.stream().noneMatch(choice->choice.json().equals(folder.json()))) choices.add(folder);
             }
             String[] names=new String[choices.size()];
             int selected=0;
@@ -339,9 +376,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     boolean finished=!running&&(wasIndexing||lastReady>=0&&lastReady!=count.ready());
                     wasIndexing=running;
                     lastReady=count.ready();
-                    scopeButton.setText(getString(R.string.image_search_scope,label));
-                    scanButton.setText(running?"索引任务":task!=null&&ModelTasks.unfinished(task.state)?"继续扫描":"扫描剩余图片");
-                    scanButton.setEnabled(running||count.total()>count.ready());
+                    String scopeLabel=getString(R.string.image_search_scope,label);
+                    scopeButton.setText(scopeLabel);
+                    scopeButton.setTooltipText(scopeLabel);
+                    scanButton.setText(running?"查看任务":task!=null&&ModelTasks.unfinished(task.state)?"继续扫描":"扫描剩余");
+                    boolean canScan=running||count.total()>count.ready();
+                    scanButton.setVisibility(canScan?View.VISIBLE:View.GONE);
+                    scanButton.setEnabled(canScan);
                     String detail="已索引 "+count.ready()+" / "+count.total()+" 张";
                     if (running) detail+=task.preparing>=0?" · 准备模型 "+task.preparing+"%":" · 正在扫描";
                     else if (count.total()==0) detail+=" · 范围内暂无可搜索图片";
@@ -386,15 +427,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         LibraryQuery requested=scope;
         RectF selected=crop==null?null:new RectF(crop);
         long[] anchor=restoreAnchor!=null?restoreAnchor:keepAnchor?grid.scrollAnchor():null;
+        boolean ready=uri!=null&&preview!=null;
+        searchStatus=ready?"正在查找…":null;
         if (!keepAnchor) {
             results=new ArrayList<>();
             render(null);
         }
-        if (uri==null||preview==null) {
-            resultsStatus.setText("选择一张图片开始搜索");
-            return;
-        }
-        resultsStatus.setText("正在查找…");
+        updateSearchStatus();
+        if (!ready) return;
         searchWork=worker.submit(()->{
             try {
                 ImageSearchIndex.Coverage count=engine.index.coverage(requested);
@@ -404,14 +444,17 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
                     results=found;
+                    searchStatus=count.ready()==0&&count.total()>0?"扫描后即可搜索此范围":null;
                     render(anchor);
-                    if (count.ready()==0) resultsStatus.setText(count.total()==0?"此范围暂无可搜索图片":"扫描后即可搜索此范围");
                 });
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             } catch (Exception error) {
-                runOnUiThread(()->{if(request==generation&&!isDestroyed())resultsStatus.setText(
-                        getString(R.string.image_search_query_error,SidecarManager.message(error)));});
+                runOnUiThread(()->{
+                    if (request!=generation||isDestroyed()) return;
+                    searchStatus=getString(R.string.image_search_query_error,SidecarManager.message(error));
+                    updateSearchStatus();
+                });
             }
         });
     }
@@ -433,59 +476,118 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
         similarButton.setText(getString(R.string.image_search_similar,results.size()));
         copiesButton.setText(getString(R.string.image_search_copies,copies));
-        similarButton.setEnabled(onlyCopies);
-        copiesButton.setEnabled(!onlyCopies);
-        adapter.setItems(items);
-        if (anchor==null) grid.setSelection(0); else grid.restoreAnchor(anchor);
-        resultsStatus.setText(preview==null?"选择一张图片开始搜索":items.isEmpty()
-                ?onlyCopies?"未找到可确认的同图版本":"已索引图片中没有匹配":"点开缩略图查看对照");
+        similarButton.setSelected(!onlyCopies);
+        copiesButton.setSelected(onlyCopies);
+        styleButton(similarButton,onlyCopies?R.color.surface2:R.color.accent,onlyCopies?R.color.text:R.color.ink);
+        styleButton(copiesButton,onlyCopies?R.color.accent:R.color.surface2,onlyCopies?R.color.ink:R.color.text);
+        tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
+        grid.images.setItems(items);
+        grid.restoreAnchor(anchor);
+        updateSearchStatus();
+    }
+
+    private void updateSearchStatus() {
+        String message=searchStatus;
+        if (message==null&&preview!=null&&visible.isEmpty())
+            message=results.isEmpty()?"没有相似图片":"未找到可确认的同图版本";
+        resultsStatus.setText(message);
+        resultsStatus.setVisibility(message==null?View.GONE:View.VISIBLE);
     }
 
     private void compare(int position) {
-        if (position<0||position>=visible.size()) return;
+        if (!active||comparisonDialog!=null||position<0||position>=visible.size()) return;
         ImageSearchEngine.Hit hit=visible.get(position);
         Models.MediaItem media=hit.media();
         Uri uri=source;
         RectF selected=crop==null?null:new RectF(crop);
         LibraryQuery requested=scope;
-        int request=generation;
         long[] ids=visible.stream().mapToLong(value->value.media().id).toArray();
-        worker.execute(()->{
+        LinearLayout body=TagUi.column(this);
+        LinearLayout images=new LinearLayout(this);
+        ComparisonPane query=comparisonImage("查询图");
+        ComparisonPane result=comparisonImage("图库图");
+        images.addView(query.root,new LinearLayout.LayoutParams(0,-2,1));
+        images.addView(result.root,new LinearLayout.LayoutParams(0,-2,1));
+        body.addView(images);
+        String directory=media.relativePath.isEmpty()?media.volume:media.volume+" / "+media.relativePath;
+        String resolution=media.width>0&&media.height>0?media.width+" × "+media.height+"\n":"";
+        body.addView(SettingsUi.note(this,media.name+"\n"+resolution+directory));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body)
+                .setNegativeButton("返回",null).setPositiveButton("打开大图",(d,w)->startActivity(
+                        new Intent(this,ViewerActivity.class).putExtra("ids",ids).putExtra("index",position)
+                                .putExtra("imageSearchScope",requested.json()))).create();
+        comparisonDialog=dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        boolean usePreview=selected==null&&preview!=null;
+        if (usePreview) query.show(preview,hit.queryBox());
+
+        // Result refreshes can continue while this dialog owns its own preview request.
+        Future<?> loading=comparisonWorker.submit(()->{
             try {
                 List<Models.MediaItem> current=engine.index.media(requested,java.util.Collections.singletonList(media.id));
-                if (current.isEmpty() || !AutoTagStore.same(media,current.get(0))) throw new IllegalStateException("图库图已变化，请重新搜索");
-                Bitmap query=ImageSearchPixels.decode(this,uri,448,selected);
-                Bitmap result=ImageSearchPixels.decode(this,Uri.parse(media.uri),448,null);
-                runOnUiThread(()->{
-                    if (!active||isDestroyed()||request!=generation) { query.recycle(); result.recycle(); return; }
-                    LinearLayout body=TagUi.column(this);
-                    LinearLayout images=new LinearLayout(this);
-                    images.addView(comparisonImage("查询图",query,hit.queryBox()),new LinearLayout.LayoutParams(0,-2,1));
-                    images.addView(comparisonImage("图库图",result,hit.matchBox()),new LinearLayout.LayoutParams(0,-2,1));
-                    body.addView(images);
-                    String directory=media.relativePath.isEmpty()?media.volume:media.volume+" / "+media.relativePath;
-                    String resolution=media.width>0&&media.height>0?media.width+" × "+media.height+"\n":"";
-                    body.addView(SettingsUi.note(this,media.name+"\n"+resolution+directory));
-                    AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body)
-                            .setNegativeButton("返回",null).setPositiveButton("打开大图",(d,w)->startActivity(
-                                    new Intent(this,ViewerActivity.class).putExtra("ids",ids).putExtra("index",position)
-                                            .putExtra("imageSearchScope",requested.json()))).create();
-                    dialog.setOnDismissListener(d->{query.recycle();result.recycle();});
-                    dialog.show();
-                });
-            } catch (Exception error) {
-                runOnUiThread(()->{if (active&&!isDestroyed()) { Ui.toast(this,SidecarManager.message(error)); search(true); }});
+                if (current.isEmpty()||!AutoTagStore.same(media,current.get(0))) {
+                    comparisonUnavailable(dialog,query,result,"图库图已变化，请重新搜索");
+                    return;
+                }
+            } catch (RuntimeException error) {
+                comparisonUnavailable(dialog,query,result,"无法读取图库图");
+                return;
             }
+            runOnUiThread(()->{
+                if (comparisonDialog==dialog&&dialog.isShowing()) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            });
+            loadComparison(dialog,result,Uri.parse(media.uri),null,hit.matchBox());
+            if (!usePreview) loadComparison(dialog,query,uri,selected,hit.queryBox());
+        });
+        dialog.setOnDismissListener(d->{
+            loading.cancel(true);
+            if (comparisonDialog==dialog) comparisonDialog=null;
         });
     }
 
-    private View comparisonImage(String label, Bitmap bitmap, VisualAlignment.Box area) {
+    private void comparisonUnavailable(AlertDialog dialog,ComparisonPane query,ComparisonPane result,String message) {
+        runOnUiThread(()->{
+            if (comparisonDialog!=dialog||!dialog.isShowing()) return;
+            query.status.setVisibility(View.GONE);
+            result.status.setText(message);
+            validateResults();
+        });
+    }
+
+    private void loadComparison(AlertDialog dialog,ComparisonPane pane,Uri uri,RectF crop,VisualAlignment.Box area) {
+        if (Thread.currentThread().isInterrupted()) return;
+        try {
+            Bitmap bitmap=ImageSearchPixels.decode(this,uri,448,crop);
+            runOnUiThread(()->{
+                if (comparisonDialog==dialog&&dialog.isShowing()) pane.show(bitmap,area);
+                else bitmap.recycle();
+            });
+        } catch (java.io.IOException|RuntimeException error) {
+            runOnUiThread(()->{
+                if (comparisonDialog==dialog&&dialog.isShowing()) pane.status.setText("无法载入预览");
+            });
+        }
+    }
+
+    private record ComparisonPane(View root,ImageSearchPreview image,TextView status) {
+        void show(Bitmap bitmap,VisualAlignment.Box area) {
+            image.show(bitmap,area==null?null:new RectF(area.left(),area.top(),area.right(),area.bottom()),false);
+            status.setVisibility(View.GONE);
+        }
+    }
+
+    private ComparisonPane comparisonImage(String label) {
         LinearLayout column=TagUi.column(this);
         column.addView(SettingsUi.section(this,label));
         ImageSearchPreview image=new ImageSearchPreview(this);
         image.setContentDescription(label);
-        image.show(bitmap,area==null?null:new RectF(area.left(),area.top(),area.right(),area.bottom()),false);
-        column.addView(image,new LinearLayout.LayoutParams(-1,dp(184)));
-        return column;
+        FrameLayout frame=new FrameLayout(this);
+        frame.addView(image,new FrameLayout.LayoutParams(-1,-1));
+        TextView loading=SettingsUi.note(this,"正在加载预览…");
+        loading.setGravity(android.view.Gravity.CENTER);
+        frame.addView(loading,new FrameLayout.LayoutParams(-1,-1));
+        column.addView(frame,new LinearLayout.LayoutParams(-1,dp(184)));
+        return new ComparisonPane(column,image,loading);
     }
 }
