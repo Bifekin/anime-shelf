@@ -1,0 +1,123 @@
+package com.animeshelf.app;
+
+import android.app.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowToast;
+import static org.junit.Assert.*;
+import static com.animeshelf.app.AssistReviewTest.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
+public class AssistSessionTest {
+    AssistReviewTest f;
+    @Before public void setup()throws Exception{f=new AssistReviewTest();f.setup();}
+    @After public void stop(){f.stop();}
+    static GridView grid(){return child(dialog().getWindow().getDecorView(),GridView.class);}
+    private void apply(AssistActivity activity){description(activity.findViewById(android.R.id.content),"应用已确认标签").performClick();settle();dialog().getButton(-1).performClick();settle();}
+    @Test public void creatingARecommendationTagPersistsItsDefinitionBeforeApplyingImages()throws Exception{
+        Models.MediaItem image=f.image("a","kimono=240");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");action("新建标签");
+            dialog().getButton(-1).performClick();settle();long id=TagDraft.load(f.db,List.of()).names.get("和服");
+            assertTrue(id>0);assertEquals(Long.valueOf(id),f.store.mappings().get("kimono"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+            description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();settle();
+            assertNotNull(f.db.getTag(id));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+        }
+    }
+    @Test public void anotherFeatureCanMapToANewlyAppliedTagWithoutAnEmptyGrid()throws Exception{
+        Models.MediaItem a=f.image("a","blue_sky=240","cloud=235"),b=f.image("b","blue_sky=240","cloud=235");
+        try(var host=f.open()){
+            AssistActivity activity=host.get();ListView rows=child(activity.findViewById(android.R.id.content),ListView.class);
+            row(rows,"发现新特征");row(rows,"蓝天 · 推荐");action("新建标签");child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");dialog().getButton(-1).performClick();settle();action("加入本批");apply(activity);
+            long tag=TagDraft.load(f.db,List.of()).names.get("天空类");assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));
+            row(rows,"云 · 推荐");action("关联标签");row(child(dialog().getWindow().getDecorView(),ListView.class),"天空类");settle();
+            assertEquals(2,grid().getCount());assertNotNull(containing(dialog().getWindow().getDecorView(),"已有标签"));
+            GridView grid=grid();View tile=grid.getAdapter().getView(0,null,grid);assertTrue(tile.getContentDescription().toString().contains("已有此标签"));
+            action("加入本批");assertNotNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"已确认标签 · 0 项"));
+            assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));assertEquals(Set.of(tag),f.store.tagsFor(b.id,false));
+            List<AssistMappingManager.Group> groups=AssistMappingManager.groups(f.store);assertEquals(1,groups.size());assertEquals(List.of("blue_sky","cloud"),groups.get(0).features());
+        }
+    }
+    @Test public void undoStartsOverForEachVisitEvenWhenTheSelectionIsIdentical()throws Exception{
+        long original=f.db.createTag("原有"),kimono=f.db.createTag("和服");Models.MediaItem image=f.image("a","kimono=240");f.db.addTagToMedia(image.id,original,"MANUAL",1);
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"和服 · 推荐");settle();action("加入本批");apply(host.get());
+            call(host.get(),"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"本次进入推荐页的第 1 批"));
+            description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();settle();
+        }
+        try(var host=f.open()){
+            AlertDialog before=dialog();call(host.get(),"undoBatch");assertSame(before,dialog());assertTrue(ShadowToast.getTextOfLatestToast().contains("本次进入推荐页后没有"));
+            assertEquals(Set.of(original,kimono),f.store.tagsFor(image.id,false));
+        }
+    }
+    @Test public void sessionUndoNeverTouchesAnotherSessionAndCanWalkItsOwnBatches()throws Exception{
+        Models.MediaItem image=f.image("a");long one=f.db.createTag("一"),two=f.db.createTag("二"),other=f.db.createTag("另一页");
+        f.store.apply(List.of(new AssistStore.Confirmation(one,null,"一",List.of(image))),"visit-a");
+        f.store.apply(List.of(new AssistStore.Confirmation(other,null,"另一页",List.of(image))),"visit-b");
+        f.store.apply(List.of(new AssistStore.Confirmation(two,null,"二",List.of(image))),"visit-a");
+        AssistStore.ReviewBatch batch=f.store.lastBatch("visit-a");assertEquals(2,batch.ordinal());assertEquals(1,batch.images().size());
+        assertEquals(1,f.store.undo(batch.id(),"visit-a"));batch=f.store.lastBatch("visit-a");assertEquals(1,batch.ordinal());
+        assertEquals(1,f.store.undo(batch.id(),"visit-a"));assertTrue(f.store.lastBatch("visit-a").tags().isEmpty());
+        assertEquals(Set.of(other),f.store.tagsFor(image.id,false));assertFalse(f.store.lastBatch("visit-b").tags().isEmpty());assertTrue(f.store.lastBatch("fresh-visit").tags().isEmpty());
+    }
+    @Test public void rotatingThePagePreservesTheCurrentVisitAndUndo()throws Exception{
+        long tag=f.db.createTag("和服");Models.MediaItem image=f.image("a","kimono=240");
+        try(var host=f.open()){
+            row(child(host.get().findViewById(android.R.id.content),ListView.class),"和服 · 推荐");settle();action("加入本批");apply(host.get());
+            host.recreate();settle();call(host.get(),"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"本次进入推荐页的第 1 批"));
+            action("撤销本批标注");assertFalse(f.store.tagsFor(image.id,false).contains(tag));
+        }
+    }
+    @Test public void rejectionFoldShowsMatchedPhotosAndRestoresOnlyCheckedPhotos()throws Exception{
+        Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");action("不符合");
+            grid().performItemClick(null,1,b.id);action("记为不符合");dialog().getButton(-1).performClick();settle();
+            assertTrue(f.store.rejected("kimono",a.id));assertFalse(f.store.rejected("kimono",b.id));
+            awaitRow(rows,"不符合标签 (1)");
+            row(rows,"不符合标签 (1)");row(rows,"和服 · 不符合 1 张");assertEquals(1,grid().getCount());assertEquals(a.id,grid().getAdapter().getItemId(0));
+            action("重新加入候选");assertFalse(f.store.rejected("kimono",a.id));assertTrue(f.store.tagsFor(a.id,false).isEmpty());
+            boolean found=false;for(int i=0;i<rows.getCount();i++)if(rows.getAdapter().getItem(i).toString().contains("和服 · 推荐 2/2 张"))found=true;assertTrue(found);
+        }
+    }
+    private static void awaitRow(ListView list,String text){
+        for(int attempt=0;attempt<8;attempt++){
+            for(int i=0;i<list.getCount();i++)if(list.getAdapter().getItem(i).toString().contains(text))return;
+            settle();
+        }
+        fail("Missing refreshed row: "+text);
+    }
+    @Test public void mappingManagerShowsManyFeaturesForOneTagAndEditingKeepsFormalLabels()throws Exception{
+        Models.MediaItem image=f.image("a");long tag=f.db.createTag("天空"),other=f.db.createTag("风景");f.db.addTagToMedia(image.id,tag,"MANUAL",1);
+        f.store.link("blue_sky",tag);f.store.link("sky",tag);
+        try(var host=f.open()){
+            AssistMappingManager.open(host.get(),f.store,()->{});settle();
+            ListView groups=child(dialog().getWindow().getDecorView(),ListView.class);row(groups,"天空 ← 2 个模型标签");
+            child(dialog().getWindow().getDecorView(),ListView.class).performItemClick(null,0,0);action("更改图库标签");row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
+            assertEquals(2,AssistMappingManager.groups(f.store).size());assertEquals(Set.of(tag),f.store.tagsFor(image.id,false));
+            assertEquals(Long.valueOf(other),f.store.mappings().get("blue_sky"));assertEquals(Long.valueOf(tag),f.store.mappings().get("sky"));
+        }
+    }
+    @Test public void characterAndArtistRowsUseTheSamePreviewSurface()throws Exception{
+        f.image("a","hatsune_miku=245","kantoku=100");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"角色候选");row(rows,"初音未来 · 推荐");assertEquals(1,grid().getCount());
+            assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));assertNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"跳过"));
+            description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();row(rows,"画师候选");row(rows,"kantoku · 推荐");assertEquals(1,grid().getCount());assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));
+        }
+    }
+    @Test public void applyingAnAlreadyReviewedArtistNeverOverwritesOrRecreatesEditedMappings()throws Exception{
+        Models.MediaItem a=f.image("a"),b=f.image("b");long first=f.db.createTag("画师：原标签"),second=f.db.createTag("画师：新映射");
+        f.store.link("artist:kantoku",first);
+        var reviewed=new AssistStore.Confirmation(first,"artist:kantoku","画师：原标签",List.of(a),false);
+        f.store.link("artist:kantoku",second);assertEquals(1,f.store.apply(List.of(reviewed),"visit"));
+        assertEquals(Set.of(first),f.store.tagsFor(a.id,false));assertEquals(Long.valueOf(second),f.store.mappings().get("artist:kantoku"));
+        f.store.unmapFeature("artist:kantoku");assertEquals(1,f.store.apply(List.of(new AssistStore.Confirmation(first,"artist:kantoku","画师：原标签",List.of(b),false)),"visit"));
+        assertFalse(f.store.mappings().containsKey("artist:kantoku"));assertEquals(Set.of(first),f.store.tagsFor(b.id,false));
+    }
+}

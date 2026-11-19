@@ -1,0 +1,208 @@
+package com.animeshelf.app;
+
+import android.app.*;
+import android.graphics.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import org.robolectric.shadows.ShadowPopupMenu;
+import static org.junit.Assert.*;
+import static com.animeshelf.app.AssistReviewTest.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w393dp-h852dp-night")
+public class AssistNavigationTest {
+    AssistReviewTest f;
+    @Before public void setup()throws Exception{f=new AssistReviewTest();f.setup();}
+    @After public void stop(){f.stop();}
+    static MenuItem item(Menu menu,String title){for(int n=0;n<menu.size();n++){MenuItem row=menu.getItem(n);if(title.contentEquals(row.getTitle()))return row;}throw new AssertionError("Missing menu item "+title);}
+    static void popup(String title){PopupMenu popup=ShadowPopupMenu.getLatestPopupMenu();MenuItem item=item(popup.getMenu(),title);assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));settle();}
+    static ListView list(AlertDialog dialog){return child(dialog.getWindow().getDecorView(),ListView.class);}
+    static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
+    private void ignoreLocal(ListView rows){row(rows,"发现新特征");row(rows,"和服 · 推荐");action("忽略标签");popup("本次忽略");}
+    @Test public void reviewUsesThreeEqualTextActionsAndAnchoredIgnoreKeepsSelection()throws Exception{
+        f.db.createTag("蓝天");f.image("a","blue_sky=240");
+        try(var host=f.open()){
+            row(child(host.get().findViewById(android.R.id.content),ListView.class),"蓝天 · 推荐");settle();AlertDialog review=dialog();
+            View root=review.getWindow().getDecorView();assertNotNull(ActivitySmokeTest.text(root,"加入本批"));assertNull(ActivitySmokeTest.text(root,"更多"));assertNotNull(ActivitySmokeTest.text(root,"不符合"));
+            action("忽略标签");PopupMenu ignore=ShadowPopupMenu.getLatestPopupMenu();assertEquals(2,ignore.getMenu().size());ignore.dismiss();visible(review);
+            assertEquals(1,child(root,GridView.class).getCount());action("加入本批");assertNotNull(ActivitySmokeTest.text(host.get().findViewById(android.R.id.content),"已确认标签 · 1 项"));
+        }
+    }
+    @Test public void localAndGlobalFoldsKeepSeparateRulesAndRestoreTheirOwnScope()throws Exception{
+        Models.MediaItem image=f.image("a","kimono=240","blue_sky=240");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);ignoreLocal(rows);
+            f.store.ignore(new AssistStore.Ignore(0,"blue_sky","蓝天"),true);call(host.get(),"refresh");
+            row(rows,"本次忽略标签 (1)");row(rows,"和服 · 本次忽略");assertEquals(1,child(dialog().getWindow().getDecorView(),GridView.class).getCount());action("重新加入候选");
+            assertEquals(1,f.store.ignores().size());row(rows,"全局忽略标签 (1)");row(rows,"蓝天 · 全局忽略");settle();assertEquals(1,child(dialog().getWindow().getDecorView(),GridView.class).getCount());action("取消全局忽略");settle();
+            assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"蓝天 · 推荐");
+        }
+    }
+    @Test public void globalRuleReplacesTheSameLocalIgnoreAndUnmatchedGlobalRulesRemainManageable()throws Exception{
+        f.image("a","kimono=240");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);ignoreLocal(rows);
+            f.store.ignore(new AssistStore.Ignore(0,"kimono","和服"),true);f.store.ignore(new AssistStore.Ignore(0,"night","夜景"),true);call(host.get(),"refresh");
+            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (2)");row(rows,"夜景 · 全局忽略");settle();assertEquals(0,child(dialog().getWindow().getDecorView(),GridView.class).getCount());action("取消全局忽略");
+            assertEquals(List.of(new AssistStore.Ignore(0,"kimono","和服")),f.store.ignores());
+        }
+    }
+    @Test public void localIgnoresSurviveRotationAndStartFreshOnTheNextVisit()throws Exception{
+        f.image("a","kimono=240");
+        try(var host=f.open()){
+            ignoreLocal(child(host.get().findViewById(android.R.id.content),ListView.class));host.recreate();settle();row(child(host.get().findViewById(android.R.id.content),ListView.class),"本次忽略标签 (1)");
+        }
+        try(var host=f.open()){row(child(host.get().findViewById(android.R.id.content),ListView.class),"本次忽略标签 (0)");}
+    }
+    @Test public void localIgnoreFollowsANewMappingAndDoesNotDuplicateItsGlobalLibraryRule()throws Exception{
+        f.image("a","kimono=240");try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);ignoreLocal(rows);
+            long tag=f.db.createTag("和装");f.store.link("kimono",tag);call(host.get(),"refresh");
+            for(int n=0;n<rows.getCount();n++)assertFalse(rows.getAdapter().getItem(n).toString().contains("和装 · 推荐"));
+            row(rows,"本次忽略标签 (1)");f.store.ignore(new AssistStore.Ignore(tag,null,"和装"),true);call(host.get(),"refresh");
+            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (1)");assertTrue(f.store.tagsFor(f.images.get(0).id,false).isEmpty());
+        }
+    }
+    @Test public void mappingCancelReturnsOneLevelAndKeepsTheCheckedModels()throws Exception{
+        long tag=f.db.createTag("天空");f.store.link("blue_sky",tag);f.store.link("sky",tag);f.image("a");
+        try(var host=f.open()){
+            AssistMappingManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();row(list(root),"天空 ← 2 个模型标签");AlertDialog edit=dialog();
+            ListView models=list(edit);models.performItemClick(null,0,0);action("更改图库标签");AlertDialog chooser=dialog();
+            assertNotNull(containing(chooser.getWindow().getDecorView(),"为当前所选的模型标签更改图库标签"));chooser.cancel();settle();visible(edit);assertTrue(models.isItemChecked(0));
+            ActivitySmokeTest.text(edit.getWindow().getDecorView(),"添加模型标签").performClick();settle();AlertDialog add=dialog();assertNotNull(containing(add.getWindow().getDecorView(),"为当前图库标签增加模型标签映射"));add.getButton(-2).performClick();settle();visible(edit);
+            edit.cancel();settle();visible(root);root.getButton(-2).performClick();settle();assertFalse(root.isShowing());assertEquals(2,f.store.mappings().size());
+        }
+    }
+    @Test public void newMappingCancelKeepsItsParentAndSavingReturnsToTheGroupList()throws Exception{
+        long tag=f.db.createTag("天空");f.image("a");
+        try(var host=f.open()){
+            AssistMappingManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();root.getButton(-1).performClick();settle();AlertDialog features=dialog();
+            EditText search=child(features.getWindow().getDecorView(),EditText.class);search.setText("blue_sky");settle();row(list(features),"蓝天 · blue_sky");settle();AlertDialog tags=dialog();
+            tags.getButton(-2).performClick();settle();visible(features);assertEquals("blue_sky",search.getText().toString());row(list(features),"蓝天 · blue_sky");settle();row(list(dialog()),"天空");settle();
+            assertEquals(Long.valueOf(tag),f.store.mappings().get("blue_sky"));row(list(dialog()),"天空 ← 1 个模型标签");
+        }
+    }
+    @Test public void ignoreManagerCancelReturnsThroughChooserAndConfirmationWithoutSaving()throws Exception{
+        f.db.createTag("天空");f.image("a");f.store.ignore(new AssistStore.Ignore(0,"kimono","和服"),true);
+        try(var host=f.open()){
+            AssistIgnoreManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();row(list(root),"已忽略");AlertDialog saved=dialog();saved.cancel();settle();visible(root);
+            row(list(root),"添加图库标签");settle();AlertDialog chooser=dialog();EditText search=child(chooser.getWindow().getDecorView(),EditText.class);search.setText("天空");row(list(chooser),"天空");AlertDialog confirmation=dialog();confirmation.getButton(-2).performClick();settle();visible(chooser);assertEquals("天空",search.getText().toString());chooser.cancel();settle();visible(root);
+            assertEquals(1,f.store.ignores().size());root.cancel();settle();assertFalse(root.isShowing());
+        }
+    }
+    @Test public void toolbarMenuUsesOrderedSectionsAndOnlyTheCurrentEntries()throws Exception{
+        f.image("a");try(var host=f.open()){
+            description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
+            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
+            for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
+        }
+    }
+    @Test public void cancellingCreateAndLinkReturnsToTheSamePreviewWithoutCreatingTags()throws Exception{
+        f.image("a","kimono=240");try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            action("新建标签");dialog().getButton(-2).performClick();settle();visible(preview);assertTrue(TagDraft.load(f.db,List.of()).tags.isEmpty());
+            ActivitySmokeTest.text(preview.getWindow().getDecorView(),"关联标签").performClick();settle();dialog().cancel();settle();visible(preview);
+            assertEquals(1,child(preview.getWindow().getDecorView(),GridView.class).getCount());assertTrue(f.store.mappings().isEmpty());
+        }
+    }
+    static int indexOf(ListView list,String prefix){for(int n=0;n<list.getCount();n++)if(list.getAdapter().getItem(n).toString().startsWith(prefix))return n;throw new AssertionError("Missing "+prefix);}
+    @Test public void confidenceIsDefaultAndTheNameChoiceIsRememberedWithoutRescanning()throws Exception{
+        long a=f.db.createTag("甲"),b=f.db.createTag("乙");f.store.link("blue_sky",a);f.store.link("sky",b);
+        f.image("a","blue_sky=160","sky=250");f.image("b","blue_sky=160","sky=80");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"乙 · 推荐")<indexOf(rows,"甲 · 推荐"));
+            description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
+            assertTrue(sorting.findItem(300).isChecked());assertTrue(sorting.performIdentifierAction(301,0));settle();assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+        }
+        try(var host=f.open()){ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));assertFalse(AssistScanService.running);}
+    }
+    @Test public void everyCandidateGroupCanSortByAverageMatchOrName(){
+        AssistRank.Result result=new AssistRank.Result();AssistRank.Row lower=new AssistRank.Row(1,null,"甲"),higher=new AssistRank.Row(2,null,"乙");lower.add(1,160);lower.add(2,160);higher.add(1,250);higher.add(2,80);
+        for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))group.addAll(List.of(lower,higher));
+        AssistRank.order(result,false);for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))assertSame(higher,group.get(0));
+        AssistRank.order(result,true);for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))assertSame(lower,group.get(0));
+    }
+    @Test public void existingNamesUseTheThemeAccentInGeneralCharacterAndArtistRows()throws Exception{
+        long general=f.db.createTag("蓝天"),role=f.db.createTag("初音未来");f.store.link("character:hatsune_miku",role);f.store.createLinkedTag("artist:kantoku","kantoku");
+        f.image("a","blue_sky=220","cloud=210","hatsune_miku=230","kantoku=100");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertNotNull(f.db.getTag(general));
+            assertExistingName(host.get(),rows,"蓝天 · 推荐");row(rows,"角色候选");assertExistingName(host.get(),rows,"初音未来 · 推荐");row(rows,"画师候选");TextView recycled=assertExistingName(host.get(),rows,"kantoku · 推荐");
+            row(rows,"发现新特征");TextView unknown=(TextView)rows.getAdapter().getView(indexOf(rows,"云 · 推荐"),recycled,rows);
+            assertFalse(unknown.getText() instanceof android.text.Spanned);assertEquals(host.get().getColor(R.color.text),unknown.getCurrentTextColor());
+        }
+    }
+    private static TextView assertExistingName(Activity activity,ListView rows,String prefix){
+        TextView text=(TextView)rows.getAdapter().getView(indexOf(rows,prefix),null,rows);assertTrue(text.getText() instanceof android.text.Spanned);
+        var value=(android.text.Spanned)text.getText();var spans=value.getSpans(0,value.length(),android.text.style.ForegroundColorSpan.class);assertEquals(1,spans.length);assertEquals(activity.getColor(R.color.dialog_action),spans[0].getForegroundColor());assertEquals(prefix.indexOf(" ·"),value.getSpanEnd(spans[0]));return text;
+    }
+    @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
+        Models.MediaItem image=f.image("a","kimono=240");try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            action("新建标签");dialog().getButton(-1).performClick();settle();AlertDialog review=dialog();assertNotSame(preview,review);assertNotNull(ActivitySmokeTest.text(review.getWindow().getDecorView(),"加入本批"));
+            review.cancel();settle();visible(preview);assertNotNull(TagDraft.load(f.db,List.of()).names.get("和服"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+        }
+    }
+    @Test public void rejectingReturnsThroughConfirmationAndRetainsTheCheckboxSelection()throws Exception{
+        Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();action("不符合");AlertDialog marking=dialog();
+            GridView grid=child(marking.getWindow().getDecorView(),GridView.class);grid.performItemClick(null,1,b.id);action("记为不符合");dialog().getButton(-2).performClick();settle();visible(marking);
+            assertNotNull(containing(marking.getWindow().getDecorView(),"已选 1 / 2"));assertFalse(f.store.rejected("kimono",a.id));marking.cancel();settle();visible(preview);
+        }
+    }
+    @Test @Config(sdk=34,qualifiers="w393dp-h852dp-night") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tallDarkPreviewAndReviewKeepTheirTextButtonsInOneReachableRow()throws Exception{assertTallWindows("dark");}
+    @Test @Config(sdk=34,qualifiers="w393dp-h852dp-notnight") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tallLightPreviewAndReviewKeepTheirTextButtonsInOneReachableRow()throws Exception{assertTallWindows("light");}
+    private void assertTallWindows(String theme)throws Exception{
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();Ui.prepare(activity);List<Models.MediaItem> images=new ArrayList<>();
+            File picture=new File(activity.getCacheDir(),"preview.png");Bitmap sample=Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888);sample.eraseColor(0xff3d6679);try(var output=new FileOutputStream(picture)){sample.compress(Bitmap.CompressFormat.PNG,100,output);}sample.recycle();
+            for(int n=0;n<60;n++){Models.MediaItem image=new Models.MediaItem();image.id=n+1;image.uri=picture.toURI().toString();image.name="图片 "+n;image.width=image.height=100;images.add(image);}
+            AssistImageSheet preview=new AssistImageSheet(activity,"和服 · 推荐图片",images,null,id->{});
+            for(String label:List.of("新建标签","关联标签","忽略标签","不符合"))preview.action(label,()->{});preview.show();
+            View decor=preview.dialog.getWindow().getDecorView();int width=preview.dialog.getWindow().getAttributes().width,height=preview.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(decor,width,height);
+            assertTrue(preview.grid.getHeight()>Ui.dp(activity,360));assertEquals(4,preview.actions.getChildCount());
+            for(int n=0;n<4;n++){View button=preview.actions.getChildAt(n);assertTrue(button.getHeight()>=Ui.dp(activity,48));assertTrue(button.getWidth()>=Ui.dp(activity,48));assertEquals(preview.actions.getChildAt(0).getTop(),button.getTop());assertEquals(activity.getColor(R.color.dialog_action),((TextView)button).getCurrentTextColor());}
+            File destination=new File("build/qa/assist17-preview-"+theme+".png");destination.getParentFile().mkdirs();Bitmap rendered=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);decor.draw(new Canvas(rendered));try(var output=new FileOutputStream(destination)){rendered.compress(Bitmap.CompressFormat.PNG,100,output);}rendered.recycle();preview.dialog.dismiss();
+            AssistImageSheet review=new AssistImageSheet(activity,"核对标签",images,new LinkedHashSet<>(List.of(1L)),id->{});review.action("加入本批",()->{}).open("不符合",()->{}).popup("忽略标签",v->{}).show();GalleryInteractionTest.layout(review.dialog.getWindow().getDecorView(),width,height);
+            assertEquals(height,review.dialog.getWindow().getAttributes().height);assertEquals(((TextView)review.actions.getChildAt(0)).getTextSize(),((TextView)review.actions.getChildAt(1)).getTextSize(),.01f);assertEquals(((TextView)review.actions.getChildAt(1)).getTextSize(),((TextView)review.actions.getChildAt(2)).getTextSize(),.01f);assertTrue(review.grid.getHeight()>Ui.dp(activity,360));review.dialog.dismiss();
+            AssistImageSheet small=new AssistImageSheet(activity,"少量推荐",images.subList(0,3),null,id->{});small.action("新建标签",()->{}).action("关联标签",()->{}).popup("忽略标签",v->{}).action("不符合",()->{}).show();
+            int smallHeight=small.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(small.dialog.getWindow().getDecorView(),width,smallHeight);
+            assertTrue(smallHeight<height-Ui.dp(activity,180));assertTrue(small.grid.getHeight()<=small.grid.getColumnWidth()+Ui.dp(activity,4));
+            File smallFile=new File("build/qa/assist17-small-"+theme+".png");Bitmap smallRender=Bitmap.createBitmap(width,smallHeight,Bitmap.Config.ARGB_8888);small.dialog.getWindow().getDecorView().draw(new Canvas(smallRender));try(var output=new FileOutputStream(smallFile)){smallRender.compress(Bitmap.CompressFormat.PNG,100,output);}smallRender.recycle();small.dialog.dismiss();
+            for(String title:List.of("核对标签","不符合标签","标记不符合","本次忽略标签","全局忽略标签","撤销上一批标签标注"))for(int amount:new int[]{0,1,4}){
+                boolean selectable=title.equals("核对标签")||title.equals("不符合标签")||title.equals("标记不符合");
+                Set<Long> picked=selectable?new LinkedHashSet<>(amount==0?List.of():List.of(1L)):null;
+                AssistImageSheet panel=new AssistImageSheet(activity,title,images.subList(0,amount),picked,id->{});
+                if(title.equals("核对标签")){panel.existing=amount>0?Set.of(1L):Set.of();panel.action("加入本批",()->{}).open("不符合",()->{}).popup("忽略标签",v->{});}
+                else panel.action("重新加入候选",()->{});
+                if(title.equals("全局忽略标签")||title.equals("撤销上一批标签标注"))panel.details("本批图片与标签明细\n恢复操作保留原有标注");
+                panel.show();int panelHeight=panel.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(panel.dialog.getWindow().getDecorView(),width,panelHeight);
+                assertTrue(title+" should shrink",panelHeight<height-Ui.dp(activity,150));
+                assertTrue(title+" footer must fit",panel.actions.getBottom()<=panel.body.getHeight());
+                if(amount==0)assertEquals(View.GONE,panel.grid.getVisibility());else{
+                    int visibleRows=(amount+2)/3,expected=visibleRows*panel.grid.getColumnWidth()+(visibleRows-1)*panel.grid.getVerticalSpacing();
+                    assertTrue(title+" should fit its image rows",Math.abs(panel.grid.getHeight()-expected)<=Ui.dp(activity,4));
+                }
+                if(selectable)assertEquals(amount==0?0:1,panel.picked().size());
+                if(amount==1&&(title.equals("核对标签")||title.equals("不符合标签"))){
+                    File outputFile=new File("build/qa/assist18-"+(title.equals("核对标签")?"review":"rejected")+"-"+theme+".png");Bitmap frame=Bitmap.createBitmap(width,panelHeight,Bitmap.Config.ARGB_8888);panel.dialog.getWindow().getDecorView().draw(new Canvas(frame));try(var output=new FileOutputStream(outputFile)){frame.compress(Bitmap.CompressFormat.PNG,100,output);}frame.recycle();
+                }
+                panel.dialog.dismiss();
+            }
+            long tag=f.db.createTag("天空");for(String feature:List.of("blue_sky","sky","cloud"))f.store.link(feature,tag);
+            AssistMappingManager.open(activity,f.store,()->{});settle();AlertDialog groups=dialog();row(list(groups),"天空 ← 3 个模型标签");AlertDialog mapping=dialog();
+            assertTrue(mapping.getWindow().getAttributes().height<Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp*.82f));
+            GalleryInteractionTest.layout(mapping.getWindow().getDecorView(),mapping.getWindow().getAttributes().width,mapping.getWindow().getAttributes().height);
+            View change=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"更改图库标签"),add=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"添加模型标签"),remove=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"移除所选映射");
+            assertTrue(change.getLeft()<add.getLeft());assertTrue(add.getLeft()<remove.getLeft());assertEquals(change.getTop(),remove.getTop());mapping.cancel();settle();groups.cancel();
+        }
+    }
+}

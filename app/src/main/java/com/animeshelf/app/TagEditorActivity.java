@@ -137,7 +137,16 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         });menu.show();return menu;
     }
     void create(){if(draft==null||saving)return;if(removeOnly){Ui.toast(this,"移除模式只处理已有标签");return;}String name=search.getText().toString().trim();if(name.isEmpty())TagUi.input(this,"新建标签","标签名称","",this::stage);else stage(name);}
-    void stage(String name){try{draft.add(name);if(search.length()>0)search.setText("");else rebuild();}catch(Exception error){Ui.toast(this,SidecarManager.message(error));}}
+    void stage(String name){
+        if(draft==null||saving)return;
+        String value=name.trim();if(value.isEmpty()){Ui.toast(this,"请输入标签名");return;}
+        TaskUi.load(this,"新建标签",()->{
+            AppDatabase db=AppDatabase.get(this);Long existing=draft.names.get(value);
+            return db.getTag(existing!=null&&existing>0?existing:db.createTag(value));
+        },tag->{if(draft==null)return;draft.register(tag);draft.set(tag.id,TagDraft.ADD);setResult(RESULT_OK);
+            sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+            if(search.length()>0)search.setText("");else rebuild();});
+    }
     void more(){
         if(draft==null||saving)return;PopupMenu menu=new PopupMenu(this,save);menu.getMenu().add(0,0,0,"选择标签组");if(previous>0)menu.getMenu().add(0,4,1,"复制上一张的标签");
         menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n==0)chooseGroup(save);if(n==2)bulkInput();if(n==3){draft.changes.clear();rebuild();}if(n==4)TaskUi.load(this,"读取上一张标签",()->AppDatabase.get(this).getTagsForMedia(previous),tags->{for(Models.Tag tag:tags)draft.add(tag.name);rebuild();});return true;});menu.show();
@@ -155,7 +164,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         if(saving)return;
         if(draft==null||!draft.dirty()){super.onBackPressed();return;}
         new AlertDialog.Builder(this).setTitle("放弃本次标签更改？")
-                .setMessage("图片的原有标签保持不变，新建的草稿标签也不会写入图库。")
+                .setMessage("未保存的图片标注将放弃；已经新建的标签会保留在图库。")
                 .setNegativeButton("继续编辑",null)
                 .setPositiveButton("放弃",(dialog,which)->finish()).show();
     }

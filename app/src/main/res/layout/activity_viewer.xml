@@ -21,7 +21,6 @@
 <FrameLayout android:id="@+id/viewerActionBar" android:layout_width="match_parent" android:layout_height="52dp" android:background="#303F79"><LinearLayout android:id="@+id/viewerActions" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:background="#303F79">
 <com.animeshelf.app.ViewerButton android:id="@id/btnDelete" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="删除图片"/>
 <com.animeshelf.app.ViewerButton android:id="@+id/btnInfo" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="图片详情"/>
-<com.animeshelf.app.ViewerButton android:id="@+id/btnViewerSave" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="保存元数据"/>
 <com.animeshelf.app.ViewerButton android:id="@+id/btnTag" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="编辑标签"/>
 <com.animeshelf.app.ViewerButton android:id="@+id/btnRating" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="评分"/>
 <com.animeshelf.app.ViewerButton android:id="@+id/btnFav" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:contentDescription="收藏"/>

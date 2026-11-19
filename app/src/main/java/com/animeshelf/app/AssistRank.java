@@ -110,7 +110,16 @@ final class AssistRank {
     }
     static final class Result {
         final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>(),ratings=new ArrayList<>();
+        Map<String,Long> links=Collections.emptyMap();
         int indexed;
+    }
+    static void order(Result result,boolean byName){
+        java.text.Collator names=java.text.Collator.getInstance(Locale.CHINA);names.setStrength(java.text.Collator.PRIMARY);
+        Comparator<Row> name=Comparator.comparing((Row row)->row.title,names).thenComparing(row->row.title).thenComparing(Row::key);
+        Map<Row,Double> confidence=new IdentityHashMap<>();
+        if(!byName)for(List<Row> group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))for(Row row:group)confidence.put(row,row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0));
+        Comparator<Row> order=byName?name:Comparator.comparingDouble((Row row)->confidence.get(row)).reversed().thenComparing(name);
+        for(List<Row> group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))group.sort(order);
     }
     private static final class Profile {
         final byte[] scores;
@@ -201,10 +210,13 @@ final class AssistRank {
         return result;
     }
     static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped){
+        return recommend(store,features,images,stopped,true);
+    }
+    static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped,boolean applyIgnores){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
         Set<Long> ignoredTags=new HashSet<>();Set<String> ignoredFeatures=new HashSet<>();
-        for(AssistStore.Ignore rule:store.ignores())if(rule.tag()>0)ignoredTags.add(rule.tag());else ignoredFeatures.add(rule.feature());
+        if(applyIgnores)for(AssistStore.Ignore rule:store.ignores())if(rule.tag()>0)ignoredTags.add(rule.tag());else ignoredFeatures.add(rule.feature());
         Set<Long> manual=manualOnly(store,tags);
         long r16=ratingTag(tags,R16.key),r18=ratingTag(tags,R18.key);
         List<Feature> ratingFeatures=new ArrayList<>();for(Feature f:features)if(f.category==9)ratingFeatures.add(f);
@@ -228,7 +240,7 @@ final class AssistRank {
             Samples s=new Samples();samples(store,features,s,id,false);samples(store,features,s,id,true);
             if(!s.positive.isEmpty()||!s.negative.isEmpty())samples.put(id,s);
         }
-        Map<String,Row> rows=new LinkedHashMap<>();Result result=new Result();
+        Map<String,Row> rows=new LinkedHashMap<>();Result result=new Result();result.links=links;
         for(Models.MediaItem image:images){
             if(stopped.getAsBoolean())return new Result();
             byte[] raw=AssistStore.unpack(store.score(image.id),features.size());if(raw==null)continue;result.indexed++;

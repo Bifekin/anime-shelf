@@ -19,16 +19,25 @@ public class TagEditorUiTest {
     TagDraftTest fixture;Context c;AppDatabase db;
     @Before public void setup()throws Exception{fixture=new TagDraftTest();fixture.setup();c=fixture.context;db=fixture.db;}
     void drain(){TagDraftTest.drain();}
-    @Test public void searchLivesInToolbarAndAddRowOnlyStagesUntilSave()throws Exception{
+    @Test public void searchCreatesTagDefinitionImmediatelyAndOnlyStagesMediaChanges()throws Exception{
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
             drain();TagEditorActivity a=host.get();assertSame(a.save.getParent(),a.search.getParent());assertNull(ActivitySmokeTest.text(a.getWindow().getDecorView(),"新建"));assertEquals(View.GONE,a.status.getVisibility());assertEquals(View.GONE,a.addTag.getVisibility());
-            a.search.setText("新建草稿标签");a.rebuild();drain();assertEquals(View.VISIBLE,a.addTag.getVisibility());assertEquals(View.GONE,a.strip.getVisibility());assertFalse(a.save.isEnabled());a.addTag.performClick();drain();assertEquals("",a.search.getText().toString());assertTrue(a.save.isEnabled());assertEquals(View.VISIBLE,a.strip.getVisibility());assertEquals(View.GONE,a.addTag.getVisibility());assertTrue(a.draft.names.containsKey("新建草稿标签"));assertEquals(3,fixture.scalar("SELECT COUNT(*) FROM tags"));assertFalse(a.isFinishing());
+            a.search.setText("新建草稿标签");a.rebuild();drain();assertEquals(View.VISIBLE,a.addTag.getVisibility());assertEquals(View.GONE,a.strip.getVisibility());assertFalse(a.save.isEnabled());a.addTag.performClick();drain();assertEquals("",a.search.getText().toString());assertTrue(a.save.isEnabled());assertEquals(View.VISIBLE,a.strip.getVisibility());assertEquals(View.GONE,a.addTag.getVisibility());assertTrue(a.draft.names.containsKey("新建草稿标签"));assertEquals(4,fixture.scalar("SELECT COUNT(*) FROM tags"));assertFalse(a.isFinishing());
+        }
+    }
+    @Test public void abandoningImageChangesKeepsTheExplicitlyCreatedTag()throws Exception{
+        try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
+            drain();TagEditorActivity activity=host.get();int original=fixture.scalar("SELECT COUNT(*) FROM media_tags");
+            activity.search.setText("立即创建");activity.addTag.performClick();drain();
+            long id=activity.draft.names.get("立即创建");assertTrue(id>0);assertNotNull(db.getTag(id));assertEquals(original,fixture.scalar("SELECT COUNT(*) FROM media_tags"));
+            activity.onBackPressed();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();
+            assertNotNull(db.getTag(id));assertEquals(original,fixture.scalar("SELECT COUNT(*) FROM media_tags"));
         }
     }
     @Test public void aliasesSuppressDuplicateCreationAndClearNeverDiscardsDraft(){
         SearchNameFixture.put(c,fixture.some,"character");
         try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
-            drain();TagEditorActivity a=host.get();a.stage("新的标签");a.search.setText("character");a.rebuild();drain();assertEquals(View.GONE,a.addTag.getVisibility());assertEquals(View.VISIBLE,a.clear.getVisibility());a.clear.performClick();drain();assertEquals("",a.search.getText().toString());assertTrue(a.draft.dirty());assertTrue(a.draft.names.containsKey("新的标签"));assertFalse(a.isFinishing());
+            drain();TagEditorActivity a=host.get();a.stage("新的标签");drain();a.search.setText("character");a.rebuild();drain();assertEquals(View.GONE,a.addTag.getVisibility());assertEquals(View.VISIBLE,a.clear.getVisibility());a.clear.performClick();drain();assertEquals("",a.search.getText().toString());assertTrue(a.draft.dirty());assertTrue(a.draft.names.containsKey("新的标签"));assertFalse(a.isFinishing());
         }
     }
     @Test public void groupSelectorIsASectionHeaderAndRecycledHeadersLoseOldClickActions(){

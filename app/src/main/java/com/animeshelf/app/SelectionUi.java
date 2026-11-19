@@ -8,15 +8,44 @@ import java.util.*;
 final class SelectionUi {
     static void count(TextView title,int selected,int total){title.setText(selected+"/"+total);title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或清空选择");}
     static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
-        LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);row.setBackgroundColor(a.getColor(R.color.toolbar));row.setTag(ids);int[] keys={R.id.btnTag,R.id.btnRating,R.id.btnFileTools,R.id.btnViewerSave,R.id.btnFav};String[] icons={"tag","ratingAction","rename","save","more"},labels={"编辑标签","设置评分","重命名","保存元数据","更多操作"};
-        for(int i=0;i<keys.length;i++){final int n=i;ViewerButton b=button(a,icons[i],labels[i]);b.setId(keys[i]);row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));b.setOnClickListener(v->{List<Long> chosen=ids.get();if(chosen.isEmpty())return;if(n<4&&"smart".equals(query.get().mode)&&TrashUi.archivedCount(AppDatabase.get(a),chosen)>0){Ui.toast(a,"请先从回收站恢复所选媒体");return;}if(n==0)TagEditorActivity.open(a,chosen);else if(n==1)rating(a,b,chosen,changed);else if(n==2)FileActionUi.perform(a,chosen,"rename");else if(n==3)SelectionActions.metadata(a,chosen,false,changed);else menu(a,b,chosen,query.get(),changed);});}return row;
+        LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);row.setBackgroundColor(a.getColor(R.color.toolbar));row.setTag(ids);
+        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
+        String[] icons={"rename","save","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
+        for(int i=0;i<keys.length;i++){final int n=i;ViewerButton button=button(a,icons[i],labels[i]);button.setId(keys[i]);row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));
+            button.setOnClickListener(v->{List<Long> chosen=new ArrayList<>(ids.get());if(chosen.isEmpty())return;
+                if(n<5&&"smart".equals(query.get().mode)&&TrashUi.archivedCount(AppDatabase.get(a),chosen)>0){Ui.toast(a,"请先从回收站恢复所选媒体");return;}
+                switch(n){case 0:FileActionUi.perform(a,chosen,"rename");break;case 1:SelectionActions.metadata(a,chosen,false,changed);break;case 2:TagEditorActivity.open(a,chosen);break;case 3:rating(a,button,chosen,changed);break;
+                    case 4:favorite(a,chosen,()->{enabled(row,!ids.get().isEmpty());changed.run();});break;default:menu(a,button,chosen,query.get(),changed);}
+            });
+        }return row;
+    }
+    static boolean allFavorite(AppDatabase db,List<Long> ids){
+        if(ids.isEmpty())return false;
+        for(int start=0;start<ids.size();start+=BulkMetadataEdit.PAGE){List<Long> page=ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size()));
+            try(android.database.Cursor rows=db.getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(MIN(favorite),0) FROM media WHERE id IN("+BulkMetadataEdit.marks(page.size())+")",page.stream().map(String::valueOf).toArray(String[]::new))){rows.moveToFirst();if(rows.getInt(0)!=page.size()||rows.getInt(1)!=1)return false;}
+        }return true;
+    }
+    static void favorite(Activity a,List<Long> ids,Runnable changed){
+        List<Long> chosen=new ArrayList<>(new LinkedHashSet<>(ids));
+        TaskUi.notice(a,"设置收藏",progress->{AppDatabase db=AppDatabase.get(a);boolean remove=allFavorite(db,chosen);int count=BulkMetadataEdit.value(db,chosen,null,!remove,progress);MetadataQueue.changed(a);return (remove?"已取消收藏 ":"已收藏 ")+count+" 张；元数据尚未写入磁盘。";},changed);
     }
     static ViewerButton button(Activity a,String icon,String label){ViewerButton b=new ViewerButton(a);b.glyph(icon,false);b.setContentDescription(label);b.setTooltipText(label);return b;}
     static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}
     static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,boolean trash){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);if(trash){ViewerButton restore=button(a,"restore","恢复所选图片"),purge=button(a,"trash","永久删除所选图片");row.addView(restore,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));row.addView(purge,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));restore.setOnClickListener(v->TrashUi.restore(a,ids.get()));purge.setOnClickListener(v->TrashUi.purge(a,ids.get()));row.setVisibility(View.GONE);return row;}String[] icons={"share","trash","play"},labels={"分享所选图片","删除所选图片","播放所选图片"};for(int i=0;i<3;i++){final int n=i;ViewerButton b=button(a,icons[i],labels[i]);b.setId(new int[]{R.id.btnShare,R.id.btnDelete,R.id.btnSlideshow}[i]);row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));b.setOnClickListener(v->{List<Long> chosen=ids.get();if(chosen.isEmpty())return;if(n==0)share(a,chosen);else if(n==1)TrashUi.confirm(a,chosen);else a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,chosen)).putExtra("query",query.get().json()).putExtra("slideshow",true));});}row.setVisibility(View.GONE);return row;
     }
-    static void enabled(LinearLayout row,boolean enabled){View rating=row.findViewById(R.id.btnRating);if(rating instanceof ViewerButton&&row.getTag() instanceof java.util.function.Supplier){@SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=source.get();Models.MediaItem m=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;((ViewerButton)rating).glyph("ratingAction",m!=null&&m.rating>0);}for(int i=0;i<row.getChildCount();i++)row.getChildAt(i).setEnabled(enabled);}
+    static void enabled(LinearLayout row,boolean enabled){
+        if(row.getTag() instanceof java.util.function.Supplier){
+            @SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=new ArrayList<>(source.get());
+            Models.MediaItem single=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;
+            View rating=row.findViewById(R.id.btnRating);if(rating instanceof ViewerButton)((ViewerButton)rating).glyph("ratingAction",single!=null&&single.rating>0);
+            ViewerButton favorite=row.findViewById(R.id.btnFav);if(favorite!=null){
+                Object token=new Object();favorite.setTag(token);favorite.glyph("favoriteAction",single!=null&&single.favorite);favorite.setContentDescription(single!=null&&single.favorite?"取消收藏所选图片":"收藏所选图片");
+                if(chosen.size()>1)TaskUi.worker.execute(()->{boolean all=allFavorite(AppDatabase.get(row.getContext()),chosen);favorite.post(()->{if(favorite.getTag()==token){favorite.glyph("favoriteAction",all);favorite.setContentDescription(all?"取消收藏所选图片":"收藏所选图片");}});});
+            }
+        }
+        for(int i=0;i<row.getChildCount();i++)row.getChildAt(i).setEnabled(enabled);
+    }
     static PopupMenu rating(Activity a,View anchor,List<Long> ids,Runnable done){PopupMenu menu=new PopupMenu(a,anchor);String[] labels={"清除评级","1","2","3","4","5"};for(int n=0;n<labels.length;n++)menu.getMenu().add(0,n,n,labels[n]);menu.setOnMenuItemClickListener(item->{BatchMenu.value(a,ids,item.getItemId(),null,done);return true;});menu.show();return menu;}
     static void share(Activity a,List<Long> ids){if(ids.isEmpty())return;if(ids.size()>200){Ui.toast(a,"单次分享最多 200 张，请减少选择");return;}ArrayList<android.net.Uri> uris=new ArrayList<>();for(long id:ids){Models.MediaItem m=AppDatabase.get(a).getMedia(id);if(m!=null)uris.add(ShareProvider.shareUri(m));}if(uris.isEmpty())return;Intent it=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);ClipData clip=ClipData.newRawUri("图片",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));it.setClipData(clip);try{a.startActivity(Intent.createChooser(it,"分享图片"));}catch(Exception e){Ui.toast(a,"没有可接收的应用");}}
     static void menu(Activity a,View anchor,List<Long> ids,LibraryQuery query,Runnable done){SelectionActions.show(a,anchor,ids,query,done);}

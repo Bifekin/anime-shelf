@@ -127,12 +127,10 @@ public class AssistFlowTest {
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();
             ListView rows=child(screen.findViewById(android.R.id.content),ListView.class);clickRow(rows,"发现新特征");clickRow(rows,"双马尾");
-            AlertDialog actions=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            clickRow(actions.getListView(),"预览");
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             GridView matches=child(dialog.getWindow().getDecorView(),GridView.class);
             assertEquals(1,matches.getAdapter().getCount());assertEquals(a.id,matches.getAdapter().getItemId(0));
-            assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_POSITIVE).getVisibility());
+            assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"跳过"));
             matches.performItemClick(null,0,a.id);
             Intent viewer=org.robolectric.Shadows.shadowOf(screen).getNextStartedActivity();
             assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());assertTrue(viewer.getBooleanExtra("readOnlyReview",false));
@@ -293,10 +291,9 @@ public class AssistFlowTest {
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();View root=screen.findViewById(android.R.id.content);
             ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 推荐 2/3 张");
-            AlertDialog actions=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();clickRow(actions.getListView(),"核对并加入本批");
             ActivitySmokeTest.drain();AlertDialog grid=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
-            matches.performItemClick(null,1,b.id);grid.getButton(AlertDialog.BUTTON_POSITIVE).performClick();ActivitySmokeTest.drain();
+            matches.performItemClick(null,1,b.id);AssistReviewTest.action("加入本批");
             assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
             AssistReviewTest.description(root,"应用已确认标签").performClick();ActivitySmokeTest.drain();
             AlertDialog apply=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

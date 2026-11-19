@@ -100,13 +100,13 @@ public class TagDraftTest {
     }
     static void drain(){for(int i=0;i<3;i++)ActivitySmokeTest.drain();}
     Intent intent(){return new Intent(context,TagEditorActivity.class).putExtra("selection",SelectionStore.save(context,Arrays.asList(first,second)));}
-    @Test public void editorKeepsSelectionAndDraftAcrossSearchAndRecreationWithoutDatabaseWrites()throws Exception{
+    @Test public void editorKeepsSelectionAndDraftAcrossSearchAndRecreationWithoutAssigningMedia()throws Exception{
         Bundle saved=new Bundle();
         try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,intent()).setup()){
-            drain();TagEditorActivity a=editor.get();assertEquals(2,a.previews.getChildCount());assertFalse(a.save.isEnabled());a.draft.toggle(some,false);a.stage("新草稿");a.search.setText("作品");a.rebuild();drain();assertTrue(a.draft.dirty());assertTrue(a.save.isEnabled());assertTrue(a.adapter.getCount()>0);editor.saveInstanceState(saved);
+            drain();TagEditorActivity a=editor.get();assertEquals(2,a.previews.getChildCount());assertFalse(a.save.isEnabled());a.draft.toggle(some,false);a.stage("新草稿");drain();a.search.setText("作品");a.rebuild();drain();assertTrue(a.draft.dirty());assertTrue(a.save.isEnabled());assertTrue(a.adapter.getCount()>0);editor.saveInstanceState(saved);
         }
         try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,intent()).create(saved).start().resume().visible()){
-            drain();TagEditorActivity a=editor.get();assertEquals("作品",a.search.getText().toString());assertEquals(TagDraft.ALL,a.draft.state(some));assertTrue("Draft names must survive recreation",a.draft.names.containsKey("新草稿"));assertEquals(3,scalar("SELECT COUNT(*) FROM tags"));a.onBackPressed();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"放弃本次标签更改？"));dialog.getButton(-1).performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue("Discard must finish the editor",a.isFinishing());assertFalse(tags(second).contains(some));
+            drain();TagEditorActivity a=editor.get();assertEquals("作品",a.search.getText().toString());assertEquals(TagDraft.ALL,a.draft.state(some));assertTrue("Draft names must survive recreation",a.draft.names.containsKey("新草稿"));assertEquals(4,scalar("SELECT COUNT(*) FROM tags"));a.onBackPressed();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"放弃本次标签更改？"));dialog.getButton(-1).performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue("Discard must finish the editor",a.isFinishing());assertFalse(tags(second).contains(some));
         }
     }
     @Test public void chipRowsWrapRecycleAndKeepTriStateAndLargeLabelsAccessible(){

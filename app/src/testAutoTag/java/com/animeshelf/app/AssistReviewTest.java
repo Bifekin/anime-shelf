@@ -50,6 +50,7 @@ public class AssistReviewTest {
         for(int i=0;i<list.getCount();i++)if(list.getAdapter().getItem(i).toString().contains(text)){list.performItemClick(null,i,list.getAdapter().getItemId(i));return;}
         fail("Missing row: "+text);
     }
+    static void action(String name){View button=ActivitySmokeTest.text(dialog().getWindow().getDecorView(),name);assertNotNull("Missing action "+name,button);button.performClick();settle();}
     static AlertDialog dialog(){return ShadowAlertDialog.getLatestAlertDialog();}
     static TextView containing(View root,String text){
         if(root instanceof TextView view&&view.getText().toString().contains(text))return view;
@@ -66,37 +67,34 @@ public class AssistReviewTest {
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
             View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
             View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
-            row(rows,"蓝天 · 推荐");settle();dialog().getButton(-1).performClick();settle();
-            row(rows,"发现新特征");row(rows,"和服 · 推荐");row(dialog().getListView(),"新建标签");
-            dialog().getButton(-1).performClick();settle();dialog().getButton(-1).performClick();settle();
+            row(rows,"蓝天 · 推荐");settle();action("加入本批");
+            row(rows,"发现新特征");row(rows,"和服 · 推荐");action("新建标签");
+            dialog().getButton(-1).performClick();settle();action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
             assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
             assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · 和服 · 2 张"));
-            assertNull(TagDraft.load(db,List.of()).names.get("和服"));
+            assertNotNull(TagDraft.load(db,List.of()).names.get("和服"));
             dialog().getButton(-1).performClick();settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
             assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
-            call(activity,"undoBatch");assertEquals("撤销上一批标注",Shadows.shadowOf(dialog()).getTitle());
-            assertTrue(message().contains("只移除上一次批量应用的标注标签"));assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("和服 · 2 张"));
-            dialog().getButton(-1).performClick();settle();
+            call(activity,"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"撤销上一批标签标注"));
+            String summary=containing(dialog().getWindow().getDecorView(),"本次进入推荐页").getText().toString();assertTrue(summary.contains("蓝天 · 1 张"));assertTrue(summary.contains("和服 · 2 张"));
+            action("撤销本批标注");
             assertEquals(Set.of(original),store.tagsFor(a.id,false));assertEquals(Set.of(sky),store.tagsFor(b.id,false));assertNotNull(db.getTag(kimono));
         }
     }
-    @Test public void previewAndIgnoreSubmenuReturnDirectlyToRecommendations()throws Exception{
+    @Test public void compactIgnoreMenuKeepsTheThumbnailWindowUntilAnActionIsChosen()throws Exception{
         image("a","kimono=240");
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
-            row(rows,"发现新特征");row(rows,"和服 · 推荐");ListView actions=dialog().getListView();
-            List<String> labels=new ArrayList<>();for(int i=0;i<actions.getCount();i++)labels.add(actions.getAdapter().getItem(i).toString());
-            assertTrue(labels.contains("忽略这个标签"));assertFalse(labels.contains("本次忽略"));assertFalse(labels.contains("全局忽略"));
-            row(actions,"预览");AlertDialog preview=dialog();preview.getButton(-2).performClick();settle();
-            assertSame(preview,dialog());assertFalse(dialog().isShowing());
-            row(rows,"和服 · 推荐");row(dialog().getListView(),"忽略这个标签");AlertDialog submenu=dialog();
-            assertEquals(2,submenu.getListView().getCount());submenu.getButton(-2).performClick();settle();
-            assertSame(submenu,dialog());assertFalse(dialog().isShowing());
-            row(rows,"和服 · 推荐");row(dialog().getListView(),"忽略这个标签");row(dialog().getListView(),"本次忽略");settle();
-            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());
-            assertEquals("▾ 发现新特征 (0)",rows.getAdapter().getItem(1));
+            row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            assertNotNull(child(preview.getWindow().getDecorView(),GridView.class));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
+            assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
+            description(preview.getWindow().getDecorView(),"关闭核对窗口").performClick();settle();assertFalse(preview.isShowing());assertSame(preview,dialog());
+            row(rows,"和服 · 推荐");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
+            action("忽略标签");org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(101,0);settle();assertFalse(preview.isShowing());
+            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertEquals("▾ 发现新特征 (0)",rows.getAdapter().getItem(1));
         }
     }
     @Test public void cachedPageHidesHardwareHistoryButCurrentProbeRetainsItsReport()throws Exception{
@@ -127,9 +125,9 @@ public class AssistReviewTest {
         db.addTagToMedia(b.id,sky,"MANUAL",1);
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
-            row(rows,"蓝天 · 推荐");settle();dialog().getButton(-1).performClick();settle();
-            row(rows,"发现新特征");row(rows,"天空 · 推荐");row(dialog().getListView(),"新建标签");
-            child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();dialog().getButton(-1).performClick();settle();
+            row(rows,"蓝天 · 推荐");settle();action("加入本批");
+            row(rows,"发现新特征");row(rows,"天空 · 推荐");action("新建标签");
+            child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
             assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();
         }

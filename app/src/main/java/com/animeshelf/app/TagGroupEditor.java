@@ -26,7 +26,8 @@ final class TagGroupEditor {
         frequent=slider(body,"最常使用标签数量",data.group==null?0:data.group.frequentCount);
         count=Ui.muted(a,"");count.setPadding(0,Ui.dp(a,6),0,Ui.dp(a,4));body.addView(count);
         list=new ListView(a);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(a,key->{if(saving)return;if(!selected.remove(key))selected.add(key);render();});list.setAdapter(adapter);
-        body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,Math.max(100,Math.min(360,a.getResources().getConfiguration().screenHeightDp-440)))));
+        adapter.compactFlow=true;
+        body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,Math.max(140,Math.min(420,a.getResources().getConfiguration().screenHeightDp-390)))));
         list.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)render();});
         dialog=new AlertDialog.Builder(a).setTitle(id==0?"创建新组":"编辑此组").setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();
         render();
@@ -37,8 +38,8 @@ final class TagGroupEditor {
     }
     void render(){
         List<TagChipAdapter.Chip> chips=new ArrayList<>();for(Models.Tag tag:tags)chips.add(new TagChipAdapter.Chip(tag.id,tag.name,selected.contains(tag.id)));
-        List<TagChipAdapter.Row> rows=new ArrayList<>();Paint p=new Paint(3);p.setTypeface(TagChipStyle.TYPEFACE);p.setTextSize(14*activity.getResources().getDisplayMetrics().scaledDensity);int width=Math.max(Ui.dp(activity,100),(list.getWidth()>0?list.getWidth()-Ui.dp(activity,24):Math.min(activity.getResources().getDisplayMetrics().widthPixels-Ui.dp(activity,96),Ui.dp(activity,456))));
-        TagChipAdapter.section(rows,"全部标签",chips,width,p,Ui.dp(activity,24),Ui.dp(activity,6));adapter.items(rows);count.setText("固定标签："+selected.size());
+        List<TagChipAdapter.Row> rows=new ArrayList<>();Paint p=new Paint(3);p.setTypeface(TagChipStyle.TYPEFACE);p.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE*activity.getResources().getDisplayMetrics().scaledDensity);int width=Math.max(Ui.dp(activity,100),(list.getWidth()>0?list.getWidth()-Ui.dp(activity,18):Math.min(activity.getResources().getDisplayMetrics().widthPixels-Ui.dp(activity,96),Ui.dp(activity,456))));
+        TagChipAdapter.section(rows,"全部标签",chips,width,p,Ui.dp(activity,16),Ui.dp(activity,6));adapter.items(rows);count.setText("固定标签："+selected.size());
     }
     void show(){dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);dialog.getButton(-1).setOnClickListener(v->commit());}
     void commit(){

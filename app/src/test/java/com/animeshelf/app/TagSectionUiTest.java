@@ -18,6 +18,19 @@ public class TagSectionUiTest {
     TagDraftTest f;TagGroups groups;
     @Before public void setup()throws Exception{f=new TagDraftTest();f.setup();groups=new TagGroups(f.db);}
     void drain(){TagDraftTest.drain();TagDraftTest.drain();}
+    @Test public void groupEditorUsesTheManualEditorsCompactChips(){
+        for(int i=0;i<20;i++)f.db.createTag("短标签"+i);
+        try(ActivityController<TagEditorActivity> host=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){
+            drain();TagGroupEditor group=new TagGroupEditor(host.get(),0,new TagGroupEditor.Data(f.db,0),id->{});group.show();group.list.layout(0,0,320,280);group.render();
+            assertTrue(group.adapter.compactFlow);boolean packed=false;
+            for(int i=0;i<group.adapter.getCount();i++)if(group.adapter.getItem(i).header==null){
+                TagChipAdapter.Row row=group.adapter.getItem(i);if(row.chips.size()>2)packed=true;
+                View rendered=group.adapter.getView(i,null,group.list);TextView chip=((TagChipAdapter.Holder)rendered.getTag()).chips.get(0);
+                assertEquals(Ui.dp(host.get(),8),chip.getPaddingLeft());assertEquals(Ui.dp(host.get(),4),chip.getPaddingTop());
+            }
+            assertTrue(packed);
+        }
+    }
     @Test public void layoutsAreIndependentAndSurviveReopening(){
         long g=groups.saveDefinition(0,"组",Arrays.asList(f.all,f.some,f.unrelated),0,0);
         try(ActivityController<TagEditorActivity> h=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){

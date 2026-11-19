@@ -83,16 +83,15 @@ public class ViewerActivity extends BaseGalleryActivity {
         actionsEnabled(false);
         chrome=new ViewerChrome(this);showControls(controlsVisible);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);getWindow().setNavigationBarColor(0xff303f79);
-        findViewById(R.id.btnViewerSave).setOnClickListener(v->{if(media!=null&&!readOnly())SelectionActions.metadata(this,java.util.Collections.singletonList(media.id),false,this::load);});
 
         findViewById(R.id.btnBack).setOnClickListener(v -> onBackPressed());
         findViewById(R.id.btnPrev).setOnClickListener(v -> move(-1));
         findViewById(R.id.btnNext).setOnClickListener(v -> move(1));
         findViewById(R.id.btnDelete).setOnClickListener(v->delete());
+        findViewById(R.id.btnInfo).setOnClickListener(v->info());
         findViewById(R.id.btnFav).setOnClickListener(v -> toggleFavorite());
         findViewById(R.id.btnRating).setOnClickListener(v -> setRating());
         findViewById(R.id.btnTag).setOnClickListener(v -> tag());
-        findViewById(R.id.btnInfo).setOnClickListener(v -> info());
 
         findViewById(R.id.btnMoreViewer).setOnClickListener(v->more());
         title.setOnLongClickListener(v->{more();return true;});
@@ -192,7 +191,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
     }
     private void actionsEnabled(boolean enabled){
-        for(int id:new int[]{R.id.btnDelete,R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnInfo,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnViewerSave,R.id.btnViewerPanel})findViewById(id).setEnabled(enabled);
+        for(int id:new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnViewerPanel})findViewById(id).setEnabled(enabled);
     }
     void updatePreviews(){
         if(media==null||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
@@ -280,7 +279,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     void fileAction(String action){if(media==null||readOnly())return;java.util.List<Long> ids=java.util.Collections.singletonList(media.id);if(action==null)FileActionUi.show(this,ids);else FileActionUi.perform(this,ids,action);}
     void more(){
         if(readOnly())return;
-        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)if(n!=5&&n!=8)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().add(0,10,10,"分享");menu.getMenu().add(0,12,12,"幻灯片放映");if(!media.video&&!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)if(n!=8)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().add(0,10,10,"分享");menu.getMenu().add(0,12,12,"幻灯片放映");if(!media.video&&!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
             case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;

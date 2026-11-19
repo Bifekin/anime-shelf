@@ -74,6 +74,8 @@ final class AssistStore {
         migrateRatings(db);
         db.execSQL("DROP TABLE IF EXISTS assist_scores");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_batch(id INTEGER PRIMARY KEY AUTOINCREMENT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_review_batches(batch_id INTEGER PRIMARY KEY REFERENCES assist_batch(id) ON DELETE CASCADE,session TEXT NOT NULL,ordinal INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS assist_review_session ON assist_review_batches(session,batch_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_added(batch_id INTEGER NOT NULL REFERENCES assist_batch(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id,tag_id),FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_added_relation ON assist_added(media_id,tag_id)");
     }
@@ -184,6 +186,43 @@ final class AssistStore {
     void map(String feature,long tag){
         db().execSQL("INSERT OR REPLACE INTO assist_mapping(feature,tag_id) VALUES(?,?)",new Object[]{feature,tag});
     }
+    void unmapFeature(String feature){db().delete("assist_mapping","feature=?",new String[]{feature});}
+    void link(String feature,long tag){
+        Models.Tag destination=library.getTag(tag);if(destination==null)throw new IllegalArgumentException("标签已不存在");
+        boolean artist=feature.startsWith("artist:");TagDraft draft=TagDraft.load(library,List.of());
+        if(AssistRank.reservedRating(destination.name)||artist&&AssistRank.characterTags(this).contains(tag)
+                ||!artist&&AssistRank.artistTags(this,draft).contains(tag))throw new IllegalArgumentException("请关联同类的图库标签");
+        map(feature,tag);
+    }
+    record CreatedTag(Models.Tag tag,boolean created) {}
+    CreatedTag createLinkedTag(String feature,String name){
+        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
+            Long existing=TagDraft.load(library,List.of()).names.get(name.trim());
+            long tag=existing==null?library.createTag(name):existing;link(feature,tag);
+            if(feature.startsWith("artist:")||feature.startsWith("character:")){
+                TagGroups groups=new TagGroups(library);groups.add(groups.create(feature.startsWith("artist:")?"画师":"角色"),tag);
+            }
+            sql.setTransactionSuccessful();return new CreatedTag(library.getTag(tag),existing==null);
+        }finally{sql.endTransaction();}
+    }
+    record Rejection(long tag,String feature,String title,List<Models.MediaItem> images) {}
+    List<Rejection> rejections(List<Models.MediaItem> media,List<AssistRank.Feature> vocabulary){
+        Map<Long,Models.MediaItem> images=new LinkedHashMap<>();for(Models.MediaItem image:media)images.put(image.id,image);
+        Map<String,String> labels=new HashMap<>();for(AssistRank.Feature feature:vocabulary)labels.put(feature.key(),feature.label);
+        labels.put("rating:R16","R16");labels.put("rating:R18","R18");
+        Map<String,Rejection> grouped=new LinkedHashMap<>();List<Long> ids=new ArrayList<>(images.keySet());
+        for(int offset=0;offset<ids.size();offset+=BulkMetadataEdit.PAGE){
+            List<Long> part=ids.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,ids.size()));String marks=BulkMetadataEdit.marks(part.size());
+            String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
+            try(Cursor rows=db().rawQuery("SELECT feature,media_id FROM assist_rejected WHERE media_id IN("+marks+")",args)){
+                while(rows.moveToNext()){String feature=rows.getString(0);grouped.computeIfAbsent("f"+feature,k->new Rejection(0,feature,labels.getOrDefault(feature,feature),new ArrayList<>())).images().add(images.get(rows.getLong(1)));}
+            }
+            try(Cursor rows=db().rawQuery("SELECT e.tag_id,e.media_id,t.name FROM autotag_excluded e JOIN tags t ON t.id=e.tag_id WHERE e.media_id IN("+marks+")",args)){
+                while(rows.moveToNext()){long tag=rows.getLong(0);grouped.computeIfAbsent("t"+tag,k->new Rejection(tag,null,rows.getString(2),new ArrayList<>())).images().add(images.get(rows.getLong(1)));}
+            }
+        }
+        List<Rejection> result=new ArrayList<>(grouped.values());result.sort(Comparator.comparing(Rejection::title,String.CASE_INSENSITIVE_ORDER));return result;
+    }
     void unmap(long tag){db().delete("assist_mapping","tag_id=?",new String[]{""+tag});}
     Map<Long,Boolean> personal(){
         Map<Long,Boolean> result=new HashMap<>();
@@ -244,6 +283,9 @@ final class AssistStore {
         }finally{sql.endTransaction();}
     }
     int apply(List<Confirmation> decisions)throws Exception{
+        return apply(decisions,null);
+    }
+    int apply(List<Confirmation> decisions,String session)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
                 Map<Long,Set<Long>> additions=new LinkedHashMap<>();Map<Long,Boolean> current=new HashMap<>();
@@ -278,7 +320,7 @@ final class AssistStore {
                         if(!rating&&(c.feature.startsWith("character:")||artist)){TagGroups groups=new TagGroups(library);groups.add(groups.create(artist?"画师":"角色"),tag);}
                     }
                     if(rating)groupRating(sql,tag);
-                    else if(c.feature!=null){map(c.feature,tag);mappings.put(c.feature,tag);}
+                    else if(c.feature!=null&&c.updateMapping){map(c.feature,tag);mappings.put(c.feature,tag);}
                     if(artist)authors.add(tag);
                     else if(c.feature!=null&&c.feature.startsWith("character:"))characters.add(tag);
                     Set<Long> picked=additions.computeIfAbsent(tag,k->new LinkedHashSet<>());
@@ -295,6 +337,7 @@ final class AssistStore {
                     for(long id:ids)sql.execSQL("INSERT INTO assist_added(batch_id,media_id,tag_id) VALUES(?,?,?)",new Object[]{batch,id,e.getKey()});
                     count+=ids.size();
                 }
+                if(batch>0&&session!=null)sql.execSQL("INSERT INTO assist_review_batches(batch_id,session,ordinal) SELECT ?,?,COALESCE(MAX(ordinal),0)+1 FROM assist_review_batches WHERE session=?",new Object[]{batch,session,session});
                 sql.setTransactionSuccessful();return count;
             }finally{sql.endTransaction();}
         }
@@ -302,6 +345,9 @@ final class AssistStore {
     record BatchTag(String name,int count,boolean added) {}
     record BatchSummary(long id,List<BatchTag> tags) {}
     List<BatchTag> summarize(List<Confirmation> decisions){
+        return summarize(decisions,Collections.emptySet());
+    }
+    List<BatchTag> summarize(List<Confirmation> decisions,Set<Long> created){
         TagDraft draft=TagDraft.load(library,Collections.emptyList());Map<String,Long> links=mappings();
         Map<String,Set<Long>> grouped=new LinkedHashMap<>();Map<String,String> names=new LinkedHashMap<>();
         Map<String,Boolean> added=new HashMap<>();
@@ -315,7 +361,7 @@ final class AssistStore {
             if(id>0&&tag==null)throw new IllegalArgumentException("标签已不存在，请刷新候选");
             String name=tag==null?choice.name:tag.name,key=id>0?"t"+id:"n"+name;
             boolean artist=choice.feature!=null&&choice.feature.startsWith("artist:");
-            Set<Long> selected=grouped.computeIfAbsent(key,k->new LinkedHashSet<>());names.put(key,name);added.put(key,id==0);
+            Set<Long> selected=grouped.computeIfAbsent(key,k->new LinkedHashSet<>());names.put(key,name);added.put(key,id==0||created.contains(id));
             for(Models.MediaItem image:choice.images){
                 if(!current.computeIfAbsent(image.id,k->index.current(image))||choice.feature!=null&&rejected.computeIfAbsent(image.id,this::featureRejections).contains(choice.feature))continue;
                 Set<Long> have=existing.computeIfAbsent(image.id,k->tagsFor(k,false));
@@ -331,21 +377,39 @@ final class AssistStore {
     private long lastBatchId(){
         try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(id),0) FROM assist_batch",null)){c.moveToFirst();return c.getLong(0);}
     }
+    private long lastBatchId(String session){
+        try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(r.batch_id),0) FROM assist_review_batches r WHERE r.session=?"
+                +" AND EXISTS(SELECT 1 FROM assist_added a WHERE a.batch_id=r.batch_id)",new String[]{session})){c.moveToFirst();return c.getLong(0);}
+    }
+    record ReviewBatch(long id,int ordinal,List<BatchTag> tags,List<Models.MediaItem> images) {}
+    ReviewBatch lastBatch(String session){
+        long id=lastBatchId(session);int ordinal=0;
+        try(Cursor c=db().rawQuery("SELECT ordinal FROM assist_review_batches WHERE batch_id=?",new String[]{""+id})){if(c.moveToFirst())ordinal=c.getInt(0);}
+        List<BatchTag> tags=batchTags(id);List<Long> media=new ArrayList<>();
+        try(Cursor c=db().rawQuery("SELECT DISTINCT a.media_id FROM assist_added a JOIN media m ON m.id=a.media_id WHERE a.batch_id=? AND m.deleted=0 ORDER BY a.media_id",new String[]{""+id})){while(c.moveToNext())media.add(c.getLong(0));}
+        return new ReviewBatch(id,ordinal,tags,index.media(media));
+    }
     BatchSummary lastBatch(){
-        long id=lastBatchId();List<BatchTag> tags=new ArrayList<>();
+        long id=lastBatchId();return new BatchSummary(id,batchTags(id));
+    }
+    private List<BatchTag> batchTags(long id){
+        List<BatchTag> tags=new ArrayList<>();
         try(Cursor c=db().rawQuery("SELECT t.name,COUNT(*) FROM assist_added a JOIN tags t ON t.id=a.tag_id JOIN media m ON m.id=a.media_id"
                 +" WHERE a.batch_id=? AND m.deleted=0 GROUP BY t.id ORDER BY t.name COLLATE NOCASE",new String[]{""+id})){
             while(c.moveToNext())tags.add(new BatchTag(c.getString(0),c.getInt(1),false));
         }
-        return new BatchSummary(id,tags);
+        return tags;
     }
     int undo()throws Exception{
         return undo(lastBatchId());
     }
     int undo(long expectedBatch)throws Exception{
+        return undo(expectedBatch,null);
+    }
+    int undo(long expectedBatch,String session)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
-                long batch=lastBatchId();
+                long batch=session==null?lastBatchId():lastBatchId(session);
                 if(batch!=expectedBatch)throw new IllegalStateException("上一批标注已变化，请重新查看");
                 if(batch==0)return 0;
                 Map<Long,List<Long>> rows=new LinkedHashMap<>();
@@ -362,7 +426,9 @@ final class AssistStore {
     }
     static final class Confirmation {
         final long tag; final String feature,name; final List<Models.MediaItem> images;
-        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this.tag=tag;this.feature=feature;this.name=name;this.images=images;}
+        final boolean updateMapping;
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this(tag,feature,name,images,true);}
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping){this.tag=tag;this.feature=feature;this.name=name;this.images=images;this.updateMapping=updateMapping;}
     }
     private ModelTasks tasks(){return new ModelTasks(library);}
     AutoTagStore.Scan scan(){return tasks().latest(ModelTasks.RECOGNITION);}

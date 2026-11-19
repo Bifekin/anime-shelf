@@ -36,9 +36,10 @@ final class TagChipAdapter extends BaseAdapter {
     static final class Row {String header,menuKey;boolean groupSelector,markDraftChanges;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
     final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
     LongConsumer editColor;
+    boolean compactFlow;
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
     TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){this(c,action,group,null);}
-    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){context=c;clicked=action;chooseGroup=group;this.menu=menu;}
+    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){context=c;clicked=action;chooseGroup=group;this.menu=menu;compactFlow=menu!=null;}
     static void section(List<Row> rows,String title,List<Chip> chips,int available,Paint paint,int padding,int gap){
         section(rows,title,chips,available,paint,padding,gap,0);
     }
@@ -65,7 +66,7 @@ final class TagChipAdapter extends BaseAdapter {
             TextView chip=new TextView(context);chip.setGravity(Gravity.CENTER);chip.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);chip.setClickable(true);chip.setFocusable(true);chip.setOnClickListener(v->clicked.accept((Long)v.getTag()));holder.chips.add(chip);holder.root.addView(chip);
         }
         holder.root.setGravity(row.columns>0?Gravity.TOP:Gravity.CENTER_VERTICAL);
-        boolean compact=row.columns==0&&menu!=null;
+        boolean compact=row.columns==0&&compactFlow;
         // In a complete fixed row, LinearLayout remeasures MATCH_PARENT children to the tallest chip.
         int chipHeight=row.columns>1&&row.chips.size()==row.columns
                 ?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;

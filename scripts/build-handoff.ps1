@@ -35,7 +35,7 @@ if ($TestTempDirectory) {
 }
 if ($Verify) {
     $gradleArguments += ":app:testAutoTagGpuUnitTest"
-    foreach ($test in @("HomeBackTest", "AssistFlowTest", "AssistReviewTest", "AutoTagFlowTest", "ModelRecommendationsTest", "ModelTasksTest", "AccelerationTest", "ActivitySmokeTest.backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar")) {
+    foreach ($test in @("HomeBackTest", "AssistFlowTest", "AssistReviewTest", "AssistSessionTest", "AssistNavigationTest", "AutoTagFlowTest", "ModelRecommendationsTest", "ModelTasksTest", "AccelerationTest", "TagDraftTest", "TagEditorUiTest", "TagSectionUiTest", "TagChipStyleTest", "ActionBarsTest", "ViewerTabletTest", "Feedback48Test.viewerActionsPopupRatingAndFullPathAreConsistent", "Feedback52Test.selectionMenuHasEditThirdSaveOnBarAndRatingPopupAnchored", "ActivitySmokeTest.backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar")) {
         $gradleArguments += @("--tests", "*$test")
     }
 }
