@@ -349,4 +349,46 @@ public class ImageSearchFlowTest {
             assertEquals(scope.json(),saved.getString("scope"));
         }
     }
+
+    @Test public void thumbnailSelectionMenuOpensImageSearchOnlyForOneAvailableImage() {
+        Models.MediaItem first=image("source","Pictures/A/"),second=image("other","Pictures/A/"),
+                unavailable=image("offline-source","Pictures/A/");
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{unavailable.id});
+        LibraryQuery folder=new LibraryQuery();
+        folder.mode="folder";
+        folder.folder="primary|Pictures/A";
+        folder.descendants=true;
+        List<Long> selected=new java.util.ArrayList<>(List.of(first.id,second.id));
+        try (ActivityController<android.app.Activity> host=Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            android.app.Activity activity=host.get();
+            android.widget.LinearLayout bar=SelectionUi.bar(activity,()->selected,()->folder,()->{});
+            activity.setContentView(bar);
+            View more=bar.findViewById(R.id.btnMoreViewer);
+            assertTrue(more.performClick());
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            menu.dismiss();
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+
+            selected.clear();
+            selected.add(unavailable.id);
+            assertTrue(more.performClick());
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            menu.dismiss();
+
+            selected.clear();
+            selected.add(first.id);
+            assertTrue(more.performClick());
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            var search=AssistNavigationTest.item(menu.getMenu(),"以图搜图");
+            assertTrue(search.isEnabled());
+            assertTrue(menu.getMenu().performIdentifierAction(search.getItemId(),0));
+            Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(opened);
+            assertEquals(ImageSearchActivity.class.getName(),opened.getComponent().getClassName());
+            assertEquals(first.id,opened.getLongExtra("imageSearchSource",0));
+            assertEquals(folder.json(),opened.getStringExtra("imageSearchScope"));
+        }
+    }
 }

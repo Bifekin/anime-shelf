@@ -65,6 +65,37 @@ public class AccelerationTest {
             assertNull(Shadows.shadowOf((android.app.Application)context).getNextStartedService());
         }
     }
+    @Test public void freshModelTasksAndAssistMenuOpenHardwareSettings()throws Exception{
+        assertTrue(BuildConfig.MODEL_ACCEL);
+        new ActivitySmokeTest().setup();
+        assertFalse(AssistModel.installed(context,AssistEngine.HARUKA));
+        try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){
+            ActivitySmokeTest.drain();
+            android.view.View label=ActivitySmokeTest.text(host.get().findViewById(android.R.id.content),"Haruka 加速设置");
+            assertNotNull(label);
+            while(!label.isClickable()&&label.getParent() instanceof android.view.View parent)label=parent;
+            assertTrue(label.performClick());
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("Haruka 加速设置",Shadows.shadowOf(dialog).getTitle());
+            assertEquals("仅试验 NPU",dialog.getListView().getAdapter().getItem(1));
+            assertEquals("仅试验 GPU",dialog.getListView().getAdapter().getItem(2));
+            assertTrue(dialog.getListView().performItemClick(null,2,2));
+            assertEquals(2,new AccelerationPolicy(context).mode);
+        }
+        String key=SelectionStore.save(context,List.of());
+        Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",key);
+        try(var host=Robolectric.buildActivity(AssistActivity.class,intent).setup()){
+            var options=AssistReviewTest.description(host.get().findViewById(android.R.id.content),"辅助标注选项");
+            assertNotNull(options);
+            assertTrue(options.performClick());
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertTrue(menu.performIdentifierAction(AssistNavigationTest.item(menu,"模型加速配置").getItemId(),0));
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("Haruka 加速设置",Shadows.shadowOf(dialog).getTitle());
+            assertEquals(2,dialog.getListView().getCheckedItemPosition());
+            dialog.dismiss();
+        }
+    }
     @Test public void vendorServiceIsPrivateAndRunsOutsideTheGalleryProcess()throws Exception{
         var info=context.getPackageManager().getServiceInfo(new ComponentName(context,AcceleratorService.class),0);
         assertFalse(info.exported);assertEquals(context.getPackageName()+":accelerator",info.processName);

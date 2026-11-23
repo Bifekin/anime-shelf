@@ -5,9 +5,6 @@
         <activity android:name=".AutoTagActivity" android:exported="false" />
         <service android:name=".AutoTagScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".AssistActivity" android:exported="false" />
-        <activity android:name=".ImageSearchActivity" android:exported="false" />
-        <activity android:name=".ImageSearchPickerActivity" android:exported="false" />
-        <service android:name=".ImageSearchService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".AssistScanService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

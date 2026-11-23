@@ -8,10 +8,10 @@ Runtime dependencies recorded from the resolved Maven metadata:
 | metadata-extractor, Drew Noakes and contributors | 2.19.0 | Apache License 2.0 |
 | Adobe XMPCore | 6.1.11 | BSD 3-Clause |
 | Bouncy Castle Java Cryptography Provider | 1.79 | [Bouncy Castle Licence](licenses/bouncycastle-LICENSE.txt) |
-| ONNX Runtime (CPU auto-tagging and image search experiments) | 1.22.0 | [MIT](licenses/onnxruntime-LICENSE.txt) · [Third-party notices](licenses/onnxruntime-ThirdPartyNotices.txt) |
-| ONNX Runtime (Haruka acceleration experiment only) | 1.29.0 | [MIT](licenses/accelerated-onnxruntime-LICENSE.txt) · [Notices](licenses/accelerated-onnxruntime-ThirdPartyNotices.txt) |
-| Qualcomm ONNX Runtime QNN EP (acceleration experiment only) | 2.7.0 | [MIT](licenses/accelerated-onnxruntime-qnn-LICENSE.txt) · [Notices](licenses/accelerated-onnxruntime-qnn-ThirdPartyNotices.txt) |
-| Qualcomm QNN / QAIRT runtime (acceleration experiment only) | 2.51.0 | [Qualcomm license](licenses/accelerated-qualcomm-qnn-runtime-LICENSE.pdf) · [Notices](licenses/accelerated-qualcomm-qnn-runtime-NOTICE.txt) |
+| ONNX Runtime (CPU auto-tagging experiment) | 1.22.0 | [MIT](licenses/onnxruntime-LICENSE.txt) · [Third-party notices](licenses/onnxruntime-ThirdPartyNotices.txt) |
+| ONNX Runtime (Haruka acceleration and image search experiments) | 1.29.0 | [MIT](licenses/accelerated-onnxruntime-LICENSE.txt) · [Notices](licenses/accelerated-onnxruntime-ThirdPartyNotices.txt) |
+| Qualcomm ONNX Runtime QNN EP (Haruka acceleration and image search experiments) | 2.7.0 | [MIT](licenses/accelerated-onnxruntime-qnn-LICENSE.txt) · [Notices](licenses/accelerated-onnxruntime-qnn-ThirdPartyNotices.txt) |
+| Qualcomm QNN / QAIRT runtime (Haruka acceleration and image search experiments) | 2.51.0 | [Qualcomm license](licenses/accelerated-qualcomm-qnn-runtime-LICENSE.pdf) · [Notices](licenses/accelerated-qualcomm-qnn-runtime-NOTICE.txt) |
 
 Upstream license/notice files found in the resolved archives are copied into `licenses/`. Android API classes are supplied by the operating system. JUnit, Robolectric, Gradle and Android Gradle Plugin are development tools; they are not application services and do not give this application network access.
 

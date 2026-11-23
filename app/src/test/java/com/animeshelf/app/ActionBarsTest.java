@@ -68,4 +68,22 @@ public class ActionBarsTest {
             viewer.findViewById(R.id.btnFav).performClick();viewer.findViewById(R.id.btnDelete).performClick();assertEquals(favorite,f.db.getMedia(f.first).favorite);
         }
     }
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void viewerFilledStarUsesTheThumbnailRatingColor() {
+        ThumbnailRating rating=new ThumbnailRating(f.c,null);
+        ViewerButton.Glyph viewerStar=new ViewerButton.Glyph("quickStar",true);
+        android.graphics.Bitmap thumbnail=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap viewer=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            rating.star.setBounds(0,0,24,24);
+            rating.star.draw(new android.graphics.Canvas(thumbnail));
+            viewerStar.setBounds(0,0,24,24);
+            viewerStar.draw(new android.graphics.Canvas(viewer));
+            assertEquals(0xffe9a530,thumbnail.getPixel(12,12));
+            assertEquals(thumbnail.getPixel(12,12),viewer.getPixel(12,12));
+        } finally {
+            thumbnail.recycle();
+            viewer.recycle();
+        }
+    }
 }

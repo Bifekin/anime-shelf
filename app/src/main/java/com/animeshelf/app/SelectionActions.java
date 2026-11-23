@@ -11,6 +11,15 @@ final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
         List<Long> ids=new ArrayList<>(selection);LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);
+        if (BuildConfig.IMAGE_SEARCH) {
+            Models.MediaItem image=ids.size()==1?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
+            popup.getMenu().add(0,11,12,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
+                if (image==null) return false;
+                a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.ImageSearchActivity")
+                        .putExtra("imageSearchSource",image.id).putExtra("imageSearchScope",q.json()));
+                return true;
+            });
+        }
         if("smart".equals(q.mode)){
             int archived=TrashUi.archivedCount(AppDatabase.get(a),ids);
             if(archived>0){
