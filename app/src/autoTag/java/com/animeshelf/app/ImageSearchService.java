@@ -29,16 +29,17 @@ public final class ImageSearchService extends Service {
     static boolean running() { return liveToken!=null; }
     static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
 
-    static boolean launch(Context context, LibraryQuery scope, Uri imported) {
+    static boolean launch(Context context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         if (modelBusy()) {
             Ui.toast(context,"已有模型任务正在处理，请先暂停或等待完成");
             return false;
         }
         Intent intent=new Intent(context,ImageSearchService.class).putExtra("scope",scope.json());
+        if (setup!=null) intent.putExtra("setup",setup.name());
         if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             context.startForegroundService(intent);
-            Ui.toast(context,"图像搜索索引已启动，可以返回图库");
+            Ui.toast(context,setup==null?"图像搜索索引已启动，可以返回图库":"正在准备 "+setup.label+" 模型");
             return true;
         } catch (RuntimeException error) {
             Ui.toast(context,"暂时无法启动图像搜索索引");
@@ -71,7 +72,8 @@ public final class ImageSearchService extends Service {
         NotificationManager notifications=getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"图像搜索索引",NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTICE,notification("正在准备"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        worker.execute(()->scan(id,token,spec,intent.getData(),notifications));
+        String setup=intent.getStringExtra("setup");
+        worker.execute(()->scan(id,token,spec,setup==null?null:ImageSearchModel.Kind.valueOf(setup),intent.getData(),notifications));
         return START_NOT_STICKY;
     }
 
@@ -82,7 +84,7 @@ public final class ImageSearchService extends Service {
                 .setContentTitle("图像搜索索引").setContentText(detail).setContentIntent(open).setOngoing(true).build();
     }
 
-    private void scan(int id,String token,String scope,Uri imported,NotificationManager notifications) {
+    private void scan(int id,String token,String scope,ImageSearchModel.Kind setup,Uri imported,NotificationManager notifications) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         ImageSearchEngine engine=new ImageSearchEngine(this);
         ModelTasks tasks=new ModelTasks(engine.index.library);
@@ -105,13 +107,22 @@ public final class ImageSearchService extends Service {
             AutoTagScanService.changed(this);
             LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
             total=engine.index.coverage(query).total();
-            if (!ImageSearchModel.install(this,imported,stop,percent->{
-                if (percent%5==0) {
-                    tasks.preparing(token,percent);
-                    AutoTagScanService.changed(this);
+            if (setup!=null) {
+                if (!ImageSearchModel.install(this,setup,imported,stop,percent->{
+                    if (percent%5==0) {
+                        tasks.preparing(token,percent);
+                        AutoTagScanService.changed(this);
+                    }
+                })) {
+                    if (!stop.getAsBoolean()) throw new IOException("无法保存 "+setup.label+" 模型");
+                    return;
                 }
-            })) {
-                if (!stop.getAsBoolean()) throw new IOException("无法保存模型文件");
+                tasks.progress(token,done,failed,total);
+                AutoTagScanService.changed(this);
+            }
+            ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
+            if (missing!=null) {
+                message=(setup==null?"":setup.label+" 模型已就绪 · ")+"请继续准备 "+missing.label+" 模型";
                 return;
             }
             long ceiling=engine.index.ceiling(), after=0, reported=0;

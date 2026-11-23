@@ -25,9 +25,10 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 public final class ImageSearchActivity extends BaseGalleryActivity {
-    private static final int PICK=311, IMPORT_MODEL=312;
+    private static final int PICK=311, IMPORT_DINO=312, IMPORT_SSCD=313;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService comparisonWorker=Executors.newSingleThreadExecutor();
     private ImageSearchEngine engine;
@@ -42,7 +43,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private TextView status,resultsStatus;
     private LinearLayout queryActions,tabs;
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
-    private boolean onlyCopies,active,wasIndexing;
+    private boolean onlyCopies,active,wasIndexing,needsModels;
     private int lastReady=-1;
     private long[] restoreAnchor;
     private Future<?> searchWork;
@@ -209,11 +210,12 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request==IMPORT_MODEL) {
+        if (request==IMPORT_DINO || request==IMPORT_SSCD) {
             LibraryQuery requested=importScope;
             importScope=null;
             if (result==RESULT_OK && requested!=null && data!=null && data.getData()!=null)
-                ImageSearchService.launch(this,requested,data.getData());
+                ImageSearchService.launch(this,requested,
+                        request==IMPORT_DINO?ImageSearchModel.Kind.DINO:ImageSearchModel.Kind.SSCD,data.getData());
         } else if (request==PICK && result==RESULT_OK && data!=null) {
             long picked=data.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0);
             if (picked<=0) return;
@@ -368,25 +370,29 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         worker.execute(()->{
             try {
                 ImageSearchIndex.Coverage count=engine.index.coverage(requested);
+                ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
                 AutoTagStore.Scan task=new ModelTasks(engine.index.library).latest(ModelTasks.IMAGE_SEARCH,requested.json());
                 String label=ImageSearchIndex.scopeLabel(engine.index.library,requested);
                 runOnUiThread(()->{
                     if (requested!=scope || isDestroyed()) return;
                     boolean running=task!=null&&task.token.equals(ImageSearchService.liveToken);
-                    boolean finished=!running&&(wasIndexing||lastReady>=0&&lastReady!=count.ready());
+                    boolean finished=!running&&(wasIndexing||lastReady>=0&&(lastReady!=count.ready()||needsModels&&missing==null));
                     wasIndexing=running;
+                    needsModels=missing!=null;
                     lastReady=count.ready();
                     String scopeLabel=getString(R.string.image_search_scope,label);
                     scopeButton.setText(scopeLabel);
                     scopeButton.setTooltipText(scopeLabel);
-                    scanButton.setText(running?"查看任务":task!=null&&ModelTasks.unfinished(task.state)?"继续扫描":"扫描剩余");
-                    boolean canScan=running||count.total()>count.ready();
+                    scanButton.setText(running?"查看任务":needsModels?"准备模型":
+                            task!=null&&ModelTasks.unfinished(task.state)?"继续扫描":"扫描剩余");
+                    boolean canScan=running||count.total()>count.ready()||needsModels&&count.total()>0;
                     scanButton.setVisibility(canScan?View.VISIBLE:View.GONE);
                     scanButton.setEnabled(canScan);
                     String detail="已索引 "+count.ready()+" / "+count.total()+" 张";
                     if (running) detail+=task.preparing>=0?" · 准备模型 "+task.preparing+"%":" · 正在扫描";
                     else if (count.total()==0) detail+=" · 范围内暂无可搜索图片";
-                    else if (task!=null&&"ERROR".equals(task.state)) detail+="\n扫描失败 · "+task.message;
+                    else if (task!=null&&"ERROR".equals(task.state)) detail+="\n"+task.message;
+                    else if (missing!=null) detail+=" · 请准备 "+missing.label+" 模型";
                     else if (task!=null&&task.failed>0&&count.ready()<count.total()) detail+=" · "+task.failed+" 张未能处理，可重试";
                     else if (count.ready()==0) detail+=" · 此范围尚未扫描";
                     status.setText(detail);
@@ -404,19 +410,32 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             startActivity(new Intent(this,ModelTasksActivity.class));
             return;
         }
-        if (ImageSearchModel.installed(this)) ImageSearchService.launch(this,scope,null);
-        else prepareModel(this,scope,()->{
-            importScope=scope;
-            startActivityForResult(AssistActivity.importIntent(),IMPORT_MODEL);
+        LibraryQuery requested=scope;
+        prepareModel(this,requested,model->{
+            importScope=requested;
+            startActivityForResult(AssistActivity.importIntent(),model==ImageSearchModel.Kind.DINO?IMPORT_DINO:IMPORT_SSCD);
         });
     }
 
-    static void prepareModel(Activity activity,LibraryQuery scope,Runnable importModel) {
-        new AlertDialog.Builder(activity).setTitle("准备图像搜索模型")
-                .setMessage("首次使用需要约 24 MB 的 DINOv2 模型。随后可离线建索引和搜索。")
-                .setPositiveButton("下载并扫描",(dialog,which)->ImageSearchService.launch(activity,scope,null))
-                .setNeutralButton("导入模型",(dialog,which)->importModel.run())
-                .setNegativeButton("取消",null).show();
+    static void prepareModel(Activity activity,LibraryQuery scope,Consumer<ImageSearchModel.Kind> importModel) {
+        ImageSearchModel.Kind missing=ImageSearchModel.missing(activity);
+        if (missing==null) {
+            ImageSearchService.launch(activity,scope,null,null);
+            return;
+        }
+        AlertDialog.Builder prompt=new AlertDialog.Builder(activity).setTitle("准备图像搜索模型")
+                .setNegativeButton("取消",null);
+        if (missing==ImageSearchModel.Kind.SSCD) {
+            String next=ImageSearchModel.Kind.DINO.installed(activity)?"导入后即可离线扫描和搜索。":
+                    "导入后继续准备 DINOv2，即可离线扫描和搜索。";
+            prompt.setMessage("请选择单独提供的 sscd-mixup-224.onnx（约 94 MiB）。"+next)
+                    .setPositiveButton("导入 SSCD",(dialog,which)->importModel.accept(missing));
+        } else {
+            prompt.setMessage("SSCD 已就绪。下载或导入 DINOv2（约 23 MiB）后，即可离线扫描和搜索。")
+                    .setPositiveButton("下载 DINOv2",(dialog,which)->ImageSearchService.launch(activity,scope,missing,null))
+                    .setNeutralButton("导入 DINOv2",(dialog,which)->importModel.accept(missing));
+        }
+        prompt.show();
     }
 
     private void search(boolean keepAnchor) {
@@ -444,7 +463,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
                     results=found;
-                    searchStatus=count.ready()==0&&count.total()>0?"扫描后即可搜索此范围":null;
+                    searchStatus=count.ready()==0&&count.total()>0?(needsModels?"准备模型并扫描后即可搜索":"扫描后即可搜索此范围"):null;
                     render(anchor);
                 });
             } catch (InterruptedException ignored) {

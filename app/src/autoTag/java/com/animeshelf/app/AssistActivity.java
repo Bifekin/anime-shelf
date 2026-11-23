@@ -45,7 +45,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     };
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);
-        recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",0);
+        recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
         selection=getIntent().getStringExtra("selection");
         try{ids=SelectionStore.read(this,selection);String requested=getIntent().getStringExtra("taskModel");
             loadEngine(requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested));}
@@ -109,7 +109,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 List<AssistStore.Ignore> global=currentStore.ignores();
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
-                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort==1);rejected=exclusions;render();showProgress(job);
+                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;render();showProgress(job);
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation)status.setText(SidecarManager.message(e));});}
         });
@@ -406,8 +406,9 @@ public final class AssistActivity extends BaseGalleryActivity {
         menuHeading(m.getMenu(),3,"对当前所选图片操作");
         m.getMenu().add(3,m.getMenu().size()+1,0,"撤销上一批标签标注").setOnMenuItemClickListener(i->{undoBatch();return true;});
         SubMenu sorting=m.getMenu().addSubMenu(3,m.getMenu().size()+1,0,"推荐标签排序方式");
-        for(int n=0;n<2;n++){final int value=n;sorting.add(4,300+n,n,n==0?"置信度（降序）":"名称（升序）").setCheckable(true).setChecked(recommendationSort==n).setOnMenuItemClickListener(item->{
-            recommendationSort=value;getSharedPreferences("assist",0).edit().putInt("recommendationSort",value).apply();AssistRank.order(result,value==1);render();return true;
+        String[] sortLabels={"置信度（降序）","名称（升序）","推荐图片数量（降序）"};
+        for(int n=0;n<sortLabels.length;n++){final int value=n;sorting.add(4,300+n,n,sortLabels[n]).setCheckable(true).setChecked(recommendationSort==n).setOnMenuItemClickListener(item->{
+            recommendationSort=value;getSharedPreferences("assist",0).edit().putInt("recommendationSort",value).apply();AssistRank.order(result,value);render();return true;
         });}sorting.setGroupCheckable(4,true,true);
         m.show();
     }

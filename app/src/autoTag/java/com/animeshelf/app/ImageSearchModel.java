@@ -13,7 +13,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,20 +28,33 @@ import java.util.function.IntConsumer;
 final class ImageSearchModel implements AutoCloseable {
     static final int DIMS = ImageSearchIndex.DINO_DIMS, BLOCKS = 6;
     private static final int EDGE = 224, PATCHES = 16;
-    private static final String DINO = "dinov2-small-q8-3afdc8bc.onnx";
-    private static final String DINO_SHA = "3afdc8bc63b50558d6e5770f5b799bb82455c2311183a2de43803f343a29d917";
     private static final String DINO_URL = "https://huggingface.co/Xenova/dinov2-small/resolve/"
             +"c2bb04a51fab207c420665f1946016107bffc701/onnx/model_quantized.onnx";
-    private static final long DINO_BYTES = 24451943;
-    private static final String SSCD = "sscd-mixup-224.onnx";
-    private static final String SSCD_SHA = "9e05731228993b47935908d63a22c87bdd12eb753a5b71e1a11cae525fc689f4";
-    private static final long SSCD_BYTES = 98146620;
     private static final float[] MEAN = {.485f,.456f,.406f}, STD = {.229f,.224f,.225f};
     private static final Object runtimeLock = new Object();
     private static OrtEnvironment environment;
     private static OrtSession dino, sscd;
     private static int users;
     private final Context app;
+
+    enum Kind {
+        SSCD("SSCD","sscd-mixup-224.onnx",98146620,"9e05731228993b47935908d63a22c87bdd12eb753a5b71e1a11cae525fc689f4"),
+        DINO("DINOv2","dinov2-small-q8-3afdc8bc.onnx",24451943,"3afdc8bc63b50558d6e5770f5b799bb82455c2311183a2de43803f343a29d917");
+
+        final String label, filename, sha;
+        final long bytes;
+
+        Kind(String label,String filename,long bytes,String sha) {
+            this.label=label;
+            this.filename=filename;
+            this.bytes=bytes;
+            this.sha=sha;
+        }
+
+        File file(Context context) { return new File(context.getNoBackupFilesDir(),filename); }
+
+        boolean installed(Context context) { return file(context).length()==bytes; }
+    }
 
     record Vectors(byte[] dino, byte[] sscd) {}
 
@@ -51,27 +63,32 @@ final class ImageSearchModel implements AutoCloseable {
         synchronized (runtimeLock) { users++; }
     }
 
-    private static File file(Context context, String name) { return new File(context.getNoBackupFilesDir(),name); }
-    static boolean installed(Context context) { return file(context,DINO).length()==DINO_BYTES; }
+    static Kind missing(Context context) {
+        if (!Kind.SSCD.installed(context)) return Kind.SSCD;
+        if (!Kind.DINO.installed(context)) return Kind.DINO;
+        return null;
+    }
 
-    static boolean install(Context context, Uri importUri, BooleanSupplier stop, IntConsumer progress) throws Exception {
-        if (installed(context)) return true;
+    static boolean install(Context context, Kind model, Uri importUri, BooleanSupplier stop, IntConsumer progress) throws Exception {
+        if (model.installed(context)) return true;
+        File destination=model.file(context);
         if (importUri != null) {
             try (InputStream input = context.getContentResolver().openInputStream(importUri)) {
-                return copy(input,file(context,DINO),DINO_BYTES,DINO_SHA,stop,progress);
+                return copy(input,destination,model,stop,progress);
             }
         }
+        if (model!=Kind.DINO) throw new IOException("请导入 "+model.filename);
         HttpURLConnection connection=(HttpURLConnection)new URL(DINO_URL).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(15000);
         try (InputStream input = connection.getInputStream()) {
-            return copy(input,file(context,DINO),DINO_BYTES,DINO_SHA,stop,progress);
+            return copy(input,destination,model,stop,progress);
         } finally { connection.disconnect(); }
     }
 
-    private static boolean copy(InputStream input, File destination, long expected, String hash,
+    private static boolean copy(InputStream input, File destination, Kind model,
                                 BooleanSupplier stop, IntConsumer progress) throws Exception {
-        if (input == null) throw new IOException("无法读取模型");
+        if (input == null) throw new IOException("无法读取 "+model.label+" 模型");
         File partial = new File(destination.getPath()+".part");
         try {
             MessageDigest sha=MessageDigest.getInstance("SHA-256");
@@ -82,15 +99,17 @@ final class ImageSearchModel implements AutoCloseable {
                 for (int count; (count=input.read(buffer))!=-1;) {
                     if (stop.getAsBoolean()) return false;
                     bytes+=count;
-                    if (bytes>expected) throw new IOException("模型文件大小不符");
+                    if (bytes>model.bytes) throw new IOException(model.label+" 模型文件大小不符");
                     output.write(buffer,0,count);
                     sha.update(buffer,0,count);
-                    int percent=(int)(100*bytes/expected);
+                    int percent=(int)(100*bytes/model.bytes);
                     if (percent!=last) { progress.accept(percent); last=percent; }
                 }
             }
-            if (bytes!=expected || !hash.equals(StorageAccess.hex(sha.digest()))) throw new IOException("模型校验失败");
-            return partial.renameTo(destination) || destination.length()==expected;
+            if (stop.getAsBoolean()) return false;
+            if (bytes!=model.bytes || !model.sha.equals(StorageAccess.hex(sha.digest())))
+                throw new IOException(model.label+" 模型校验失败");
+            return partial.renameTo(destination);
         } finally { if (partial.exists()) partial.delete(); }
     }
 
@@ -98,15 +117,7 @@ final class ImageSearchModel implements AutoCloseable {
         if (environment == null) environment=OrtEnvironment.getEnvironment();
         if (!copyModel && dino != null) return dino;
         if (copyModel && sscd != null) return sscd;
-        File path=file(app,copyModel?SSCD:DINO);
-        if (copyModel && path.length()!=SSCD_BYTES) {
-            try (InputStream input=app.getAssets().open("image-search/"+SSCD)) {
-                if (!copy(input,path,SSCD_BYTES,SSCD_SHA,Thread.currentThread()::isInterrupted,ignored->{}))
-                    throw new IOException("副本模型尚未就绪");
-            } catch (FileNotFoundException missing) {
-                return null;
-            }
-        }
+        File path=(copyModel?Kind.SSCD:Kind.DINO).file(app);
         try (OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
             options.setIntraOpNumThreads(2);
             options.setInterOpNumThreads(1);
@@ -118,6 +129,8 @@ final class ImageSearchModel implements AutoCloseable {
     }
 
     Vectors encode(Bitmap bitmap, boolean extraCopyRegions) throws Exception {
+        Kind missing=missing(app);
+        if (missing!=null) throw new IOException("请先准备 "+missing.label+" 模型");
         synchronized (runtimeLock) {
             Bitmap input=Bitmap.createBitmap(EDGE,EDGE,Bitmap.Config.ARGB_8888);
             try {
@@ -130,10 +143,10 @@ final class ImageSearchModel implements AutoCloseable {
                 canvas.drawBitmap(bitmap,null,fit,paint);
                 byte[] semantic=dinoTokens((float[][][])infer(session(false),input,"last_hidden_state"),fit);
                 OrtSession copies=session(true);
-                if (copies == null) return new Vectors(semantic,null);
                 int[][] regions=VisualFingerprint.REGIONS;
                 int blocks=extraCopyRegions?regions.length:1;
-                byte[] copy=new byte[blocks*512];
+                int dimensions=ImageSearchIndex.SSCD_DIMS;
+                byte[] copy=new byte[blocks*dimensions];
                 for (int i=0;i<blocks;i++) {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                     int[] r=regions[i];
@@ -143,7 +156,7 @@ final class ImageSearchModel implements AutoCloseable {
                     canvas.drawColor(Color.WHITE);
                     canvas.drawBitmap(bitmap,area,new RectF(0,0,EDGE,EDGE),paint);
                     byte[] vector=AutoTagRank.quantize(((float[][])infer(copies,input,"image_embeds"))[0]);
-                    System.arraycopy(vector,0,copy,i*512,512);
+                    System.arraycopy(vector,0,copy,i*dimensions,dimensions);
                 }
                 return new Vectors(semantic,copy);
             } finally { input.recycle(); }

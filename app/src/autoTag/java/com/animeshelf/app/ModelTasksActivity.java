@@ -7,7 +7,7 @@ import android.widget.*;
 import java.util.*;
 
 public final class ModelTasksActivity extends BaseGalleryActivity {
-    private static final int PAGE=30,IMPORT=197;
+    private static final int PAGE=30,IMPORT=197,IMPORT_DINO=198,IMPORT_SSCD=199;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ModelTasks store;
     private LinearLayout body;
@@ -141,8 +141,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理，请先暂停或等待完成");return;}
         if(imageSearch(task)){
             LibraryQuery scope=LibraryQuery.parse(task.scope);
-            if(uri!=null||ImageSearchModel.installed(this))ImageSearchService.launch(this,scope,uri);
-            else ImageSearchActivity.prepareModel(this,scope,()->{importTask=task.id;startActivityForResult(AssistActivity.importIntent(),IMPORT);});
+            ImageSearchActivity.prepareModel(this,scope,model->{
+                importTask=task.id;
+                startActivityForResult(AssistActivity.importIntent(),model==ImageSearchModel.Kind.DINO?IMPORT_DINO:IMPORT_SSCD);
+            });
             return;
         }
         boolean assist=recognition(task);AssistEngine engine=assist?AssistEngine.ofRequest(task.scope):null;
@@ -167,9 +169,12 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code!=IMPORT)return;long id=importTask;importTask=0;
+        if(code!=IMPORT&&code!=IMPORT_DINO&&code!=IMPORT_SSCD)return;long id=importTask;importTask=0;
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
-        AutoTagStore.Scan task=store.get(id);if(task!=null)resume(task,data.getData(),false);
+        AutoTagStore.Scan task=store.get(id);if(task==null)return;
+        if(code==IMPORT)resume(task,data.getData(),false);
+        else ImageSearchService.launch(this,LibraryQuery.parse(task.scope),
+                code==IMPORT_DINO?ImageSearchModel.Kind.DINO:ImageSearchModel.Kind.SSCD,data.getData());
     }
     private void delete(AutoTagStore.Scan task){
         TagUi.confirm(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{

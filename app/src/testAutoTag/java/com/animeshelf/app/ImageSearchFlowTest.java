@@ -71,7 +71,7 @@ public class ImageSearchFlowTest {
         byte[] dino=new byte[ImageSearchModel.DIMS*ImageSearchModel.BLOCKS];
         dino[0]=(byte)x;
         dino[1]=(byte)y;
-        return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),dino,null);
+        return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),dino,new byte[ImageSearchIndex.SSCD_DIMS]);
     }
 
     @Test public void folderAndAlbumRespectLiveMediaAndNestPolicy() {
@@ -148,6 +148,79 @@ public class ImageSearchFlowTest {
         assertEquals(new ImageSearchIndex.Coverage(2,2),index.coverage(all));
         db.getWritableDatabase().delete("media","id=?",new String[]{Long.toString(b.id)});
         assertNull(index.previous(b.id,"b"));
+    }
+
+    @Test public void onlySearchableRowsMissingTheCopyDescriptorAreRebuilt() {
+        Models.MediaItem complete=image("complete","Pictures/A/"), old=image("old","Pictures/A/"), skipped=image("skipped","Pictures/A/");
+        assertTrue(index.save(complete,features("complete",0)));
+        assertTrue(index.save(old,features("old",0)));
+        assertTrue(index.save(skipped,null));
+        db.getWritableDatabase().execSQL("UPDATE image_search_features SET sscd=NULL WHERE media_id=?",new Object[]{old.id});
+        assertEquals(new ImageSearchIndex.Coverage(2,1),index.coverage(all));
+        assertNotNull(index.cached(complete.id));
+        assertNull(index.cached(old.id));
+        assertNull(index.previous(old.id,"old"));
+        assertEquals(List.of(old.id),index.pending(all,0,index.ceiling()).stream().map(row->row.id).toList());
+    }
+
+    @Test public void copyModelImportChecksIntegrityAndRemovesPartialFiles() throws Exception {
+        ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
+        File corrupted=new File(context.getCacheDir(),"corrupt-sscd.onnx");
+        try (var output=new java.io.RandomAccessFile(corrupted,"rw")) { output.setLength(sscd.bytes); }
+        assertEquals(sscd,ImageSearchModel.missing(context));
+        var error=assertThrows(java.io.IOException.class,()->ImageSearchModel.install(context,sscd,Uri.fromFile(corrupted),()->false,n->{}));
+        assertTrue(error.getMessage().contains("校验失败"));
+        File partial=new File(sscd.file(context).getPath()+".part");
+        assertFalse(sscd.installed(context));
+        assertFalse(partial.exists());
+        assertFalse(ImageSearchModel.install(context,sscd,Uri.fromFile(corrupted),()->true,n->{}));
+        assertFalse(partial.exists());
+        assertEquals(sscd,ImageSearchModel.missing(context));
+    }
+
+    @Test public void bothVerifiedModelsCanBeImportedWithoutNetworkAndReused() throws Exception {
+        String modelDir=System.getenv("IMAGE_SEARCH_MODEL_FIXTURES");
+        org.junit.Assume.assumeNotNull(modelDir);
+        ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD,dino=ImageSearchModel.Kind.DINO;
+        assertEquals(sscd,ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,sscd,Uri.fromFile(new File(modelDir,sscd.filename)),()->false,n->{}));
+        assertEquals(dino,ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,dino,Uri.fromFile(new File(modelDir,"dinov2-small-q8.onnx")),()->false,n->{}));
+        assertNull(ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,sscd,null,()->false,n->fail("Already installed")));
+        assertTrue(ImageSearchModel.install(context,dino,null,()->false,n->fail("Already installed")));
+    }
+
+    @Test public void freshSearchGuidesModelImportAndOffersOfflineDinoSetup() throws Exception {
+        image("needs-index","Pictures/A/");
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            View setup=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"准备模型");
+            assertNotNull(setup);
+            assertTrue(setup.performClick());
+            AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("导入 SSCD",first.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            first.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            var copyImport=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertNotNull(copyImport);
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,copyImport.intent.getAction());
+
+            ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
+            try (var output=new java.io.RandomAccessFile(sscd.file(context),"rw")) { output.setLength(sscd.bytes); }
+            settleSearch(activity);
+            assertTrue(setup.performClick());
+            AlertDialog second=ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("下载 DINOv2",second.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            assertEquals("导入 DINOv2",second.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+            second.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            var dinoImport=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertNotNull(dinoImport);
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,dinoImport.intent.getAction());
+            assertNotEquals(copyImport.requestCode,dinoImport.requestCode);
+        }
     }
 
     @Test public void indexedQueryRanksExactCopyFirstAndKeepsLooseNeighborsOutOfCopyTab() throws Exception {
