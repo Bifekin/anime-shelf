@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 
 final class ImageSearchEngine {
     private static final int LIMIT=60, ALIGN_LIMIT=24;
+    static final float WHOLE_MIN_SEMANTIC=.61f, WHOLE_MIN_COPY=.38f;
     private static final VisualAlignment.Box WHOLE=new VisualAlignment.Box(0,0,1,1);
     private final Context context;
     final ImageSearchIndex index;
@@ -161,7 +162,7 @@ final class ImageSearchEngine {
         // Local DINO matches compare several regions, so a DINO-only crop needs stronger evidence.
         if (crop) return semantic>=.85f || copy>=.67f
                 || (semantic>=.58f && copy>=.235f && semantic+copy>=.92f);
-        return semantic>=.82f || copy>=.69f || (semantic>=.61f && copy>=.38f)
+        return semantic>=.82f || copy>=.69f || (semantic>=WHOLE_MIN_SEMANTIC && copy>=WHOLE_MIN_COPY)
                 || (fingerprint.wholeDistance()<=6 && fingerprint.colors()>=.88f && (semantic>=.65f || copy>=.45f));
     }
 

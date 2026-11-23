@@ -11,6 +11,7 @@
         <service android:name=".AcceleratorService" android:exported="false" android:process=":accelerator" />
         <activity android:name=".ImageSearchActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
         <activity android:name=".ImageSearchPickerActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
+        <activity android:name=".SimilarImagesActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
         <service android:name=".ImageSearchService" android:exported="false" android:enabled="${imageSearchEnabled}" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

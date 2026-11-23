@@ -34,6 +34,17 @@ final class ImageSearchIndex {
                 +"width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,summary BLOB,dino_global BLOB,sscd BLOB,dino BLOB,local BLOB)");
     }
 
+    static void installSimilarPairs(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_checked(media_id INTEGER PRIMARY KEY"
+                +" REFERENCES image_search_features(media_id) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_pairs(left_id INTEGER NOT NULL"
+                +" REFERENCES similar_image_checked(media_id) ON DELETE CASCADE,right_id INTEGER NOT NULL"
+                +" REFERENCES similar_image_checked(media_id) ON DELETE CASCADE,kind INTEGER NOT NULL,score REAL NOT NULL,"
+                +" PRIMARY KEY(left_id,right_id),CHECK(left_id<right_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_pairs_right ON similar_image_pairs(right_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_pairs_order ON similar_image_pairs(kind DESC,score DESC,left_id,right_id)");
+    }
+
     private SQLiteDatabase db() { return library.getWritableDatabase(); }
 
     private SmartRule.Sql scope(LibraryQuery query) {
