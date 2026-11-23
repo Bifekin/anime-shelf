@@ -190,6 +190,7 @@ public class ReliabilityRegressionTest {
             String json=new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             assertFalse(json.contains("backup-trash.png"));
             assertFalse(json.contains(".animeshelf-trash"));
+            assertEquals("backup-complete",zip.getNextEntry().getName());
             assertNull(zip.getNextEntry());
         }
     }

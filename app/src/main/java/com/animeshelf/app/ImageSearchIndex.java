@@ -7,13 +7,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** Derived data tied to a live image revision. Library exports never include this table. */
+/** Derived data tied to a live image revision. Backups use a portable, digest-bound representation. */
 final class ImageSearchIndex {
-    private static final int VERSION = 1;
+    static final int VERSION = 1;
+    static final String PENDING = "restored-image-search:";
     static final int DINO_DIMS = 384, SSCD_DIMS = 512;
     // Older unbundled builds could index only DINO. Rebuild those rows but keep complete and skipped rows.
     private static final String HAS_COPY = "length(e.sscd)="+SSCD_DIMS;
-    private static final String MATCH = "e.version="+VERSION+" AND e.uri=m.uri AND e.bytes=COALESCE(m.size,0)"
+    static final String MATCH = "e.version="+VERSION+" AND e.uri=m.uri AND e.bytes=COALESCE(m.size,0)"
             +" AND e.modified=COALESCE(m.date_modified,0) AND e.width=COALESCE(m.width,0) AND e.height=COALESCE(m.height,0)"
             +" AND (e.summary IS NULL OR "+HAS_COPY+")";
     private static final String JOIN = " LEFT JOIN image_search_features e ON e.media_id=m.id AND "+MATCH;

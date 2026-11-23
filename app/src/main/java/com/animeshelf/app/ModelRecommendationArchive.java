@@ -43,12 +43,13 @@ final class ModelRecommendationArchive {
                 +" AND length(w.digest)=64 AND w.digest NOT GLOB '*[^0-9a-f]*'";
     }
 
-    static void write(SQLiteDatabase db,JsonWriter writer)throws IOException{
+    static void write(SQLiteDatabase db,JsonWriter writer,TaskUi.Progress progress)throws Exception{
         writer.name(PAYLOAD).beginObject();
         for(AssistEngine engine:AssistEngine.values()){
             writer.name(engine.id).beginArray();
             try(Cursor rows=db.rawQuery("SELECT w.media_id,w.digest,w.scores"+portableRows(engine),null)){
                 while(rows.moveToNext()){
+                    FolderMigration.check(progress);
                     writer.beginArray().value(rows.getLong(0)).value(rows.getString(1))
                             .value(Base64.encodeToString(rows.getBlob(2),Base64.NO_WRAP)).endArray();
                 }
@@ -79,7 +80,7 @@ final class ModelRecommendationArchive {
         }
     }
 
-    static int read(SQLiteDatabase stage,JsonReader reader)throws IOException{
+    static int read(SQLiteDatabase stage,JsonReader reader,TaskUi.Progress progress)throws Exception{
         AssistStore.installScores(stage);
         Set<String> seen=new HashSet<>();
         int count=0;
@@ -91,6 +92,7 @@ final class ModelRecommendationArchive {
             if(engine==null){reader.skipValue();continue;}
             reader.beginArray();
             while(reader.hasNext()){
+                FolderMigration.check(progress);
                 reader.beginArray();
                 long id=reader.nextLong();
                 String digest=reader.nextString(),encoded=reader.nextString();

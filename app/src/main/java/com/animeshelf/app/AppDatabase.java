@@ -176,9 +176,22 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         // A restore may receive a new MediaStore ID. Rebind only an unambiguous
         // matching offline identity, keeping annotations and album references.
+        String restoredDigest=null;
         try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
-            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id FROM media WHERE deleted=0 AND offline=1 AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND date_modified=? LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified})){
-                if(old.moveToFirst()){long restored=old.getLong(0);if(!old.moveToNext())db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});}
+            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id,hash FROM media WHERE deleted=0 AND offline=1"
+                    +" AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=?"
+                    +" AND (uri LIKE 'restored://media/%' AND length(hash)=64 OR hash IS NULL AND date_modified=?"
+                    +" OR uri NOT LIKE 'restored://media/%' AND date_modified=?) LIMIT 2",
+                    new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified,""+m.dateModified})){
+                if(old.moveToFirst()){
+                    long restored=old.getLong(0);
+                    String proof=old.getString(1);
+                    if(!old.moveToNext()){
+                        boolean hasProof=BackupMedia.validDigest(proof);
+                        if(hasProof)restoredDigest=BackupMedia.verifyIncoming(context,m,proof);
+                        if(!hasProof||restoredDigest!=null)db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});
+                    }
+                }
             }
         }
         ContentValues v = new ContentValues();
@@ -232,7 +245,9 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("width", m.width);
                 u.put("height", m.height);
                 u.put("is_video", m.video ? 1 : 0);
-                if (oldModified != m.dateModified || c.getLong(3) != m.size) {
+                if (restoredDigest!=null) {
+                    u.put("hash",restoredDigest);
+                } else if (oldModified != m.dateModified || c.getLong(3) != m.size) {
                     u.put("analyzed", 0);
                     u.put("metadata_done",0);
                     u.putNull("hash");
@@ -241,6 +256,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                     u.put("analyzed", analyzed);
                 }
                 db.update("media", u, "id=?", new String[]{String.valueOf(id)});
+                if(restoredDigest!=null)BackupMedia.attachDerived(db,id,restoredDigest,m);
             }
             c.close();
         }

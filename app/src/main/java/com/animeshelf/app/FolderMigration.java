@@ -17,7 +17,7 @@ final class FolderMigration {
  static final String MARKER=".AnimeShelf.ini";
  static final int MAX_MARKER=16*1024*1024;
  static void check(TaskUi.Progress p)throws Exception{if(p!=null&&p.cancelled)throw new IOException("操作已停止，当前图库未替换");if(Thread.currentThread().isInterrupted())throw new IOException("操作已停止，当前图库未替换");}
- static String hash(File file,TaskUi.Progress p)throws Exception{MessageDigest sha=MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(file)){byte[] buffer=new byte[131072];int n;long read=0,last=android.os.SystemClock.elapsedRealtime();while((n=in.read(buffer))!=-1){check(p);sha.update(buffer,0,n);read+=n;long now=android.os.SystemClock.elapsedRealtime();if(p!=null&&now-last>=500){last=now;p.set("正在校验："+file.getName()+" · "+Ui.size(read)+" / "+Ui.size(file.length()));}}}return FileOperations.hex(sha.digest());}
+ static String hash(File file,TaskUi.Progress p,byte[] buffer)throws Exception{MessageDigest sha=MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(file)){int n;long read=0,last=android.os.SystemClock.elapsedRealtime();while((n=in.read(buffer))!=-1){check(p);sha.update(buffer,0,n);read+=n;long now=android.os.SystemClock.elapsedRealtime();if(p!=null&&now-last>=500){last=now;p.set("正在校验："+file.getName()+" · "+Ui.size(read)+" / "+Ui.size(file.length()));}}}return FileOperations.hex(sha.digest());}
  static final class Record {String id;final LinkedHashSet<String> paths=new LinkedHashSet<>();JSONObject files=new JSONObject();boolean legacy;byte[] original;}
  static Record decode(byte[] raw)throws Exception{
   String text=new String(raw,StandardCharsets.UTF_8).trim();Record r=new Record();
@@ -35,12 +35,12 @@ final class FolderMigration {
  }finally{try{Files.deleteIfExists(pending.toPath());}catch(Exception ignored){}}
  if(!Arrays.equals(markerBytes(directory),data))throw new IOException("迁移记录写入校验失败，请重试");}
  static String prepare(Context c,TaskUi.Progress progress)throws Exception{
-  StorageAccess access=new StorageAccess(c);AppDatabase app=AppDatabase.get(c);int written=0,unchanged=0,failed=0;List<String> errors=new ArrayList<>();Map<String,String> identities=new HashMap<>();long progressAt=0;
+  StorageAccess access=new StorageAccess(c);AppDatabase app=AppDatabase.get(c);int written=0,unchanged=0,failed=0;List<String> errors=new ArrayList<>();Map<String,String> identities=new HashMap<>();long progressAt=0;byte[] buffer=new byte[128*1024];
   try(Cursor q=app.getReadableDatabase().rawQuery("SELECT MIN(id),volume,folder_key FROM media WHERE deleted=0 AND offline=0 GROUP BY volume,folder_key",null)){
    while(q.moveToNext()){check(progress);try{synchronized(SidecarManager.LOCK){Models.MediaItem m=app.getMedia(q.getLong(0));StorageAccess.Ref dir=access.resolved(access.directory(m));if(dir.file==null)throw new IOException("请开启统一文件授权");if(access.recoverFor(dir,MARKER)>0)throw new IOException("上次准备尚未恢复，请检查目录权限");
     byte[] original=markerBytes(dir.file);Record record;if(original!=null&&!new String(original,StandardCharsets.UTF_8).trim().startsWith("{")){String obsolete=new String(original,StandardCharsets.UTF_8).trim();if(!obsolete.startsWith("/")&&!new File(obsolete).isAbsolute())throw new IOException("迁移记录无效，请先核对");record=new Record();record.id=UUID.randomUUID().toString();record.original=original;}else{record=read(dir.file);if(record==null){record=new Record();record.id=UUID.randomUUID().toString();}}String actual=dir.file.getCanonicalPath();String other=identities.putIfAbsent(record.id,actual);if(other!=null&&!other.equals(actual))throw new IOException("发现重复目录标识："+other+" 与 "+actual+"，已保留原记录供核对");record.paths.add(dir.file.getAbsolutePath());record.paths.add(dir.file.getCanonicalPath());record.files=new JSONObject();Map<Long,String> hashes=new LinkedHashMap<>();
     try(Cursor rows=app.getReadableDatabase().rawQuery("SELECT id,name FROM media WHERE volume=? AND folder_key=? AND deleted=0 AND offline=0 ORDER BY name,id",new String[]{q.getString(1),q.getString(2)})){
-     while(rows.moveToNext()){check(progress);String name=rows.getString(1);if(progress!=null&&android.os.SystemClock.elapsedRealtime()-progressAt>=250){progressAt=android.os.SystemClock.elapsedRealtime();progress.set("正在校验："+name);}File image=new File(dir.file,name);if(!image.getCanonicalFile().getParentFile().equals(dir.file.getCanonicalFile()))throw new IOException("媒体名称越出目录");java.nio.file.attribute.BasicFileAttributes before=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);if(!before.isRegularFile())throw new IOException("媒体不是普通文件："+name);String sha=hash(image,progress);java.nio.file.attribute.BasicFileAttributes after=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);if(before.size()!=after.size()||!before.lastModifiedTime().equals(after.lastModifiedTime())||!Objects.equals(before.fileKey(),after.fileKey()))throw new IOException("校验期间媒体发生变化："+name);hashes.put(rows.getLong(0),sha);if(hashes.size()>=128)saveHashes(app.getWritableDatabase(),hashes);}
+     while(rows.moveToNext()){check(progress);String name=rows.getString(1);if(progress!=null&&android.os.SystemClock.elapsedRealtime()-progressAt>=250){progressAt=android.os.SystemClock.elapsedRealtime();progress.set("正在校验："+name);}File image=new File(dir.file,name);if(!image.getCanonicalFile().getParentFile().equals(dir.file.getCanonicalFile()))throw new IOException("媒体名称越出目录");java.nio.file.attribute.BasicFileAttributes before=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);if(!before.isRegularFile())throw new IOException("媒体不是普通文件："+name);String sha=hash(image,progress,buffer);java.nio.file.attribute.BasicFileAttributes after=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);if(before.size()!=after.size()||!before.lastModifiedTime().equals(after.lastModifiedTime())||!Objects.equals(before.fileKey(),after.fileKey()))throw new IOException("校验期间媒体发生变化："+name);hashes.put(rows.getLong(0),sha);if(hashes.size()>=128)saveHashes(app.getWritableDatabase(),hashes);}
     }
     saveHashes(app.getWritableDatabase(),hashes);byte[] data=encode(record);if(data.length>MAX_MARKER)throw new IOException("单目录迁移记录过大");if(!Arrays.equals(markerBytes(dir.file),record.original))throw new IOException("准备期间迁移记录已改变，原记录保留，请重试");if(Arrays.equals(record.original,data))unchanged++;else{writeRecord(dir.file,data,record.original);written++;}
    }}catch(Exception e){check(progress);failed++;if(errors.size()<8)errors.add(SidecarManager.message(e));}}
@@ -86,22 +86,71 @@ final class FolderMigration {
  static void apply(Context c,JSONObject backup,File root)throws Exception{apply(c,backup,search(Collections.singletonList(root),null),null);}
  static void applyAuto(Context c,JSONObject backup,TaskUi.Progress p)throws Exception{if(android.os.Build.VERSION.SDK_INT>=30&&!StorageAccess.allFilesAccess())throw new IOException("请先开启当前空间的统一文件授权，再执行自动文件夹迁移");apply(c,backup,search(roots(c),p),p);}
  static void apply(Context c,JSONObject backup,Index index,TaskUi.Progress progress)throws Exception{
-  File stage=new File(backup.getString("stage")).getCanonicalFile(),allowed=new File(c.getCacheDir(),"restore-staging").getCanonicalFile();if(!stage.isFile()||!stage.getPath().startsWith(allowed.getPath()+File.separator))throw new IOException("备份预览已失效");
-  SQLiteDatabase db=SQLiteDatabase.openDatabase(stage.getPath(),null,SQLiteDatabase.OPEN_READWRITE);int matched=0,missing=0,verified=0;Map<String,String> mappings=new LinkedHashMap<>(),rewrites=new HashMap<>();String organization=backup.optString("organization",null);
-  try{db.execSQL("CREATE TABLE IF NOT EXISTS migration_snapshot(folder TEXT PRIMARY KEY,record TEXT NOT NULL)");db.beginTransaction();try{db.execSQL("UPDATE media SET scan_token=0");String last=null;Record expected=null;Located location=null;
-   try(Cursor q=db.rawQuery("SELECT id,volume,folder_key,name,size,relative_path,uri,hash FROM media WHERE deleted=0 ORDER BY volume,folder_key,id",null)){
-    while(q.moveToNext()){check(progress);String old=q.getString(1)+"|"+((q.getString(5)!=null&&q.getString(5).trim().isEmpty())?"":q.getString(2));if(!old.equals(last)){last=old;expected=null;try(Cursor proof=db.rawQuery("SELECT record FROM migration_snapshot WHERE folder=?",new String[]{old})){if(proof.moveToFirst())expected=decode(proof.getString(0).getBytes(StandardCharsets.UTF_8));}location=expected==null?null:index.find(old,expected.id);if(location!=null){String dest=key(location.dir.getPath());mappings.put(old,dest);if(expected!=null)for(String path:expected.paths)mappings.put(path,location.dir.getPath());else for(String path:location.record.paths)mappings.put(path,location.dir.getPath());}}
-     File dir=location==null?null:location.dir;
-     String sha=q.getString(7);boolean hasProof=sha!=null&&sha.matches("[0-9a-f]{64}");File image=dir==null?null:new File(dir,q.getString(3));if(image==null||!image.getCanonicalFile().getParentFile().equals(dir.getCanonicalFile())||!image.isFile()||Files.isSymbolicLink(image.toPath())||image.length()!=q.getLong(4)){missing(db,q.getLong(0),sha,true);missing++;continue;}
-     if(!hasProof){missing(db,q.getLong(0),sha,true);missing++;continue;}if(hasProof){java.nio.file.attribute.BasicFileAttributes before=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);String actual=hash(image,progress);java.nio.file.attribute.BasicFileAttributes after=Files.readAttributes(image.toPath(),java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);if(!before.lastModifiedTime().equals(after.lastModifiedTime())||before.size()!=after.size()||!Objects.equals(before.fileKey(),after.fileKey()))throw new IOException("校验期间媒体发生变化，当前图库未替换："+image.getName());if(!sha.equals(actual)){missing(db,q.getLong(0),sha,true);missing++;continue;}verified++;}
-     String destination=key(dir.getPath());int split=destination.indexOf('|');String volume=destination.substring(0,split),folder=destination.substring(split+1);ContentValues v=new ContentValues();v.put("volume",volume);v.put("folder_key",FolderUtils.normalize(folder));v.put("relative_path",folder.isEmpty()?"":folder+"/");v.put("path",image.getAbsolutePath());v.put("uri",Uri.fromFile(image).toString());v.putNull("document_parent");v.put("sidecar_key",LibrarySchema.key(volume,folder,q.getString(3)));v.put("scan_token",-55);db.update("media",v,"id=?",new String[]{q.getString(0)});matched++;if(progress!=null&&matched%100==0)progress.set("已核对 "+matched+" 项，未匹配 "+missing+" 项");
+  File stage=LibraryBackup.stageFile(c,backup);
+  int matched=0,missing=0;
+  Map<String,String> mappings=new LinkedHashMap<>();
+  byte[] buffer=new byte[128*1024];
+  try(SQLiteDatabase db=SQLiteDatabase.openDatabase(stage.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+   db.execSQL("CREATE TABLE IF NOT EXISTS migration_snapshot(folder TEXT PRIMARY KEY,record TEXT NOT NULL)");
+   db.beginTransaction();
+   try{
+    db.execSQL("UPDATE media SET scan_token=0,uri='restored://media/'||id WHERE deleted=0");
+    String last=null,destinationVolume=null,destinationFolder=null;
+    File directory=null;
+    try(Cursor rows=db.rawQuery("SELECT id,volume,folder_key,name,size,relative_path,hash FROM media WHERE deleted=0 ORDER BY volume,folder_key,id",null)){
+     while(rows.moveToNext()){
+      check(progress);
+      long id=rows.getLong(0),size=rows.getLong(4);
+      String name=rows.getString(3),relative=rows.getString(5),sha=rows.getString(6);
+      String old=rows.getString(1)+"|"+(relative!=null&&relative.trim().isEmpty()?"":rows.getString(2));
+      if(!old.equals(last)){
+       last=old;
+       Record expected=null;
+       try(Cursor proof=db.rawQuery("SELECT record FROM migration_snapshot WHERE folder=?",new String[]{old})){
+        if(proof.moveToFirst())expected=decode(proof.getString(0).getBytes(StandardCharsets.UTF_8));
+       }
+       Located found=expected==null?null:index.find(old,expected.id);
+       directory=found==null?null:found.dir.getCanonicalFile();
+       if(directory!=null){
+        String key=key(directory.getPath());
+        int split=key.indexOf('|');
+        destinationVolume=key.substring(0,split);
+        destinationFolder=key.substring(split+1);
+        mappings.put(old,key);
+        for(String path:expected.paths)mappings.put(path,directory.getPath());
+       }
+      }
+      if(directory==null){
+       if(backup.optInt("archiveVersion")<3)missing(db,id,sha,true);
+       missing++;continue;
+      }
+      File image=new File(directory,name);
+      if(name.isEmpty()||name.contains("/")||name.contains("\\")||!directory.equals(image.getCanonicalFile().getParentFile())
+        ||!image.isFile()||!BackupMedia.validDigest(sha)||!sha.equals(BackupMedia.verifyFile(image,size,progress,buffer))){
+       missing(db,id,sha,true);missing++;continue;
+      }
+      BackupMedia.bind(db,id,name,destinationVolume,destinationFolder,Uri.fromFile(image).toString(),image.getAbsolutePath(),image.lastModified());
+      matched++;
+      if(progress!=null&&matched%100==0)progress.set("已核对 "+matched+" 项，未匹配 "+missing+" 项");
+     }
     }
-   }
+    rewriteScopes(db,backup,mappings);
+    check(progress);
+    db.delete("folders",null,null);db.delete("scan_state",null,null);
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+  backup.put("migrationMatched",matched).put("migrationMissing",missing).put("migrationVerified",matched)
+    .put("migrationUnreadable",index.unreadable).put("migrationInvalid",index.invalid);
+ }
+
+ static void rewriteScopes(SQLiteDatabase db,JSONObject backup,Map<String,String> mappings)throws Exception{
+   if(mappings.isEmpty())return;
+   Map<String,String> rewrites=new HashMap<>();
+   String organization=backup.optString("organization",null);
    for(String[] field:new String[][]{{"albums","rule_json"},{"bookmarks","spec"},{"custom_media_order","scope"},{"folder_covers","folder"}}){try(Cursor rows=db.rawQuery("SELECT rowid,"+field[1]+" FROM "+field[0],null)){while(rows.moveToNext()){String before=rows.getString(1);if(before==null)continue;String cacheKey=field[0]+"|"+before;String after=rewrites.get(cacheKey);if(after==null){after=rewrite(before,mappings);if(field[0].equals("custom_media_order"))after=CustomOrder.scope(LibraryQuery.parse(after));rewrites.put(cacheKey,after);}if(!before.equals(after))db.execSQL("UPDATE "+(field[0].equals("custom_media_order")||field[0].equals("folder_covers")?"OR REPLACE ":"")+field[0]+" SET "+field[1]+"=? WHERE rowid=?",new Object[]{after,rows.getLong(0)});}}}
    try(Cursor rows=db.rawQuery("SELECT id,volume,path FROM folder_rules",null)){while(rows.moveToNext()){String before=rows.getString(1)+"|"+rows.getString(2),after=rewrite(before,mappings);if(!after.equals(before)){int split=after.indexOf('|');db.execSQL("UPDATE OR REPLACE folder_rules SET volume=?,path=? WHERE id=?",new Object[]{after.substring(0,split),after.substring(split+1),rows.getLong(0)});}}}
-   if(organization!=null){JSONObject org=new JSONObject(organization),changed=new JSONObject();Iterator<String> it=org.keys();while(it.hasNext()){String name=it.next();changed.put(name.startsWith("folderPin:")?"folderPin:"+rewrite(name.substring(10),mappings):name,org.get(name));}organization=changed.toString();}
-   check(progress);db.delete("folders",null,null);db.delete("scan_state",null,null);db.setTransactionSuccessful();
-  }finally{db.endTransaction();}}finally{db.close();}
-  if(organization!=null)backup.put("organization",organization);backup.put("migrationMatched",matched).put("migrationMissing",missing).put("migrationVerified",verified).put("migrationUnreadable",index.unreadable).put("migrationInvalid",index.invalid);
+   if(organization!=null){JSONObject org=new JSONObject(organization),changed=new JSONObject();Iterator<String> it=org.keys();while(it.hasNext()){String name=it.next();Object value=org.get(name);if("folderOrder".equals(name)&&value instanceof String)value=rewrite((String)value,mappings);
+    changed.put(name.startsWith("folderPin:")?"folderPin:"+rewrite(name.substring(10),mappings):name,value);}backup.put("organization",changed.toString());}
  }
 }
