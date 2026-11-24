@@ -51,7 +51,7 @@ android {
         imageSearch {
             initWith autoTagGpu
             applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.11'
+            versionNameSuffix '-image-search.12'
             manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
         }
         release {
@@ -105,7 +105,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag
     variant.outputs.each { it.versionCode.set(125) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(136) }
+    variant.outputs.each { it.versionCode.set(137) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }
@@ -128,6 +128,7 @@ dependencies {
         add("${buildType}Implementation", 'com.qualcomm.qti:qnn-runtime:2.51.0')
     }
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
     compileOnly 'androidx.annotation:annotation:1.8.1'
