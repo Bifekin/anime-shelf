@@ -147,6 +147,64 @@ public class AssistReviewTest {
             assertEquals(View.GONE,scan.getVisibility());
         }
     }
+    @Test public void chineseReferencesAreOptionalAndOnlyAppearBesideUnlinkedHarukaLabels()throws Exception{
+        long mapped=db.createTag("我的蓝天");
+        store.link("blue_sky",mapped);
+        image("translation","1girl=250","dutch_angle=248","blue_sky=246","remilia_scarlet=254","c.c.=240","dairi=255");
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);
+            ListView list=child(root,ListView.class);
+            row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
+            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            MenuItem toggle=translationMenuItem(root);
+            assertEquals(2,toggle.getGroupId());
+            assertTrue(toggle.isCheckable());
+            assertFalse(toggle.isChecked());
+            toggleTranslation(toggle);
+            ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · 推荐");
+            TextView title=(TextView)normal.getChildAt(0),reference=(TextView)normal.getChildAt(1);
+            assertEquals("1girl · 推荐 1/1 张",title.getText().toString());
+            assertEquals("一个女孩",reference.getText().toString());
+            assertTrue(reference.getTextSize()<title.getTextSize());
+            GalleryInteractionTest.layout(normal,360,80);
+            assertTrue(reference.getLeft()>title.getLeft());
+            assertEquals(360,reference.getRight());
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · 推荐"),"倾斜视角"));
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · 推荐"),"蕾米莉亚·斯卡雷特"));
+            assertTrue(recommendationCell(list,"我的蓝天 · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"c.c. · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"dairi · 推荐") instanceof TextView);
+        }
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);
+            ListView list=child(root,ListView.class);
+            row(list,"发现新特征");
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"1girl · 推荐"),"一个女孩"));
+            MenuItem toggle=translationMenuItem(root);
+            assertTrue(toggle.isChecked());
+            toggleTranslation(toggle);
+            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            assertFalse(context.getSharedPreferences("assist",0).getBoolean("translateModelTags",true));
+        }
+    }
+    private static MenuItem translationMenuItem(View root){
+        description(root,"辅助标注选项").performClick();
+        Menu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+        for(int i=0;i<menu.size();i++)if("翻译模型标签".contentEquals(menu.getItem(i).getTitle()))return menu.getItem(i);
+        throw new AssertionError("找不到翻译模型标签开关");
+    }
+    private static void toggleTranslation(MenuItem item){
+        var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));
+        popup.dismiss();settle();
+    }
+    private static View recommendationCell(ListView list,String label){
+        for(int i=0;i<list.getCount();i++){
+            if(list.getAdapter().getItem(i).toString().startsWith(label))
+                return list.getAdapter().getView(i,null,list);
+        }
+        throw new AssertionError("找不到推荐标签 "+label);
+    }
     @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{
         image("read-error","kimono=240");select();
         var sql=db.getWritableDatabase();

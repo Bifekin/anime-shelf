@@ -37,6 +37,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     private ListView rows;
     private int recommendationSort;
     private final Map<Integer,Integer> libraryTitles=new HashMap<>();
+    private final Map<Integer,String> referenceTitles=new HashMap<>();
+    private boolean translateModelTags,loadingTranslations;
+    private String[] translations;
     private boolean discovery,showCharacters,showArtists,showRatings,busy,registered;
     private volatile int generation;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
@@ -48,6 +51,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);
         recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
+        translateModelTags=getSharedPreferences("assist",0).getBoolean("translateModelTags",false);
         selection=getIntent().getStringExtra("selection");
         try{ids=SelectionStore.read(this,selection);String requested=getIntent().getStringExtra("taskModel");
             loadEngine(requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested));}
@@ -95,7 +99,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         super.onStart();if(status==null)return;
         IntentFilter filter=new IntentFilter(getPackageName()+".AUTO_TAG_CHANGED");
         if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(changes,filter);
-        registered=true;status.postDelayed(tick,1800);refresh();
+        registered=true;status.postDelayed(tick,1800);refresh();loadTranslations();
     }
     @Override protected void onStop(){
         if(registered){registered=false;unregisterReceiver(changes);status.removeCallbacks(tick);}super.onStop();
@@ -210,6 +214,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void render(){
         libraryTitles.clear();
+        referenceTitles.clear();
         hiddenKeys.clear();hiddenFeatures.clear();hiddenTags.clear();hiddenKeys.addAll(ignored.keySet());
         for(var row:ignored.values()){
             if(row.tag>0)hiddenTags.add(row.tag);
@@ -255,9 +260,19 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(showGlobalIgnored)for(AssistStore.Ignore rule:globalIgnores){labels.add(rule.title()+" · 全局忽略");actions.add(()->restoreGlobalIgnore(rule));}
         int pos=rows.getFirstVisiblePosition();View first=rows.getChildAt(0);int top=first==null?0:first.getTop();
         Map<Integer,Integer> existingNames=new HashMap<>(libraryTitles);
+        Map<Integer,String> references=new HashMap<>(referenceTitles);
         rows.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels){
+            @Override public int getViewTypeCount(){return 2;}
+            @Override public int getItemViewType(int position){return references.containsKey(position)?1:0;}
             @Override public View getView(int position,View view,ViewGroup parent){
-                TextView cell=(TextView)super.getView(position,view,parent);cell.setTextColor(getColor(R.color.text));
+                String reference=references.get(position);
+                if(reference!=null){
+                    TranslatedRow cell=view instanceof TranslatedRow?(TranslatedRow)view:new TranslatedRow(AssistActivity.this);
+                    cell.title.setText(labels.get(position));
+                    cell.reference.setText(reference);
+                    return cell;
+                }
+                TextView cell=(TextView)super.getView(position,view instanceof TextView?view:null,parent);cell.setTextColor(getColor(R.color.text));
                 Integer end=existingNames.get(position);if(end!=null){android.text.SpannableString text=new android.text.SpannableString(labels.get(position));text.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.dialog_action)),0,end,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);cell.setText(text);}
                 return cell;
             }
@@ -270,6 +285,42 @@ public final class AssistActivity extends BaseGalleryActivity {
         long n=staged.values().stream().filter(c->!c.images.isEmpty()).map(c->c.name).distinct().count();
         confirmed.setText("已确认标签 · "+n+" 项");apply.setEnabled(!busy&&n>0);apply.setAlpha(apply.isEnabled()?1f:.4f);
     }
+    private static class TranslatedRow extends LinearLayout{
+        final TextView title,reference;
+        TranslatedRow(Context context){
+            super(context);
+            setGravity(Gravity.CENTER_VERTICAL);
+            title=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,this,false);
+            title.setTextColor(context.getColor(R.color.text));
+            title.setPaddingRelative(Ui.dp(context,16),Ui.dp(context,8),Ui.dp(context,4),Ui.dp(context,8));
+            addView(title,new LinearLayout.LayoutParams(0,-2,2));
+            reference=Ui.muted(context,"");
+            reference.setGravity(Gravity.END);
+            reference.setPaddingRelative(Ui.dp(context,4),Ui.dp(context,8),Ui.dp(context,16),Ui.dp(context,8));
+            addView(reference,new LinearLayout.LayoutParams(0,-2,1));
+        }
+    }
+    private void loadTranslations(){
+        if(!translateModelTags||engine!=AssistEngine.HARUKA||translations!=null||loadingTranslations)return;
+        loadingTranslations=true;
+        Context context=getApplicationContext();
+        TaskUi.worker.execute(()->{
+            try{
+                String[] loaded=HarukaTranslations.load(context);
+                runOnUiThread(()->{
+                    if(!alive())return;
+                    loadingTranslations=false;
+                    translations=loaded;
+                    if(translateModelTags&&engine==AssistEngine.HARUKA)render();
+                });
+            }catch(Exception error){runOnUiThread(()->{
+                if(!alive())return;
+                loadingTranslations=false;
+                if(translateModelTags&&engine==AssistEngine.HARUKA)
+                    Ui.toast(this,"无法读取 Haruka 中文参考词表");
+            });}
+        });
+    }
     private boolean visible(AssistRank.Row row){
         return !hiddenKeys.contains(row.key())&&!hiddenTags.contains(row.tag)&&(row.feature==null||!hiddenFeatures.contains(row.feature.key()));
     }
@@ -280,6 +331,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void append(List<String> labels,List<Runnable> actions,AssistRank.Row row,Runnable action){
         if(row.tag>0)libraryTitles.put(labels.size(),row.title.length());
+        else if(translateModelTags&&engine==AssistEngine.HARUKA&&translations!=null&&row.feature!=null
+                &&(AssistRank.selectable(row.feature)||AssistRank.role(row.feature))){
+            String reference=translations[row.feature.id];
+            if(reference!=null&&!reference.equals(row.title))referenceTitles.put(labels.size(),reference);
+        }
         AssistStore.Confirmation c=staged.get(row.key());
         if(c!=null&&c.tag!=row.tag)c=null;
         labels.add(row.title+" · 推荐 "+row.scores.size()+"/"+images.size()+" 张"+(c==null?"":" · 已核对 "+c.images.size()+" 张"));
@@ -446,6 +502,14 @@ public final class AssistActivity extends BaseGalleryActivity {
         menuHeading(m.getMenu(),2,"全局");
         m.getMenu().add(2,m.getMenu().size()+1,0,"模型-图库标签映射").setOnMenuItemClickListener(i->{AssistMappingManager.open(this,store,this::definitionChanged);return true;});
         m.getMenu().add(2,m.getMenu().size()+1,0,"全局忽略标签管理").setOnMenuItemClickListener(i->{manageIgnores();return true;});
+        if(engine==AssistEngine.HARUKA)m.getMenu().add(2,m.getMenu().size()+1,0,"翻译模型标签")
+                .setCheckable(true).setChecked(translateModelTags).setOnMenuItemClickListener(item->{
+                    translateModelTags=!translateModelTags;
+                    getSharedPreferences("assist",0).edit().putBoolean("translateModelTags",translateModelTags).apply();
+                    render();
+                    loadTranslations();
+                    return true;
+                });
         menuHeading(m.getMenu(),3,"对当前所选图片操作");
         m.getMenu().add(3,m.getMenu().size()+1,0,"撤销上一批标签标注").setOnMenuItemClickListener(i->{undoBatch();return true;});
         SubMenu sorting=m.getMenu().addSubMenu(3,m.getMenu().size()+1,0,"推荐标签排序方式");
@@ -475,7 +539,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
                         loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
-                        result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();
+                        result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();loadTranslations();
                     }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
                 }).setNegativeButton("取消",null).show();
     }
