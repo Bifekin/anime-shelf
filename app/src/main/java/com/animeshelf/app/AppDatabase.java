@@ -48,7 +48,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             if(BuildConfig.AUTO_TAG)AutoTagStore.install(db);
             if(BuildConfig.IMAGE_SEARCH){
                 ImageSearchIndex.install(db);
-                ImageSearchIndex.installSimilarPairs(db);
+                ImageSearchIndex.installSimilarGroups(db);
             }
         }
     }

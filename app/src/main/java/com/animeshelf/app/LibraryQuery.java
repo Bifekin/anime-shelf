@@ -64,6 +64,12 @@ public final class LibraryQuery {
                 }
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.MATCH;if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
+            case "similarImages":
+                if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
+                w+=" AND m.id IN(SELECT media_id FROM similar_image_members WHERE run="+ImageSearchIndex.SIMILAR_RUN
+                        +" AND leader=?) AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE;
+                a.add(Long.toString(id));
+                break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "modelRecommendations":
                 AssistEngine engine=AssistEngine.byId(rule);

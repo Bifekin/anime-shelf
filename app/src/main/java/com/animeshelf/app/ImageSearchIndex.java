@@ -34,15 +34,18 @@ final class ImageSearchIndex {
                 +"width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,summary BLOB,dino_global BLOB,sscd BLOB,dino BLOB,local BLOB)");
     }
 
-    static void installSimilarPairs(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_checked(media_id INTEGER PRIMARY KEY"
-                +" REFERENCES image_search_features(media_id) ON DELETE CASCADE)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_pairs(left_id INTEGER NOT NULL"
-                +" REFERENCES similar_image_checked(media_id) ON DELETE CASCADE,right_id INTEGER NOT NULL"
-                +" REFERENCES similar_image_checked(media_id) ON DELETE CASCADE,kind INTEGER NOT NULL,score REAL NOT NULL,"
-                +" PRIMARY KEY(left_id,right_id),CHECK(left_id<right_id))");
-        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_pairs_right ON similar_image_pairs(right_id)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_pairs_order ON similar_image_pairs(kind DESC,score DESC,left_id,right_id)");
+    static final String SIMILAR_RUN="(SELECT active_run FROM similar_image_state WHERE id=1)";
+    static final String INDEXED_IMAGE="EXISTS(SELECT 1 FROM image_search_features e WHERE e.media_id=m.id AND "
+            +MATCH+" AND e.summary IS NOT NULL)";
+
+    static void installSimilarGroups(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_state(id INTEGER PRIMARY KEY,active_run TEXT NOT NULL,compared INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS similar_image_members(run TEXT NOT NULL,media_id INTEGER NOT NULL"
+                +" REFERENCES image_search_features(media_id) ON DELETE CASCADE,leader INTEGER NOT NULL"
+                +" REFERENCES image_search_features(media_id) ON DELETE CASCADE,PRIMARY KEY(run,media_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_group_order ON similar_image_members(run,leader,media_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_member_media ON similar_image_members(media_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS similar_image_member_leader ON similar_image_members(leader)");
     }
 
     private SQLiteDatabase db() { return library.getWritableDatabase(); }

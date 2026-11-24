@@ -355,6 +355,7 @@ public final class LibraryBackup {
                         if(backup.optBoolean("restoreAssistSettings"))for(String table:ASSIST_TABLES)db.delete(table,null,null);
                     }
                     db.delete("metadata_save_runs",null,null);db.delete("sidecar_receipts",null,null);
+                    if(BuildConfig.IMAGE_SEARCH)db.delete("similar_image_state",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
                     for(String table:TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
                     if(backup.optBoolean("restoreAssistSettings"))for(String table:ASSIST_TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);

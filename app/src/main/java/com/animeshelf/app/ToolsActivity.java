@@ -22,7 +22,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         button("排除、包含文件夹","设置图库显示的文件夹范围和点号排除规则",()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
         section("文件整理");
         button("查找完全相同的文件","校验文件内容并查看重复图片",this::duplicates);
-        if(BuildConfig.IMAGE_SEARCH)button("查找相似图像","逐对查看图库中的相似图片",
+        if(BuildConfig.IMAGE_SEARCH)button("查找相似图像","按组查看图库中的相似图片",
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.SimilarImagesActivity")));
         button("大文件（20MB 以上）","浏览占用空间较大的媒体文件",()->openFilter("large","大文件"));
         button("恢复未完成的文件操作","检查并恢复中断的移动、复制等操作",()->startActivity(new Intent(this,FileRecoveryActivity.class)));

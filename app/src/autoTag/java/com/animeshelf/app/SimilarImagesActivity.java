@@ -21,27 +21,37 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Browses saved pairs. An in-process worker continues across screen rotations. */
+/** Browses saved groups. An in-process worker continues across screen rotations. */
 public final class SimilarImagesActivity extends BaseGalleryActivity {
     private static final int IMPORT_DINO=701, IMPORT_SSCD=702;
     private static final String CHANGED=".SIMILAR_IMAGES_CHANGED";
     private static final ExecutorService searchWorker=Executors.newSingleThreadExecutor();
     private static volatile boolean running,stopping;
     private static volatile String message;
+    private static volatile SimilarImageClusters.Progress progress;
     private final ExecutorService reader=Executors.newSingleThreadExecutor();
     private final LibraryQuery scope=new LibraryQuery();
-    private SimilarImagePairs pairs;
+    private SimilarImageClusters clusters;
     private Button indexButton,refreshButton,previous,next;
     private TextView status,empty,pageNumber;
     private ListView list;
-    private PairAdapter adapter;
-    private SimilarImagePairs.Page displayed;
+    private GroupAdapter adapter;
+    private SimilarImageClusters.Page displayed;
     private int currentPage;
     private volatile int request;
-    private boolean active;
+    private boolean active,indexReloadScheduled;
 
+    private final Runnable reloadAfterIndexChange=()->{indexReloadScheduled=false;reload();};
     private final BroadcastReceiver changes=new BroadcastReceiver(){
-        @Override public void onReceive(Context context,Intent intent){reload();}
+        @Override public void onReceive(Context context,Intent intent){
+            if((getPackageName()+CHANGED).equals(intent.getAction())){
+                renderStatus();
+                if(!running)reload();
+            }else if(!running&&!indexReloadScheduled){
+                indexReloadScheduled=true;
+                status.postDelayed(reloadAfterIndexChange,1000);
+            }
+        }
     };
 
     @Override protected void onCreate(Bundle saved){
@@ -49,7 +59,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onCreate(saved);
         if(!BuildConfig.IMAGE_SEARCH){finish();return;}
         currentPage=saved==null?0:saved.getInt("page");
-        pairs=new SimilarImagePairs(this);
+        clusters=new SimilarImageClusters(this);
         LinearLayout root=TagUi.column(this);
         root.setFitsSystemWindows(true);
         root.addView(SettingsUi.toolbar(this,"查找相似图像"));
@@ -69,7 +79,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         list=new ListView(this);
         list.setDivider(null);
         list.setItemsCanFocus(true);
-        adapter=new PairAdapter();
+        adapter=new GroupAdapter();
         list.setAdapter(adapter);
         empty=SettingsUi.note(this,"");
         root.addView(empty);
@@ -81,7 +91,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         previous=action(pages,"上一页",()->{if(currentPage>0){currentPage--;reload();}});
         pageNumber=Ui.muted(this,"");
         pages.addView(pageNumber);
-        next=action(pages,"下一页",()->{if(displayed!=null&&(currentPage+1L)*SimilarImagePairs.PAGE_SIZE<displayed.count()){currentPage++;reload();}});
+        next=action(pages,"下一页",()->{if(displayed!=null&&(currentPage+1L)*SimilarImageClusters.PAGE_SIZE<displayed.count()){currentPage++;reload();}});
         root.addView(pages);
         pages.setVisibility(View.GONE);
         setContentView(root);
@@ -100,24 +110,22 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override protected void onStart(){
         super.onStart();
-        if(pairs==null)return;
+        if(clusters==null)return;
         active=true;
         IntentFilter filter=new IntentFilter(getPackageName()+CHANGED);
         filter.addAction(getPackageName()+ModelTasks.CHANGED);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(changes,filter);
+        renderStatus();
         reload();
-    }
-
-    @Override protected void onResume(){
-        super.onResume();
-        if(active)reload();
     }
 
     @Override protected void onStop(){
         if(active){
             active=false;
             request++;
+            status.removeCallbacks(reloadAfterIndexChange);
+            indexReloadScheduled=false;
             unregisterReceiver(changes);
         }
         super.onStop();
@@ -141,7 +149,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         reader.execute(()->{
             if(generation!=request)return;
             try{
-                SimilarImagePairs.Page page=pairs.page(requested);
+                SimilarImageClusters.Page page=clusters.page(requested);
                 runOnUiThread(()->{if(active&&!isDestroyed()&&generation==request)render(page);});
             }catch(RuntimeException error){
                 runOnUiThread(()->{if(active&&!isDestroyed()&&generation==request)status.setText("无法读取结果 · "+SidecarManager.message(error));});
@@ -149,34 +157,43 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         });
     }
 
-    private void render(SimilarImagePairs.Page page){
+    private void render(SimilarImageClusters.Page page){
         boolean pageChanged=displayed==null||page.page()!=displayed.page();
         displayed=page;
         currentPage=page.page();
-        adapter.results=page.rows();
+        adapter.results=page.groups();
         adapter.notifyDataSetChanged();
         if(pageChanged)list.setSelection(0);
-        long pages=Math.max(1,(page.count()+SimilarImagePairs.PAGE_SIZE-1)/SimilarImagePairs.PAGE_SIZE);
+        long pages=Math.max(1,(page.count()+SimilarImageClusters.PAGE_SIZE-1)/SimilarImageClusters.PAGE_SIZE);
         ((LinearLayout)pageNumber.getParent()).setVisibility(pages>1?View.VISIBLE:View.GONE);
         pageNumber.setText((currentPage+1L)+" / "+pages);
         previous.setEnabled(currentPage>0);
         next.setEnabled(currentPage+1L<pages);
 
+        renderStatus();
+    }
+
+    private void renderStatus(){
         boolean indexing=ImageSearchService.running();
-        indexButton.setVisibility(indexing||page.coverage().total()>page.coverage().ready()?View.VISIBLE:View.GONE);
+        var page=displayed;
+        var current=progress;
+        indexButton.setVisibility(indexing||page!=null&&page.coverage().total()>page.coverage().ready()?View.VISIBLE:View.GONE);
         indexButton.setText(indexing?"查看索引任务":"补建索引");
-        refreshButton.setText(running?(stopping?"正在停止…":"停止查找"):page.compared()>0?"刷新结果":"开始查找");
-        refreshButton.setEnabled(running?!stopping:page.coverage().ready()>0);
-        String detail="已索引 "+page.coverage().ready()+" / "+page.coverage().total()+" 张"
-                +"  ·  已比对 "+page.compared()+" 张";
-        if(page.count()>0)detail+="\n"+page.count()+" 对相似图像";
-        if(running)detail+="\n正在查找，可先浏览已保存的结果";
-        if(!running&&message!=null)detail+="\n"+message;
+        refreshButton.setText(running?(stopping?"正在停止…":"停止查找"):page!=null&&page.compared()>0?"刷新分组":"开始查找");
+        refreshButton.setEnabled(running?!stopping:page!=null&&page.coverage().ready()>0);
+        String detail=page==null?"正在读取已保存的结果…":"已索引 "+page.coverage().ready()+" / "+page.coverage().total()+" 张"
+                +(page.count()>0?" · "+page.count()+" 组相似图像":"");
+        if(running){
+            if(stopping)detail+="\n正在停止查找…";
+            else if(current==null)detail+="\n正在准备查找…";
+            else if(current.saving())detail+="\n正在保存分组…";
+            else detail+="\n正在比对 "+current.compared()+" / "+current.total()+" 张";
+        }else if(message!=null)detail+="\n"+message;
         status.setText(detail);
-        empty.setText(page.coverage().total()==0?"图库暂无可比对的图片":
+        if(running)empty.setText("已保存的分组会在查找完成后更新");
+        else if(page!=null)empty.setText(page.coverage().total()==0?"图库暂无可比对的图片":
                 page.coverage().ready()==0?"先补建索引，再查找相似图像":
-                running?"正在查找相似图像…":page.compared()==0?"开始查找后会保存匹配结果":
-                page.compared()<page.coverage().ready()?"已比对的图片中没有相似图像，可刷新剩余图片":"没有找到符合条件的相似图像");
+                page.compared()==0?"点「开始查找」为相似图片分组":"没有找到符合条件的相似图像");
     }
 
     private void prepareIndex(){
@@ -197,31 +214,40 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private void refresh(){
         if(running){
             stopping=true;
-            reload();
+            renderStatus();
             return;
         }
         Context app=getApplicationContext();
         running=true;
         stopping=false;
         message=null;
-        reload();
+        progress=null;
+        renderStatus();
         searchWorker.execute(()->{
             long[] notified={0};
+            SimilarImageClusters store=new SimilarImageClusters(app);
+            boolean complete=false;
             try{
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-                new SimilarImagePairs(app).refresh(()->stopping,()->{
+                store.refresh(()->stopping,update->{
+                    boolean first=progress==null;
+                    progress=update;
                     long now=android.os.SystemClock.elapsedRealtime();
-                    if(now-notified[0]>=1200){notifyChanged(app);notified[0]=now;}
+                    if(first||update.saving()||now-notified[0]>=450){notifyChanged(app);notified[0]=now;}
                 });
+                complete=true;
+                message=null;
             }catch(InterruptedException cancelled){
-                message="已停止，已比对的结果已保存";
+                message="查找已停止，仍可浏览上次完成的分组";
             }catch(Exception error){
                 message="查找失败 · "+SidecarManager.message(error);
             }finally{
                 stopping=false;
                 running=false;
+                progress=null;
                 notifyChanged(app);
             }
+            if(complete)store.removeLegacyPairs();
         });
     }
 
@@ -229,48 +255,57 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         context.sendBroadcast(new Intent(context.getPackageName()+CHANGED).setPackage(context.getPackageName()));
     }
 
-    private void open(SimilarImagePairs.Result pair,int position){
-        long[] ids={pair.left().id,pair.right().id};
-        startActivity(new Intent(this,ViewerActivity.class).putExtra("ids",ids).putExtra("index",position)
-                .putExtra("imageSearchScope",scope.json()));
+    private void openGroup(SimilarImageClusters.Group group){
+        startActivity(new Intent(this,GalleryActivity.class).putExtra("query",SimilarImageClusters.groupQuery(group.leader()).json())
+                .putExtra("title","相似图像 · "+group.count()+" 张"));
     }
 
-    private final class PairAdapter extends BaseAdapter {
-        private List<SimilarImagePairs.Result> results=Collections.emptyList();
+    private void openImage(SimilarImageClusters.Group group,Models.MediaItem media){
+        startActivity(new Intent(this,ViewerActivity.class).putExtra("query",SimilarImageClusters.groupQuery(group.leader()).json())
+                .putExtra("selectedId",media.id).putExtra("imageSearchScope",scope.json()));
+    }
+
+    private final class GroupAdapter extends BaseAdapter {
+        private List<SimilarImageClusters.Group> results=Collections.emptyList();
         @Override public int getCount(){return results.size();}
-        @Override public SimilarImagePairs.Result getItem(int position){return results.get(position);}
-        @Override public long getItemId(int position){return position;}
-        @Override public boolean isEnabled(int position){return false;}
+        @Override public SimilarImageClusters.Group getItem(int position){return results.get(position);}
+        @Override public long getItemId(int position){return getItem(position).leader();}
+        @Override public boolean hasStableIds(){return true;}
 
         @Override public View getView(int position,View recycled,ViewGroup parent){
-            PairCard card=recycled instanceof PairCard?(PairCard)recycled:new PairCard();
-            SimilarImagePairs.Result pair=getItem(position);
-            card.evidence.setText(switch(pair.kind()){
-                case SimilarImagePairs.FILE_IDENTICAL->"文件内容相同";
-                case SimilarImagePairs.HIGH->"画面高度相近";
-                default->"画面相近";
-            });
-            card.left.bind(pair.left(),()->open(pair,0));
-            card.right.bind(pair.right(),()->open(pair,1));
+            GroupCard card=recycled instanceof GroupCard?(GroupCard)recycled:new GroupCard();
+            SimilarImageClusters.Group group=getItem(position);
+            card.open.setText("查看本组 "+group.count()+" 张图片");
+            card.open.setOnClickListener(view->openGroup(group));
+            for(int i=0;i<card.tiles.length;i++){
+                ImageTile tile=card.tiles[i];
+                boolean visible=i<group.previews().size();
+                tile.setVisibility(visible?View.VISIBLE:View.INVISIBLE);
+                if(visible){
+                    Models.MediaItem media=group.previews().get(i);
+                    tile.bind(media,()->openImage(group,media));
+                }
+            }
             return card;
         }
     }
 
-    private final class PairCard extends LinearLayout {
-        final TextView evidence;
-        final ImageTile left=new ImageTile(),right=new ImageTile();
-        PairCard(){
+    private final class GroupCard extends LinearLayout {
+        final Button open;
+        final ImageTile[] tiles={new ImageTile(),new ImageTile(),new ImageTile()};
+        GroupCard(){
             super(SimilarImagesActivity.this);
             setOrientation(VERTICAL);
             setPadding(dp(16),dp(6),dp(16),dp(12));
-            evidence=Ui.muted(SimilarImagesActivity.this,"");
-            evidence.setTextSize(13);
-            addView(evidence);
+            open=Ui.button(SimilarImagesActivity.this,"");
+            open.setAllCaps(false);
+            addView(open,new LayoutParams(-1,dp(44)));
             LinearLayout images=new LinearLayout(SimilarImagesActivity.this);
-            LayoutParams first=new LayoutParams(0,-2,1);
-            first.rightMargin=dp(8);
-            images.addView(left,first);
-            images.addView(right,new LayoutParams(0,-2,1));
+            for(int i=0;i<tiles.length;i++){
+                LayoutParams size=new LayoutParams(0,-2,1);
+                if(i<tiles.length-1)size.rightMargin=dp(6);
+                images.addView(tiles[i],size);
+            }
             addView(images);
             SettingsUi.divider(this);
         }
@@ -284,7 +319,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             setOrientation(VERTICAL);
             image=new ImageView(SimilarImagesActivity.this);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            addView(image,new LayoutParams(-1,dp(132)));
+            addView(image,new LayoutParams(-1,dp(96)));
             name=Ui.title(SimilarImagesActivity.this,"",13);
             folder=Ui.muted(SimilarImagesActivity.this,"");
             for(TextView label:new TextView[]{name,folder}){
@@ -298,7 +333,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             name.setText(item.name);
             folder.setText(FolderUtils.normalize(item.relativePath));
             setContentDescription(item.name+"，"+folder.getText()+"，打开大图");
-            ThumbnailLoader.get(SimilarImagesActivity.this).load(item,image,320);
+            ThumbnailLoader.get(SimilarImagesActivity.this).load(item,image,160);
             setOnClickListener(view->open.run());
         }
     }
