@@ -8,28 +8,19 @@ import android.database.sqlite.SQLiteStatement;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Builds one membership per image and publishes complete runs without blocking result readers. */
 final class SimilarImageClusters {
-    static final int PAGE_SIZE=24;
     private static final int BATCH=128;
     private static final String FEATURES=" FROM image_search_features e CROSS JOIN media m WHERE m.id=e.media_id"
             +" AND "+ImageSearchIndex.MATCH+" AND "+AutoTagStore.LIVE+" AND e.summary IS NOT NULL";
-    private static final String VISIBLE=" FROM similar_image_members g CROSS JOIN media m"
-            +" WHERE g.run="+ImageSearchIndex.SIMILAR_RUN+" AND m.id=g.media_id"
-            +" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE;
-
-    record Group(long leader,int count,List<Models.MediaItem> previews) {}
-    record Page(List<Group> groups,int count,int page,int compared,ImageSearchIndex.Coverage coverage) {}
+    record Status(int compared,ImageSearchIndex.Coverage coverage) {}
     record Progress(int compared,int total,boolean saving) {}
     private record Membership(SimilarImageMatcher.Image image,SimilarImageMatcher.Leader leader) {}
-    private record Preview(long leader,int count,List<Long> ids) {}
     private final Context context;
     private final ImageSearchIndex index;
     private final LibraryQuery scope=new LibraryQuery();
@@ -49,38 +40,18 @@ final class SimilarImageClusters {
         return query;
     }
 
-    Page page(int requested){
-        String grouped=VISIBLE+" GROUP BY g.leader HAVING COUNT(*)>=2";
-        int count=scalar("SELECT COUNT(*) FROM (SELECT g.leader"+grouped+")");
-        int page=Math.min(Math.max(0,requested),Math.max(0,(count-1)/PAGE_SIZE));
-        List<Preview> previews=new ArrayList<>();
-        List<Long> ids=new ArrayList<>();
-        try(Cursor rows=db().rawQuery("SELECT g.leader,COUNT(*)"+grouped+" ORDER BY g.leader LIMIT "+PAGE_SIZE+" OFFSET ?",
-                new String[]{Integer.toString(page*PAGE_SIZE)})){
-            while(rows.moveToNext()){
-                long leader=rows.getLong(0);
-                List<Long> group=new ArrayList<>(3);
-                try(Cursor members=db().rawQuery("SELECT g.media_id"+VISIBLE+" AND g.leader=?"
-                        +" ORDER BY g.media_id LIMIT 3",new String[]{Long.toString(leader)})){
-                    while(members.moveToNext())group.add(members.getLong(0));
-                }
-                ids.addAll(group);
-                previews.add(new Preview(leader,rows.getInt(1),group));
-            }
-        }
-        Map<Long,Models.MediaItem> media=new HashMap<>();
-        for(Models.MediaItem item:index.media(scope,ids))media.put(item.id,item);
-        List<Group> groups=new ArrayList<>(previews.size());
-        for(Preview preview:previews){
-            List<Models.MediaItem> available=new ArrayList<>(3);
-            for(long id:preview.ids){
-                Models.MediaItem item=media.get(id);
-                if(item!=null)available.add(item);
-            }
-            if(!available.isEmpty())groups.add(new Group(preview.leader,preview.count,available));
-        }
+    static LibraryQuery gridQuery(){
+        LibraryQuery query=new LibraryQuery();
+        query.mode="similarClusters";
+        query.grouping=MediaSections.SIMILAR_GROUPS;
+        query.sort=MediaSections.SIMILAR_GROUPS;
+        query.categoryCover=false;
+        return query;
+    }
+
+    Status status(){
         int compared=scalar("SELECT COALESCE((SELECT compared FROM similar_image_state WHERE id=1),0)");
-        return new Page(groups,count,page,compared,index.coverage(scope));
+        return new Status(compared,index.coverage(scope));
     }
 
     private int scalar(String sql){

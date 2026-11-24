@@ -14,10 +14,12 @@ import java.util.List;
 import java.util.Set;
 
 public class MediaAdapter extends BaseAdapter {
+    private static final java.util.regex.Pattern EMULATED_ROOT=java.util.regex.Pattern.compile("^/storage/emulated/[0-9]+/");
 
     private final Context context;
     private final ThumbnailLoader loader;
     private final boolean animatePress;
+    private boolean showShortPaths;
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
     private boolean selectionMode;
@@ -31,6 +33,18 @@ public class MediaAdapter extends BaseAdapter {
         this.context = context;
         this.loader = ThumbnailLoader.get(context);
         this.animatePress = animatePress;
+    }
+
+    void showShortPaths(boolean enabled){
+        showShortPaths=enabled;
+    }
+
+    static String shortPath(Models.MediaItem item){
+        String path=item.path;
+        if(path!=null&&!path.isEmpty())return EMULATED_ROOT.matcher(path).replaceFirst("");
+        String folder=item.relativePath;
+        if(folder==null||folder.isEmpty())return item.name;
+        return folder.endsWith("/")?folder+item.name:folder+"/"+item.name;
     }
 
     public void setItems(List<Models.MediaItem> list) {
@@ -134,9 +148,16 @@ public class MediaAdapter extends BaseAdapter {
         if(item.offline){image.setTag(null);image.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xff252936));}
         else loader.load(item,image,320);
         boolean showFilename=context.getSharedPreferences("display",0).getBoolean("showFilenames",false);
-        ThumbnailDecorations.bind(v,item,side,!showFilename,true);
-        TextView filename=v.findViewById(R.id.mediaFilename);filename.setText(item.name);
-        filename.setVisibility(showFilename?View.VISIBLE:View.GONE);
+        ThumbnailDecorations.bind(v,item,side,!showFilename&&!showShortPaths,true);
+        TextView filename=v.findViewById(R.id.mediaFilename);
+        String caption=item.name;
+        if(showShortPaths){
+            caption=shortPath(item);
+            int slash=caption.lastIndexOf('/');
+            if(showFilename&&slash>=0)caption=caption.substring(0,slash+1)+"\n"+item.name;
+        }
+        filename.setText(caption);
+        filename.setVisibility(showFilename||showShortPaths?View.VISIBLE:View.GONE);
         boolean sel = selectionMode && selected.contains(item.id);
         overlay.setVisibility(sel ? View.VISIBLE : View.GONE);
         v.setSelected(sel);v.setActivated(sel);

@@ -2,12 +2,19 @@ package com.animeshelf.app;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -38,19 +45,19 @@ public class DuplicateFilesTest {
             query=LibraryQuery.parse(launched.getStringExtra("query"));
             assertEquals("duplicates",query.mode);
         }
-        try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,launched).setup()){
+        try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,launched).setup().visible()){
             GalleryActivity gallery=host.get();
-            MediaBrowseTest access=new MediaBrowseTest();
-            java.util.concurrent.ExecutorService worker=(java.util.concurrent.ExecutorService)access.field(gallery,"io");
-            worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-            PagedGrid pager=(PagedGrid)access.field(gallery,"pager");
-            access.drain(pager);
+            assertNotNull(ActivitySmokeTest.text(gallery.findViewById(R.id.empty),"正在载入查找结果"));
+            PagedGrid pager=drain(gallery);
             assertEquals(2,pager.total);
             MediaGridView grid=gallery.findViewById(R.id.grid);
-            assertEquals(android.view.View.VISIBLE,grid.getVisibility());
+            assertEquals(View.VISIBLE,grid.getVisibility());
             assertEquals(2,grid.getAdapter().getCount());
             assertTrue(((MediaSections.Row)grid.getAdapter().getItem(0)).header);
+            assertTrue(((android.widget.BaseAdapter)grid.getAdapter()).isEnabled(0));
+            View header=grid.getAdapter().getView(0,null,grid);
+            assertTrue(header.hasOnClickListeners());
+            assertTrue(grid.performItemClick(header,0,grid.getAdapter().getItemId(0)));
         }
         assertEquals(Arrays.asList(a.id,b.id),query.ids(fixture.db));
         query.grouping="duplicates";
@@ -61,13 +68,82 @@ public class DuplicateFilesTest {
         assertTrue(rows.get(0).header);
         assertEquals(2,rows.get(0).count);
         assertEquals(2,rows.get(1).end);
-        Files.write(new File(b.path).toPath(),new byte[]{5,6});
+        AtomicInteger reused=new AtomicInteger();
+        assertEquals(0,DuplicateFiles.verify(fixture.context,fixture.db,reused::set));
+        assertEquals(0,reused.get());
+        var changed=new File(b.path).toPath();
+        Files.write(changed,new byte[]{5,6});
+        Files.setLastModifiedTime(changed,FileTime.fromMillis(b.dateModified+3000));
+        try(var reopened=Robolectric.buildActivity(GalleryActivity.class,launched).setup()){
+            assertEquals(2,drain(reopened.get()).total);
+        }
         assertEquals(0,DuplicateFiles.verify(fixture.context,fixture.db,n->{}));
         assertEquals(Collections.emptyList(),query.ids(fixture.db));
+        try(var empty=Robolectric.buildActivity(GalleryActivity.class,launched).setup()){
+            assertEquals(0,drain(empty.get()).total);
+            assertNotNull(ActivitySmokeTest.text(empty.get().findViewById(R.id.empty),"没有找到完全相同的文件"));
+        }
         try(android.database.Cursor row=fixture.db.getReadableDatabase().rawQuery("SELECT hash FROM media WHERE id=?",
                 new String[]{Long.toString(b.id)})){
             assertTrue(row.moveToFirst());assertEquals("migration-proof",row.getString(0));
         }
+    }
+
+    @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi")
+    public void headersRemainTappableWhereTheFastScrollerOverlaps()throws Exception{
+        LibraryDatabaseTest fixture=new LibraryDatabaseTest();
+        fixture.setup();
+        for(int group=0;group<12;group++){
+            media(fixture,"copy-"+group+"-a.jpg",new byte[]{(byte)group});
+            media(fixture,"copy-"+group+"-b.jpg",new byte[]{(byte)group});
+        }
+        DuplicateFiles.verify(fixture.context,fixture.db,n->{});
+        LibraryQuery query=new LibraryQuery();
+        query.mode="duplicates";
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var activity=host.get();
+            MediaGridView grid=new MediaGridView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            java.util.ArrayList<String> selected=new java.util.ArrayList<>();
+            grid.setGroupMenu((key,view)->selected.add(key));
+            activity.setContentView(grid,new android.view.ViewGroup.LayoutParams(360,540));
+            host.visible();
+            Object attachInfo=org.robolectric.util.ReflectionHelpers.getField(grid,"mAttachInfo");
+            org.robolectric.util.ReflectionHelpers.setField(attachInfo,"mInTouchMode",true);
+            query.sort="duplicates";
+            query.grouping="duplicates";
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,count->{})){
+                pager.load(query);
+                new MediaBrowseTest().drain(pager);
+                GalleryInteractionTest.layout(grid,360,540);
+                String first=((MediaSections.Row)grid.getAdapter().getItem(0)).key;
+                assertEquals(0,grid.pointToPosition(350,20));
+                long now=SystemClock.uptimeMillis();
+                MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,350,20,0);
+                MotionEvent up=MotionEvent.obtain(now,now+20,MotionEvent.ACTION_UP,350,20,0);
+                try{
+                    assertTrue(pager.fastScroll.touch(down));
+                    assertTrue(pager.fastScroll.touch(up));
+                    assertEquals(List.of(first),selected);
+                }finally{
+                    down.recycle();
+                    up.recycle();
+                }
+            }
+        }
+    }
+
+    private PagedGrid drain(GalleryActivity activity)throws Exception{
+        MediaBrowseTest access=new MediaBrowseTest();
+        ExecutorService worker=(ExecutorService)access.field(activity,"io");
+        for(int i=0;i<2;i++){
+            worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        }
+        PagedGrid pager=(PagedGrid)access.field(activity,"pager");
+        access.drain(pager);
+        return pager;
     }
 
     private Models.MediaItem media(LibraryDatabaseTest fixture,String name,byte[] data)throws Exception{

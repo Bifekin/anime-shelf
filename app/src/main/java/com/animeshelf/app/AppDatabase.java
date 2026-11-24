@@ -750,6 +750,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
         int duplicateHash=c.getColumnIndex("duplicate_hash");
         if(duplicateHash>=0)m.hash=c.getString(duplicateHash);
+        int similarLeader=c.getColumnIndex("similar_leader");
+        if(similarLeader>=0)m.similarLeader=c.getLong(similarLeader);
         m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
         m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));

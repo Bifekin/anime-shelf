@@ -42,7 +42,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private SidecarManager sidecar;
     private PagedGrid pager;private LinearLayout selectionTop;private int childrenGeneration;
-    private boolean checkingDuplicates;
+    private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
 
     @Override
@@ -116,7 +116,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         showChildren();
         if(duplicateResults()){
             grid.setGroupMenu(this::duplicateGroupMenu);
-            checkDuplicates();
+            openDuplicateResults();
         }else load();
     }
 
@@ -173,15 +173,42 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private boolean duplicateResults(){return "duplicates".equals(mode);}
 
-    private void checkDuplicates(){
-        if(checkingDuplicates)return;
-        checkingDuplicates=true;
-        unreadableDuplicates=0;
-        ((TextView)empty.getChildAt(0)).setText("正在查找完全相同的文件");
-        TextView hint=findViewById(R.id.emptyHint);
-        hint.setText("正在核对文件内容…");
+    private void openDuplicateResults(){
+        readingDuplicateCache=true;
+        duplicateStatus("正在载入查找结果","");
+        io.execute(()->{
+            try{
+                Integer saved=DuplicateFiles.saved(db);
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    readingDuplicateCache=false;
+                    if(saved==null)checkDuplicates();
+                    else{
+                        unreadableDuplicates=saved;
+                        load();
+                    }
+                });
+            }catch(Exception error){runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                readingDuplicateCache=false;
+                duplicateStatus("无法读取查找结果",SidecarManager.message(error));
+            });}
+        });
+    }
+
+    private void duplicateStatus(String title,String message){
+        ((TextView)empty.getChildAt(0)).setText(title);
+        ((TextView)findViewById(R.id.emptyHint)).setText(message);
         empty.setVisibility(View.VISIBLE);
         grid.setVisibility(View.GONE);
+    }
+
+    private void checkDuplicates(){
+        if(checkingDuplicates||readingDuplicateCache)return;
+        checkingDuplicates=true;
+        unreadableDuplicates=0;
+        duplicateStatus("正在查找完全相同的文件","正在核对文件内容…");
+        TextView hint=findViewById(R.id.emptyHint);
         updateSelection();
         io.execute(()->{
             try{
@@ -207,7 +234,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     }
 
     private void duplicateGroupMenu(String hash,View anchor){
-        if(checkingDuplicates||adapter.isSelectionMode())return;
+        if(checkingDuplicates)return;
         ToolbarChoices.choose(this,anchor,new String[]{"合并此组标签"},-1,index->{
             LibraryQuery query=new LibraryQuery();
             query.mode="duplicates";
@@ -240,22 +267,38 @@ public class GalleryActivity extends BaseGalleryActivity {
     void selectAlbum(Models.Album album){if(adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}albumSelection.toggle(album);}
     AlbumSelection albumSelection(List<Models.Album> albums){if(albumSelection==null){albumSelection=new AlbumSelection(this,findViewById(R.id.title),()->grid.invalidateViews(),this::showChildren);albumSelection.restore(savedAlbumSelection);savedAlbumSelection=null;}albumSelection.rows(albums);return albumSelection;}
     private void load() {
-        if(checkingDuplicates)return;
-        if(pager==null)pager=new PagedGrid(this,grid,adapter,count->{
-            if(checkingDuplicates)return;
-            ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
-            if(duplicateResults()){
-                ((TextView)empty.getChildAt(0)).setText(filename.isEmpty()?"没有找到完全相同的文件":"没有符合搜索条件的文件");
-                ((TextView)findViewById(R.id.emptyHint)).setText(unreadableDuplicates==0?"":"有 "+unreadableDuplicates+" 个文件无法校验");
-            }
-            empty.setVisibility(count==0&&duplicateResults()?View.VISIBLE:View.GONE);grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);updateSelection();
-        });
+        if(checkingDuplicates||readingDuplicateCache)return;
+        if(pager==null){
+            pager=new PagedGrid(this,grid,adapter,count->{
+                if(checkingDuplicates||duplicateResults()&&!pager.ready())return;
+                ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
+                if(duplicateResults()){
+                    if(count==0){
+                        duplicateStatus(filename.isEmpty()?"没有找到完全相同的文件":"没有符合搜索条件的文件",
+                                unreadableDuplicates==0?"":"有 "+unreadableDuplicates+" 个文件无法校验");
+                    }else{
+                        empty.setVisibility(View.GONE);
+                        grid.setVisibility(View.VISIBLE);
+                    }
+                }else{
+                    empty.setVisibility(View.GONE);
+                    grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);
+                }
+                updateSelection();
+            });
+            if(duplicateResults())pager.onLoadError(error->duplicateStatus("无法读取查找结果",SidecarManager.message(error)));
+        }
         LibraryQuery q=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(!getIntent().hasExtra("query")){q.categoryCover=true;q.mode=mode;q.id=id;q.folder=folderPath==null?"":folderPath;q.filter=filter;q.rule=ruleJson==null?"":ruleJson;}
         q.filename=filename;
         if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";}
         else DisplayOptions.apply(this,q);
-        pager.filter(q);
+        if(duplicateResults()){
+            if(adapter.getCount()==0||grid.getVisibility()!=View.VISIBLE){
+                duplicateStatus("正在载入查找结果","");
+                pager.load(q);
+            }else pager.filter(q);
+        }else pager.filter(q);
     }
 
     private void updateSelection() {

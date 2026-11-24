@@ -81,6 +81,8 @@ final class MediaFastScroll {
             if(armed&&action!=MotionEvent.ACTION_CANCEL&&index>=0){
                 update(event.getY(index));
                 if(moved)seek(true);
+            }else if(!armed&&pressed!=null&&action==MotionEvent.ACTION_UP){
+                grid.performGroupTap(pressed,event);
             }
             reset();
         }

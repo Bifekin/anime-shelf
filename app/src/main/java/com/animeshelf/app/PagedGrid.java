@@ -24,6 +24,7 @@ public final class PagedGrid implements AutoCloseable {
     private boolean busy,closed,initialized;
     private ScrollIndex index=new ScrollIndex();
     private java.text.SimpleDateFormat dateLabel;
+    private java.util.function.Consumer<Exception> loadError;
 
     private static final class ScrollIndex {
         final List<Long> ids=new ArrayList<>();
@@ -73,6 +74,9 @@ public final class PagedGrid implements AutoCloseable {
     public void refreshVisible(MediaGridView grid){
         if(!closed&&initialized)reload(query,true);
     }
+
+    boolean ready(){return initialized;}
+    void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
 
     private void reload(LibraryQuery source,boolean preserve){
         int token=++generation;
@@ -296,7 +300,7 @@ public final class PagedGrid implements AutoCloseable {
             if(!current(token))return;
             busy=false;pendingSeek=-1;
             initialized=selectionToken!=null;
-            Ui.toast(activity,SidecarManager.message(error));
+            if(loadError==null)Ui.toast(activity,SidecarManager.message(error));else loadError.accept(error);
         });
     }
 
