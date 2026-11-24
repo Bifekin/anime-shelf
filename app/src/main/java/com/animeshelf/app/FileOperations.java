@@ -587,6 +587,10 @@ public class FileOperations {
     public int recover(TaskUi.Progress p)throws Exception{
         try{return recoverFor(0,p);}finally{flushMediaChanges();}
     }
+    static int recoverableCount(Context context){
+        return (int)android.database.DatabaseUtils.longForQuery(AppDatabase.get(context).getReadableDatabase(),
+                "SELECT COUNT(*) FROM file_journal WHERE "+RECOVERABLE,null);
+    }
     int recoverFor(long mediaId,TaskUi.Progress p)throws Exception{
         synchronized(SidecarManager.LOCK){
         int recovered=0;List<Object[]> jobs=new ArrayList<>();

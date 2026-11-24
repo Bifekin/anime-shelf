@@ -51,7 +51,7 @@ android {
         imageSearch {
             initWith autoTagGpu
             applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.10'
+            versionNameSuffix '-image-search.11'
             manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
         }
         release {
@@ -105,7 +105,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag
     variant.outputs.each { it.versionCode.set(125) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(135) }
+    variant.outputs.each { it.versionCode.set(136) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }

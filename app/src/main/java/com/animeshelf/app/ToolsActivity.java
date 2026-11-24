@@ -25,7 +25,6 @@ public class ToolsActivity extends BaseGalleryActivity {
         if(BuildConfig.IMAGE_SEARCH)button("查找相似图像","按组查看图库中的相似图片",
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.SimilarImagesActivity")));
         button("大文件（20MB 以上）","浏览占用空间较大的媒体文件",()->openFilter("large","大文件"));
-        button("恢复未完成的文件操作","检查并恢复中断的移动、复制等操作",()->startActivity(new Intent(this,FileRecoveryActivity.class)));
         section("图库备份");button("备份和还原","保存图库设置、缩略图与识别数据",this::backupHome);
         section("显示与存储");
         String theme=getSharedPreferences("display",0).getString("theme","dark");
