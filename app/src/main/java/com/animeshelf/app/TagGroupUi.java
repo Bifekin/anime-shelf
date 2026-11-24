@@ -7,7 +7,7 @@ public final class TagGroupUi {
     static TagGroups store(Activity a){return new TagGroups(AppDatabase.get(a));}
     public static String label(Activity a,long id){
         if(id==TagGroups.ALL)return "全部标签";if(id==TagGroups.UNGROUPED)return "未分组标签";
-        for(TagGroups.Group g:store(a).groups())if(g.id==id)return g.name;return "全部标签";
+        String name=store(a).name(id);return name==null?"全部标签":name;
     }
     public static void chooseFilter(Activity a,Consumer<Long> selected){
         chooseFilter(a,TagGroups.ALL,selected);
@@ -16,7 +16,7 @@ public final class TagGroupUi {
         chooseFilter(a,a.findViewById(R.id.title)==null?a.getWindow().getDecorView():a.findViewById(R.id.title),current,selected);
     }
     public static android.widget.PopupWindow chooseFilter(Activity a,android.view.View anchor,long current,Consumer<Long> selected){
-        List<Long> ids=new ArrayList<>();List<String> names=new ArrayList<>();ids.add(TagGroups.ALL);names.add("全部标签");ids.add(TagGroups.UNGROUPED);names.add("未分组标签");for(TagGroups.Group g:store(a).groups()){ids.add(g.id);names.add(g.name);}
+        List<Long> ids=new ArrayList<>();List<String> names=new ArrayList<>();ids.add(TagGroups.ALL);names.add("全部标签");ids.add(TagGroups.UNGROUPED);names.add("未分组标签");for(TagGroups.Group g:store(a).filterGroups()){ids.add(g.id);names.add(g.name);}
         return ToolbarChoices.choose(a,anchor,names.toArray(new String[0]),ids.indexOf(current),index->selected.accept(ids.get(index)));
     }
     /** Annotation shortcuts contain only real groups and do not reserve space for check marks. */

@@ -56,10 +56,21 @@ final class CategoryOrderEditor {
         put(db.getWritableDatabase(),key(category,group),order.toString());
     }
     private static String key(String category,long group){return "tag".equals(category)?TAG_ORDER+group:FOLDER_ORDER;}
-    static <T> Comparator<T> ranked(AppDatabase db,String key,Function<T,String> identity,boolean ascending){
+    private static Map<String,Integer> ranks(AppDatabase db,String key){
         Map<String,Integer> ranks=new HashMap<>();
         JSONArray order=order(db.getReadableDatabase(),key);
         for(int n=0;n<order.length();n++)ranks.putIfAbsent(order.optString(n),n);
+        return ranks;
+    }
+    static Map<Long,Integer> tagRanks(AppDatabase db,long group){
+        Map<Long,Integer> result=new HashMap<>();
+        ranks(db,TAG_ORDER+group).forEach((id,rank)->{
+            try{result.put(Long.parseLong(id),rank);}catch(NumberFormatException ignored){}
+        });
+        return result;
+    }
+    static <T> Comparator<T> ranked(AppDatabase db,String key,Function<T,String> identity,boolean ascending){
+        Map<String,Integer> ranks=ranks(db,key);
         return Comparator.comparingInt(item->{
             Integer rank=ranks.get(identity.apply(item));
             return rank==null?Integer.MAX_VALUE:ascending?rank:-rank;

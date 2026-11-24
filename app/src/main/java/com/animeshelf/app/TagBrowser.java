@@ -9,20 +9,23 @@ import java.util.function.Consumer;
 
 /** F-Stop inspired cover catalog with independent grouping, sorting and presentation. */
 public final class TagBrowser extends LinearLayout {
+    static final java.util.concurrent.ExecutorService catalogWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     final Activity activity;final AppDatabase db;final SharedPreferences prefs;final GridView grid;final TagAdapter adapter;
     final TextView count,empty;final Button groupButton;final EditText search;
     long catalogGroup=TagGroups.ALL;
+    private TagCatalog.SortOrder catalogOrder;
+    String groupLabel;
     List<Models.Tag> catalog=Collections.emptyList();
     Map<Long,List<String>> searchTerms=Collections.emptyMap();
     TagHeader header;boolean searchExpanded;
-    final Consumer<Long> groupChanged;long group;int generation;boolean disposed;
+    final Consumer<Long> groupChanged;long group;volatile int generation;boolean disposed;
     Runnable selectionChanged=()->{};
     public TagBrowser(Activity a,AppDatabase database,long selected,Consumer<Long> changed){
         this(a,database,selected,"",false,changed);
     }
     public TagBrowser(Activity a,AppDatabase database,long selected,String initialSearch,boolean searchVisible,Consumer<Long> changed){
         super(a);activity=a;db=database;group=selected;groupChanged=changed;prefs=a.getSharedPreferences("display",0);setOrientation(VERTICAL);setBackgroundColor(a.getColor(R.color.ink));
-        boolean exists=group<=0;for(TagGroups.Group g:new TagGroups(db).groups())if(g.id==group)exists=true;if(!exists){group=TagGroups.ALL;changed.accept(group);}
+        groupLabel=initialLabel(group);
         searchExpanded=searchVisible||!initialSearch.isEmpty();
         groupButton=Ui.button(a,"");groupButton.setAllCaps(false);groupButton.setTextSize(16);groupButton.setTextColor(android.graphics.Color.WHITE);groupButton.setMinWidth(0);groupButton.setMinimumWidth(0);groupButton.setPadding(0,0,0,0);groupButton.setSingleLine(true);groupButton.setEllipsize(android.text.TextUtils.TruncateAt.END);groupButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",android.graphics.Color.WHITE);
@@ -40,13 +43,20 @@ public final class TagBrowser extends LinearLayout {
         grid.setOnItemLongClickListener((parent,v,position,id)->{Models.Tag t=adapter.getItem(position);if(t.id==0)return false;
             adapter.selecting=true;toggle(t.id);return true;});
         search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int x,int b,int n){}public void onTextChanged(CharSequence s,int x,int before,int n){filterRows();if(adapter.getCount()>0)grid.setSelection(0);}public void afterTextChanged(Editable e){}});
-        reload();
+        updatePresentation();
     }
-    void attachHeader(TextView title){header=new TagHeader(activity,this,title);}
+    void attachHeader(TextView title){header=new TagHeader(activity,this,title);reload();}
     void detachHeader(){if(header!=null)header.detach();}
     boolean searchVisible(){return searchExpanded;}
     PopupWindow chooseGroup(){
-        return TagGroupUi.chooseFilter(activity,groupButton,group,id->{group=id;groupChanged.accept(id);reload();});
+        return TagGroupUi.chooseFilter(activity,groupButton,group,id->{
+            if(group!=id){
+                group=id;
+                groupLabel=initialLabel(id);
+                groupChanged.accept(id);
+            }
+            reload();
+        });
     }
     boolean isSelecting(){return adapter.selecting;}
     void toggle(long id){if(id<=0)return;if(!adapter.selected.remove(id))adapter.selected.add(id);updateSelection();}
@@ -91,69 +101,121 @@ public final class TagBrowser extends LinearLayout {
         });
         menu.show();return menu;
     }
+    private static String initialLabel(long group){
+        if(group==TagGroups.ALL)return "全部标签";
+        if(group==TagGroups.UNGROUPED)return "未分组标签";
+        return "标签组";
+    }
     public void reload(){
         if(disposed)return;
-        boolean found=group<=0;
-        for(TagGroups.Group g:new TagGroups(db).groups())if(g.id==group)found=true;
-        if(!found){group=TagGroups.ALL;groupChanged.accept(group);}
-        if(header!=null)header.render();
         int token=++generation;
-        long selected=group;
-        String sort=prefs.getString("tagSort","name");
-        boolean asc=prefs.getBoolean("tagAscending",true),untagged=prefs.getBoolean("showUntaggedTag",true);
-        adapter.presentation(CategoryView.TAGS.configure(grid));
-        TaskUi.worker.execute(()->{
+        long requested=group;
+        boolean untagged=prefs.getBoolean("showUntaggedTag",true);
+        long[] selected=selectedIds();
+        if(catalogOrder==null||catalogGroup!=requested){
+            filterRows();
+            if(header!=null)header.render();
+        }
+        catalogWorker.execute(()->{
+            if(generation!=token)return;
             try{
-                List<Models.Tag> rows=TagCatalog.load(db,selected,"",sort,asc,untagged);
-                Map<Long,List<String>> terms=new HashMap<>();
-                for(Models.Tag tag:rows)terms.put(tag.id,new ArrayList<>(Collections.singletonList(tag.name.toLowerCase(Locale.ROOT))));
-                if(terms.containsKey(0L))terms.get(0L).add("未标注");
-                Set<Long> valid=new HashSet<>();
-                try(android.database.Cursor c=db.getReadableDatabase().rawQuery(
-                        "SELECT t.id,a.alias FROM tags t LEFT JOIN tag_aliases a ON a.tag_id=t.id",null)){
-                    while(c.moveToNext()){
-                        long id=c.getLong(0);
-                        valid.add(id);
-                        List<String> aliases=terms.get(id);
-                        if(aliases!=null&&!c.isNull(1))aliases.add(c.getString(1).toLowerCase(Locale.ROOT));
-                    }
-                }
+                String name=requested<=0?initialLabel(requested):new TagGroups(db).name(requested);
+                long loaded=name==null?TagGroups.ALL:requested;
+                String label=name==null?initialLabel(loaded):name;
+                List<Models.Tag> rows=TagCatalog.read(db,loaded,"",untagged);
+                TagCatalog.SortOrder order=new TagCatalog.SortOrder(db,loaded,rows);
+                Map<Long,List<String>> terms=TagCatalog.searchTerms(db,loaded,rows);
+                Set<Long> missing=missingTags(selected,terms);
+                String sort=prefs.getString("tagSort","name");
+                boolean ascending=prefs.getBoolean("tagAscending",true);
+                order.apply(rows,sort,ascending);
                 activity.runOnUiThread(()->{
                     if(disposed||generation!=token||activity.isFinishing())return;
-                    catalogGroup=selected;
+                    if(group!=loaded){group=loaded;groupChanged.accept(group);}
+                    groupLabel=label;
+                    catalogGroup=loaded;
                     catalog=rows;
+                    catalogOrder=order;
                     searchTerms=terms;
-                    adapter.selected.retainAll(valid);
-                    filterRows();
+                    adapter.selected.removeAll(missing);
+                    if(sort.equals(prefs.getString("tagSort","name"))&&ascending==prefs.getBoolean("tagAscending",true))
+                        filterRows();
+                    else sortRows(false);
                     updateSelection();
                 });
-            }catch(Exception error){activity.runOnUiThread(()->{if(!disposed&&token==generation)Ui.toast(activity,SidecarManager.message(error));});}
+            }catch(Exception error){activity.runOnUiThread(()->{
+                if(disposed||generation!=token)return;
+                if(catalogOrder==null||catalogGroup!=group){
+                    empty.setText("无法加载标签");
+                    empty.setVisibility(VISIBLE);
+                }
+                Ui.toast(activity,SidecarManager.message(error));
+            });}
         });
+    }
+    private Set<Long> missingTags(long[] selected,Map<Long,List<String>> visible){
+        Set<Long> missing=new HashSet<>();
+        List<String> batch=new ArrayList<>();
+        for(long id:selected)if(!visible.containsKey(id)){
+            missing.add(id);
+            batch.add(Long.toString(id));
+            if(batch.size()==256){removeExisting(missing,batch);batch.clear();}
+        }
+        if(!batch.isEmpty())removeExisting(missing,batch);
+        return missing;
+    }
+    private void removeExisting(Set<Long> missing,List<String> args){
+        try(android.database.Cursor rows=db.getReadableDatabase().rawQuery(
+                "SELECT id FROM tags WHERE id IN ("+BulkMetadataEdit.marks(args.size())+")",args.toArray(new String[0]))){
+            while(rows.moveToNext())missing.remove(rows.getLong(0));
+        }
+    }
+    private void sortRows(boolean scrollToTop){
+        if(catalogOrder==null||catalogGroup!=group)return;
+        catalogOrder.apply(catalog,prefs.getString("tagSort","name"),prefs.getBoolean("tagAscending",true));
+        filterRows();
+        if(scrollToTop&&adapter.getCount()>0)grid.setSelection(0);
+    }
+    private void updatePresentation(){
+        adapter.presentation(CategoryView.TAGS.configure(grid));
+        adapter.notifyDataSetChanged();
     }
     private void filterRows(){
         String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);
-        List<Models.Tag> rows=new ArrayList<>();
-        int tags=0;
-        for(Models.Tag tag:catalogGroup==group?catalog:Collections.<Models.Tag>emptyList()){
-            if(query.isEmpty()||searchTerms.get(tag.id).stream().anyMatch(term->term.contains(query))){
-                rows.add(tag);
-                if(tag.id>0)tags++;
+        if(catalogOrder==null||catalogGroup!=group){
+            adapter.setItems(Collections.emptyList());
+            grid.setVisibility(GONE);
+            empty.setText("正在加载标签…");
+            empty.setVisibility(VISIBLE);
+            return;
+        }
+        List<Models.Tag> rows=catalog;
+        if(!query.isEmpty()){
+            rows=new ArrayList<>();
+            for(Models.Tag tag:catalog){
+                for(String term:searchTerms.get(tag.id)){
+                    if(!term.contains(query))continue;
+                    rows.add(tag);
+                    break;
+                }
             }
         }
         adapter.setItems(rows);
         grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);
-        empty.setVisibility(rows.isEmpty()&&!query.isEmpty()?VISIBLE:GONE);
+        empty.setVisibility(rows.isEmpty()?VISIBLE:GONE);
         empty.setText(!query.isEmpty()?"没有匹配的标签":group==TagGroups.ALL
                 ?"没有包含可浏览媒体的标签\n空标签可在标签管理中查看":"当前标签组没有包含可浏览媒体的标签");
+        int tags=rows.size();
+        if(tags>0&&rows.get(tags-1).id==0)tags--;
         count.setText(tags+" 个标签");
     }
     public void toggleSearch(){searchExpanded=!searchExpanded;if(header!=null)header.render();android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);if(!searchExpanded){search.setText("");keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);search.clearFocus();}else{search.requestFocus();search.post(()->keyboard.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));}}
     PopupWindow sort(){
         return ToolbarChoices.sort(activity,activity.findViewById(R.id.btnSort),"tag",
-                new String[]{"name","count","created","custom"},new String[]{"名称","媒体文件数量","创建时间","自定义排序"},true,this::reload);
+                new String[]{"name","count","created","custom"},new String[]{"名称","媒体文件数量","创建时间","自定义排序"},true,()->sortRows(true));
     }
 
-    PopupWindow presentation(){return CategoryView.TAGS.show(activity,activity.findViewById(R.id.topBadge),this::reload);}
+    PopupWindow presentation(){return CategoryView.TAGS.show(activity,activity.findViewById(R.id.topBadge),this::updatePresentation);}
     PopupMenu more(){
         PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));menu.getMenu().add(0,10,0,"更改视图");menu.getMenu().add(0,11,1,"设置自定义排序");String[] names={"标签管理","标签组管理",prefs.getBoolean("showUntaggedTag",true)?"隐藏无标签入口":"显示无标签入口"};
         for(int i=0;i<names.length;i++)menu.getMenu().add(0,i,i+2,names[i]);

@@ -27,6 +27,23 @@ public final class TagGroups {
     }
     public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
     public Group get(long id){for(Group g:groups())if(g.id==id)return g;return null;}
+    String name(long id){
+        try(Cursor row=db.getReadableDatabase().rawQuery("SELECT name FROM tag_groups WHERE id=?",new String[]{Long.toString(id)})){
+            return row.moveToFirst()?row.getString(0):null;
+        }
+    }
+    List<Group> filterGroups(){
+        List<Group> result=new ArrayList<>();
+        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT id,name FROM tag_groups ORDER BY name COLLATE NOCASE,id",null)){
+            while(rows.moveToNext()){
+                Group group=new Group();
+                group.id=rows.getLong(0);
+                group.name=rows.getString(1);
+                result.add(group);
+            }
+        }
+        return result;
+    }
     public long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent){
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入组名称");
         if(recent<0||recent>50||frequent<0||frequent>50)throw new IllegalArgumentException("动态标签数量应为 0 到 50");

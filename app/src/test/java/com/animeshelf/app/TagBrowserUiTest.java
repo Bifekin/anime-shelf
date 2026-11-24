@@ -49,6 +49,77 @@ public class TagBrowserUiTest {
         media.uri="content://tag-browser/"+name;
         return db.upsertMedia(media);
     }
+    @Test public void toolbarChangesDisplayedOrderEvenWhileCatalogReadsAreBusy()throws Exception{
+        long a=db.createTag("Alpha"),b=db.createTag("Beta"),g=db.createTag("Gamma");
+        long first=sampleMedia("first"),second=sampleMedia("second"),third=sampleMedia("third");
+        db.addTagToMedia(first,a,"MANUAL",1);
+        db.addTagToMedia(first,b,"MANUAL",1);
+        db.addTagToMedia(second,b,"MANUAL",1);
+        db.addTagToMedia(first,g,"MANUAL",1);
+        db.addTagToMedia(second,g,"MANUAL",1);
+        db.addTagToMedia(third,g,"MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE tags SET created_at=CASE name WHEN 'Alpha' THEN 2 WHEN 'Beta' THEN 3 ELSE 1 END");
+        CategoryOrderEditor.put(db.getWritableDatabase(),CategoryOrderEditor.TAG_ORDER+TagGroups.ALL,
+                new org.json.JSONArray(java.util.List.of(Long.toString(b),Long.toString(a),Long.toString(g))).toString());
+        try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
+            ActivitySmokeTest.choose(host.get(),R.id.navigationTags);
+            TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
+            drain();
+            assertOrder(browser,a,b,g);
+            var release=new java.util.concurrent.CountDownLatch(1);
+            TagBrowser.catalogWorker.execute(()->{
+                try{release.await();}catch(InterruptedException stop){Thread.currentThread().interrupt();}
+            });
+            try{
+                PopupWindow sort=browser.sort();
+                LinearLayout body=(LinearLayout)sort.getContentView();
+                LinearLayout fields=(LinearLayout)body.getChildAt(0),direction=(LinearLayout)body.getChildAt(1);
+                fields.getChildAt(1).performClick();
+                direction.getChildAt(1).performClick();
+                assertOrder(browser,g,b,a);
+                sort=browser.sort();
+                fields=(LinearLayout)((LinearLayout)sort.getContentView()).getChildAt(0);
+                fields.getChildAt(2).performClick();
+                assertOrder(browser,b,a,g);
+                fields.getChildAt(3).performClick();
+                assertOrder(browser,g,a,b);
+                sort.dismiss();
+            }finally{release.countDown();}
+            browser.reload();
+            drain();
+            assertOrder(browser,g,a,b);
+        }
+    }
+
+    @Test public void mainMenuLoadsThousandsOfTagsAndKeepsRareTagCoversAndAliases()throws Exception{
+        android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<12000)"
+                    +" INSERT INTO media(id,uri,name,date_modified) SELECT i,'content://large-tags/'||i,'image-'||i, i FROM seq");
+            sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000)"
+                    +" INSERT INTO tags(id,name,created_at) SELECT i,printf('tag-%05d',i),i FROM seq");
+            sql.execSQL("INSERT INTO media_tags(tag_id,media_id) SELECT id,3001-id FROM tags");
+            sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('Rare Album %',42)");
+            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
+            ActivitySmokeTest.choose(host.get(),R.id.navigationTags);
+            drain();
+            TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
+            assertEquals(3001,browser.adapter.getCount());
+            assertEquals("content://large-tags/3000",browser.adapter.getItem(0).coverUri);
+            browser.search.setText("rare album %");
+            assertOrder(browser,42);
+            assertEquals("content://large-tags/2959",browser.adapter.getItem(0).coverUri);
+        }
+    }
+
+    private void assertOrder(TagBrowser browser,long... expected){
+        assertArrayEquals(expected,browser.adapter.items.stream().mapToLong(tag->tag.id).toArray());
+    }
     @Test public void ratingSortSharesTheCompactPanelAndDirectionControls(){
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
                 new Intent(c,MainActivity.class).putExtra("section",5)).setup()){

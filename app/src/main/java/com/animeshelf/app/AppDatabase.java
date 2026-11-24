@@ -532,6 +532,8 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     String firstCover(LibraryQuery query){return CategoryCovers.first(context,this,query);}
 
+    android.content.SharedPreferences displayPreferences(){return context.getSharedPreferences("display",0);}
+
     public String getAlbumCoverUri(long albumId) {
         Models.Album album=AlbumRules.definition(this,albumId);
         return album==null?null:getAlbumCoverUri(album);

@@ -25,7 +25,7 @@ final class TagHeader {
             if(browser.adapter.selected.size()==browser.selectionTotal()){browser.adapter.selected.clear();browser.updateSelection();}
             else browser.selectVisible();
         }:null);
-        String full=TagGroupUi.label(activity,browser.group);browser.groupButton.setText(full);browser.groupButton.setContentDescription("选择标签组："+full);
+        String full=browser.groupLabel;browser.groupButton.setText(full);browser.groupButton.setContentDescription("选择标签组："+full);
         int controls=0;
         for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.topBadge})
             controls+=activity.findViewById(id).getLayoutParams().width;
