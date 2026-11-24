@@ -73,6 +73,7 @@ public final class AppGuideActivity extends BaseGalleryActivity {
  if(BuildConfig.MODEL_ACCEL)entry(body,"Haruka · 记住规则","Haruka 按系统版本、加速版本及所选模式记住结果。以后单张和批量都复用，无需每次测速；NPU＋CPU、GPU＋CPU 表示分工运行，不是同时开启三种后端。失败会回退 CPU；在加速设置点“重新比较”可重试，不会删除编译缓存。");
  if(BuildConfig.MODEL_ACCEL)entry(body,"Haruka · 同图热身对照","CPU 和每个待测后端都先用第一张热身，再各自计时识别相同的两张图，并核对推荐分数。热身和编译不计入平均耗时；记录是样本速度，整批耗时还受图片读取、温度等影响。");
  if(BuildConfig.MODEL_ACCEL)entry(body,"推荐页日志","本次进行测速时显示完整热身与 CPU／NPU／GPU 对照；以后复用已记住的设备时只显示本次使用设备。已有识别缓存会提示直接读取缓存，无需推理。完整测速记录可在加速设置查看。");
+ if(BuildConfig.AUTO_TAG)entry(body,"推荐标签 · 识别和重试","进入推荐页、识别完成、应用或撤销标签后会自动更新推荐。有图片待处理时可开始或继续识别，识别中可暂停。读取推荐失败时，点错误提示旁的「重试」重新读取缓存。");
  if(BuildConfig.MODEL_ACCEL)entry(body,"Haruka · 首次编译","首次使用每个模型的 NPU 或 GPU，需在手机上把模型转换为适合当前芯片和驱动的执行图，可能等待数分钟。任务启动后即可离开页面，也可暂停。编译结果不能作为通用安装包跨设备复用；模型仍按需下载。");
  if(BuildConfig.MODEL_ACCEL)entry(body,"Haruka · 编译缓存","编译结果保存在应用私有磁盘，重启 APP 或手机仍可复用。更换模型、加速版本或系统后可能重新编译；缓存损坏会重建。图库备份不包含编译缓存。卸载或清除应用数据会删除它。");
  entry(body,"查找完全相同的文件","在「设置 → 文件整理」打开。查找结果保存在图库数据库，下次进入直接载入。添加或修改文件后，从右上角点「重新查找」更新分组。长按蓝色分组栏可打开「合并此组标签」。");

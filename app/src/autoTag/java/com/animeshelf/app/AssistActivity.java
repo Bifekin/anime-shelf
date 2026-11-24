@@ -24,7 +24,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final Set<String> hiddenKeys=new HashSet<>(),hiddenFeatures=new HashSet<>();
     private final Set<Long> hiddenTags=new HashSet<>();
     private TextView status;
-    private Button scan;
+    private Button scan,retry;
+    private AutoTagStore.Scan scanJob;
+    private boolean readFailed;
     private ImageButton apply;
     private TextView confirmed;
     private String sessionTaskToken;
@@ -67,8 +69,19 @@ public final class AssistActivity extends BaseGalleryActivity {
         apply=ToolbarIcons.button(this,"check","应用已确认标签",this::apply);
         apply.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));toolbar.addView(apply);
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","辅助标注选项",()->{});toolbar.addView(menu);menu.setOnClickListener(v->menu(menu));
-        status=Ui.muted(this,"正在读取本批图片…");status.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));root.addView(status);
-        scan=Ui.button(this,"识别这批图片");root.addView(scan);scan.setOnClickListener(v->scan());
+        LinearLayout statusRow=new LinearLayout(this);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));
+        status=Ui.muted(this,"正在读取本批图片…");
+        statusRow.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        retry=Ui.button(this,"重试");
+        retry.setVisibility(View.GONE);
+        retry.setOnClickListener(v->refresh());
+        LinearLayout.LayoutParams retrySize=new LinearLayout.LayoutParams(-2,Ui.dp(this,48));
+        retrySize.leftMargin=Ui.dp(this,8);
+        statusRow.addView(retry,retrySize);
+        root.addView(statusRow);
+        scan=Ui.button(this,"识别这批图片");scan.setVisibility(View.GONE);root.addView(scan);scan.setOnClickListener(v->scan());
         rows=new ListView(this);rows.setDividerHeight(Ui.dp(this,1));root.addView(rows,new LinearLayout.LayoutParams(-1,0,1));
         confirmed=Ui.muted(this,"");confirmed.setGravity(Gravity.CENTER);confirmed.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));root.addView(confirmed);
         render();
@@ -98,6 +111,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);out.putString("reviewSession",reviewSession);out.putBoolean("rejected",showRejected);out.putBoolean("localIgnored",showLocalIgnored);out.putBoolean("globalIgnored",showGlobalIgnored);out.putLongArray("createdTags",createdTags.stream().mapToLong(Long::longValue).toArray());super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
+        if(readFailed){
+            status.setText("正在重新读取推荐…");
+            retry.setEnabled(false);
+        }
+        updateScanAction();
         int request=++generation;
         AssistStore currentStore=store;
         TaskUi.worker.execute(()->{
@@ -109,19 +127,46 @@ public final class AssistActivity extends BaseGalleryActivity {
                 List<AssistStore.Ignore> global=currentStore.ignores();
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
+                    readFailed=false;
+                    retry.setVisibility(View.GONE);
                     syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;render();showProgress(job);
                 }});
-            }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation)status.setText(SidecarManager.message(e));});}
+            }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){
+                readFailed=true;
+                status.setText("读取推荐失败 · "+SidecarManager.message(e));
+                retry.setEnabled(true);
+                retry.setVisibility(View.VISIBLE);
+                updateScanAction();
+            }});}
         });
     }
     private void progress(){
+        int request=generation;
+        AssistStore currentStore=store;
+        String scope=spec;
         TaskUi.worker.execute(()->{
-            AutoTagStore.Scan job=store.scan(spec);runOnUiThread(()->{if(alive()&&registered)showProgress(job);});
+            try{
+                AutoTagStore.Scan job=currentStore.scan(scope);
+                runOnUiThread(()->{if(alive()&&registered&&request==generation)showProgress(job);});
+            }catch(Exception error){
+                android.util.Log.w("AnimeShelf","Recognition progress unavailable",error);
+            }
         });
     }
+    private void updateScanAction(){
+        boolean running=AssistScanService.running;
+        boolean pending=!readFailed&&result.indexed<images.size();
+        scan.setVisibility(running||pending?View.VISIBLE:View.GONE);
+        if(running)scan.setText("暂停识别");
+        else if(pending)scan.setText(scanJob!=null&&spec.equals(scanJob.scope)&&!"DONE".equals(scanJob.state)
+                ?"继续识别":"识别这批图片");
+    }
     private void showProgress(AutoTagStore.Scan job){
+        scanJob=job;
+        updateScanAction();
         boolean mine=job!=null&&spec.equals(job.scope),live=mine&&AssistScanService.running&&job.token.equals(AssistScanService.liveToken);
         if(live&&job.active())sessionTaskToken=job.token;
+        if(readFailed)return;
         String note=AssistScanService.running?
                 (AssistScanService.pausing?"正在暂停…":live?(job.preparing>=0?"准备模型 "+job.preparing+"%":"识别中 · 已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
                 mine?(job.active()?"上次识别已中断，可继续":job.message):"";
@@ -133,8 +178,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
-        scan.setText(AssistScanService.running?"暂停识别":result.indexed==images.size()?"刷新推荐":
-                !AssistModel.installed(this,engine)?"准备本地模型":mine&&(!"DONE".equals(job.state))?"继续识别":"识别这批图片");
     }
     private static String withoutTiming(String message){
         List<String> kept=new ArrayList<>();
@@ -153,7 +196,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
-        if(result.indexed==images.size()){sessionTaskToken=null;refresh();return;}
+        if(readFailed||result.indexed>=images.size())return;
         if(!AssistModel.installed(this,engine)){
             modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
                     ()->startActivityForResult(importIntent(),IMPORT));return;
@@ -440,7 +483,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(staged.isEmpty()||busy)return;
         List<AssistStore.Confirmation> pending=new ArrayList<>(staged.values());
         work(()->store.summarize(pending,createdTags),summary->{
-        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注，请刷新推荐");return;}
+        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注");refresh();return;}
         TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),()->work(()->{
             int n=store.apply(pending,reviewSession);if(n>0)changed();return n;
         },n->{staged.clear();if(n>0){for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);reportChange();}Ui.toast(this,"已应用 "+n+" 项标注，右上角可撤销");refresh();}));

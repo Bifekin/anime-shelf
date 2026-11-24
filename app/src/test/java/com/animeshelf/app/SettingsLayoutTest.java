@@ -34,6 +34,7 @@ public class SettingsLayoutTest {
         }
     }
     @Test public void emptyFileTasksStillOfferRecoveryUntilTheJournalIsCleared()throws Exception{
+        ActivitySmokeTest.resetFileJobs(f.context);
         Models.MediaItem image=f.media("interrupted.jpg");
         File source=new File(image.path);
         File destination=new File(f.directory,"destination");

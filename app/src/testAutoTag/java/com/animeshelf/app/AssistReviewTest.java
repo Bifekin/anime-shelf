@@ -103,21 +103,79 @@ public class AssistReviewTest {
         store.start("previous",spec);store.finish("previous","DONE","本次新增识别 1 张\n"+report);
         try(var host=open()){
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
             TextView status=containing(root,"本批");assertNotNull(status);assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
             assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均"));
+            assertEquals(View.GONE,scan.getVisibility());
             store.start("probe",spec);store.progress("probe",0,0,1);new ModelTasks(db).note("probe",report);
             AssistScanService.running=true;AssistScanService.liveToken="probe";call(activity,"refresh");
             assertTrue(status.getText().toString().contains("同图热身"));assertTrue(status.getText().toString().contains("GPU＋CPU 平均"));
+            assertEquals("暂停识别",scan.getText());assertEquals(View.VISIBLE,scan.getVisibility());
             store.finish("probe","DONE","本次新增识别 1 张\n"+report);AssistScanService.running=false;call(activity,"refresh");
             assertTrue(status.getText().toString().contains("CPU 平均"));
             store.start("reuse",spec);store.progress("reuse",0,0,1);new ModelTasks(db).note("reuse","本次使用 NPU＋CPU");
             AssistScanService.running=true;AssistScanService.liveToken="reuse";call(activity,"refresh");
             assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));assertFalse(status.getText().toString().contains("平均"));
             store.finish("reuse","DONE","本次新增识别 1 张\n本次使用 NPU＋CPU");AssistScanService.running=false;call(activity,"refresh");
-            ActivitySmokeTest.text(root,"刷新推荐").performClick();settle();
-            assertTrue(status.getText().toString().contains("已读取本地识别缓存"));assertFalse(status.getText().toString().contains("本次使用"));
+            assertEquals(View.GONE,scan.getVisibility());
+            assertNull(ActivitySmokeTest.text(root,"刷新推荐"));
+            assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));
             store.start("failed",spec);store.finish("failed","PARTIAL","图片读取失败，可重试\n"+report);call(activity,"refresh");
             assertTrue(status.getText().toString().contains("图片读取失败"));assertFalse(status.getText().toString().contains("平均"));assertFalse(status.getText().toString().contains("本次使用"));
+        }
+    }
+    @Test public void onlyPendingImagesShowStartOrContinue()throws Exception{
+        Models.MediaItem pending=image("pending","kimono=240");
+        db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{pending.id});
+        try(var host=open()){
+            AssistActivity activity=host.get();
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
+            assertEquals(View.VISIBLE,scan.getVisibility());
+            assertEquals("识别这批图片",scan.getText());
+            scan.performClick();
+            assertTrue(Shadows.shadowOf(dialog()).getTitle().toString().startsWith("准备 "));
+            dialog().dismiss();
+
+            store.start("paused",spec);store.finish("paused","PAUSED","已暂停");
+            AutoTagScanService.changed(context);settle();
+            assertEquals(View.VISIBLE,scan.getVisibility());
+            assertEquals("继续识别",scan.getText());
+
+            db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{pending.dateModified,pending.id});
+            store.finish("paused","DONE","本次新增识别 1 张");
+            AutoTagScanService.changed(context);settle();
+            assertEquals(View.GONE,scan.getVisibility());
+        }
+    }
+    @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{
+        image("read-error","kimono=240");select();
+        var sql=db.getWritableDatabase();
+        sql.execSQL("ALTER TABLE assist_haruka_scores RENAME TO temporarily_unavailable_scores");
+        try(var host=open()){
+            AssistActivity activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
+            Button retry=org.robolectric.util.ReflectionHelpers.getField(activity,"retry");
+            TextView error=containing(root,"读取推荐失败");
+            assertNotNull(error);
+            assertSame(error.getParent(),retry.getParent());
+            assertEquals(View.VISIBLE,retry.getVisibility());
+            assertEquals(View.GONE,scan.getVisibility());
+
+            AssistScanService.running=true;
+            call(activity,"progress");
+            assertTrue(error.getText().toString().contains("读取推荐失败"));
+            assertEquals("暂停识别",scan.getText());
+            assertEquals(View.VISIBLE,scan.getVisibility());
+
+            AssistScanService.running=false;
+            sql.execSQL("ALTER TABLE temporarily_unavailable_scores RENAME TO assist_haruka_scores");
+            assertTrue(retry.performClick());
+            assertFalse(retry.isEnabled());
+            settle();
+            assertEquals(View.GONE,retry.getVisibility());
+            assertEquals(View.GONE,scan.getVisibility());
+            assertTrue(error.getText().toString().contains("已读取本地识别缓存"));
         }
     }
     @Test public void summaryMergesAliasesAndUndoRejectsAChangedBatch()throws Exception{

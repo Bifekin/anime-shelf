@@ -17,6 +17,9 @@ public class ActivitySmokeTest {
     @Before public void setup()throws Exception{
         Context c=RuntimeEnvironment.getApplication();java.lang.reflect.Field singleton=AppDatabase.class.getDeclaredField("INSTANCE");singleton.setAccessible(true);
         AppDatabase old=(AppDatabase)singleton.get(null);if(old!=null)old.close();singleton.set(null,null);c.deleteDatabase("anime_shelf.db");
+        resetFileJobs(c);
+    }
+    static void resetFileJobs(Context c)throws Exception{
         java.lang.reflect.Field tasks=FileJobs.class.getDeclaredField("instance");tasks.setAccessible(true);FileJobs previous=(FileJobs)tasks.get(null);if(previous!=null)previous.close();tasks.set(null,null);c.deleteDatabase("file_tasks.db");
     }
     @Test public void mainToolsAndNestedEditorCanOpen(){
