@@ -7,6 +7,7 @@ import android.provider.DocumentsContract;
 import org.json.*;
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.*;
 
@@ -31,10 +32,12 @@ public class FileOperations {
     boolean moveLocal(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
     private void recordMediaChanges(JSONObject data,boolean moved){
         for(String key:moved?new String[]{"oldPath","newPath"}:new String[]{"newPath"}){
-            String path=data.optString(key);
-            if(path.startsWith("/storage/")&&!path.contains("/Android/data/"))mediaChanges.add(path);
+            recordMediaChange(data.optString(key));
         }
         if(mediaChanges.size()>=128)flushMediaChanges();
+    }
+    private void recordMediaChange(String path){
+        if(path.startsWith("/storage/")&&!path.contains("/Android/data/"))mediaChanges.add(path);
     }
     void flushMediaChanges(){
         if(mediaChanges.isEmpty())return;
@@ -523,6 +526,81 @@ public class FileOperations {
         StorageAccess.Ref actual=storage.resolved(target);File file=actual.file!=null?actual.file:new File(localPath);
         if(file.lastModified()==expected)return;
         if(!file.isFile()||!file.setLastModified(expected)||file.lastModified()!=expected)throw new IOException("目标存储未能保留图片修改时间，原文件已保留。请开启统一文件授权，或改用支持保留时间的本机目录");
+    }
+    void changeModifiedTime(Models.MediaItem expected,long modified,long epoch)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            Models.MediaItem current=db.getMedia(expected.id);
+            if(FileJobs.epoch(context)!=epoch||!AutoTagStore.same(expected,current)
+                    ||!Objects.equals(expected.path,current.path)||current.offline||db.mediaState(expected.id)!=0)
+                throw new IOException("媒体记录已变化，请重新打开后重试");
+            if(new SidecarManager(context,db).fileTaskPending(current.id))
+                throw new IOException("有未完成的文件操作，请先在文件任务中核对");
+
+            File file=current.path==null?null:new File(current.path);
+            if(file==null||!file.isFile())file=storage.resolved(storage.fromToken(current.uri)).file;
+            if(file==null||!file.isFile()||!file.canWrite())
+                throw new IOException("需要可写的本地文件，请检查文件位置和统一文件授权");
+            file=file.getCanonicalFile();
+            var path=file.toPath();
+            FileTime before=Files.getLastModifiedTime(path);
+            if(before.toMillis()==modified&&current.dateModified==modified)return;
+            if(current.size>0&&current.size!=Files.size(path))
+                throw new IOException("文件已变化，请刷新图库后重试");
+            boolean sameVersion=before.toMillis()==current.dateModified&&current.size>0;
+            boolean written=false;
+            try{
+                if(before.toMillis()!=modified){
+                    Files.setLastModifiedTime(path,FileTime.fromMillis(modified));
+                    written=true;
+                    if(Files.getLastModifiedTime(path).toMillis()!=modified)
+                        throw new IOException("此存储无法保存所选时间，请换一个时间重试");
+                }
+                SQLiteDatabase sql=db.getWritableDatabase();
+                sql.beginTransactionNonExclusive();
+                try{
+                    ContentValues values=new ContentValues();
+                    values.put("date_modified",modified);
+                    if(!sameVersion){
+                        values.put("analyzed",0);values.put("metadata_done",0);
+                        values.putNull("hash");values.putNull("gps_present");
+                    }
+                    if(sql.update("media",values,"id=? AND deleted=0",new String[]{Long.toString(current.id)})!=1)
+                        throw new IOException("无法更新图库中的修改时间");
+                    updateTimestampIndexes(sql,current,modified,sameVersion);
+                    sql.setTransactionSuccessful();
+                }finally{sql.endTransaction();}
+            }catch(Exception error){
+                if(written)try{Files.setLastModifiedTime(path,before);}
+                catch(IOException restore){error.addSuppressed(restore);}
+                if(error instanceof java.nio.file.AccessDeniedException)
+                    throw new IOException("没有权限修改文件时间，请检查统一文件授权",error);
+                throw error;
+            }
+            recordMediaChange(file.getPath());
+        }
+        try{ThumbnailLoader.invalidate(context,Collections.singletonList(expected.uri));}
+        catch(Exception error){android.util.Log.w("AnimeShelf","Thumbnail refresh unavailable",error);}
+        flushMediaChanges();
+    }
+    private void updateTimestampIndexes(SQLiteDatabase sql,Models.MediaItem item,long modified,boolean sameVersion){
+        List<String> tables=new ArrayList<>();
+        if(BuildConfig.IMAGE_SEARCH)tables.add("image_search_features");
+        if(BuildConfig.AUTO_TAG){
+            tables.add("autotag_embedding");
+            for(AssistEngine engine:AssistEngine.values())tables.add(engine.table);
+        }
+        Object[] oldRevision={modified,item.id,item.uri,item.size,item.dateModified};
+        for(String table:tables){
+            // A backdated timestamp must not reactivate cached data from an older revision.
+            sql.execSQL("UPDATE "+table+" SET modified=-1 WHERE media_id=? AND uri=? AND modified=?",
+                    new Object[]{item.id,item.uri,modified});
+            if(sameVersion)sql.execSQL("UPDATE "+table+" SET modified=? WHERE media_id=? AND uri=? AND bytes=? AND modified=?",oldRevision);
+        }
+        sql.execSQL("UPDATE duplicate_checks SET modified=-1 WHERE media_id=? AND uri=? AND modified=?",
+                new Object[]{item.id,item.uri,modified});
+        if(sameVersion)sql.execSQL("UPDATE duplicate_checks SET file_modified=?,modified=? WHERE media_id=? AND uri=?"
+                        +" AND indexed_size=? AND verified_size=indexed_size AND modified=? AND file_modified=modified",
+                new Object[]{modified,modified,item.id,item.uri,item.size,item.dateModified});
     }
     Models.MediaItem location(Models.MediaItem original,StorageAccess.Ref dir,StorageAccess.Ref image,String name)throws Exception{
         Models.MediaItem m=new Models.MediaItem();m.uri=image.file==null?image.uri.toString():Uri.fromFile(image.file).toString();m.name=name;
