@@ -79,7 +79,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         adapter=new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
         presentation();
-        grid.setGroupMenu((key,view)->openGroup(Long.parseLong(key)));
+        grid.setOnGroupLongClickListener((key,view)->openGroup(Long.parseLong(key)));
         grid.setOnMediaClickListener(position->openImage(adapter.getItem(position)));
         results.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         empty=SettingsUi.note(this,"正在载入分组…");

@@ -115,7 +115,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(nestedFolder){breadcrumb=new FolderBreadcrumb(this,this::navigateFolder);if(savedInstanceState!=null){java.util.ArrayList<String> trail=savedInstanceState.getStringArrayList("folderTrail");if(trail!=null)breadcrumb.trail.addAll(trail);}LinearLayout root=(LinearLayout)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);root.addView(breadcrumb,root.indexOfChild(selectionBar));breadcrumb.show(folderPath);}
         showChildren();
         if(duplicateResults()){
-            grid.setGroupMenu(this::duplicateGroupMenu);
+            grid.setOnGroupLongClickListener(this::duplicateGroupMenu);
             openDuplicateResults();
         }else load();
     }

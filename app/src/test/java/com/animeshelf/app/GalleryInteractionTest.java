@@ -20,6 +20,10 @@ import static org.junit.Assert.*;
 public class GalleryInteractionTest {
     static Models.MediaItem media(long id,int day){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name="image"+id+".png";m.uri="content://test/"+id;m.dateAdded=Instant.parse("2026-10-"+day+"T12:00:00Z").toEpochMilli();m.dateModified=m.dateAdded;return m;}
     static void layout(View v,int w,int h){v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h);Shadows.shadowOf(Looper.getMainLooper()).idle();}
+    static boolean touch(View view,int action,float x,float y,long downTime){
+        MotionEvent event=MotionEvent.obtain(downTime,SystemClock.uptimeMillis(),action,x,y,0);
+        try{return view.dispatchTouchEvent(event);}finally{event.recycle();}
+    }
     @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi") public void thumbIgnoresTrackTapsAndReachesEndOfAnUnloadedLibrary()throws Exception{
         new ActivitySmokeTest().setup();
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){

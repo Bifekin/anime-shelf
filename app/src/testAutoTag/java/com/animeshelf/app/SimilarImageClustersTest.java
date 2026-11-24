@@ -2,7 +2,10 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
@@ -111,8 +114,16 @@ public class SimilarImageClustersTest {
             TextView status=ReflectionHelpers.getField(activity,"status");
             assertEquals("已索引 2 / 2 张 · 1 组相似图像",status.getText().toString());
             assertEquals(2,grid.getCount());
-            View header=grid.getAdapter().getView(0,null,grid);
-            assertEquals("1　查看本组 2 张图片",header.getContentDescription());
+            GalleryInteractionTest.layout(grid,360,540);
+            ViewGroup header=(ViewGroup)grid.getChildAt(0);
+            TextView heading=(TextView)header.getChildAt(0),count=(TextView)header.getChildAt(1);
+            assertEquals("1",heading.getText().toString());
+            assertEquals("2",count.getText().toString());
+            assertEquals(android.graphics.Color.WHITE,count.getCurrentTextColor());
+            assertEquals(13*activity.getResources().getDisplayMetrics().scaledDensity,count.getTextSize(),0.01f);
+            assertEquals(header.getWidth()-header.getPaddingRight(),count.getRight());
+            assertFalse(header.isClickable());
+            assertTrue(header.isLongClickable());
             View tile=firstTile(grid);
             assertEquals(View.GONE,tile.findViewById(R.id.mediaFilename).getVisibility());
             assertTrue(tile.performClick());
@@ -120,10 +131,20 @@ public class SimilarImageClustersTest {
             assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());
             assertEquals(b,viewer.getLongExtra("selectedId",-1));
             assertEquals(a,LibraryQuery.parse(viewer.getStringExtra("query")).id);
-            assertTrue(header.performClick());
+            float x=header.getLeft()+count.getLeft()+count.getWidth()/2f,y=header.getTop()+header.getHeight()/2f;
+            long tap=SystemClock.uptimeMillis();
+            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,tap));
+            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,tap));
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+            long hold=SystemClock.uptimeMillis();
+            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,hold));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(ViewConfiguration.getLongPressTimeout()+10L,TimeUnit.MILLISECONDS);
             Intent gallery=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(gallery);
             assertEquals(GalleryActivity.class.getName(),gallery.getComponent().getClassName());
             assertEquals(List.of(a,b),LibraryQuery.parse(gallery.getStringExtra("query")).ids(db).stream().sorted().toList());
+            GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,hold);
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
 
             var menu=activity.showMenu();
             assertTrue(menu.getMenu().performIdentifierAction(2,0));
