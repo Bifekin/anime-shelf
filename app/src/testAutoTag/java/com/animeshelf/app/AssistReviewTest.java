@@ -103,21 +103,137 @@ public class AssistReviewTest {
         store.start("previous",spec);store.finish("previous","DONE","本次新增识别 1 张\n"+report);
         try(var host=open()){
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
             TextView status=containing(root,"本批");assertNotNull(status);assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
             assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均"));
+            assertEquals(View.GONE,scan.getVisibility());
             store.start("probe",spec);store.progress("probe",0,0,1);new ModelTasks(db).note("probe",report);
             AssistScanService.running=true;AssistScanService.liveToken="probe";call(activity,"refresh");
             assertTrue(status.getText().toString().contains("同图热身"));assertTrue(status.getText().toString().contains("GPU＋CPU 平均"));
+            assertEquals("暂停识别",scan.getText());assertEquals(View.VISIBLE,scan.getVisibility());
             store.finish("probe","DONE","本次新增识别 1 张\n"+report);AssistScanService.running=false;call(activity,"refresh");
             assertTrue(status.getText().toString().contains("CPU 平均"));
             store.start("reuse",spec);store.progress("reuse",0,0,1);new ModelTasks(db).note("reuse","本次使用 NPU＋CPU");
             AssistScanService.running=true;AssistScanService.liveToken="reuse";call(activity,"refresh");
             assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));assertFalse(status.getText().toString().contains("平均"));
             store.finish("reuse","DONE","本次新增识别 1 张\n本次使用 NPU＋CPU");AssistScanService.running=false;call(activity,"refresh");
-            ActivitySmokeTest.text(root,"刷新推荐").performClick();settle();
-            assertTrue(status.getText().toString().contains("已读取本地识别缓存"));assertFalse(status.getText().toString().contains("本次使用"));
+            assertEquals(View.GONE,scan.getVisibility());
+            assertNull(ActivitySmokeTest.text(root,"刷新推荐"));
+            assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));
             store.start("failed",spec);store.finish("failed","PARTIAL","图片读取失败，可重试\n"+report);call(activity,"refresh");
             assertTrue(status.getText().toString().contains("图片读取失败"));assertFalse(status.getText().toString().contains("平均"));assertFalse(status.getText().toString().contains("本次使用"));
+        }
+    }
+    @Test public void onlyPendingImagesShowStartOrContinue()throws Exception{
+        Models.MediaItem pending=image("pending","kimono=240");
+        db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{pending.id});
+        try(var host=open()){
+            AssistActivity activity=host.get();
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
+            assertEquals(View.VISIBLE,scan.getVisibility());
+            assertEquals("识别这批图片",scan.getText());
+            scan.performClick();
+            assertTrue(Shadows.shadowOf(dialog()).getTitle().toString().startsWith("准备 "));
+            dialog().dismiss();
+
+            store.start("paused",spec);store.finish("paused","PAUSED","已暂停");
+            AutoTagScanService.changed(context);settle();
+            assertEquals(View.VISIBLE,scan.getVisibility());
+            assertEquals("继续识别",scan.getText());
+
+            db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{pending.dateModified,pending.id});
+            store.finish("paused","DONE","本次新增识别 1 张");
+            AutoTagScanService.changed(context);settle();
+            assertEquals(View.GONE,scan.getVisibility());
+        }
+    }
+    @Test public void chineseReferencesAreOptionalAndOnlyAppearBesideUnlinkedHarukaLabels()throws Exception{
+        long mapped=db.createTag("我的蓝天");
+        store.link("blue_sky",mapped);
+        image("translation","1girl=250","dutch_angle=248","blue_sky=246","remilia_scarlet=254","c.c.=240","dairi=255");
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);
+            ListView list=child(root,ListView.class);
+            row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
+            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            MenuItem toggle=translationMenuItem(root);
+            assertEquals(2,toggle.getGroupId());
+            assertTrue(toggle.isCheckable());
+            assertFalse(toggle.isChecked());
+            toggleTranslation(toggle);
+            ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · 推荐");
+            TextView title=(TextView)normal.getChildAt(0),reference=(TextView)normal.getChildAt(1);
+            assertEquals("1girl · 推荐 1/1 张",title.getText().toString());
+            assertEquals("一个女孩",reference.getText().toString());
+            assertTrue(reference.getTextSize()<title.getTextSize());
+            GalleryInteractionTest.layout(normal,360,80);
+            assertTrue(reference.getLeft()>title.getLeft());
+            assertEquals(360,reference.getRight());
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · 推荐"),"倾斜视角"));
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · 推荐"),"蕾米莉亚·斯卡雷特"));
+            assertTrue(recommendationCell(list,"我的蓝天 · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"c.c. · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"dairi · 推荐") instanceof TextView);
+        }
+        try(var host=open()){
+            View root=host.get().findViewById(android.R.id.content);
+            ListView list=child(root,ListView.class);
+            row(list,"发现新特征");
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"1girl · 推荐"),"一个女孩"));
+            MenuItem toggle=translationMenuItem(root);
+            assertTrue(toggle.isChecked());
+            toggleTranslation(toggle);
+            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            assertFalse(context.getSharedPreferences("assist",0).getBoolean("translateModelTags",true));
+        }
+    }
+    private static MenuItem translationMenuItem(View root){
+        description(root,"辅助标注选项").performClick();
+        Menu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+        for(int i=0;i<menu.size();i++)if("翻译模型标签".contentEquals(menu.getItem(i).getTitle()))return menu.getItem(i);
+        throw new AssertionError("找不到翻译模型标签开关");
+    }
+    private static void toggleTranslation(MenuItem item){
+        var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));
+        popup.dismiss();settle();
+    }
+    private static View recommendationCell(ListView list,String label){
+        for(int i=0;i<list.getCount();i++){
+            if(list.getAdapter().getItem(i).toString().startsWith(label))
+                return list.getAdapter().getView(i,null,list);
+        }
+        throw new AssertionError("找不到推荐标签 "+label);
+    }
+    @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{
+        image("read-error","kimono=240");select();
+        var sql=db.getWritableDatabase();
+        sql.execSQL("ALTER TABLE assist_haruka_scores RENAME TO temporarily_unavailable_scores");
+        try(var host=open()){
+            AssistActivity activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
+            Button retry=org.robolectric.util.ReflectionHelpers.getField(activity,"retry");
+            TextView error=containing(root,"读取推荐失败");
+            assertNotNull(error);
+            assertSame(error.getParent(),retry.getParent());
+            assertEquals(View.VISIBLE,retry.getVisibility());
+            assertEquals(View.GONE,scan.getVisibility());
+
+            AssistScanService.running=true;
+            call(activity,"progress");
+            assertTrue(error.getText().toString().contains("读取推荐失败"));
+            assertEquals("暂停识别",scan.getText());
+            assertEquals(View.VISIBLE,scan.getVisibility());
+
+            AssistScanService.running=false;
+            sql.execSQL("ALTER TABLE temporarily_unavailable_scores RENAME TO assist_haruka_scores");
+            assertTrue(retry.performClick());
+            assertFalse(retry.isEnabled());
+            settle();
+            assertEquals(View.GONE,retry.getVisibility());
+            assertEquals(View.GONE,scan.getVisibility());
+            assertTrue(error.getText().toString().contains("已读取本地识别缓存"));
         }
     }
     @Test public void summaryMergesAliasesAndUndoRejectsAChangedBatch()throws Exception{

@@ -5,7 +5,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
-/** App-local index, review decisions and scan checkpoints. None of these tables are exported. */
+/** App-local visual index, review decisions and scan checkpoints. The library archive preserves explicit exclusions. */
 final class AutoTagStore {
     static final String MODEL="clip-vit-b32-q8-583fd111-prep1";
     static final int DIMS=512, PAGE=48;

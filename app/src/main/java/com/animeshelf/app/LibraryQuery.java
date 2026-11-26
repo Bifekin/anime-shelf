@@ -64,6 +64,19 @@ public final class LibraryQuery {
                 }
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.MATCH;if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
+            case "similarClusters":
+                if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
+                w+=" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
+                        +" AND g.leader IN(SELECT peers.leader FROM similar_image_members peers"
+                        +" CROSS JOIN media m WHERE peers.run="+ImageSearchIndex.SIMILAR_RUN+" AND m.id=peers.media_id"
+                        +" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE+" GROUP BY peers.leader HAVING COUNT(*)>=2)";
+                break;
+            case "similarImages":
+                if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
+                w+=" AND m.id IN(SELECT media_id FROM similar_image_members WHERE run="+ImageSearchIndex.SIMILAR_RUN
+                        +" AND leader=?) AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE;
+                a.add(Long.toString(id));
+                break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "modelRecommendations":
                 AssistEngine engine=AssistEngine.byId(rule);
@@ -92,6 +105,7 @@ public final class LibraryQuery {
     }
     String order(){
         if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
+        if(similarClusters())return "g.leader DESC,m.id DESC";
         boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
         switch(sort){
             case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.date_modified DESC,m.id DESC";
@@ -103,8 +117,16 @@ public final class LibraryQuery {
             default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
-    String from(){return "duplicates".equals(mode)?DuplicateFiles.FROM:"media m";}
-    String mediaColumns(){return "duplicates".equals(mode)?"m.*,d.hash AS duplicate_hash":"m.*";}
+    private boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
+    String from(){
+        if("duplicates".equals(mode))return DuplicateFiles.FROM;
+        if(similarClusters())return "media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN;
+        return "media m";
+    }
+    String mediaColumns(){
+        if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
+        return similarClusters()?"m.*,g.leader AS similar_leader":"m.*";
+    }
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
         SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
         return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));

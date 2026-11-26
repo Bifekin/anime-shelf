@@ -113,13 +113,21 @@ final class AssistRank {
         Map<String,Long> links=Collections.emptyMap();
         int indexed;
     }
-    static void order(Result result,boolean byName){
+    static final int SORT_CONFIDENCE=0, SORT_NAME=1, SORT_COUNT=2;
+
+    static void order(Result result,int mode){
         java.text.Collator names=java.text.Collator.getInstance(Locale.CHINA);names.setStrength(java.text.Collator.PRIMARY);
         Comparator<Row> name=Comparator.comparing((Row row)->row.title,names).thenComparing(row->row.title).thenComparing(Row::key);
+        List<List<Row>> groups=List.of(result.known,result.novel,result.characters,result.artists,result.ratings);
         Map<Row,Double> confidence=new IdentityHashMap<>();
-        if(!byName)for(List<Row> group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))for(Row row:group)confidence.put(row,row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0));
-        Comparator<Row> order=byName?name:Comparator.comparingDouble((Row row)->confidence.get(row)).reversed().thenComparing(name);
-        for(List<Row> group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))group.sort(order);
+        if(mode!=SORT_NAME)for(List<Row> group:groups)for(Row row:group)confidence.put(row,row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0));
+        Comparator<Row> byConfidence=Comparator.comparingDouble((Row row)->confidence.get(row)).reversed().thenComparing(name);
+        Comparator<Row> order=switch(mode){
+            case SORT_NAME->name;
+            case SORT_COUNT->Comparator.comparingInt((Row row)->row.scores.size()).reversed().thenComparing(byConfidence);
+            default->byConfidence;
+        };
+        for(List<Row> group:groups)group.sort(order);
     }
     private static final class Profile {
         final byte[] scores;

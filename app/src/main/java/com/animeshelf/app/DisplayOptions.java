@@ -6,7 +6,16 @@ import android.view.*;
 import java.util.*;
 
 public final class DisplayOptions {
-    public static void apply(Context c,LibraryQuery q){SharedPreferences p=c.getSharedPreferences("display",0);q.namePrefixChars=Math.max(1,Math.min(4,p.getInt("namePrefixChars",1)));q.grouping=p.getString("dateGrouping","day");q.sort=withoutCaptureSort(p);q.ascending=p.contains("sortAscending")?p.getBoolean("sortAscending",false):null;if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";}
+    public static void apply(Context c,LibraryQuery q){
+        readOrder(c.getSharedPreferences("display",0),q);
+        if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
+    }
+    static void readOrder(SharedPreferences prefs,LibraryQuery q){
+        q.namePrefixChars=Math.max(1,Math.min(4,prefs.getInt("namePrefixChars",1)));
+        q.grouping=prefs.getString("dateGrouping","day");
+        q.sort=withoutCaptureSort(prefs);
+        q.ascending=prefs.contains("sortAscending")?prefs.getBoolean("sortAscending",false):null;
+    }
     public static PopupWindow show(Activity a,Runnable reload){return show(a,a.findViewById(R.id.btnSort),reload);}
     static PopupWindow show(Activity a,View anchor,Runnable reload){
         SharedPreferences prefs=a.getSharedPreferences("display",0);

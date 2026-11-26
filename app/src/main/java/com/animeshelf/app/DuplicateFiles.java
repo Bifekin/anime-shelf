@@ -21,8 +21,23 @@ final class DuplicateFiles {
 
     static void ensure(SQLiteDatabase sql){
         sql.execSQL("CREATE TABLE IF NOT EXISTS duplicate_checks (media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
-                +"uri TEXT NOT NULL,indexed_size INTEGER NOT NULL,modified INTEGER NOT NULL,hash TEXT NOT NULL)");
+                +"uri TEXT NOT NULL,indexed_size INTEGER NOT NULL,modified INTEGER NOT NULL,hash TEXT NOT NULL,"
+                +"verified_size INTEGER NOT NULL DEFAULT -1,file_modified INTEGER NOT NULL DEFAULT -1)");
+        Set<String> columns=new HashSet<>();
+        try(Cursor rows=sql.rawQuery("PRAGMA table_info(duplicate_checks)",null)){
+            while(rows.moveToNext())columns.add(rows.getString(1));
+        }
+        if(!columns.contains("verified_size"))sql.execSQL("ALTER TABLE duplicate_checks ADD COLUMN verified_size INTEGER NOT NULL DEFAULT -1");
+        if(!columns.contains("file_modified"))sql.execSQL("ALTER TABLE duplicate_checks ADD COLUMN file_modified INTEGER NOT NULL DEFAULT -1");
         sql.execSQL("CREATE INDEX IF NOT EXISTS duplicate_checks_hash ON duplicate_checks(hash)");
+        sql.execSQL("CREATE TABLE IF NOT EXISTS duplicate_scan_state(id INTEGER PRIMARY KEY,unreadable INTEGER NOT NULL)");
+    }
+
+    static Integer saved(AppDatabase library){
+        try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT unreadable FROM duplicate_scan_state WHERE id=1"
+                +" UNION ALL SELECT 0 WHERE EXISTS(SELECT 1 FROM duplicate_checks) LIMIT 1",null)){
+            return rows.moveToFirst()?rows.getInt(0):null;
+        }
     }
 
     private static final class Candidate {
@@ -30,13 +45,18 @@ final class DuplicateFiles {
         final Uri uri;
         final String localPath;
         File file;
-        long size=-1,mtime;
+        final String previousHash;
+        final long previousSize,previousMtime;
+        long size=-1,mtime=-1;
         String hash;
         boolean failed;
         Candidate(Cursor row){
             id=row.getLong(0);uri=Uri.parse(row.getString(1));
             indexedSize=row.getLong(3);modified=row.getLong(4);
             localPath="file".equals(uri.getScheme())?uri.getPath():row.getString(2);
+            previousHash=row.getString(5);
+            previousSize=row.isNull(6)?-1:row.getLong(6);
+            previousMtime=row.isNull(7)?-1:row.getLong(7);
         }
         void resolveLocal(){
             String path=localPath;
@@ -50,7 +70,11 @@ final class DuplicateFiles {
     static int verify(Context context,AppDatabase db,IntConsumer progress)throws Exception{
         SQLiteDatabase sql=db.getWritableDatabase();
         List<Candidate> candidates=new ArrayList<>();
-        try(Cursor rows=sql.rawQuery("SELECT id,uri,path,COALESCE(size,0),COALESCE(date_modified,0) FROM media WHERE "+VISIBLE,null)){
+        long epoch=FileJobs.epoch(context);
+        try(Cursor rows=sql.rawQuery("SELECT m.id,m.uri,m.path,COALESCE(m.size,0),COALESCE(m.date_modified,0),"
+                +"d.hash,d.verified_size,d.file_modified FROM media m LEFT JOIN duplicate_checks d ON d.media_id=m.id"
+                +" AND d.uri=m.uri AND d.indexed_size=COALESCE(m.size,0) AND d.modified=COALESCE(m.date_modified,0)"
+                +" WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0",null)){
             while(rows.moveToNext()){checkInterrupted();candidates.add(new Candidate(rows));}
         }
         Map<Long,Integer> sizes=new HashMap<>();
@@ -72,10 +96,11 @@ final class DuplicateFiles {
                         if(++checked%16==0||checked==1)progress.accept(checked);
                     }
                 }
+                if(candidate.hash==null&&candidate.size==candidate.previousSize&&candidate.mtime==candidate.previousMtime)
+                    candidate.hash=candidate.previousHash;
                 sizes.merge(candidate.size,1,Integer::sum);
             }catch(IOException|RuntimeException error){candidate.failed=true;unreadable++;}
         }
-        Map<String,Integer> counts=new HashMap<>();
         for(Candidate candidate:candidates){
             checkInterrupted();
             if(candidate.failed||sizes.getOrDefault(candidate.size,0)<2)continue;
@@ -84,22 +109,38 @@ final class DuplicateFiles {
                     hash(context,candidate,buffer);
                     if(++checked%16==0||checked==1)progress.accept(checked);
                 }
-                counts.merge(candidate.hash,1,Integer::sum);
             }catch(IOException|RuntimeException error){candidate.failed=true;unreadable++;}
         }
         synchronized(SidecarManager.LOCK){
             checkInterrupted();
+            if(FileJobs.epoch(context)!=epoch)throw new IOException("图库已更新，请重新查找");
             sql.beginTransactionNonExclusive();
-            try(SQLiteStatement insert=sql.compileStatement("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash) "
-                    +"SELECT id,uri,COALESCE(size,0),COALESCE(date_modified,0),? FROM media WHERE id=? AND uri=? "
-                    +"AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=? AND "+VISIBLE)){
-                sql.delete("duplicate_checks",null,null);
+            try(SQLiteStatement insert=sql.compileStatement("INSERT OR REPLACE INTO duplicate_checks"
+                    +"(media_id,uri,indexed_size,modified,hash,verified_size,file_modified) "
+                    +"SELECT id,uri,COALESCE(size,0),COALESCE(date_modified,0),?,?,? FROM media WHERE id=? AND uri=? "
+                    +"AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=? AND "+VISIBLE);
+                SQLiteStatement remove=sql.compileStatement("DELETE FROM duplicate_checks WHERE media_id=? AND uri=? AND indexed_size=? AND modified=?")){
                 for(Candidate candidate:candidates){
-                    if(candidate.failed||candidate.hash==null||counts.getOrDefault(candidate.hash,0)<2)continue;
                     checkInterrupted();
-                    insert.bindString(1,candidate.hash);insert.bindLong(2,candidate.id);insert.bindString(3,candidate.uri.toString());
-                    insert.bindLong(4,candidate.indexedSize);insert.bindLong(5,candidate.modified);insert.executeInsert();
+                    if(candidate.failed||candidate.hash==null){
+                        if(candidate.previousHash==null)continue;
+                        remove.bindLong(1,candidate.id);
+                        remove.bindString(2,candidate.uri.toString());
+                        remove.bindLong(3,candidate.indexedSize);
+                        remove.bindLong(4,candidate.modified);
+                        remove.executeUpdateDelete();
+                    }else if(!candidate.hash.equals(candidate.previousHash)||candidate.size!=candidate.previousSize||candidate.mtime!=candidate.previousMtime){
+                        insert.bindString(1,candidate.hash);
+                        insert.bindLong(2,candidate.size);
+                        insert.bindLong(3,candidate.mtime);
+                        insert.bindLong(4,candidate.id);
+                        insert.bindString(5,candidate.uri.toString());
+                        insert.bindLong(6,candidate.indexedSize);
+                        insert.bindLong(7,candidate.modified);
+                        insert.executeInsert();
+                    }
                 }
+                sql.execSQL("INSERT OR REPLACE INTO duplicate_scan_state(id,unreadable) VALUES(1,?)",new Object[]{unreadable});
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }

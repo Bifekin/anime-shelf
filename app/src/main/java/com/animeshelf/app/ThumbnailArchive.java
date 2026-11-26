@@ -12,13 +12,14 @@ import java.util.zip.*;
 /** Cache payloads are bounded, staged and restricted to generated flat filenames. */
 final class ThumbnailArchive {
     static boolean valid(String name){return name.matches("[0-9a-f]{64}-[0-9a-f]{64}\\.webp");}
-    static void write(Context c,ZipOutputStream zip,Set<String> allowed,SQLiteDatabase db)throws Exception{
+    static void write(Context c,ZipOutputStream zip,Set<String> allowed,SQLiteDatabase db,TaskUi.Progress progress)throws Exception{
         ThumbnailLoader loader=ThumbnailLoader.get(c);
         Set<String> written=new HashSet<>();
         long total=0;
         synchronized(loader.diskLock){
             File[] files=loader.disk.listFiles();
             if(files!=null)for(File file:files){
+                FolderMigration.check(progress);
                 String name=file.getName();
                 if(!valid(name)||!file.isFile()||!allowed.contains(name.substring(0,64)))continue;
                 total=checkSize(total,file.length());
@@ -33,6 +34,7 @@ final class ThumbnailArchive {
                 +"JOIN (SELECT DISTINCT media_id FROM file_journal WHERE operation='TRASH' "
                 +"AND status IN('COMPLETE','BACKUP_COMPLETE')) j ON j.media_id=m.id WHERE m.deleted=0 AND m.offline=0",null)){
             while(restored.moveToNext()){
+                FolderMigration.check(progress);
                 String uri=restored.getString(0);
                 String name=ThumbnailLoader.cacheName(uri,uri+"@320@"+restored.getLong(1)+":"+restored.getLong(2));
                 if(written.contains(name))continue;
@@ -62,7 +64,99 @@ final class ThumbnailArchive {
             throw new IOException("缩略图缓存超过备份限制，请清理缓存后重试");
         return total+size;
     }
-    static int stage(Context c,android.net.Uri uri,File db)throws Exception{File dir=new File(db.getPath()+".thumbs");int count=0;long total=0;Set<String> seen=new HashSet<>();try(InputStream in=c.getContentResolver().openInputStream(uri);ZipInputStream zip=new ZipInputStream(in)){ZipEntry e;byte[] buffer=new byte[32768];while((e=zip.getNextEntry())!=null){if(!e.getName().startsWith("thumbnails/"))continue;String name=e.getName().substring(11);if(!valid(name)||!seen.add(name)||++count>100000)throw new IOException("缩略图备份条目无效");if(!dir.isDirectory()&&!dir.mkdir())throw new IOException("无法准备缩略图恢复");long size=0;try(OutputStream out=new FileOutputStream(new File(dir,name))){int n;while((n=zip.read(buffer))!=-1){size+=n;total+=n;if(size>2*1024*1024||total>256L*1024*1024)throw new IOException("缩略图备份过大");out.write(buffer,0,n);}}}}catch(Exception error){discard(dir);throw error;}return count;}
-    static void discard(File dir){File[] files=dir.listFiles();if(files!=null)for(File f:files)if(f.isFile())f.delete();dir.delete();}
-    static void restore(Context c,File db)throws Exception{File staged=new File(db.getPath()+".thumbs");ThumbnailLoader loader=ThumbnailLoader.get(c);synchronized(loader.requests){for(ThumbnailLoader.Request request:loader.requests.values()){request.cancel.cancel();loader.workers.remove(request);}loader.requests.clear();}loader.clearMemory();synchronized(loader.diskLock){File[] old=loader.disk.listFiles();if(old!=null)for(File f:old)if(f.isFile()&&!f.delete())throw new IOException("图库已还原，但旧缩略图缓存无法清理");File[] files=staged.listFiles();if(files!=null)for(File file:files){if(!valid(file.getName()))throw new IOException("缩略图恢复文件名无效");Files.copy(file.toPath(),new File(loader.disk,file.getName()).toPath(),StandardCopyOption.REPLACE_EXISTING);}}discard(staged);}
+    static final class Staging {
+        final File directory;
+        final Set<String> seen=new HashSet<>();
+        final byte[] buffer=new byte[32768];
+        int count;
+        long total;
+        Staging(File db) { directory=new File(db.getPath()+".thumbs"); }
+
+        boolean add(ZipInputStream zip,ZipEntry entry,TaskUi.Progress progress)throws Exception{
+            if(!entry.getName().startsWith("thumbnails/"))return false;
+            String name=entry.getName().substring(11);
+            if(!valid(name)||!seen.add(name)||++count>100000)throw new IOException("缩略图备份条目无效");
+            if(!directory.isDirectory()&&!directory.mkdir())throw new IOException("无法准备缩略图恢复");
+            long size=0;
+            try(OutputStream out=new FileOutputStream(new File(directory,name))){
+                for(int n;(n=zip.read(buffer))!=-1;){
+                    FolderMigration.check(progress);
+                    size+=n;
+                    total=checkSize(total,n);
+                    if(size>2*1024*1024)throw new IOException("缩略图备份条目过大");
+                    out.write(buffer,0,n);
+                }
+            }
+            return true;
+        }
+    }
+
+    static void discard(File dir){
+        File[] files=dir.listFiles();
+        if(files!=null)for(File file:files)if(file.isFile())file.delete();
+        dir.delete();
+    }
+
+    static int restore(Context c,File stage)throws Exception{
+        File staged=new File(stage.getPath()+".thumbs");
+        ThumbnailLoader loader=ThumbnailLoader.get(c);
+        synchronized(loader.requests){
+            for(ThumbnailLoader.Request request:loader.requests.values()){
+                request.cancel.cancel();
+                loader.workers.remove(request);
+            }
+            loader.requests.clear();
+        }
+        loader.clearMemory();
+        synchronized(loader.diskLock){
+            File[] old=loader.disk.listFiles();
+            if(old!=null)for(File file:old)if(file.isFile()&&!file.delete())throw new IOException("无法清理旧缩略图");
+            if(!staged.isDirectory())return 0;
+            int count=install(staged,loader.disk,stage);
+            discard(staged);
+            return count;
+        }
+    }
+
+    private static int install(File staged,File destination,File database)throws Exception{
+        File[] files=staged.listFiles();
+        if(files==null)return 0;
+        Map<String,List<File>> bySource=new HashMap<>();
+        for(File file:files){
+            if(!valid(file.getName()))throw new IOException("缩略图恢复文件名无效");
+            bySource.computeIfAbsent(file.getName().substring(0,64),ignored->new ArrayList<>()).add(file);
+        }
+        int count=0;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READONLY);
+            Cursor rows=db.rawQuery("SELECT s.uri,s.date_modified,s.size,m.uri,m.date_modified,m.size,m.scan_token"
+                    +" FROM archive_thumbnail_sources s JOIN media m ON m.id=s.id",null)){
+            while(rows.moveToNext()){
+                String old=rows.getString(0),current=rows.getString(3);
+                String prefix=StorageAccess.hash(old.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                List<File> candidates=bySource.get(prefix);
+                if(candidates==null)continue;
+                boolean verified=rows.getInt(6)==BackupMedia.VERIFIED_TOKEN;
+                if(old.equals(current)&&rows.getLong(1)==rows.getLong(4)&&(!old.startsWith("content://media/")||verified)){
+                    for(File file:candidates){copy(file,destination,file.getName());count++;}
+                }else if(verified){
+                    Map<String,String> keys=new HashMap<>();
+                    for(int size:new int[]{160,240,320,480,512,640,720}){
+                        keys.put(ThumbnailLoader.cacheName(old,old+"@"+size+"@"+rows.getLong(1)+":"+rows.getLong(2)),
+                                ThumbnailLoader.cacheName(current,current+"@"+size+"@"+rows.getLong(4)+":"+rows.getLong(5)));
+                        keys.put(ThumbnailLoader.cacheName(old,old+"@"+size+"@"),
+                                ThumbnailLoader.cacheName(current,current+"@"+size+"@"));
+                    }
+                    for(File file:candidates){
+                        String name=keys.get(file.getName());
+                        if(name!=null){copy(file,destination,name);count++;}
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static void copy(File from,File directory,String target)throws IOException{
+        Files.copy(from.toPath(),new File(directory,target).toPath(),StandardCopyOption.REPLACE_EXISTING);
+    }
 }

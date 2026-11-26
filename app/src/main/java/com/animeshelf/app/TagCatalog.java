@@ -1,51 +1,134 @@
 package com.animeshelf.app;
 import android.database.Cursor;
 import android.content.ContentValues;
+import java.text.CollationKey;
 import java.text.Collator;
 import java.util.*;
 
 /** Cover and counts are read once per refresh, never in recycled view binding. */
 public final class TagCatalog {
+    private static final String VISIBLE=LibraryQuery.visibleMedia("all");
+    private static final String TAG_MEDIA=" FROM media_tags mt CROSS JOIN media m"
+            +" WHERE mt.tag_id=t.id AND m.id=mt.media_id AND "+VISIBLE;
+
     public static List<Models.Tag> load(AppDatabase db,long group,String search,String sort,boolean ascending,boolean untagged){
-        List<Models.Tag> rows=new TagGroups(db).tags(group,search,0,true);
-        rows.removeIf(tag->tag.count==0);
-        Map<Long,Models.Tag> byId=new HashMap<>();for(Models.Tag t:rows)byId.put(t.id,t);
-        String available=" FROM media m JOIN media_tags mt ON mt.media_id=m.id WHERE mt.tag_id=t.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0";
-        String cover="SELECT t.id,t.created_at,(SELECT m.uri"+available+" AND m.id=t.cover_media_id LIMIT 1),"
-                +"(SELECT GROUP_CONCAT(g.name,' · ') FROM tag_groups g JOIN tag_group_items gi ON gi.group_id=g.id WHERE gi.tag_id=t.id) FROM tags t";
-        if(!rows.isEmpty())try(Cursor q=db.getReadableDatabase().rawQuery(cover,null)){
-            while(q.moveToNext()){
-                Models.Tag tag=byId.get(q.getLong(0));
-                if(tag==null)continue;
-                tag.createdAt=q.getLong(1);tag.coverUri=q.getString(2);tag.groupNames=q.getString(3);
-            }
-        }
-        for(Models.Tag tag:rows)if(tag.coverUri==null){
-            LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag.id;
-            tag.coverUri=db.firstCover(q);
-        }
-        Collator names=Collator.getInstance(Locale.CHINA);
-        Comparator<Models.Tag> comparator=(a,b)->{
-            int result="count".equals(sort)?Integer.compare(a.count,b.count):"created".equals(sort)?Long.compare(a.createdAt,b.createdAt):names.compare(a.name,b.name);
-            if(result==0)result=names.compare(a.name,b.name);if(result==0)result=Long.compare(a.id,b.id);return ascending?result:-result;
-        };
-        Set<Long> pins=CategoryOrderEditor.tagPins(db);
-        Comparator<Models.Tag> pinned=Comparator.comparing(t->!pins.contains(t.id));
-        if("custom".equals(sort)){
-            rows.sort(pinned.thenComparing(CategoryOrderEditor.ranked(db,CategoryOrderEditor.TAG_ORDER+group,t->Long.toString(t.id),ascending))
-                    .thenComparing(Comparator.comparingLong((Models.Tag t)->t.createdAt).reversed()).thenComparing(comparator));
-        }else rows.sort(pinned.thenComparing(comparator));
-        if(untagged&&group==TagGroups.ALL&&(search==null||search.isEmpty()||"无标签".contains(search)||"未标注".contains(search))){
-            Models.Tag t=new Models.Tag();t.id=0;t.name="无标签";
-            String where="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
-            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media m WHERE "+where,null)){q.moveToFirst();t.count=q.getInt(0);}
-            if(t.count>0){
-                LibraryQuery q=new LibraryQuery();q.filter="untagged";
-                t.coverUri=db.firstCover(q);
-                rows.add(t);
-            }
-        }return rows;
+        List<Models.Tag> rows=read(db,group,search,untagged);
+        new SortOrder(db,group,rows).apply(rows,sort,ascending);
+        return rows;
     }
+
+    static List<Models.Tag> read(AppDatabase db,long group,String search,boolean untagged){
+        List<String> args=new ArrayList<>();
+        String where=groupFilter(group,args);
+        if(search!=null&&!search.trim().isEmpty()){
+            where+=" AND (t.name LIKE ? ESCAPE '\\' OR EXISTS"
+                    +"(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias LIKE ? ESCAPE '\\'))";
+            String term="%"+LibraryQuery.escape(search.trim())+"%";
+            args.add(term);args.add(term);
+        }
+        LibraryQuery mediaOrder=new LibraryQuery();
+        DisplayOptions.readOrder(db.displayPreferences(),mediaOrder);
+        // The tag index limits each cover lookup to that tag's own media.
+        String sql="SELECT t.id,t.name,t.color,t.created_at,"
+                +"(SELECT COUNT(*)"+TAG_MEDIA+"),"
+                +"COALESCE((SELECT m.uri FROM media m WHERE m.id=t.cover_media_id AND "+VISIBLE
+                +" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
+                +"(SELECT m.uri"+TAG_MEDIA+" ORDER BY "+defaultCoverOrder(mediaOrder)+" LIMIT 1)),"
+                +"(SELECT GROUP_CONCAT(g.name,' · ') FROM tag_group_items gi JOIN tag_groups g ON g.id=gi.group_id"
+                +" WHERE gi.tag_id=t.id) FROM tags t WHERE "+where;
+        List<Models.Tag> rows=new ArrayList<>();
+        try(Cursor cursor=db.getReadableDatabase().rawQuery(sql,args.toArray(new String[0]))){
+            while(cursor.moveToNext()){
+                int count=cursor.getInt(4);
+                if(count==0)continue;
+                Models.Tag tag=new Models.Tag();
+                tag.id=cursor.getLong(0);
+                tag.name=cursor.getString(1);
+                tag.color=TagColors.parse(cursor.getString(2));
+                tag.createdAt=cursor.getLong(3);
+                tag.count=count;
+                tag.coverUri=cursor.getString(5);
+                tag.groupNames=cursor.getString(6);
+                rows.add(tag);
+            }
+        }
+        if(untagged&&group==TagGroups.ALL&&(search==null||search.isEmpty()||"无标签".contains(search)||"未标注".contains(search))){
+            LibraryQuery query=new LibraryQuery();
+            query.filter="untagged";
+            int count=query.count(db);
+            if(count>0){
+                Models.Tag tag=new Models.Tag();
+                tag.name="无标签";
+                tag.count=count;
+                tag.coverUri=db.firstCover(query);
+                rows.add(tag);
+            }
+        }
+        return rows;
+    }
+
+    private static String defaultCoverOrder(LibraryQuery order){
+        if(!"custom".equals(order.sort))return order.order();
+        String scope=CustomOrder.scopeForTagColumn("mt.tag_id");
+        String saved="SELECT position FROM custom_media_order co WHERE co.scope="+scope;
+        String hasOrder="EXISTS("+saved+")";
+        order.sort="modified";
+        return "COALESCE(("+saved+" AND co.media_id=m.id),2147483647) ASC,"
+                +"CASE WHEN "+hasOrder+" THEN m.date_modified END DESC,"
+                +"CASE WHEN "+hasOrder+" THEN m.id END DESC,"+order.order();
+    }
+
+    private static String groupFilter(long group,List<String> args){
+        if(group==TagGroups.UNGROUPED)return "NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
+        if(group<=0)return "1=1";
+        args.add(Long.toString(group));
+        return "t.id IN(SELECT tag_id FROM tag_group_items WHERE group_id=?)";
+    }
+
+    static Map<Long,List<String>> searchTerms(AppDatabase db,long group,List<Models.Tag> rows){
+        Map<Long,List<String>> terms=new HashMap<>();
+        for(Models.Tag tag:rows)terms.put(tag.id,new ArrayList<>(Collections.singletonList(tag.name.toLowerCase(Locale.ROOT))));
+        if(terms.containsKey(0L))terms.get(0L).add("未标注");
+        if(rows.isEmpty())return terms;
+        List<String> args=new ArrayList<>();
+        try(Cursor aliases=db.getReadableDatabase().rawQuery("SELECT a.tag_id,a.alias FROM tag_aliases a"
+                +" JOIN tags t ON t.id=a.tag_id WHERE "+groupFilter(group,args),args.toArray(new String[0]))){
+            while(aliases.moveToNext()){
+                List<String> names=terms.get(aliases.getLong(0));
+                if(names!=null)names.add(aliases.getString(1).toLowerCase(Locale.ROOT));
+            }
+        }
+        return terms;
+    }
+
+    static final class SortOrder {
+        private final Set<Long> pins;
+        private final Map<Long,CollationKey> names=new HashMap<>();
+        private final Map<Long,Integer> custom;
+
+        SortOrder(AppDatabase db,long group,List<Models.Tag> rows){
+            pins=CategoryOrderEditor.tagPins(db);
+            custom=CategoryOrderEditor.tagRanks(db,group);
+            Collator collator=Collator.getInstance(Locale.CHINA);
+            for(Models.Tag tag:rows)names.put(tag.id,collator.getCollationKey(tag.name));
+        }
+
+        void apply(List<Models.Tag> rows,String sort,boolean ascending){
+            Comparator<Models.Tag> name=Comparator.comparing((Models.Tag tag)->names.get(tag.id)).thenComparingLong(tag->tag.id);
+            Comparator<Models.Tag> order=switch(sort){
+                case "count"->Comparator.comparingInt((Models.Tag tag)->tag.count).thenComparing(name);
+                case "created"->Comparator.comparingLong((Models.Tag tag)->tag.createdAt).thenComparing(name);
+                default->name;
+            };
+            if(!ascending)order=order.reversed();
+            if("custom".equals(sort))order=Comparator.comparingInt((Models.Tag tag)->{
+                Integer rank=custom.get(tag.id);
+                return rank==null?Integer.MAX_VALUE:(ascending?rank:-rank);
+            }).thenComparing(Comparator.comparingLong((Models.Tag tag)->tag.createdAt).reversed()).thenComparing(order);
+            rows.sort(Comparator.comparing((Models.Tag tag)->tag.id==0).thenComparing(tag->!pins.contains(tag.id)).thenComparing(order));
+        }
+    }
+
     public static void cover(AppDatabase db,long tag,long media){
         if(db.getTag(tag)==null)throw new IllegalArgumentException("标签已不存在");
         if(media!=0&&!CategoryCovers.available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");

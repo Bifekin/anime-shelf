@@ -24,7 +24,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final Set<String> hiddenKeys=new HashSet<>(),hiddenFeatures=new HashSet<>();
     private final Set<Long> hiddenTags=new HashSet<>();
     private TextView status;
-    private Button scan;
+    private Button scan,retry;
+    private AutoTagStore.Scan scanJob;
+    private boolean readFailed;
     private ImageButton apply;
     private TextView confirmed;
     private String sessionTaskToken;
@@ -35,6 +37,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     private ListView rows;
     private int recommendationSort;
     private final Map<Integer,Integer> libraryTitles=new HashMap<>();
+    private final Map<Integer,String> referenceTitles=new HashMap<>();
+    private boolean translateModelTags,loadingTranslations;
+    private String[] translations;
     private boolean discovery,showCharacters,showArtists,showRatings,busy,registered;
     private volatile int generation;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
@@ -45,7 +50,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     };
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);super.onCreate(state);
-        recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",0);
+        recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
+        translateModelTags=getSharedPreferences("assist",0).getBoolean("translateModelTags",false);
         selection=getIntent().getStringExtra("selection");
         try{ids=SelectionStore.read(this,selection);String requested=getIntent().getStringExtra("taskModel");
             loadEngine(requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested));}
@@ -67,8 +73,19 @@ public final class AssistActivity extends BaseGalleryActivity {
         apply=ToolbarIcons.button(this,"check","应用已确认标签",this::apply);
         apply.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));toolbar.addView(apply);
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","辅助标注选项",()->{});toolbar.addView(menu);menu.setOnClickListener(v->menu(menu));
-        status=Ui.muted(this,"正在读取本批图片…");status.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));root.addView(status);
-        scan=Ui.button(this,"识别这批图片");root.addView(scan);scan.setOnClickListener(v->scan());
+        LinearLayout statusRow=new LinearLayout(this);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));
+        status=Ui.muted(this,"正在读取本批图片…");
+        statusRow.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        retry=Ui.button(this,"重试");
+        retry.setVisibility(View.GONE);
+        retry.setOnClickListener(v->refresh());
+        LinearLayout.LayoutParams retrySize=new LinearLayout.LayoutParams(-2,Ui.dp(this,48));
+        retrySize.leftMargin=Ui.dp(this,8);
+        statusRow.addView(retry,retrySize);
+        root.addView(statusRow);
+        scan=Ui.button(this,"识别这批图片");scan.setVisibility(View.GONE);root.addView(scan);scan.setOnClickListener(v->scan());
         rows=new ListView(this);rows.setDividerHeight(Ui.dp(this,1));root.addView(rows,new LinearLayout.LayoutParams(-1,0,1));
         confirmed=Ui.muted(this,"");confirmed.setGravity(Gravity.CENTER);confirmed.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));root.addView(confirmed);
         render();
@@ -82,7 +99,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         super.onStart();if(status==null)return;
         IntentFilter filter=new IntentFilter(getPackageName()+".AUTO_TAG_CHANGED");
         if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(changes,filter);
-        registered=true;status.postDelayed(tick,1800);refresh();
+        registered=true;status.postDelayed(tick,1800);refresh();loadTranslations();
     }
     @Override protected void onStop(){
         if(registered){registered=false;unregisterReceiver(changes);status.removeCallbacks(tick);}super.onStop();
@@ -98,6 +115,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);out.putString("reviewSession",reviewSession);out.putBoolean("rejected",showRejected);out.putBoolean("localIgnored",showLocalIgnored);out.putBoolean("globalIgnored",showGlobalIgnored);out.putLongArray("createdTags",createdTags.stream().mapToLong(Long::longValue).toArray());super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
+        if(readFailed){
+            status.setText("正在重新读取推荐…");
+            retry.setEnabled(false);
+        }
+        updateScanAction();
         int request=++generation;
         AssistStore currentStore=store;
         TaskUi.worker.execute(()->{
@@ -109,19 +131,46 @@ public final class AssistActivity extends BaseGalleryActivity {
                 List<AssistStore.Ignore> global=currentStore.ignores();
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
-                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort==1);rejected=exclusions;render();showProgress(job);
+                    readFailed=false;
+                    retry.setVisibility(View.GONE);
+                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;render();showProgress(job);
                 }});
-            }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation)status.setText(SidecarManager.message(e));});}
+            }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){
+                readFailed=true;
+                status.setText("读取推荐失败 · "+SidecarManager.message(e));
+                retry.setEnabled(true);
+                retry.setVisibility(View.VISIBLE);
+                updateScanAction();
+            }});}
         });
     }
     private void progress(){
+        int request=generation;
+        AssistStore currentStore=store;
+        String scope=spec;
         TaskUi.worker.execute(()->{
-            AutoTagStore.Scan job=store.scan(spec);runOnUiThread(()->{if(alive()&&registered)showProgress(job);});
+            try{
+                AutoTagStore.Scan job=currentStore.scan(scope);
+                runOnUiThread(()->{if(alive()&&registered&&request==generation)showProgress(job);});
+            }catch(Exception error){
+                android.util.Log.w("AnimeShelf","Recognition progress unavailable",error);
+            }
         });
     }
+    private void updateScanAction(){
+        boolean running=AssistScanService.running;
+        boolean pending=!readFailed&&result.indexed<images.size();
+        scan.setVisibility(running||pending?View.VISIBLE:View.GONE);
+        if(running)scan.setText("暂停识别");
+        else if(pending)scan.setText(scanJob!=null&&spec.equals(scanJob.scope)&&!"DONE".equals(scanJob.state)
+                ?"继续识别":"识别这批图片");
+    }
     private void showProgress(AutoTagStore.Scan job){
+        scanJob=job;
+        updateScanAction();
         boolean mine=job!=null&&spec.equals(job.scope),live=mine&&AssistScanService.running&&job.token.equals(AssistScanService.liveToken);
         if(live&&job.active())sessionTaskToken=job.token;
+        if(readFailed)return;
         String note=AssistScanService.running?
                 (AssistScanService.pausing?"正在暂停…":live?(job.preparing>=0?"准备模型 "+job.preparing+"%":"识别中 · 已处理 "+job.done+" / "+job.total+" 张"):"正在识别其他图片"):
                 mine?(job.active()?"上次识别已中断，可继续":job.message):"";
@@ -133,8 +182,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
-        scan.setText(AssistScanService.running?"暂停识别":result.indexed==images.size()?"刷新推荐":
-                !AssistModel.installed(this,engine)?"准备本地模型":mine&&(!"DONE".equals(job.state))?"继续识别":"识别这批图片");
     }
     private static String withoutTiming(String message){
         List<String> kept=new ArrayList<>();
@@ -153,7 +200,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
-        if(result.indexed==images.size()){sessionTaskToken=null;refresh();return;}
+        if(readFailed||result.indexed>=images.size())return;
         if(!AssistModel.installed(this,engine)){
             modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),()->AssistScanService.launch(this,spec,null,true),
                     ()->startActivityForResult(importIntent(),IMPORT));return;
@@ -167,6 +214,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void render(){
         libraryTitles.clear();
+        referenceTitles.clear();
         hiddenKeys.clear();hiddenFeatures.clear();hiddenTags.clear();hiddenKeys.addAll(ignored.keySet());
         for(var row:ignored.values()){
             if(row.tag>0)hiddenTags.add(row.tag);
@@ -212,9 +260,19 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(showGlobalIgnored)for(AssistStore.Ignore rule:globalIgnores){labels.add(rule.title()+" · 全局忽略");actions.add(()->restoreGlobalIgnore(rule));}
         int pos=rows.getFirstVisiblePosition();View first=rows.getChildAt(0);int top=first==null?0:first.getTop();
         Map<Integer,Integer> existingNames=new HashMap<>(libraryTitles);
+        Map<Integer,String> references=new HashMap<>(referenceTitles);
         rows.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels){
+            @Override public int getViewTypeCount(){return 2;}
+            @Override public int getItemViewType(int position){return references.containsKey(position)?1:0;}
             @Override public View getView(int position,View view,ViewGroup parent){
-                TextView cell=(TextView)super.getView(position,view,parent);cell.setTextColor(getColor(R.color.text));
+                String reference=references.get(position);
+                if(reference!=null){
+                    TranslatedRow cell=view instanceof TranslatedRow?(TranslatedRow)view:new TranslatedRow(AssistActivity.this);
+                    cell.title.setText(labels.get(position));
+                    cell.reference.setText(reference);
+                    return cell;
+                }
+                TextView cell=(TextView)super.getView(position,view instanceof TextView?view:null,parent);cell.setTextColor(getColor(R.color.text));
                 Integer end=existingNames.get(position);if(end!=null){android.text.SpannableString text=new android.text.SpannableString(labels.get(position));text.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.dialog_action)),0,end,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);cell.setText(text);}
                 return cell;
             }
@@ -227,6 +285,42 @@ public final class AssistActivity extends BaseGalleryActivity {
         long n=staged.values().stream().filter(c->!c.images.isEmpty()).map(c->c.name).distinct().count();
         confirmed.setText("已确认标签 · "+n+" 项");apply.setEnabled(!busy&&n>0);apply.setAlpha(apply.isEnabled()?1f:.4f);
     }
+    private static class TranslatedRow extends LinearLayout{
+        final TextView title,reference;
+        TranslatedRow(Context context){
+            super(context);
+            setGravity(Gravity.CENTER_VERTICAL);
+            title=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,this,false);
+            title.setTextColor(context.getColor(R.color.text));
+            title.setPaddingRelative(Ui.dp(context,16),Ui.dp(context,8),Ui.dp(context,4),Ui.dp(context,8));
+            addView(title,new LinearLayout.LayoutParams(0,-2,2));
+            reference=Ui.muted(context,"");
+            reference.setGravity(Gravity.END);
+            reference.setPaddingRelative(Ui.dp(context,4),Ui.dp(context,8),Ui.dp(context,16),Ui.dp(context,8));
+            addView(reference,new LinearLayout.LayoutParams(0,-2,1));
+        }
+    }
+    private void loadTranslations(){
+        if(!translateModelTags||engine!=AssistEngine.HARUKA||translations!=null||loadingTranslations)return;
+        loadingTranslations=true;
+        Context context=getApplicationContext();
+        TaskUi.worker.execute(()->{
+            try{
+                String[] loaded=HarukaTranslations.load(context);
+                runOnUiThread(()->{
+                    if(!alive())return;
+                    loadingTranslations=false;
+                    translations=loaded;
+                    if(translateModelTags&&engine==AssistEngine.HARUKA)render();
+                });
+            }catch(Exception error){runOnUiThread(()->{
+                if(!alive())return;
+                loadingTranslations=false;
+                if(translateModelTags&&engine==AssistEngine.HARUKA)
+                    Ui.toast(this,"无法读取 Haruka 中文参考词表");
+            });}
+        });
+    }
     private boolean visible(AssistRank.Row row){
         return !hiddenKeys.contains(row.key())&&!hiddenTags.contains(row.tag)&&(row.feature==null||!hiddenFeatures.contains(row.feature.key()));
     }
@@ -237,6 +331,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void append(List<String> labels,List<Runnable> actions,AssistRank.Row row,Runnable action){
         if(row.tag>0)libraryTitles.put(labels.size(),row.title.length());
+        else if(translateModelTags&&engine==AssistEngine.HARUKA&&translations!=null&&row.feature!=null
+                &&(AssistRank.selectable(row.feature)||AssistRank.role(row.feature))){
+            String reference=translations[row.feature.id];
+            if(reference!=null&&!reference.equals(row.title))referenceTitles.put(labels.size(),reference);
+        }
         AssistStore.Confirmation c=staged.get(row.key());
         if(c!=null&&c.tag!=row.tag)c=null;
         labels.add(row.title+" · 推荐 "+row.scores.size()+"/"+images.size()+" 张"+(c==null?"":" · 已核对 "+c.images.size()+" 张"));
@@ -403,11 +502,20 @@ public final class AssistActivity extends BaseGalleryActivity {
         menuHeading(m.getMenu(),2,"全局");
         m.getMenu().add(2,m.getMenu().size()+1,0,"模型-图库标签映射").setOnMenuItemClickListener(i->{AssistMappingManager.open(this,store,this::definitionChanged);return true;});
         m.getMenu().add(2,m.getMenu().size()+1,0,"全局忽略标签管理").setOnMenuItemClickListener(i->{manageIgnores();return true;});
+        if(engine==AssistEngine.HARUKA)m.getMenu().add(2,m.getMenu().size()+1,0,"翻译模型标签")
+                .setCheckable(true).setChecked(translateModelTags).setOnMenuItemClickListener(item->{
+                    translateModelTags=!translateModelTags;
+                    getSharedPreferences("assist",0).edit().putBoolean("translateModelTags",translateModelTags).apply();
+                    render();
+                    loadTranslations();
+                    return true;
+                });
         menuHeading(m.getMenu(),3,"对当前所选图片操作");
         m.getMenu().add(3,m.getMenu().size()+1,0,"撤销上一批标签标注").setOnMenuItemClickListener(i->{undoBatch();return true;});
         SubMenu sorting=m.getMenu().addSubMenu(3,m.getMenu().size()+1,0,"推荐标签排序方式");
-        for(int n=0;n<2;n++){final int value=n;sorting.add(4,300+n,n,n==0?"置信度（降序）":"名称（升序）").setCheckable(true).setChecked(recommendationSort==n).setOnMenuItemClickListener(item->{
-            recommendationSort=value;getSharedPreferences("assist",0).edit().putInt("recommendationSort",value).apply();AssistRank.order(result,value==1);render();return true;
+        String[] sortLabels={"置信度（降序）","名称（升序）","推荐图片数量（降序）"};
+        for(int n=0;n<sortLabels.length;n++){final int value=n;sorting.add(4,300+n,n,sortLabels[n]).setCheckable(true).setChecked(recommendationSort==n).setOnMenuItemClickListener(item->{
+            recommendationSort=value;getSharedPreferences("assist",0).edit().putInt("recommendationSort",value).apply();AssistRank.order(result,value);render();return true;
         });}sorting.setGroupCheckable(4,true,true);
         m.show();
     }
@@ -431,7 +539,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
                         loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
-                        result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();
+                        result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();loadTranslations();
                     }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
                 }).setNegativeButton("取消",null).show();
     }
@@ -439,7 +547,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(staged.isEmpty()||busy)return;
         List<AssistStore.Confirmation> pending=new ArrayList<>(staged.values());
         work(()->store.summarize(pending,createdTags),summary->{
-        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注，请刷新推荐");return;}
+        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注");refresh();return;}
         TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),()->work(()->{
             int n=store.apply(pending,reviewSession);if(n>0)changed();return n;
         },n->{staged.clear();if(n>0){for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);reportChange();}Ui.toast(this,"已应用 "+n+" 项标注，右上角可撤销");refresh();}));

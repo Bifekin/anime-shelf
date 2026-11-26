@@ -6,6 +6,7 @@ import android.widget.*;
 import java.util.*;
 
 public final class FileJobsActivity extends BaseGalleryActivity {
+    private static final String RECOVERY_TITLE="核对中断的文件操作";
     final Handler handler=new Handler(Looper.getMainLooper());LinearLayout body;TextView title;String selected,rendered="",renderedSelection;
     boolean incomplete,unfinished,loading,resumed;int page,generation,listPage,pageSize;String newest;
     final Runnable poll=new Runnable(){public void run(){render();if(resumed)handler.postDelayed(this,1000);}};
@@ -18,6 +19,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
     @Override protected void onResume(){super.onResume();resumed=true;handler.post(poll);}
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}
+    @Override protected void onFilesChanged(){if(resumed)render();}
     @Override public void onBackPressed(){if(selected!=null){selected=null;page=0;render();}else super.onBackPressed();}
     @Override protected void onSaveInstanceState(Bundle out){out.putString("task",selected);out.putBoolean("incomplete",incomplete);out.putInt("page",page);out.putBoolean("unfinished",unfinished);out.putInt("listPage",listPage);super.onSaveInstanceState(out);}
     static String status(String s){switch(s){case "RUNNING":return "处理中，中断后可继续";case "COMPLETE":return "已完成";case "PARTIAL":return "部分未完成";case "PAUSED":return "已停止";case "LIBRARY_CHANGED":return "图库已更换，旧任务已停用";default:return "等待处理";}}
@@ -33,20 +35,21 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
             List<FileJobs.Item> details=requested==null?Collections.emptyList():store.visibleItems(requested,requestedIncomplete,requestedPage*200,201);
             boolean running=requested!=null&&store.running(requested);
+            int recoverable=requested==null?FileOperations.recoverableCount(this):0;
             runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;loading=false;if(!Objects.equals(requested,selected)||requestedPage!=page||requestedIncomplete!=incomplete||requestedListPage!=listPage||requestedSize!=pageSize||requestedUnfinished!=unfinished){render();return;}
                 boolean updated=newest!=null&&!newest.equals(latestKey);
                 newest=latestKey;
                 if(selected==null&&listPage>0&&(updated||tasks.isEmpty())){listPage=0;render();return;}
-                display(tasks,task,details,running,totalPages);});
+                display(tasks,task,details,running,totalPages,recoverable);});
         }catch(Exception e){runOnUiThread(()->{if(token==generation){loading=false;Ui.toast(this,"无法读取文件任务："+SidecarManager.message(e));}});}});
     }
-    void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,boolean running,int totalPages){
-        StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(listPage).append(pageSize).append(unfinished).append(totalPages);
+    void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,boolean running,int totalPages,int recoverable){
+        StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(listPage).append(pageSize).append(unfinished).append(totalPages).append('/').append(recoverable);
         if(task!=null)stamp.append(task.id).append(task.status).append(task.updated);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target);
         if(rendered.equals(stamp.toString()))return;rendered=stamp.toString();String viewKey=selected+"/"+page+"/"+incomplete+"/"+listPage+"/"+pageSize+"/"+unfinished;ScrollView scroll=(ScrollView)body.getParent();int offset=Objects.equals(viewKey,renderedSelection)?scroll.getScrollY():0;renderedSelection=viewKey;body.removeAllViews();body.post(()->scroll.scrollTo(0,offset));
-        if(selected==null){showRecent(tasks,totalPages);return;}
+        if(selected==null){showRecent(tasks,totalPages,recoverable);return;}
         if(task==null){selected=null;rendered="";render();return;}
         title.setText(FileJobs.label(task.operation));body.addView(SettingsUi.section(this,"任务状态"));body.addView(SettingsUi.note(this,status(task.status)+"\n完成 "+task.done+" / "+task.total+" · 未完成 "+task.failed));
         String id=task.id;
@@ -77,8 +80,10 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(page>0)row("上一页","每页最多 200 个项目",()->{page--;render();});if(details.size()>200)row("下一页","查看后续文件项目",()->{page++;render();});
         body.addView(SettingsUi.note(this,"任务编号："+task.id));
     }
-    private void showRecent(List<FileJobs.Summary> tasks,int totalPages){
+    private void showRecent(List<FileJobs.Summary> tasks,int totalPages,int recoverable){
         title.setText("文件任务");
+        if(recoverable>0)row(RECOVERY_TITLE+"（"+recoverable+" 项）",
+                "核验残留记录并处理可安全恢复的文件",this::confirmRecovery);
         row(unfinished?"仅显示未完成":"显示全部任务","点击切换任务范围",()->{unfinished=!unfinished;listPage=0;render();});
         body.addView(SettingsUi.section(this,"最近任务 · 第 "+(listPage+1)+" 页"));
         if(tasks.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的任务":"还没有文件任务"));
@@ -92,6 +97,30 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             body.addView(line);SettingsUi.divider(body);
         }
         pagination(totalPages);
+    }
+    private void confirmRecovery(){
+        new AlertDialog.Builder(this).setTitle(RECOVERY_TITLE)
+                .setMessage("检查中断的复制、移动、重命名及回收站操作。对尚未提交的操作，尝试恢复原位置或清理可确认的临时副本。对已提交的操作，先核验目标文件，再清理可确认的源文件。文件已变化或无法核实时，会保留文件供核对。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("开始恢复",(dialog,button)->startRecovery()).show();
+    }
+    private void startRecovery(){
+        Context context=getApplicationContext();
+        TaskUi.result(this,RECOVERY_TITLE,progress->{
+            progress.set("正在核对文件记录…");
+            try{
+                int count=new FileOperations(context).recover(progress);
+                return count==0?"没有需要恢复的操作":"已处理 "+count+" 项操作";
+            }catch(Exception error){
+                return progress.cancelled?"已停止，已完成的步骤保留":"恢复已停止："+SidecarManager.message(error);
+            }finally{
+                context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
+            }
+        },result->{
+            render();
+            new AlertDialog.Builder(this).setTitle(RECOVERY_TITLE).setMessage(result)
+                    .setPositiveButton("关闭",null).show();
+        });
     }
     private void pagination(int total){
         LinearLayout footer=new LinearLayout(this);
@@ -196,7 +225,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             return "刷新图库后，重新选择目前仍可访问的媒体创建任务。";
         if(reason.contains("权限")||reason.contains("授权")||reason.contains("读取")||reason.contains("写入"))
             return "检查文件是否仍可访问、目录授权和剩余空间，再重试。";
-        return "核对文件位置。若文件操作中断，可在设置的「恢复未完成的文件操作」中核对搬运状态，再重试。";
+        return "核对文件位置。若文件操作中断，可回到文件任务列表，在「核对中断的文件操作」中核对搬运状态，再重试。";
     }
     private void confirmDeleteTask(String id,boolean unfinishedTask){
         String message=unfinishedTask

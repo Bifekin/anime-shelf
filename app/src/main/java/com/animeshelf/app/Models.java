@@ -10,6 +10,7 @@ public final class Models {
     public static class MediaItem {
         public long id;
         public String hash;
+        public long similarLeader;
         public String uri = "";
         public String path = "";
         public String name = "";

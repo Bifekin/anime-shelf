@@ -188,7 +188,7 @@ public class ModelRecommendationsTest {
         assertArrayEquals(new byte[]{99,3,4},Files.readAllBytes(new File(changed.path).toPath()));
     }
 
-    @Test public void restoreChoiceIsOfferedOnlyForArchivesWithModelData()throws Exception{
+    @Test public void restoringEitherArchiveUsesOnlyTheFolderMigrationChoice()throws Exception{
         score(picture("archived",1),AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
         Uri full=archive(true),plain=archive(false);
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
@@ -197,17 +197,18 @@ public class ModelRecommendationsTest {
             activity.selectedBackup(plain);
             ActivitySmokeTest.drain();
             AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
-            CheckBox missing=(CheckBox)ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"此备份不含模型推荐标签数据");
-            assertNotNull(missing);assertFalse(missing.isEnabled());
+            CheckBox migration=(CheckBox)ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"执行文件夹迁移");
+            assertNotNull(migration);
+            migration.setChecked(true);
+            assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"还原模型推荐标签数据"));
             activity.selectedBackup(full);
             ActivitySmokeTest.drain();
-            CheckBox present=(CheckBox)ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"还原模型推荐标签数据");
-            assertNotNull(present);assertTrue(present.isEnabled());assertTrue(present.isChecked());
-            present.setChecked(false);
+            assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"还原模型推荐标签数据"));
             host.recreate();
             ActivitySmokeTest.drain();
             AlertDialog recreated=ShadowAlertDialog.getLatestAlertDialog();
-            assertFalse(((CheckBox)ActivitySmokeTest.text(recreated.getWindow().getDecorView(),"还原模型推荐标签数据")).isChecked());
+            assertTrue(((CheckBox)ActivitySmokeTest.text(recreated.getWindow().getDecorView(),"执行文件夹迁移")).isChecked());
+            assertNull(ActivitySmokeTest.text(recreated.getWindow().getDecorView(),"还原模型推荐标签数据"));
         }
     }
 

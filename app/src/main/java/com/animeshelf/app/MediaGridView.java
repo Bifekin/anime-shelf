@@ -6,12 +6,18 @@ import android.util.AttributeSet;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
 /** Recycles complete grid rows, allowing real full-width date headings. */
 public final class MediaGridView extends GridView {
     private MediaAdapter media;private final Rows adapter=new Rows();private int columns=3,namePrefixChars=1;private String grouping="day",sort="date";private Map<String,Integer> totals=Collections.emptyMap();
-    private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;private java.util.function.BiConsumer<String,View> groupMenu;SelectionDrag drag;
+    private final Map<String,Integer> groupNumbers=new HashMap<>();
+    private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;SelectionDrag drag;
+    private BiConsumer<String,View> groupAction;
+    private GestureDetector groupGestures;
+    private boolean groupTouch;
+    private String pressedGroup;
     interface Prefix {int count();View view(int position,View recycled,ViewGroup parent);}
     private Prefix prefix;private boolean prefixVisible=true,firstWindow=true;
     MediaFastScroll fastScroll;
@@ -28,9 +34,29 @@ public final class MediaGridView extends GridView {
     public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);rebuild();restoreAnchor(anchor);}
     public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
     public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
-    void setGroupMenu(java.util.function.BiConsumer<String,View> menu){groupMenu=menu;}
-    public void configure(LibraryQuery query){prefixVisible=query.filename==null||query.filename.isEmpty();namePrefixChars=query.namePrefixChars;grouping=query.grouping;sort=query.sort;totals=Collections.emptyMap();rebuild();}
-    public void setSectionCounts(Map<String,Integer> value){totals=value;rebuild();}
+    void setOnGroupLongClickListener(BiConsumer<String,View> action){
+        groupAction=action;
+        groupGestures=new GestureDetector(getContext(),new GestureDetector.SimpleOnGestureListener(){
+            @Override public boolean onDown(MotionEvent event){return true;}
+            @Override public void onLongPress(MotionEvent event){
+                GroupHeader header=pressedHeader(event);
+                if(header!=null)header.performLongClick();
+            }
+        });
+        groupGestures.setOnDoubleTapListener(null);
+        adapter.notifyDataSetChanged();
+    }
+    public void configure(LibraryQuery query){prefixVisible=query.filename==null||query.filename.isEmpty();namePrefixChars=query.namePrefixChars;grouping=query.grouping;sort=query.sort;totals=Collections.emptyMap();groupNumbers.clear();rebuild();}
+    public void setSectionCounts(Map<String,Integer> value){
+        totals=value;
+        groupNumbers.clear();
+        if(MediaSections.SIMILAR_GROUPS.equals(sort)){
+            int ordinal=0;
+            for(String key:value.keySet())groupNumbers.put(key,++ordinal);
+        }
+        rebuild();
+    }
+    int sectionCount(){return totals.size();}
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
     void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
     void refreshSelection(){
@@ -111,17 +137,81 @@ public final class MediaGridView extends GridView {
         if(fastScroll!=null)fastScroll.draw(canvas);
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event){
+        int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN){
+            GroupHeader header=groupAction==null?null:groupHeaderAt(event);
+            groupTouch=header!=null;
+            pressedGroup=groupTouch?header.key:null;
+        }
+        if(groupTouch){
+            // Feed GridView its scroll gesture without dispatching a second click to the child.
+            super.onTouchEvent(event);
+            groupGestures.onTouchEvent(event);
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                groupTouch=false;
+                pressedGroup=null;
+            }
+            return true;
+        }
         if(fastScroll!=null&&fastScroll.touch(event))return true;
         if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
     }
+    private GroupHeader groupHeaderAt(MotionEvent event){
+        int position=pointToPosition((int)event.getX(),(int)event.getY());
+        View row=getChildAt(position-getFirstVisiblePosition());
+        return row instanceof GroupHeader?(GroupHeader)row:null;
+    }
+    private GroupHeader pressedHeader(MotionEvent event){
+        if(pressedGroup==null||!isAttachedToWindow())return null;
+        GroupHeader header=groupHeaderAt(event);
+        return header!=null&&pressedGroup.equals(header.key)?header:null;
+    }
     void startRegularScroll(MotionEvent down){super.dispatchTouchEvent(down);}
+    private final class GroupHeader extends LinearLayout {
+        final TextView title,count;
+        String key;
+
+        GroupHeader(){
+            super(MediaGridView.this.getContext());
+            Context context=getContext();
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
+            setBackgroundColor(context.getColor(R.color.toolbar));
+            setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,36)));
+            title=new TextView(context);
+            title.setTextColor(android.graphics.Color.WHITE);
+            title.setTextSize(16);
+            addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            count=new TextView(context);
+            count.setTextColor(android.graphics.Color.WHITE);
+            count.setTextSize(13);
+            addView(count);
+        }
+        void bind(MediaSections.Row value){
+            key=value.key;
+            String heading=MediaSections.SIMILAR_GROUPS.equals(sort)
+                    ?String.format(Locale.getDefault(),"%d",groupNumbers.getOrDefault(key,1)):value.label;
+            title.setText(heading);
+            count.setText(String.format(Locale.getDefault(),"%d",value.count));
+            boolean canHold=groupAction!=null;
+            String operation=canHold?"，长按打开组操作":"";
+            setContentDescription(heading+"，"+value.count+" 项"+operation);
+            setOnLongClickListener(canHold?v->{groupAction.accept(key,v);return true;}:null);
+            setLongClickable(canHold);
+        }
+    }
     final class Rows extends BaseAdapter{
         public int getCount(){return prefixCount()+rows.size();}public MediaSections.Row getItem(int position){return position<prefixCount()?null:rows.get(position-prefixCount());}public long getItemId(int position){if(position<0||position>=getCount())return AdapterView.INVALID_ROW_ID;if(position<prefixCount())return Long.MIN_VALUE/2+position;MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
-        public int getViewTypeCount(){return 3;}public int getItemViewType(int position){return position<prefixCount()?2:getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return position>=prefixCount()&&!getItem(position).header;}
-        public View getView(int position,View recycled,ViewGroup parent){if(position<prefixCount())return prefix.view(position,recycled,parent);MediaSections.Row value=getItem(position);LinearLayout line=recycled instanceof LinearLayout?(LinearLayout)recycled:new LinearLayout(getContext());
-            if(value.header){if(line.getChildCount()!=2){line.removeAllViews();line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(Ui.dp(getContext(),10),0,Ui.dp(getContext(),10),0);TextView title=new TextView(getContext());title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(16);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView count=new TextView(getContext());count.setTextColor(android.graphics.Color.WHITE);count.setTextSize(13);line.addView(count);}
-                line.setBackgroundColor(getContext().getColor(R.color.toolbar));((TextView)line.getChildAt(0)).setText(value.label);((TextView)line.getChildAt(1)).setText(""+value.count);line.setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(getContext(),36)));line.setContentDescription(value.label+"，"+value.count+" 项"+(groupMenu==null?"":"，组操作"));line.setOnClickListener(groupMenu==null?null:v->groupMenu.accept(value.key,v));line.setClickable(groupMenu!=null);return line;
+        public int getViewTypeCount(){return 3;}public int getItemViewType(int position){return position<prefixCount()?2:getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return position>=prefixCount()&&(!getItem(position).header||groupAction!=null);}
+        public View getView(int position,View recycled,ViewGroup parent){
+            if(position<prefixCount())return prefix.view(position,recycled,parent);
+            MediaSections.Row value=getItem(position);
+            if(value.header){
+                GroupHeader header=recycled instanceof GroupHeader?(GroupHeader)recycled:new GroupHeader();
+                header.bind(value);
+                return header;
             }
+            LinearLayout line=recycled instanceof LinearLayout&&!(recycled instanceof GroupHeader)?(LinearLayout)recycled:new LinearLayout(getContext());
             int gap=Ui.dp(getContext(),2),side=mediaSide();line.setPadding(0,0,0,0);line.setBackgroundColor(android.graphics.Color.TRANSPARENT);line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
             if(line.getChildCount()!=columns)line.removeAllViews();
             for(int col=0;col<columns;col++){int index=value.start+col;View old=line.getChildCount()>col?line.getChildAt(col):null;View cell;

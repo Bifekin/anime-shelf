@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+def acceleratedBuildTypes = ['autoTagGpu', 'imageSearch']
+
 android {
     namespace 'com.animeshelf.app'
     compileSdk 36
@@ -13,7 +15,7 @@ android {
         targetSdk 35
         versionCode 107
         versionName '2.0.11'
-        manifestPlaceholders = [galleryLabel: '@string/app_name']
+        manifestPlaceholders = [galleryLabel: '@string/app_name', imageSearchEnabled: 'false']
     }
 
     externalNativeBuild {
@@ -46,6 +48,12 @@ android {
             manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
+        imageSearch {
+            initWith autoTagGpu
+            applicationIdSuffix '.imagesearch'
+            versionNameSuffix '-image-search.15'
+            manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
+        }
         release {
             minifyEnabled true
             shrinkResources true
@@ -64,12 +72,19 @@ android {
         buildConfig true
     }
     buildTypes.configureEach {
-        if (!(name in ['autoTag','autoTagGpu'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
-        buildConfigField 'boolean', 'MODEL_ACCEL', name=='autoTagGpu'?'true':'false'
+        if (!(name in ['autoTag','autoTagGpu','imageSearch'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
+        buildConfigField 'boolean', 'MODEL_ACCEL', name in acceleratedBuildTypes ? 'true' : 'false'
+        buildConfigField 'boolean', 'IMAGE_SEARCH', name=='imageSearch'?'true':'false'
     }
     sourceSets {
         autoTagGpu { java.srcDirs += 'src/autoTag/java'; assets.srcDirs += 'src/autoTag/assets' }
         testAutoTagGpu { java.srcDirs += 'src/testAutoTag/java' }
+        imageSearch {
+            manifest.srcFile 'src/autoTagGpu/AndroidManifest.xml'
+            java.srcDirs += ['src/autoTag/java', 'src/autoTagGpu/java']
+            assets.srcDirs += ['src/autoTag/assets', 'src/autoTagGpu/assets']
+        }
+        testImageSearch { java.srcDirs += ['src/testAutoTag/java', 'src/testAutoTagGpu/java'] }
     }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
@@ -89,21 +104,31 @@ android {
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }
 }
+androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
+    variant.outputs.each { it.versionCode.set(140) }
+}
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
     variant.outputs.each { it.versionCode.set(125) }
-    variant.packaging.jniLibs.useLegacyPackaging.set(true)
-    variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
-    // Snapdragon 8 Elite uses Hexagon v79. Other SoCs can still use CPU/GPU.
-    ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
-     '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+}
+acceleratedBuildTypes.each { buildType ->
+    androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
+        // Snapdragon 8 Elite uses Hexagon v79.
+        ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
+         '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+    }
 }
 
 dependencies {
     autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
-    autoTagGpuImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
-    autoTagGpuImplementation 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0'
-    autoTagGpuImplementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
+    acceleratedBuildTypes.each { buildType ->
+        add("${buildType}Implementation", 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0')
+        add("${buildType}Implementation", 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0')
+        add("${buildType}Implementation", 'com.qualcomm.qti:qnn-runtime:2.51.0')
+    }
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
     compileOnly 'androidx.annotation:annotation:1.8.1'

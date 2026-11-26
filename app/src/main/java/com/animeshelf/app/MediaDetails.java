@@ -53,7 +53,7 @@ final class MediaDetails {
         for(Models.Tag tag:db.getTagsForMedia(item.id))tags.add(tag.name);
         String path=item.path;
         String basic="尺寸："+item.width+" × "+item.height+"\n大小："+Ui.size(size)
-                +"\n类型："+item.mime+"\n最后修改日期："+Ui.date(item.dateModified)
+                +"\n类型："+item.mime+"\n最后修改日期："+(item.dateModified>0?Ui.operationTime(item.dateModified):"未知")
                 +"\n路径："+(path==null||path.isEmpty()?"—":path)
                 +"\nXMP 路径："+sidecarPath(context,db,item)
                 +"\n标签："+(tags.isEmpty()?"无":String.join("、",tags))

@@ -74,4 +74,62 @@ public class ViewerRenderingTest {
             controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));Shadows.shadowOf(Looper.getMainLooper()).idle();assertFalse(controller.get().isFinishing());AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{item.id});controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));Shadows.shadowOf(Looper.getMainLooper()).idle();assertFalse(controller.get().isFinishing());assertEquals("0 / 0",((android.widget.TextView)controller.get().findViewById(R.id.counter)).getText().toString());
         }
     }
+    @Test public void viewerEditsTheCurrentFilesModificationTimeAfterValidatingTheInput()throws Exception{
+        LibraryDatabaseTest fixture=new LibraryDatabaseTest();
+        fixture.setup();
+        Models.MediaItem item=fixture.media("edit-time.png"),other=fixture.media("other-time.png");
+        var file=new java.io.File(item.path).toPath();
+        var sidecar=file.resolveSibling("edit-time.xmp");
+        byte[] original=java.nio.file.Files.readAllBytes(file);
+        byte[] originalSidecar="original sidecar".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.nio.file.Files.write(sidecar,originalSidecar);
+        var xmpTime=java.nio.file.Files.getLastModifiedTime(sidecar);
+        long otherTime=new java.io.File(other.path).lastModified();
+        var zone=java.time.ZoneId.systemDefault();
+        long before=java.time.LocalDateTime.of(2024,3,2,10,23,44).atZone(zone).toInstant().toEpochMilli();
+        long expected=java.time.LocalDateTime.of(2020,2,29,14,15,16).atZone(zone).toInstant().toEpochMilli();
+        java.nio.file.Files.setLastModifiedTime(file,java.nio.file.attribute.FileTime.fromMillis(before));
+        var sql=fixture.db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET date_modified=?,date_taken=2000 WHERE id=?",new Object[]{before,item.id});
+        sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash,verified_size,file_modified) VALUES(?,?,?,?,?,?,?)",
+                new Object[]{item.id,item.uri,item.size,before,"cached-hash",item.size,before});
+        if(BuildConfig.IMAGE_SEARCH){
+            sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height) VALUES(?,?,?,?,?,?,?)",
+                    new Object[]{item.id,ImageSearchIndex.VERSION,item.uri,item.size,before,item.width,item.height});
+        }
+        var intent=new android.content.Intent(fixture.context,ViewerActivity.class).putExtra("ids",new long[]{item.id,other.id});
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            ViewerActivity viewer=host.get();
+            viewer.more();
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertEquals("修改时间",menu.getMenu().findItem(15).getTitle());
+            assertTrue(menu.getMenu().performIdentifierAction(15,0));
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var input=Feedback47Test.input(dialog.getWindow().getDecorView());
+            assertEquals("2024-03-02 10:23:44",input.getText().toString());
+            for(String invalid:new String[]{"2020-2-29 14:15:16","2023-02-29 14:15:16"}){
+                input.setText(invalid);
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                assertTrue(dialog.isShowing());
+                assertNotNull(input.getError());
+                assertEquals(before,java.nio.file.Files.getLastModifiedTime(file).toMillis());
+            }
+
+            input.setText("2020-02-29 14:15:16");
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            SettingsLayoutTest.settle();
+            assertFalse(dialog.isShowing());
+            assertEquals("最近修改时间已更新",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertEquals(expected,java.nio.file.Files.getLastModifiedTime(file).toMillis());
+            Models.MediaItem updated=fixture.db.getMedia(item.id);
+            assertEquals(expected,updated.dateModified);
+            assertEquals(2000,updated.dateTaken);
+            assertArrayEquals(original,java.nio.file.Files.readAllBytes(file));
+            assertEquals(xmpTime,java.nio.file.Files.getLastModifiedTime(sidecar));
+            assertArrayEquals(originalSidecar,java.nio.file.Files.readAllBytes(sidecar));
+            assertEquals(otherTime,new java.io.File(other.path).lastModified());
+            assertEquals(1,fixture.scalar("SELECT COUNT(*) FROM duplicate_checks WHERE modified="+expected+" AND file_modified="+expected));
+            if(BuildConfig.IMAGE_SEARCH)assertEquals(1,fixture.scalar("SELECT COUNT(*) FROM image_search_features WHERE modified="+expected));
+        }
+    }
 }

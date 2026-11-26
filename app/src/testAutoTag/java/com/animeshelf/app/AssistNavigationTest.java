@@ -99,7 +99,7 @@ public class AssistNavigationTest {
         f.image("a");try(var host=f.open()){
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
-            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
+            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","翻译模型标签","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }
     }
@@ -122,11 +122,37 @@ public class AssistNavigationTest {
         }
         try(var host=f.open()){ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));assertFalse(AssistScanService.running);}
     }
-    @Test public void everyCandidateGroupCanSortByAverageMatchOrName(){
-        AssistRank.Result result=new AssistRank.Result();AssistRank.Row lower=new AssistRank.Row(1,null,"甲"),higher=new AssistRank.Row(2,null,"乙");lower.add(1,160);lower.add(2,160);higher.add(1,250);higher.add(2,80);
-        for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))group.addAll(List.of(lower,higher));
-        AssistRank.order(result,false);for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))assertSame(higher,group.get(0));
-        AssistRank.order(result,true);for(var group:List.of(result.known,result.novel,result.characters,result.artists,result.ratings))assertSame(lower,group.get(0));
+    @Test public void recommendationCountSortIsRememberedWithoutRescanning()throws Exception{
+        long a=f.db.createTag("甲"),b=f.db.createTag("乙");f.store.link("blue_sky",a);f.store.link("sky",b);
+        f.image("a","blue_sky=160","sky=250");f.image("b","blue_sky=160");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            assertTrue(indexOf(rows,"乙 · 推荐")<indexOf(rows,"甲 · 推荐"));
+            description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();
+            SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
+            assertEquals("推荐图片数量（降序）",sorting.findItem(302).getTitle().toString());
+            assertTrue(sorting.performIdentifierAction(302,0));settle();
+            assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+        }
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+            assertFalse(AssistScanService.running);
+        }
+    }
+    @Test public void everyCandidateGroupCanSortByAverageMatchNameOrUniqueImageCount(){
+        AssistRank.Result result=new AssistRank.Result();
+        AssistRank.Row many=new AssistRank.Row(1,null,"甲"),higher=new AssistRank.Row(2,null,"乙"),few=new AssistRank.Row(3,null,"丙");
+        many.add(1,160);many.add(2,160);higher.add(1,250);higher.add(2,80);
+        for(int i=0;i<4;i++)few.add(1,190);
+        var groups=List.of(result.known,result.novel,result.characters,result.artists,result.ratings);
+        for(var group:groups)group.addAll(List.of(many,higher,few));
+        AssistRank.order(result,AssistRank.SORT_CONFIDENCE);
+        for(var group:groups)assertEquals(List.of(few,higher,many),group);
+        AssistRank.order(result,AssistRank.SORT_NAME);
+        for(var group:groups)assertEquals(List.of(few,many,higher),group);
+        AssistRank.order(result,AssistRank.SORT_COUNT);
+        for(var group:groups)assertEquals(List.of(higher,many,few),group);
     }
     @Test public void existingNamesUseTheThemeAccentInGeneralCharacterAndArtistRows()throws Exception{
         long general=f.db.createTag("蓝天"),role=f.db.createTag("初音未来");f.store.link("character:hatsune_miku",role);f.store.createLinkedTag("artist:kantoku","kantoku");

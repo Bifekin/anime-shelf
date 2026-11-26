@@ -32,7 +32,7 @@ final class MediaSymbols extends Drawable {
    paint.clearShadowLayer();paint.setColor(0xff312315);paint.setAlpha(alpha);
    line(canvas,9,9,15,15,2.2f);line(canvas,15,9,9,15,2.2f);
   }
-  else {boolean heart="heart".equals(kind);Path shape=heart?HEART:STAR;paint.setColor(selected?(heart?(thumbnail?0xffff382e:0xffa32620):(thumbnail?0xffe9a530:0xff9f7b25)):0xff242424);paint.setAlpha(alpha);canvas.drawPath(shape,paint);paint.clearShadowLayer();paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(.65f);paint.setColor(selected?(heart?0x773b110c:0x88634b18):0xff555555);paint.setAlpha(alpha);canvas.drawPath(shape,paint);}
+  else {boolean heart="heart".equals(kind);Path shape=heart?HEART:STAR;paint.setColor(selected?(heart?(thumbnail?0xffff382e:0xffa32620):0xffe9a530):0xff242424);paint.setAlpha(alpha);canvas.drawPath(shape,paint);paint.clearShadowLayer();paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(.65f);paint.setColor(selected?(heart?0x773b110c:0x88634b18):0xff555555);paint.setAlpha(alpha);canvas.drawPath(shape,paint);}
   canvas.restoreToCount(save);
  }
  private void line(Canvas canvas,float x1,float y1,float x2,float y2,float width){

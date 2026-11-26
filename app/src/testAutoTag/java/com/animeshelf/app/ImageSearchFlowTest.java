@@ -1,0 +1,467 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.app.AlertDialog;
+import android.database.Cursor;
+import android.graphics.RectF;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.GridView;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.util.ReflectionHelpers;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
+public class ImageSearchFlowTest {
+    Context context;
+    AppDatabase db;
+    ImageSearchIndex index;
+    final LibraryQuery all=new LibraryQuery();
+
+    @Before public void setup() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+        new ActivitySmokeTest().setup();
+        context=RuntimeEnvironment.getApplication();
+        db=AppDatabase.get(context);
+        index=new ImageSearchIndex(db);
+    }
+
+    private Models.MediaItem image(String name,String directory) {
+        Models.MediaItem media=new Models.MediaItem();
+        media.name=name+".png";
+        media.uri="content://image-search-test/"+media.name;
+        media.relativePath=directory;
+        media.dateModified=88;
+        media.size=100;
+        media.width=200;
+        media.height=200;
+        return db.getMedia(db.upsertMedia(media));
+    }
+
+    private ImageSearchIndex.Features features(String digest,int axis) {
+        return features(digest,0xff223344,axis==0?127:0,axis==1?127:0);
+    }
+
+    private ImageSearchIndex.Features features(String digest,int color,int x,int y) {
+        int[] image=new int[80*80];
+        java.util.Arrays.fill(image,color);
+        VisualFingerprint fingerprint=new VisualFingerprint(new VisualFingerprint.Frame(80,80,image));
+        byte[] dino=new byte[ImageSearchModel.DIMS*ImageSearchModel.BLOCKS];
+        dino[0]=(byte)x;
+        dino[1]=(byte)y;
+        return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),dino,new byte[ImageSearchIndex.SSCD_DIMS]);
+    }
+
+    @Test public void folderAndAlbumRespectLiveMediaAndNestPolicy() {
+        Models.MediaItem parent=image("parent","Pictures/A/");
+        Models.MediaItem child=image("child","Pictures/A/B/");
+        Models.MediaItem offline=image("offline","Pictures/A/");
+        Models.MediaItem trashed=image("trashed","Pictures/A/");
+        Models.MediaItem excluded=image("excluded","Pictures/A/");
+        Models.MediaItem video=image("video","Pictures/A/");
+        for (Models.MediaItem item:List.of(parent,child,offline,trashed,excluded,video))
+            assertTrue(index.save(item,features(item.name,0)));
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id="+offline.id);
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id="+trashed.id);
+        db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id="+excluded.id);
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id="+video.id);
+        LibraryQuery folder=new LibraryQuery();
+        folder.mode="folder";
+        folder.folder="primary|Pictures/A";
+        folder.text="query that belongs to text search";
+        assertEquals(new ImageSearchIndex.Coverage(1,1),index.coverage(ImageSearchIndex.searchScope(folder)));
+        folder.descendants=true;
+        assertEquals(new ImageSearchIndex.Coverage(2,2),index.coverage(ImageSearchIndex.searchScope(folder)));
+        LibraryQuery album=new LibraryQuery();
+        album.mode="album";
+        album.id=db.createAlbum("一张",null,false,null);
+        db.getWritableDatabase().execSQL("INSERT INTO album_items(album_id,media_id) VALUES(?,?)",new Object[]{album.id,child.id});
+        assertEquals(new ImageSearchIndex.Coverage(1,1),index.coverage(album));
+        try (Cursor rows=index.candidates(album,0,false)) {
+            assertTrue(rows.moveToFirst());
+            assertEquals(child.id,rows.getLong(0));
+            assertFalse(rows.moveToNext());
+        }
+    }
+
+    @Test public void staleCacheInvalidatesAndRenameCanReuseMatchingDigest() {
+        Models.MediaItem item=image("before","Pictures/A/");
+        assertTrue(index.save(item,features("content-sha",0)));
+        db.addTagToMedia(item.id,db.createTag("拷贝参考"),"MANUAL",1);
+        assertNotNull(index.cached(item.id));
+        db.getWritableDatabase().execSQL("UPDATE media SET uri=?,name=?,relative_path=? WHERE id=?",
+                new Object[]{"content://image-search-test/after","after","Pictures/B/",item.id});
+        assertNull(index.cached(item.id));
+        assertFalse(index.save(item,features("stale",0)));
+        ImageSearchIndex.Features reused=index.previous(item.id,"content-sha");
+        assertNotNull(reused);
+        Models.MediaItem newer=index.media(item.id);
+        assertTrue(index.save(newer,reused));
+        assertEquals("content-sha",index.cached(item.id).digest());
+        db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id="+item.id);
+        assertNull(index.cached(item.id));
+        assertNull(index.previous(item.id,"replacement-sha"));
+        assertFalse(index.save(newer,reused));
+        assertEquals(1,index.pending(all,0,index.ceiling()).size());
+    }
+
+    @Test public void interruptedTaskKeepsProgressAndRetriesOnlyUnindexedRows() {
+        Models.MediaItem a=image("a","Pictures/A/"),b=image("b","Pictures/A/"),gif=image("gif","Pictures/A/");
+        ModelTasks tasks=new ModelTasks(db);
+        tasks.start(ModelTasks.IMAGE_SEARCH,"scan-a",all.json());
+        assertTrue(index.save(a,features("a",0),"scan-a"));
+        assertTrue(index.save(gif,null));
+        tasks.progress("scan-a",1,1,2);
+        tasks.pause("scan-a");
+        assertFalse(index.save(b,features("late",0),"scan-a"));
+        tasks.finish("scan-a","PAUSED","暂停");
+        long task=tasks.latest(ModelTasks.IMAGE_SEARCH).id;
+        assertEquals(new ImageSearchIndex.Coverage(2,1),index.coverage(all));
+        tasks.start(ModelTasks.IMAGE_SEARCH,"scan-b",all.json());
+        assertEquals(task,tasks.latest(ModelTasks.IMAGE_SEARCH).id);
+        List<Models.MediaItem> pending=index.pending(all,0,index.ceiling());
+        assertEquals(1,pending.size());
+        assertEquals(b.id,pending.get(0).id);
+        assertTrue(index.save(b,features("b",0),"scan-b"));
+        assertEquals(new ImageSearchIndex.Coverage(2,2),index.coverage(all));
+        db.getWritableDatabase().delete("media","id=?",new String[]{Long.toString(b.id)});
+        assertNull(index.previous(b.id,"b"));
+    }
+
+    @Test public void onlySearchableRowsMissingTheCopyDescriptorAreRebuilt() {
+        Models.MediaItem complete=image("complete","Pictures/A/"), old=image("old","Pictures/A/"), skipped=image("skipped","Pictures/A/");
+        assertTrue(index.save(complete,features("complete",0)));
+        assertTrue(index.save(old,features("old",0)));
+        assertTrue(index.save(skipped,null));
+        db.getWritableDatabase().execSQL("UPDATE image_search_features SET sscd=NULL WHERE media_id=?",new Object[]{old.id});
+        assertEquals(new ImageSearchIndex.Coverage(2,1),index.coverage(all));
+        assertNotNull(index.cached(complete.id));
+        assertNull(index.cached(old.id));
+        assertNull(index.previous(old.id,"old"));
+        assertEquals(List.of(old.id),index.pending(all,0,index.ceiling()).stream().map(row->row.id).toList());
+    }
+
+    @Test public void copyModelImportChecksIntegrityAndRemovesPartialFiles() throws Exception {
+        ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
+        File corrupted=new File(context.getCacheDir(),"corrupt-sscd.onnx");
+        try (var output=new java.io.RandomAccessFile(corrupted,"rw")) { output.setLength(sscd.bytes); }
+        assertEquals(sscd,ImageSearchModel.missing(context));
+        var error=assertThrows(java.io.IOException.class,()->ImageSearchModel.install(context,sscd,Uri.fromFile(corrupted),()->false,n->{}));
+        assertTrue(error.getMessage().contains("校验失败"));
+        File partial=new File(sscd.file(context).getPath()+".part");
+        assertFalse(sscd.installed(context));
+        assertFalse(partial.exists());
+        assertFalse(ImageSearchModel.install(context,sscd,Uri.fromFile(corrupted),()->true,n->{}));
+        assertFalse(partial.exists());
+        assertEquals(sscd,ImageSearchModel.missing(context));
+    }
+
+    @Test public void bothVerifiedModelsCanBeImportedWithoutNetworkAndReused() throws Exception {
+        String modelDir=System.getenv("IMAGE_SEARCH_MODEL_FIXTURES");
+        org.junit.Assume.assumeNotNull(modelDir);
+        ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD,dino=ImageSearchModel.Kind.DINO;
+        assertEquals(sscd,ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,sscd,Uri.fromFile(new File(modelDir,sscd.filename)),()->false,n->{}));
+        assertEquals(dino,ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,dino,Uri.fromFile(new File(modelDir,"dinov2-small-q8.onnx")),()->false,n->{}));
+        assertNull(ImageSearchModel.missing(context));
+        assertTrue(ImageSearchModel.install(context,sscd,null,()->false,n->fail("Already installed")));
+        assertTrue(ImageSearchModel.install(context,dino,null,()->false,n->fail("Already installed")));
+    }
+
+    @Test public void freshSearchGuidesModelImportAndOffersOfflineDinoSetup() throws Exception {
+        image("needs-index","Pictures/A/");
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            View setup=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"准备模型");
+            assertNotNull(setup);
+            assertTrue(setup.performClick());
+            AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("导入 SSCD",first.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            first.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            var copyImport=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertNotNull(copyImport);
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,copyImport.intent.getAction());
+
+            ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
+            try (var output=new java.io.RandomAccessFile(sscd.file(context),"rw")) { output.setLength(sscd.bytes); }
+            settleSearch(activity);
+            assertTrue(setup.performClick());
+            AlertDialog second=ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("下载 DINOv2",second.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            assertEquals("导入 DINOv2",second.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+            second.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            var dinoImport=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertNotNull(dinoImport);
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,dinoImport.intent.getAction());
+            assertNotEquals(copyImport.requestCode,dinoImport.requestCode);
+        }
+    }
+
+    @Test public void indexedQueryRanksExactCopyFirstAndKeepsLooseNeighborsOutOfCopyTab() throws Exception {
+        Models.MediaItem query=image("query","Pictures/A/"),copy=image("copy","Pictures/A/"),
+                similar=image("similar","Pictures/A/"),outside=image("outside","Pictures/B/");
+        assertTrue(index.save(query,features("query-sha",0)));
+        assertTrue(index.save(copy,features("query-sha",1)));
+        assertTrue(index.save(similar,features("other-sha",0)));
+        assertTrue(index.save(outside,features("query-sha",1)));
+        LibraryQuery folder=new LibraryQuery();
+        folder.mode="folder";folder.folder="primary|Pictures/A";
+        List<ImageSearchEngine.Hit> hits=new ImageSearchEngine(context).search(android.net.Uri.parse(query.uri),query.id,null,folder,()->false);
+        assertEquals(2,hits.size());
+        assertEquals(copy.id,hits.get(0).media().id);
+        assertTrue(hits.get(0).same());
+        assertEquals(similar.id,hits.get(1).media().id);
+        assertFalse(hits.get(1).same());
+    }
+
+    @Test public void uncorroboratedWeakScoresAndHashDoNotQualify() {
+        VisualFingerprint.Similarity weak=new VisualFingerprint.Similarity(false,13,7,.9f,.1f);
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.51f,.54f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.75f,.20f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(true,weak,null,.79f,.19f));
+        assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,0,0));
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.62f,.42f));
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(true,weak,null,.70f,.30f));
+        VisualAlignment.Evidence aligned=new VisualAlignment.Evidence(null,null,11,.40f,.68f,true);
+        assertTrue(ImageSearchEngine.hasDisplayEvidence(false,weak,aligned,.38f,.22f));
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void indexedQueryWithOnlyWeakCandidatesShowsEmptyMessage() throws Exception {
+        Models.MediaItem query=readableImage("empty-query");
+        Models.MediaItem weak=image("unrelated","Pictures/A/");
+        assertTrue(index.save(query,features("query-sha",0)));
+        assertTrue(index.save(weak,features("weak-sha",0xffaabbcc,55,113)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            ImageSearchGrid grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(0,grid.images.getCount());
+            assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"没有相似图片"));
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tappingAResultShowsComparisonAndCanOpenViewerWhileSearchWorkerIsBusy() throws Exception {
+        Models.MediaItem query=readableImage("tap-query"),result=readableImage("tap-result");
+        assertTrue(index.save(query,features("same-sha",0)));
+        assertTrue(index.save(result,features("same-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        CountDownLatch blocked=new CountDownLatch(1),release=new CountDownLatch(1);
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            ImageSearchGrid grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(1,grid.images.getCount());
+            GalleryInteractionTest.layout(grid,360,400);
+            View tile=grid.findViewWithTag(result.id);
+            assertNotNull(tile);
+            host.windowFocusChanged(true);
+            ExecutorService searchWorker=ReflectionHelpers.getField(activity,"worker");
+            searchWorker.submit(()->{
+                blocked.countDown();
+                release.await();
+                return null;
+            });
+            try {
+                assertTrue(blocked.await(5,TimeUnit.SECONDS));
+                tapTile(grid,tile);
+                AlertDialog comparison=ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(comparison);
+                assertTrue(comparison.isShowing());
+                assertNotNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"图库图"));
+                ExecutorService previews=ReflectionHelpers.getField(activity,"comparisonWorker");
+                previews.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(comparison.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled());
+                assertNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"无法载入预览"));
+                comparison.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
+                assertNotNull(opened);
+                assertEquals(ViewerActivity.class.getName(),opened.getComponent().getClassName());
+                assertArrayEquals(new long[]{result.id},opened.getLongArrayExtra("ids"));
+                assertEquals(0,opened.getIntExtra("index",-1));
+            } finally { release.countDown(); }
+        } finally { release.countDown(); }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void chooseImageUsesLibraryFoldersAndReturnsPickedImage() throws Exception {
+        Models.MediaItem query=readableImage("folder-source");
+        Models.MediaItem video=image("only-video","Movies/VideoOnly/");
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{video.id});
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=host.get();
+            View choose=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"从文件夹选图");
+            assertNotNull(choose);
+            choose.performClick();
+            var request=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertEquals(ImageSearchPickerActivity.class.getName(),request.intent.getComponent().getClassName());
+            try (ActivityController<ImageSearchPickerActivity> pickerHost=Robolectric
+                    .buildActivity(ImageSearchPickerActivity.class,request.intent).setup().visible()) {
+                ImageSearchPickerActivity picker=pickerHost.get();
+                FolderBrowser folders=ReflectionHelpers.getField(picker,"folders");
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while (folders.adapter.getCount()==0 && System.nanoTime()<deadline) {
+                    Thread.sleep(15);
+                    Shadows.shadowOf(Looper.getMainLooper()).idle();
+                }
+                assertEquals(1,folders.adapter.getCount());
+                assertEquals("primary|Pictures/A",folders.adapter.getItem(0).path);
+                pickerHost.windowFocusChanged(true);
+                GalleryInteractionTest.layout(folders.grid,360,400);
+                tapTile(folders.grid,folders.grid.getChildAt(0));
+                ExecutorService pickerWorker=ReflectionHelpers.getField(picker,"worker");
+                pickerWorker.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                ImageSearchGrid images=ReflectionHelpers.getField(picker,"grid");
+                assertEquals(1,images.images.getCount());
+                GalleryInteractionTest.layout(images,360,400);
+                tapTile(images,images.getChildAt(0));
+                assertEquals(android.app.Activity.RESULT_OK,Shadows.shadowOf(picker).getResultCode());
+                Intent returned=Shadows.shadowOf(picker).getResultIntent();
+                assertEquals(query.id,returned.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0));
+                activity.onActivityResult(request.requestCode,android.app.Activity.RESULT_OK,returned);
+                settleSearch(activity);
+                assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"更换查询图"));
+            }
+        }
+    }
+
+    private static void tapTile(GridView grid,View tile) {
+        assertNotNull(tile);
+        float x=tile.getLeft()+tile.getWidth()/2f,y=tile.getTop()+tile.getHeight()/2f;
+        long time=SystemClock.uptimeMillis();
+        MotionEvent down=MotionEvent.obtain(time,time,MotionEvent.ACTION_DOWN,x,y,0);
+        MotionEvent up=MotionEvent.obtain(time,time+30,MotionEvent.ACTION_UP,x,y,0);
+        try {
+            assertTrue(grid.dispatchTouchEvent(down));
+            assertTrue(grid.dispatchTouchEvent(up));
+        } finally { down.recycle();up.recycle(); }
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(300,TimeUnit.MILLISECONDS);
+    }
+
+    private Models.MediaItem readableImage(String name) throws Exception {
+        File file=File.createTempFile(name,".jpg",context.getCacheDir());
+        try (InputStream sample=getClass().getResourceAsStream("/plain.jpg")) {
+            assertNotNull(sample);
+            Files.copy(sample,file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        Models.MediaItem media=new Models.MediaItem();
+        media.name=name+".jpg";
+        media.uri=Uri.fromFile(file).toString();
+        media.relativePath="Pictures/A/";
+        media.dateModified=file.lastModified();
+        media.size=file.length();
+        media.width=200;
+        media.height=200;
+        return db.getMedia(db.upsertMedia(media));
+    }
+
+    private static void settleSearch(ImageSearchActivity activity) throws Exception {
+        ExecutorService worker=ReflectionHelpers.getField(activity,"worker");
+        for (int i=0;i<3;i++) {
+            worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    @Test public void localSearchUsesOverlapVectorsAndIgnoresEmptyLetterbox() {
+        float[][][] tokens=new float[1][257][384];
+        tokens[0][0][0]=1;
+        for (int i=1;i<257;i++) tokens[0][i][1]=1;
+        try {
+            byte[] features=ImageSearchModel.dinoTokens(tokens,new RectF(0,0,224,224));
+            byte[] altered=features.clone();
+            altered[0]=0;
+            altered[2]=127;
+            assertEquals(0,ImageSearchEngine.dino(features,altered,false),.01);
+            assertEquals(1,ImageSearchEngine.dino(features,altered,true),.01);
+            byte[] thin=ImageSearchModel.dinoTokens(tokens,new RectF(111,0,113,224));
+            assertEquals(0,thin[ImageSearchModel.DIMS+1]);
+        } catch (java.io.IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    @Test public void entryOpensAndRestoresScope() {
+        LibraryQuery scope=new LibraryQuery();scope.mode="folder";scope.descendants=true;scope.folder="primary|Pictures/A";
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchScope",scope.json());
+        try (ActivityController<ImageSearchActivity> controller=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
+            assertFalse(controller.get().isFinishing());
+            Bundle saved=new Bundle();
+            controller.get().onSaveInstanceState(saved);
+            assertEquals(scope.json(),saved.getString("scope"));
+        }
+    }
+
+    @Test public void thumbnailSelectionMenuOpensImageSearchOnlyForOneAvailableImage() {
+        Models.MediaItem first=image("source","Pictures/A/"),second=image("other","Pictures/A/"),
+                unavailable=image("offline-source","Pictures/A/");
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{unavailable.id});
+        LibraryQuery folder=new LibraryQuery();
+        folder.mode="folder";
+        folder.folder="primary|Pictures/A";
+        folder.descendants=true;
+        List<Long> selected=new java.util.ArrayList<>(List.of(first.id,second.id));
+        try (ActivityController<android.app.Activity> host=Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            android.app.Activity activity=host.get();
+            android.widget.LinearLayout bar=SelectionUi.bar(activity,()->selected,()->folder,()->{});
+            activity.setContentView(bar);
+            View more=bar.findViewById(R.id.btnMoreViewer);
+            assertTrue(more.performClick());
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            menu.dismiss();
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+
+            selected.clear();
+            selected.add(unavailable.id);
+            assertTrue(more.performClick());
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            menu.dismiss();
+
+            selected.clear();
+            selected.add(first.id);
+            assertTrue(more.performClick());
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            var search=AssistNavigationTest.item(menu.getMenu(),"以图搜图");
+            assertTrue(search.isEnabled());
+            assertTrue(menu.getMenu().performIdentifierAction(search.getItemId(),0));
+            Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(opened);
+            assertEquals(ImageSearchActivity.class.getName(),opened.getComponent().getClassName());
+            assertEquals(first.id,opened.getLongExtra("imageSearchSource",0));
+            assertEquals(folder.json(),opened.getStringExtra("imageSearchScope"));
+        }
+    }
+}

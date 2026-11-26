@@ -7,7 +7,7 @@ import android.widget.*;
 import java.util.*;
 
 public final class ModelTasksActivity extends BaseGalleryActivity {
-    private static final int PAGE=30,IMPORT=197;
+    private static final int PAGE=30,IMPORT=197,IMPORT_DINO=198,IMPORT_SSCD=199;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ModelTasks store;
     private LinearLayout body;
@@ -61,9 +61,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         });
     }
     private Entry entry(AutoTagStore.Scan task){
-        boolean assist=recognition(task),live=task.active()&&task.token.equals(assist?AssistScanService.liveToken:AutoTagScanService.liveToken);
-        boolean pausing=live&&(assist?AssistScanService.pausing:AutoTagScanService.pause);
-        String title=assist?AssistEngine.ofRequest(task.scope).title:"CLIP · 视觉索引";
+        boolean assist=recognition(task),imageSearch=imageSearch(task);
+        boolean live=task.active()&&task.token.equals(liveToken(task));
+        boolean pausing=live&&(imageSearch?ImageSearchService.pausing:assist?AssistScanService.pausing:AutoTagScanService.pause);
+        String title=imageSearch?"图像搜索索引":assist?AssistEngine.ofRequest(task.scope).title:"CLIP · 视觉索引";
         String status=switch(task.state){
             case "RUNNING","PAUSING"->live?(pausing?"正在暂停…":"正在处理"):"上次任务已中断，可继续";
             case "INTERRUPTED"->"上次任务已中断，可继续";
@@ -75,7 +76,8 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         String scope="识别范围不可用";
         try{
             String key=selection(task);
-            if(key!=null)scope="选中的图片";
+            if(imageSearch)scope=ImageSearchIndex.scopeLabel(store.library,LibraryQuery.parse(task.scope));
+            else if(key!=null)scope="选中的图片";
             else{
                 AutoTagScanService.Request request=AutoTagScanService.Request.parse(assist?AssistEngine.payload(task.scope):task.scope);
                 LibraryQuery q=request.query;Models.Tag tag=store.library.getTag(request.tag);
@@ -88,6 +90,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         return new Entry(task,title,scope,status,live,pausing);
     }
     private static boolean recognition(AutoTagStore.Scan task){return ModelTasks.RECOGNITION.equals(task.kind);}
+    private static boolean imageSearch(AutoTagStore.Scan task){return ModelTasks.IMAGE_SEARCH.equals(task.kind);}
+    private static String liveToken(AutoTagStore.Scan task){
+        return imageSearch(task)?ImageSearchService.liveToken:recognition(task)?AssistScanService.liveToken:AutoTagScanService.liveToken;
+    }
     private static String selection(AutoTagStore.Scan task){
         String payload=recognition(task)?AssistEngine.payload(task.scope):"";return payload.startsWith("selection:")?payload.substring(10):null;
     }
@@ -109,16 +115,18 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                     +(t.message.isEmpty()?"":"\n"+t.message)+"\n更新于 "+Ui.operationTime(t.updated)));
             if(detail.live&&!detail.pausing)row("暂停任务","已完成的识别或索引会保留",()->{
                 if(t.token.equals(AssistScanService.liveToken))AssistScanService.requestPause(this);
-                else if(t.token.equals(AutoTagScanService.liveToken))AutoTagScanService.requestPause(this);load();
+                else if(t.token.equals(AutoTagScanService.liveToken))AutoTagScanService.requestPause(this);
+                else if(t.token.equals(ImageSearchService.liveToken))ImageSearchService.requestPause(this);load();
             });
             if(!detail.live&&ModelTasks.unfinished(t.state))row("继续任务","按原范围处理尚未完成的图片",()->resume(t,null,false));
-            row("打开结果",recognition(t)?"回到推荐或补标页面":"回到自动补标页面",()->open(t));
+            row("打开结果",imageSearch(t)?"打开以图搜图":recognition(t)?"回到推荐或补标页面":"回到自动补标页面",()->open(t));
             if(!detail.live)row("删除任务",ModelTasks.unfinished(t.state)?"放弃续跑并移出任务列表":"从任务列表移除",()->delete(t));
         }
         body.post(()->scroll.scrollTo(0,y));
     }
     private void open(AutoTagStore.Scan task){
         try{
+            if(imageSearch(task)){startActivity(new Intent(this,ImageSearchActivity.class).putExtra("imageSearchScope",task.scope));return;}
             String key=selection(task);
             if(key!=null){startActivity(new Intent(this,AssistActivity.class).putExtra("selection",key).putExtra("taskModel",task.scope).putExtra("autoStarted",true));return;}
             String request=recognition(task)?AssistEngine.payload(task.scope):task.scope;
@@ -130,7 +138,15 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
     }
     private void resume(AutoTagStore.Scan task,Uri uri,boolean mirror){
-        if(AssistScanService.running||AutoTagScanService.running){Ui.toast(this,"已有模型任务正在处理，请先暂停或等待完成");return;}
+        if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理，请先暂停或等待完成");return;}
+        if(imageSearch(task)){
+            LibraryQuery scope=LibraryQuery.parse(task.scope);
+            ImageSearchActivity.prepareModel(this,scope,model->{
+                importTask=task.id;
+                startActivityForResult(AssistActivity.importIntent(),model==ImageSearchModel.Kind.DINO?IMPORT_DINO:IMPORT_SSCD);
+            });
+            return;
+        }
         boolean assist=recognition(task);AssistEngine engine=assist?AssistEngine.ofRequest(task.scope):null;
         if(uri==null&&!(assist?AssistModel.installed(this,engine):AutoTagModel.installed(this))){
             Runnable download=()->launch(task,null,false),alternate=()->launch(task,null,true),pick=()->{
@@ -145,7 +161,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         launch(task,uri,mirror);
     }
     private void launch(AutoTagStore.Scan task,Uri uri,boolean mirror){
-        if(AssistScanService.running||AutoTagScanService.running){Ui.toast(this,"已有模型任务正在处理");return;}
+        if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理");return;}
         try{
             if(recognition(task))AssistScanService.launch(this,task.scope,uri,mirror);
             else{AutoTagScanService.start(this,task.scope,uri,mirror);Ui.toast(this,"视觉索引已启动，可以返回图库");}
@@ -153,14 +169,17 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code!=IMPORT)return;long id=importTask;importTask=0;
+        if(code!=IMPORT&&code!=IMPORT_DINO&&code!=IMPORT_SSCD)return;long id=importTask;importTask=0;
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
-        AutoTagStore.Scan task=store.get(id);if(task!=null)resume(task,data.getData(),false);
+        AutoTagStore.Scan task=store.get(id);if(task==null)return;
+        if(code==IMPORT)resume(task,data.getData(),false);
+        else ImageSearchService.launch(this,LibraryQuery.parse(task.scope),
+                code==IMPORT_DINO?ImageSearchModel.Kind.DINO:ImageSearchModel.Kind.SSCD,data.getData());
     }
     private void delete(AutoTagStore.Scan task){
         TagUi.confirm(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{
             try{
-                boolean deleted=store.delete(task,recognition(task)?AssistScanService.liveToken:AutoTagScanService.liveToken);
+                boolean deleted=store.delete(task,liveToken(task));
                 String key=selection(task);if(deleted&&key!=null&&!store.usesSelection(key))SelectionStore.releaseModelTask(this,key);
                 if(deleted)AutoTagScanService.changed(this);
                 runOnUiThread(()->{if(!resumed)return;if(deleted)go(0,0);else Ui.toast(this,"任务状态已变化，请刷新后重试");});

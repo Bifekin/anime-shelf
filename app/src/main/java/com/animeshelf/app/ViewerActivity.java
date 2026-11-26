@@ -7,19 +7,31 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.VideoView;
 
 import java.io.InputStream;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ViewerActivity extends BaseGalleryActivity {
+    private static final DateTimeFormatter MODIFIED_TIME=DateTimeFormatter
+            .ofPattern("uuuu-MM-dd HH:mm:ss",Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
 
     private AppDatabase db;
     private SidecarManager sidecar;
@@ -277,10 +289,58 @@ public class ViewerActivity extends BaseGalleryActivity {
     void jumpTo(int position){if(ids==null||position<0||position>=ids.length||position==index)return;move(position-index);}
     void toggleSlideshow(){if(media==null)return;slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
     void fileAction(String action){if(media==null||readOnly())return;java.util.List<Long> ids=java.util.Collections.singletonList(media.id);if(action==null)FileActionUi.show(this,ids);else FileActionUi.perform(this,ids,action);}
+    private void editModifiedTime(){
+        Models.MediaItem item=media;
+        long epoch=FileJobs.epoch(this);
+        ZoneId zone=ZoneId.systemDefault();
+        LinearLayout form=TagUi.column(this);
+        int padding=Ui.dp(this,24);
+        form.setPadding(padding,0,padding,0);
+        EditText input=new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setHint("yyyy-MM-dd HH:mm:ss");
+        if(item.dateModified>0)input.setText(MODIFIED_TIME.format(Instant.ofEpochMilli(item.dateModified).atZone(zone)));
+        form.addView(input,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改最近修改时间")
+                .setMessage(item.name+"\n按设备时区输入，例如 2026-01-15 14:30:00。")
+                .setView(form).setPositiveButton("保存",null).setNegativeButton("取消",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            long result;
+            try{
+                String value=input.getText().toString().trim();
+                if(value.length()!=19)throw new DateTimeException("Invalid timestamp length");
+                LocalDateTime time=LocalDateTime.parse(value,MODIFIED_TIME);
+                var offsets=zone.getRules().getValidOffsets(time);
+                if(offsets.isEmpty())throw new DateTimeException("Invalid time for this zone");
+                result=time.toInstant(offsets.get(0)).toEpochMilli();
+            }catch(DateTimeException invalid){
+                input.setError("请输入有效的日期时间，格式为 yyyy-MM-dd HH:mm:ss");
+                return;
+            }
+            if(result<=0){
+                input.setError("文件修改时间须晚于 1970-01-01 00:00:00 UTC");
+                return;
+            }
+            dialog.dismiss();
+            android.content.Context context=getApplicationContext();
+            TaskUi.notice(this,"修改时间",progress->{
+                new FileOperations(context).changeModifiedTime(item,result,epoch);
+                context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
+                return "最近修改时间已更新";
+            },null);
+        });
+    }
     void more(){
         if(readOnly())return;
         if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)if(n!=8)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().add(0,10,10,"分享");menu.getMenu().add(0,12,12,"幻灯片放映");if(!media.video&&!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)menu.getMenu().add(0,14,14,"查找相似图片");
+        if(!media.offline)menu.getMenu().add(0,15,3,"修改时间");
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case 15:editModifiedTime();break;
+            case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.ImageSearchActivity")
+                    .putExtra("imageSearchSource",media.id).putExtra("imageSearchScope",getIntent().getStringExtra("imageSearchScope")!=null
+                            ?getIntent().getStringExtra("imageSearchScope"):source.json()));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
             case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;
             case 13:VaultActivity.fromGallery(this,current);break;case 10:share();break;case 11:delete();break;case 12:toggleSlideshow();break;case 7:CategoryCovers.current(this,source,media.id,()->{});break;case 8:info();break;

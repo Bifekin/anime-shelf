@@ -46,6 +46,10 @@ public class AppDatabase extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
             if(BuildConfig.AUTO_TAG)AutoTagStore.install(db);
+            if(BuildConfig.IMAGE_SEARCH){
+                ImageSearchIndex.install(db);
+                ImageSearchIndex.installSimilarGroups(db);
+            }
         }
     }
 
@@ -175,9 +179,22 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         // A restore may receive a new MediaStore ID. Rebind only an unambiguous
         // matching offline identity, keeping annotations and album references.
+        String restoredDigest=null;
         try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
-            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id FROM media WHERE deleted=0 AND offline=1 AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND date_modified=? LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified})){
-                if(old.moveToFirst()){long restored=old.getLong(0);if(!old.moveToNext())db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});}
+            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id,hash FROM media WHERE deleted=0 AND offline=1"
+                    +" AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=?"
+                    +" AND (uri LIKE 'restored://media/%' AND length(hash)=64 OR hash IS NULL AND date_modified=?"
+                    +" OR uri NOT LIKE 'restored://media/%' AND date_modified=?) LIMIT 2",
+                    new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified,""+m.dateModified})){
+                if(old.moveToFirst()){
+                    long restored=old.getLong(0);
+                    String proof=old.getString(1);
+                    if(!old.moveToNext()){
+                        boolean hasProof=BackupMedia.validDigest(proof);
+                        if(hasProof)restoredDigest=BackupMedia.verifyIncoming(context,m,proof);
+                        if(!hasProof||restoredDigest!=null)db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});
+                    }
+                }
             }
         }
         ContentValues v = new ContentValues();
@@ -231,7 +248,9 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("width", m.width);
                 u.put("height", m.height);
                 u.put("is_video", m.video ? 1 : 0);
-                if (oldModified != m.dateModified || c.getLong(3) != m.size) {
+                if (restoredDigest!=null) {
+                    u.put("hash",restoredDigest);
+                } else if (oldModified != m.dateModified || c.getLong(3) != m.size) {
                     u.put("analyzed", 0);
                     u.put("metadata_done",0);
                     u.putNull("hash");
@@ -240,6 +259,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                     u.put("analyzed", analyzed);
                 }
                 db.update("media", u, "id=?", new String[]{String.valueOf(id)});
+                if(restoredDigest!=null)BackupMedia.attachDerived(db,id,restoredDigest,m);
             }
             c.close();
         }
@@ -354,8 +374,12 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.FolderNode> getFolderTree(){return getFolderTree(true);}
     List<Models.FolderNode> getFolderTree(boolean covers) {
+        return getFolderTree(covers,false);
+    }
+    List<Models.FolderNode> getFolderTree(boolean covers,boolean imagesOnly) {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0 GROUP BY volume,folder ORDER BY volume,folder";
+        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
+                +(imagesOnly?" AND is_video=0":"")+" GROUP BY volume,folder ORDER BY volume,folder";
         try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";
@@ -507,6 +531,8 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     String firstCover(LibraryQuery query){return CategoryCovers.first(context,this,query);}
+
+    android.content.SharedPreferences displayPreferences(){return context.getSharedPreferences("display",0);}
 
     public String getAlbumCoverUri(long albumId) {
         Models.Album album=AlbumRules.definition(this,albumId);
@@ -724,6 +750,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
         int duplicateHash=c.getColumnIndex("duplicate_hash");
         if(duplicateHash>=0)m.hash=c.getString(duplicateHash);
+        int similarLeader=c.getColumnIndex("similar_leader");
+        if(similarLeader>=0)m.similarLeader=c.getLong(similarLeader);
         m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
         m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
