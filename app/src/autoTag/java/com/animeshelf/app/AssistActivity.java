@@ -37,6 +37,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private ListView rows;
     private RecommendationAdapter recommendationRows;
     private TextView pinnedGroup;
+    private int pinnedPosition=-1;
     private NavigableMap<Integer,String> groups=new TreeMap<>();
     private boolean showRecommendations=true;
     private int recommendationSort;
@@ -97,7 +98,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         rows.addHeaderView(introduction,"",false);
         recommendationRows=new RecommendationAdapter();rows.setAdapter(recommendationRows);
         listBody.addView(rows,new FrameLayout.LayoutParams(-1,-1));
-        pinnedGroup=groupView();pinnedGroup.setVisibility(View.GONE);
+        pinnedGroup=groupView();pinnedGroup.setVisibility(View.INVISIBLE);
+        pinnedGroup.setOnClickListener(v->{
+            if(pinnedPosition>=0)rows.performItemClick(null,pinnedPosition,rows.getItemIdAtPosition(pinnedPosition));
+        });
         listBody.addView(pinnedGroup,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         rows.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView view,int state){}
@@ -284,14 +288,14 @@ public final class AssistActivity extends BaseGalleryActivity {
         addGroup(headers,labels,actions,"全局忽略标签 ("+globalIgnores.size()+")",showGlobalIgnored,()->showGlobalIgnored=!showGlobalIgnored);
         if(showGlobalIgnored)for(AssistStore.Ignore rule:globalIgnores){labels.add(rule.title()+" · 全局忽略");actions.add(()->restoreGlobalIgnore(rule));}
         int headerCount=rows.getHeaderViewsCount();
-        int last=headerCount+labels.size()-1;
-        int pos=groupOffset<0?Math.min(rows.getFirstVisiblePosition(),last):groupOffset+headerCount;
-        View first=rows.getChildAt(0);
-        int top=groupOffset<0&&first!=null?first.getTop():0;
+        int first=rows.getFirstVisiblePosition();
+        int anchor=Math.max(first,headerCount);
+        View anchorView=rows.getChildAt(anchor-first);
+        int top=anchorView==null?0:anchorView.getTop()-rows.getPaddingTop();
         groups=headers;
-        pinnedGroup.setVisibility(View.GONE);
         recommendationRows.update(labels,libraryTitles,referenceTitles);
-        rows.setSelectionFromTop(pos,top);
+        if(groupOffset>=0)rows.setSelectionFromTop(groupOffset+headerCount,0);
+        else if(anchorView!=null)rows.setSelectionFromTop(Math.min(anchor,headerCount+labels.size()-1),top);
         rows.setOnItemClickListener((parent,view,position,id)->{
             int item=position-headerCount;
             if(!busy&&item>=0&&item<actions.size())actions.get(item).run();
@@ -308,14 +312,20 @@ public final class AssistActivity extends BaseGalleryActivity {
         String text=(expanded?"▾ ":"▸ ")+title;
         headers.put(position,text);
         labels.add(text);
-        actions.add(()->{toggle.run();render(position);});
+        actions.add(()->{
+            int header=position+rows.getHeaderViewsCount();
+            int first=rows.getFirstVisiblePosition();
+            View heading=rows.getChildAt(header-first);
+            boolean aboveTop=header<first||heading!=null&&heading.getTop()<rows.getPaddingTop();
+            toggle.run();
+            render(expanded&&aboveTop?position:-1);
+        });
     }
     private TextView groupView(){
         TextView view=Ui.title(this,"",15);
         view.setMinHeight(Ui.dp(this,44));view.setGravity(Gravity.CENTER_VERTICAL);
         view.setPadding(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,6));
-        view.setTextColor(android.graphics.Color.WHITE);
-        view.setBackgroundColor(getColor(R.color.toolbar));
+        view.setBackgroundColor(getColor(R.color.surface2));
         return view;
     }
     private void updatePinnedGroup(){
@@ -323,19 +333,22 @@ public final class AssistActivity extends BaseGalleryActivity {
         int headerCount=rows.getHeaderViewsCount();
         int first=rows.getFirstVisiblePosition();
         var group=groups.floorEntry(first-headerCount);
+        int listTop=rows.getPaddingTop();
         View firstRow=rows.getChildAt(0);
-        if(group==null||firstRow==null||first==group.getKey()+headerCount&&firstRow.getTop()>=rows.getPaddingTop()){
-            pinnedGroup.setVisibility(View.GONE);
+        if(group==null||firstRow==null||first==group.getKey()+headerCount&&firstRow.getTop()>=listTop){
+            pinnedPosition=-1;
+            pinnedGroup.setVisibility(View.INVISIBLE);
             return;
         }
-        int groupPosition=group.getKey()+headerCount;
-        pinnedGroup.setText(group.getValue());
-        pinnedGroup.setOnClickListener(v->rows.performItemClick(null,groupPosition,rows.getItemIdAtPosition(groupPosition)));
+        pinnedPosition=group.getKey()+headerCount;
+        if(!group.getValue().contentEquals(pinnedGroup.getText()))pinnedGroup.setText(group.getValue());
         pinnedGroup.setVisibility(View.VISIBLE);
         Integer next=groups.higherKey(group.getKey());
         int childIndex=next==null?-1:next+headerCount-first;
         View nextHeader=childIndex<0?null:rows.getChildAt(childIndex);
-        pinnedGroup.setTranslationY(nextHeader==null?0:Math.min(0,nextHeader.getTop()-pinnedGroup.getHeight()));
+        int headerHeight=Math.max(Ui.dp(this,44),pinnedGroup.getHeight());
+        int pushed=nextHeader==null?0:Math.min(0,nextHeader.getTop()-listTop-headerHeight);
+        pinnedGroup.setTranslationY(listTop+pushed);
     }
     private final class RecommendationAdapter extends ArrayAdapter<String>{
         private Map<Integer,Integer> existingNames=Collections.emptyMap();

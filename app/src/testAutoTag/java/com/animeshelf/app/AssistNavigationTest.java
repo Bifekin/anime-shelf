@@ -24,6 +24,29 @@ public class AssistNavigationTest {
     static ListView list(AlertDialog dialog){return child(dialog.getWindow().getDecorView(),ListView.class);}
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
     private void ignoreLocal(ListView rows){row(rows,"发现新特征");row(rows,"和服 · 推荐");action("忽略标签");popup("本次忽略");}
+    @Test public void expandingAnInlineGroupKeepsItsPositionAndNeutralHeading()throws Exception{
+        f.db.createTag("蓝天");f.image("a","blue_sky=240","kimono=240");
+        try(var host=f.open()){
+            AssistActivity activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,393,380);
+            ListView rows=child(root,ListView.class);
+            int position=indexOf(rows,"▸ 发现新特征");
+            int top=visibleRow(rows,position).getTop();
+            assertTrue(top>rows.getPaddingTop());
+            row(rows,"发现新特征");
+            rows.forceLayout();
+            GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+            dispatchScroll(rows);
+            assertEquals(position,indexOf(rows,"▾ 发现新特征"));
+            TextView heading=(TextView)visibleRow(rows,position);
+            assertEquals(top,heading.getTop());
+            assertEquals(activity.getColor(R.color.surface2),((android.graphics.drawable.ColorDrawable)heading.getBackground()).getColor());
+            assertEquals(activity.getColor(R.color.text),heading.getCurrentTextColor());
+            assertEquals(View.INVISIBLE,((FrameLayout)rows.getParent()).getChildAt(1).getVisibility());
+            assertTrue(indexOf(rows,"和服 · 推荐")>position);
+        }
+    }
     @Test public void recommendationHeaderPinsAfterIntroductionAndCollapsesAtGroupStart()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240");
         try(var host=f.open()){
@@ -35,16 +58,26 @@ public class AssistNavigationTest {
             int group=indexOf(rows,"▾ 推荐标签"),candidate=indexOf(rows,"蓝天 · 推荐");
             assertTrue(candidate>group);
             assertTrue(indexOf(rows,"▸ 角色候选")>candidate);
-            View candidateView=rows.getChildAt(candidate-rows.getFirstVisiblePosition());
-            assertNotNull(candidateView);
-            int scroll=candidateView.getTop()+4;
+            TextView pinned=(TextView)((FrameLayout)rows.getParent()).getChildAt(1);
+            int approach=visibleRow(rows,group).getTop()-rows.getPaddingTop()-4;
+            rows.scrollListBy(approach);dispatchScroll(rows);
+            assertEquals(View.INVISIBLE,pinned.getVisibility());
+            rows.scrollListBy(8);dispatchScroll(rows);
+            assertEquals(View.VISIBLE,pinned.getVisibility());
+            rows.scrollListBy(-8);dispatchScroll(rows);
+            assertEquals(View.INVISIBLE,pinned.getVisibility());
+            int scroll=visibleRow(rows,candidate).getTop()+4;
             rows.scrollListBy(scroll);
             assertEquals("Scrolled "+scroll+" in list height "+rows.getHeight()+" with "+rows.getChildCount()+" attached rows",
                     candidate,rows.getFirstVisiblePosition());
-            Shadows.shadowOf(rows).getOnScrollListener().onScroll(rows,candidate,rows.getChildCount(),rows.getCount());
-            FrameLayout frame=(FrameLayout)rows.getParent();
-            TextView pinned=(TextView)frame.getChildAt(1);
+            dispatchScroll(rows);
             assertEquals(View.VISIBLE,pinned.getVisibility());
+            assertTrue(pinned.getText().toString().startsWith("▾ 推荐标签"));
+            int next=indexOf(rows,"▸ 发现新特征");
+            int move=visibleRow(rows,next).getTop()-rows.getPaddingTop()-12;
+            rows.scrollListBy(move);dispatchScroll(rows);
+            assertTrue(pinned.getTranslationY()<rows.getPaddingTop());
+            rows.scrollListBy(-move);dispatchScroll(rows);
             assertTrue(pinned.getText().toString().startsWith("▾ 推荐标签"));
             assertTrue(pinned.performClick());
             assertEquals(group,indexOf(rows,"▸ 推荐标签"));
@@ -56,6 +89,14 @@ public class AssistNavigationTest {
             assertTrue(heading.getText().toString().startsWith("▸ 推荐标签"));
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
         }
+    }
+    private static View visibleRow(ListView rows,int position){
+        View view=rows.getChildAt(position-rows.getFirstVisiblePosition());
+        assertNotNull(view);
+        return view;
+    }
+    private static void dispatchScroll(ListView rows){
+        Shadows.shadowOf(rows).getOnScrollListener().onScroll(rows,rows.getFirstVisiblePosition(),rows.getChildCount(),rows.getCount());
     }
     @Test public void characterAndArtistRowsShowAverageAndEachMatchingImageScore()throws Exception{
         f.image("a","hatsune_miku=240","kantoku=224");
