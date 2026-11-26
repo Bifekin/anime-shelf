@@ -84,7 +84,7 @@ final class MediaBrowseUi {
         popup.getMenu().add(0,1,1,"切换文件名可见");
         popup.getMenu().add(0,2,2,"设置自定义排序");
         if("pending".equals(query.filter)){
-            popup.getMenu().add(0,5,5,"元数据保存状态");
+            popup.getMenu().add(0,5,5,"元数据任务");
         }
         if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
             popup.getMenu().add(2,6,11,"保存为智能相册");

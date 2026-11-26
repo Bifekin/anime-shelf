@@ -26,6 +26,7 @@ public class HomeBackTest {
     @Test public void consecutiveBackOpensMenuThenExits(){
         try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
             MainActivity main=host.get();main.onBackPressed();Dialog drawer=menu();
+            assertEquals("再按一次返回退出",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
             assertFalse(main.isFinishing());ShadowSystemClock.advanceBy(Duration.ofMillis(900));back(drawer);
             assertFalse(drawer.isShowing());assertTrue(main.isFinishing());
         }

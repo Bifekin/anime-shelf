@@ -56,6 +56,7 @@ final class AssistRank {
         cached=Collections.unmodifiableList(result);VOCABULARIES.put(engine.vocabulary,cached);return cached;
     }
     static int value(byte[] row,int i){return Byte.toUnsignedInt(row[i]);}
+    static String percent(double score){return Math.round(score*100/255)+"%";}
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
     static boolean role(Feature f){return f.category==4;}
     static boolean artist(Feature f){return f.category==1;}

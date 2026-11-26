@@ -22,7 +22,7 @@ public class AlbumSelectionTest {
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
    MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);View card=b.adapter.getView(0,null,b.grid);b.grid.getOnItemLongClickListener().onItemLongClick(b.grid,card,0,b.adapter.getItemId(0));AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());View selected=b.adapter.getView(0,card,b.grid);assertTrue(selected.isActivated());assertNotNull(selected.getForeground());assertEquals(5,s.bar.getChildCount());
    PopupMenu menu=s.menu();
-   assertEquals("管理当前相册",menu.getMenu().getItem(0).getTitle());
+   assertEquals("重命名相册",menu.getMenu().getItem(0).getTitle());
    assertEquals("移动相册",menu.getMenu().getItem(1).getTitle());
    assertEquals("添加到书签",menu.getMenu().findItem(1).getTitle());
    assertEquals("置顶",menu.getMenu().findItem(3).getTitle());
@@ -37,10 +37,12 @@ public class AlbumSelectionTest {
    MainActivity a=h.get();settle(a);AlbumSelection s=browser(a).selection;
    for(long id:new long[]{f.album,smart}){
     s.toggle(f.db.getAlbum(id));
-    PopupMenu popup=s.menu();SubMenu menu=popup.getMenu().findItem(10).getSubMenu();
-    assertEquals(id==smart?1:2,menu.size());
-    assertEquals("重命名",menu.getItem(0).getTitle());
-    assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
+    PopupMenu popup=s.menu();Menu menu=popup.getMenu();
+    assertEquals("重命名相册",menu.getItem(0).getTitle());
+    assertEquals("移动相册",menu.getItem(1).getTitle());
+    assertEquals(id==smart?"固定为普通相册":"合并到其他普通相册",menu.getItem(2).getTitle());
+    assertFalse(menu.getItem(0).hasSubMenu());
+    assertTrue(menu.performIdentifierAction(10,0));
     AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
     EditText name=input(dialog.getWindow().getDecorView());assertNotNull(name);name.setCursorVisible(false);
     name.setText("重新命名 "+id);dialog.getButton(-1).performClick();settle(a);

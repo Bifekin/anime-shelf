@@ -24,6 +24,59 @@ public class AssistNavigationTest {
     static ListView list(AlertDialog dialog){return child(dialog.getWindow().getDecorView(),ListView.class);}
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
     private void ignoreLocal(ListView rows){row(rows,"发现新特征");row(rows,"和服 · 推荐");action("忽略标签");popup("本次忽略");}
+    @Test public void recommendationHeaderPinsAfterIntroductionAndCollapsesAtGroupStart()throws Exception{
+        f.db.createTag("蓝天");f.image("a","blue_sky=240");
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,393,335);
+            ListView rows=child(root,ListView.class);
+            assertEquals(1,rows.getHeaderViewsCount());
+            assertNotNull(containing(rows.getChildAt(0),"本批"));
+            int group=indexOf(rows,"▾ 推荐标签"),candidate=indexOf(rows,"蓝天 · 推荐");
+            assertTrue(candidate>group);
+            assertTrue(indexOf(rows,"▸ 角色候选")>candidate);
+            View candidateView=rows.getChildAt(candidate-rows.getFirstVisiblePosition());
+            assertNotNull(candidateView);
+            int scroll=candidateView.getTop()+4;
+            rows.scrollListBy(scroll);
+            assertEquals("Scrolled "+scroll+" in list height "+rows.getHeight()+" with "+rows.getChildCount()+" attached rows",
+                    candidate,rows.getFirstVisiblePosition());
+            Shadows.shadowOf(rows).getOnScrollListener().onScroll(rows,candidate,rows.getChildCount(),rows.getCount());
+            FrameLayout frame=(FrameLayout)rows.getParent();
+            TextView pinned=(TextView)frame.getChildAt(1);
+            assertEquals(View.VISIBLE,pinned.getVisibility());
+            assertTrue(pinned.getText().toString().startsWith("▾ 推荐标签"));
+            assertTrue(pinned.performClick());
+            assertEquals(group,indexOf(rows,"▸ 推荐标签"));
+            rows.forceLayout();
+            GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+            int visibleGroup=group-rows.getFirstVisiblePosition();
+            assertTrue(visibleGroup>=0&&visibleGroup<rows.getChildCount());
+            TextView heading=(TextView)rows.getChildAt(visibleGroup);
+            assertTrue(heading.getText().toString().startsWith("▸ 推荐标签"));
+            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
+        }
+    }
+    @Test public void characterAndArtistRowsShowAverageAndEachMatchingImageScore()throws Exception{
+        f.image("a","hatsune_miku=240","kantoku=224");
+        f.image("b","hatsune_miku=180","kantoku=160");
+        try(var host=f.open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            row(rows,"角色候选");int role=indexOf(rows,"初音未来");
+            assertTrue(rows.getItemAtPosition(role).toString().contains("平均模型分 82%"));
+            row(rows,"初音未来 · 推荐");
+            GridView images=child(dialog().getWindow().getDecorView(),GridView.class);
+            assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"94%"));
+            assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"71%"));
+            dialog().dismiss();
+            row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
+            assertTrue(rows.getItemAtPosition(artist).toString().contains("平均模型分 75%"));
+            row(rows,"kantoku · 推荐");
+            images=child(dialog().getWindow().getDecorView(),GridView.class);
+            assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"88%"));
+            assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"63%"));
+        }
+    }
     @Test public void reviewUsesThreeEqualTextActionsAndAnchoredIgnoreKeepsSelection()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240");
         try(var host=f.open()){

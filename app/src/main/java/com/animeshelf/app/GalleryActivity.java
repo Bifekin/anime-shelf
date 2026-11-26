@@ -310,8 +310,8 @@ public class GalleryActivity extends BaseGalleryActivity {
         TextView heading=findViewById(R.id.title);if(mode)SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);else{heading.setText((titleText==null?"照片":titleText)+" ("+(pager==null?0:pager.total)+")");heading.setContentDescription(null);}
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.enabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
-        ((Button)findViewById(R.id.btnBack)).setText(mode?"×":"←");
-        findViewById(R.id.btnBack).setContentDescription(mode?"取消选择":"返回");
+        Button back=findViewById(R.id.btnBack);back.setText(mode?"×":"←");back.setTextSize(mode?30:24);
+        back.setContentDescription(mode?"取消选择":"返回");
     }
 
     @Override public void onBackPressed(){

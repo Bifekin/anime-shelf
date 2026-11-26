@@ -217,8 +217,12 @@ public final class TagBrowser extends LinearLayout {
 
     PopupWindow presentation(){return CategoryView.TAGS.show(activity,activity.findViewById(R.id.topBadge),this::updatePresentation);}
     PopupMenu more(){
-        PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));menu.getMenu().add(0,10,0,"更改视图");menu.getMenu().add(0,11,1,"设置自定义排序");String[] names={"标签管理","标签组管理",prefs.getBoolean("showUntaggedTag",true)?"隐藏无标签入口":"显示无标签入口"};
-        for(int i=0;i<names.length;i++)menu.getMenu().add(0,i,i+2,names[i]);
+        PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));
+        menu.getMenu().add(0,0,0,"标签管理");
+        menu.getMenu().add(0,1,1,"标签组管理");
+        menu.getMenu().add(0,10,2,"更改视图");
+        menu.getMenu().add(0,11,3,"设置自定义排序");
+        menu.getMenu().add(0,2,4,prefs.getBoolean("showUntaggedTag",true)?"隐藏无标签入口":"显示无标签入口");
         menu.setOnMenuItemClickListener(item->{int n=item.getItemId();
             if(n==10)presentation();
             if(n==11)CategoryOrderEditor.open(activity,"tag",group);

@@ -72,6 +72,8 @@ public class ModelTasksTest {
             var menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             assertEquals("删除所有完成任务记录",menu.getItem(0).getTitle());
             assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
+            assertNotNull(tasks.attempt(ModelTasks.RECOGNITION,"done"));
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();
         }
         assertNull(tasks.attempt(ModelTasks.RECOGNITION,"done"));

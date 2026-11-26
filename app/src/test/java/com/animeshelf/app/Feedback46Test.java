@@ -51,6 +51,14 @@ public class Feedback46Test {
    PopupMenu popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
    assertEquals("删除所有完成任务记录",popup.getMenu().getItem(0).getTitle());
    assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+   AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertEquals("删除所有完成任务记录？",Shadows.shadowOf(confirm).getTitle());
+   confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+   SettingsLayoutTest.settle();assertNotNull(jobs.summary(moved));
+   assertTrue(buttons.get(0).performClick());
+   popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+   assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+   org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
    SettingsLayoutTest.settle();assertEquals("已删除 2 条任务记录",ShadowToast.getTextOfLatestToast());
   }
   assertNull(jobs.summary(moved));assertNull(jobs.summary(copied));

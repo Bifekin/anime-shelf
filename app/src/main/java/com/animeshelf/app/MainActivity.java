@@ -188,7 +188,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(tagBrowser!=null){tagSearch=tagBrowser.search.getText().toString();tagSearchVisible=tagBrowser.searchVisible();tagBrowser.detachHeader();}
         searchHandler.removeCallbacks(refreshSearch);
         tab=index;ratingBrowser=null;modelRecommendations=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
-        ((TextView)findViewById(R.id.btnNavigation)).setText("☰");findViewById(R.id.btnNavigation).setContentDescription("分类导航");
+        TextView nav=findViewById(R.id.btnNavigation);nav.setText("☰");nav.setTextSize(24);nav.setContentDescription("分类导航");
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
@@ -300,8 +300,9 @@ public class MainActivity extends BaseGalleryActivity {
         SelectionUi.enabled(selectionBar,!photosAdapter.getSelected().isEmpty());
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         String label="favorites".equals(filter)?"收藏夹":"videos".equals(filter)?"视频":"untagged".equals(filter)?"无标签":"rated".equals(filter)?"已评分":"offline".equals(filter)?"离线媒体":"pending".equals(filter)?"更新元数据":"trash".equals(filter)?"回收站":"全部媒体";
-        if(mode)SelectionUi.count(title,photosAdapter.getSelected().size(),photoTotal);else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}((TextView)findViewById(R.id.btnNavigation)).setText(mode?"×":"☰");
-        findViewById(R.id.btnNavigation).setContentDescription(mode?"取消选择":"分类导航");
+        if(mode)SelectionUi.count(title,photosAdapter.getSelected().size(),photoTotal);else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
+        TextView nav=findViewById(R.id.btnNavigation);nav.setText(mode?"×":"☰");nav.setTextSize(mode?30:24);
+        nav.setContentDescription(mode?"取消选择":"分类导航");
         if (mode && photosAdapter.getSelected().isEmpty()) {
             // keep bar visible so user can cancel
         }
@@ -346,6 +347,7 @@ public class MainActivity extends BaseGalleryActivity {
     private void navigation(){navigation(false);}
     private void navigation(boolean fromBack){
         backMenuOpenedAt=fromBack?android.os.SystemClock.elapsedRealtime():-1;
+        if(fromBack)Ui.toast(this,"再按一次返回退出");
         NavigationMenu.show(this,selectedNavigation(),index->{backMenuOpenedAt=-1;navigate(index);},()->{
             long opened=backMenuOpenedAt;backMenuOpenedAt=-1;
             if(opened>=0&&android.os.SystemClock.elapsedRealtime()-opened<=BACK_EXIT_INTERVAL_MS)finish();

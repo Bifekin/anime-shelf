@@ -14,7 +14,12 @@ final class SettingsUi {
         more.setImageDrawable(new ToolbarIcons.Icon("more",android.graphics.Color.WHITE));
         more.setOnClickListener(v->{
             PopupMenu menu=new PopupMenu(a,more);
-            menu.getMenu().add("删除所有完成任务记录").setOnMenuItemClickListener(item->{clear.run();return true;});
+            menu.getMenu().add("删除所有完成任务记录").setOnMenuItemClickListener(item->{
+                new android.app.AlertDialog.Builder(a).setTitle("删除所有完成任务记录？")
+                        .setMessage("此操作会清空本页已完成的任务记录。未完成任务、媒体和处理结果会保留。")
+                        .setNegativeButton("取消",null).setPositiveButton("删除",(dialog,which)->clear.run()).show();
+                return true;
+            });
             menu.show();
         });
         bar.addView(more);

@@ -47,6 +47,34 @@ public class ViewerTabletTest {
             assertEquals(View.GONE,c.get().findViewById(R.id.viewerFilmstrip).getVisibility());
         }
     }
+    @Test public void viewerRecallsTheLastUserSelectedChrome(){
+        try(var host=open()){
+            ViewerActivity viewer=host.get();
+            PhotoPager pager=viewer.findViewById(R.id.photoPager);
+            pager.image.performClick();
+            assertFalse(SlideChrome.visible(viewer.findViewById(R.id.viewerToolbar)));
+            assertEquals(View.VISIBLE,viewer.findViewById(R.id.viewerInformation).getVisibility());
+        }
+        try(var host=open()){
+            ViewerActivity viewer=host.get();
+            assertFalse(SlideChrome.visible(viewer.findViewById(R.id.viewerToolbar)));
+            assertEquals(View.VISIBLE,viewer.findViewById(R.id.viewerQuickRating).getVisibility());
+            PhotoPager pager=viewer.findViewById(R.id.photoPager);
+            pager.image.performLongClick();
+        }
+        try(var host=open()){
+            ViewerActivity viewer=host.get();
+            assertFalse(SlideChrome.visible(viewer.findViewById(R.id.viewerToolbar)));
+            assertEquals(View.GONE,viewer.findViewById(R.id.viewerInformation).getVisibility());
+            PhotoPager pager=viewer.findViewById(R.id.photoPager);
+            pager.image.performClick();
+        }
+        try(var host=open()){
+            ViewerActivity viewer=host.get();
+            assertTrue(SlideChrome.visible(viewer.findViewById(R.id.viewerToolbar)));
+            assertEquals(View.GONE,viewer.findViewById(R.id.viewerInformation).getVisibility());
+        }
+    }
     @Test public void filmstripScrollsToBothEndsAndOpensNewlyRevealedThumbnails(){
         context.getSharedPreferences("viewer",0).edit().putBoolean("filmstrip",true).commit();
         try(ActivityController<ViewerActivity> c=open().visible()){

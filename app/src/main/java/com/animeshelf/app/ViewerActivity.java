@@ -85,7 +85,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         ids = getIntent().getLongArrayExtra("ids");
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
         pager=findViewById(R.id.photoPager);image=pager.image;previews=new ViewerPreviews(this,this::updatePreviews);pager.setOnPageSelected(delta->{index+=delta;load();});
-        controlsVisible=savedInstanceState==null||savedInstanceState.getBoolean("controlsVisible",true);informationVisible=savedInstanceState==null||savedInstanceState.getBoolean("informationVisible",true);image.setOnClickListener(v->showControls(!controlsVisible));image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
+        android.content.SharedPreferences viewer=getSharedPreferences("viewer",0);
+        boolean savedControls=viewer.getBoolean("controlsVisible",true),savedInformation=viewer.getBoolean("informationVisible",true);
+        controlsVisible=savedInstanceState==null?savedControls:savedInstanceState.getBoolean("controlsVisible",savedControls);
+        informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
+        image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
+        image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
         video = findViewById(R.id.video);videoPlayer=new VideoPlayer(this);restoredVideoPosition=savedInstanceState==null?0:savedInstanceState.getInt("videoPosition",0);
         progress = findViewById(R.id.progress);
         title = findViewById(R.id.title);
@@ -94,7 +99,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         rating = findViewById(R.id.btnRating);
         actionsEnabled(false);
         chrome=new ViewerChrome(this);showControls(controlsVisible);
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);getWindow().setNavigationBarColor(0xff303f79);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);
 
         findViewById(R.id.btnBack).setOnClickListener(v -> onBackPressed());
         findViewById(R.id.btnPrev).setOnClickListener(v -> move(-1));
@@ -151,7 +156,10 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     boolean hasCurrentMedia(){return media!=null;}
     void refreshChrome(){showControls(controlsVisible);}
-    void toggleAllInformation(){boolean show=!(controlsVisible||informationVisible);informationVisible=show;showControls(show);}
+    void toggleAllInformation(){boolean show=!(controlsVisible||informationVisible);informationVisible=show;showControls(show);rememberChrome();}
+    private void rememberChrome(){
+        getSharedPreferences("viewer",0).edit().putBoolean("controlsVisible",controlsVisible).putBoolean("informationVisible",informationVisible).apply();
+    }
     void showControls(boolean visible){controlsVisible=visible;if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
     private void load() {

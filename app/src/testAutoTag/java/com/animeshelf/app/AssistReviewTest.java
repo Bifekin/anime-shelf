@@ -94,7 +94,8 @@ public class AssistReviewTest {
             row(rows,"和服 · 推荐");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
             action("忽略标签");org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(101,0);settle();assertFalse(preview.isShowing());
-            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertEquals("▾ 发现新特征 (0)",rows.getAdapter().getItem(1));
+            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertTrue(java.util.stream.IntStream.range(0,rows.getCount())
+                    .anyMatch(i->"▾ 发现新特征 (0)".equals(rows.getAdapter().getItem(i))));
         }
     }
     @Test public void cachedPageHidesHardwareHistoryButCurrentProbeRetainsItsReport()throws Exception{
@@ -104,7 +105,8 @@ public class AssistReviewTest {
         try(var host=open()){
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);
             Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
-            TextView status=containing(root,"本批");assertNotNull(status);assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
+            TextView status=org.robolectric.util.ReflectionHelpers.getField(activity,"status");
+            assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
             assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均"));
             assertEquals(View.GONE,scan.getVisibility());
             store.start("probe",spec);store.progress("probe",0,0,1);new ModelTasks(db).note("probe",report);
@@ -214,8 +216,8 @@ public class AssistReviewTest {
             View root=activity.findViewById(android.R.id.content);
             Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
             Button retry=org.robolectric.util.ReflectionHelpers.getField(activity,"retry");
-            TextView error=containing(root,"读取推荐失败");
-            assertNotNull(error);
+            TextView error=org.robolectric.util.ReflectionHelpers.getField(activity,"status");
+            assertTrue(error.getText().toString().contains("读取推荐失败"));
             assertSame(error.getParent(),retry.getParent());
             assertEquals(View.VISIBLE,retry.getVisibility());
             assertEquals(View.GONE,scan.getVisibility());

@@ -94,7 +94,7 @@ public class MediaBrowseTest {
     @Test public void pendingMenuAddsGlobalSaveAndStatusWithoutChangingOtherMenus(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);LibraryQuery q=new LibraryQuery();q.filter="pending";q.filename="no-match";
-            PopupMenu menu=MediaBrowseUi.menu(a,anchor,q,()->{},()->{});assertEquals(4,menu.getMenu().size());assertNull(menu.getMenu().findItem(6));assertNull(menu.getMenu().findItem(4));assertEquals("元数据保存状态",menu.getMenu().findItem(5).getTitle());
+            PopupMenu menu=MediaBrowseUi.menu(a,anchor,q,()->{},()->{});assertEquals(4,menu.getMenu().size());assertNull(menu.getMenu().findItem(6));assertNull(menu.getMenu().findItem(4));assertEquals("元数据任务",menu.getMenu().findItem(5).getTitle());
             menu.getMenu().performIdentifierAction(5,0);assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());menu.dismiss();
             assertFalse(MetadataSave.rows(a,0,100).isEmpty());assertEquals(0,q.count(db));
         }
