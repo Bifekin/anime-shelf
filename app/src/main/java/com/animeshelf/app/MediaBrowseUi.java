@@ -72,7 +72,7 @@ final class MediaBrowseUi {
 
     static void saveAction(Activity a,boolean visible){
         ImageButton save=a.findViewById(R.id.btnSaveMetadata);
-        if(save==null&&visible){save=ToolbarIcons.button(a,"save","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("save",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
+        if(save==null&&visible){save=ToolbarIcons.button(a,"metadataUpdate","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
         if(save!=null)save.setVisibility(visible?View.VISIBLE:View.GONE);
     }
     static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){

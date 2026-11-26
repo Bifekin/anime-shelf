@@ -25,7 +25,7 @@ public class Feedback51Test {
    SettingsLayoutTest.settle();
    assertEquals("PENDING",FileJobs.get(f.c).list().get(0).status);
    assertFalse(adapter(a).isSelectionMode());
-   assertTrue(ShadowToast.getTextOfLatestToast().contains("复制任务已提交到后台"));
+   assertEquals("正在复制",ShadowToast.getTextOfLatestToast());
   }
  }
  @Test public void failedSubmissionKeepsTheSelectionAndReportsTheProblem()throws Exception{

@@ -28,12 +28,8 @@ public final class AssistScanService extends Service {
         Intent intent=new Intent(a,AssistScanService.class).putExtra("spec",spec).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         try{
-            a.startForegroundService(intent);Ui.toast(a,"本地识别已启动，可以离开此页");
-            if(Build.VERSION.SDK_INT>=33&&a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED
-                    &&!a.getPreferences(0).getBoolean("askedAssistNotice",false)){
-                a.getPreferences(0).edit().putBoolean("askedAssistNotice",true).apply();
-                a.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},187);
-            }
+            a.startForegroundService(intent);Ui.toast(a,"正在识别");
+            TaskFeedback.requestNotifications(a);
             return true;
         }catch(RuntimeException error){Ui.toast(a,SidecarManager.message(error));return false;}
     }
@@ -50,22 +46,21 @@ public final class AssistScanService extends Service {
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;
-        startForeground(NOTICE,notice(spec,"正在准备本地识别",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        worker.execute(()->scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false),manager));
+        startForeground(NOTICE,notice("正在准备本地识别",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        worker.execute(()->scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
         return START_NOT_STICKY;
     }
-    private Notification notice(String spec,String text,boolean active){
+    private Notification notice(String text,boolean active){
         Intent intent=new Intent(this,ModelTasksActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
                 .setContentTitle("次元相册 · 辅助标注").setContentText(text).setOnlyAlertOnce(true)
                 .setOngoing(active).setAutoCancel(!active)
                 .setContentIntent(PendingIntent.getActivity(this,NOTICE,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE)).build();
     }
-    private void report(NotificationManager nm,String spec,String text,boolean active){
-        if(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
-            nm.notify(active?NOTICE:NOTICE+1,notice(spec,text,active));
+    private void report(String text){
+        TaskFeedback.post(this,null,NOTICE,notice(text,true));
     }
-    private void scan(String token,String spec,Uri uri,boolean mirror,NotificationManager manager){
+    private void scan(String token,String spec,Uri uri,boolean mirror){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String state="PAUSED",message="已暂停；已识别的图片会保留";
@@ -84,9 +79,9 @@ public final class AssistScanService extends Service {
             if(payload.startsWith("selection:"))try{SelectionStore.keepForModelTask(this,payload.substring(10));}
                 catch(java.io.FileNotFoundException e){throw new java.io.IOException("原来的选图记录已丢失，请从图库重新选择图片",e);}
             if(!AssistModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
-                tasks.preparing(token,p);report(manager,spec,(uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%",true);
+                tasks.preparing(token,p);report((uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%");
             }})||stopped.getAsBoolean())return;
-            int[] result=process(store,spec,token,stopped,manager,newScores);
+            int[] result=process(store,spec,token,stopped,newScores);
             if(!stopped.getAsBoolean()){
                 state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
@@ -95,9 +90,11 @@ public final class AssistScanService extends Service {
         finally{
             if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{
-                String summary=message;
+                String summary=message,feedback=TaskFeedback.modelOutcome("识别",state);
                 new Handler(Looper.getMainLooper()).post(()->{
-                    liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);report(manager,spec,summary,false);
+                    liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
+                    Ui.toast(this,feedback);
+                    TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
                     AutoTagScanService.changed(this);
                     if(newScores[0])sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
                     stopSelf();
@@ -105,7 +102,7 @@ public final class AssistScanService extends Service {
             }
         }
     }
-    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,NotificationManager manager,boolean[] newScores)throws Exception{
+    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,boolean[] newScores)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
         LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
@@ -138,7 +135,7 @@ public final class AssistScanService extends Service {
                     byte[] scores=store.digest(digest);
                     if(scores==null){
                         if(model==null){model=TagInference.open(this,store.engine,threads,total-cached,text->{
-                            tasksMessage(store,token,text);report(manager,spec,text,true);
+                            tasksMessage(store,token,text);report(text);
                         });activeModel=model;}
                         try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
                     }
@@ -148,7 +145,7 @@ public final class AssistScanService extends Service {
                         else if(!stop.getAsBoolean())failed++;
                     }
                     long now=SystemClock.elapsedRealtime();
-                    if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);report(manager,spec,"已识别 "+(cached+done)+" / "+total+" 张",true);}
+                    if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);report("已识别 "+(cached+done)+" / "+total+" 张");}
                     Thread.sleep(20);
                 }
             }

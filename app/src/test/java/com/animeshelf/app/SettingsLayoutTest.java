@@ -24,12 +24,16 @@ public class SettingsLayoutTest {
     static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}
     @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            ToolsActivity a=host.get();assertEquals(BuildConfig.IMAGE_SEARCH?9:8,actions(a.body).size());assertEquals(0,images(a.body));
+            ToolsActivity a=host.get();assertEquals(BuildConfig.IMAGE_SEARCH?10:9,actions(a.body).size());assertEquals(0,images(a.body));
             for(String removed:new String[]{"仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
-            for(String retained:new String[]{"统一文件授权","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","主题","清理缩略图缓存","APP 指南"})assertNotNull(retained,text(a.body,retained));
+            for(String retained:new String[]{"统一文件授权","任务通知","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","主题","清理缩略图缓存","APP 指南"})assertNotNull(retained,text(a.body,retained));
             for(String moved:new String[]{"待保存与冲突处理","文件任务与未完成项目","元数据任务","文件任务","恢复未完成的文件操作","核对中断的文件操作"})assertNull(moved,text(a.body,moved));
             ((View)text(a.body,"排除、包含文件夹").getParent()).performClick();
             assertEquals(ExcludedFoldersActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+            ((View)text(a.body,"任务通知").getParent()).performClick();
+            Intent notifications=Shadows.shadowOf(a).getNextStartedActivity();
+            assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS,notifications.getAction());
+            assertEquals(a.getPackageName(),notifications.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE));
             ((View)text(a.body,"统一文件授权").getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
         }
     }
@@ -70,15 +74,13 @@ public class SettingsLayoutTest {
             confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();
 
-            AlertDialog result=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals("已处理 2 项操作",((TextView)result.findViewById(android.R.id.message)).getText());
+            assertEquals("已核对 2 项操作",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
             assertEquals(0,FileOperations.recoverableCount(f.context));
             assertFalse(source.exists());
             assertTrue(new File(destination,image.name).isFile());
             assertNotNull(text(activity.body,"还没有文件任务"));
             assertNull(text(activity.body,"核对中断的文件操作（2 项）"));
             assertNull(text(activity.body,"核对中断的文件操作（0 项）"));
-            result.dismiss();
         }
     }
     @Test public void removedDedicatedApisAreAbsentWhileSharedManagementRemains()throws Exception{

@@ -32,10 +32,11 @@ public final class AutoTagScanService extends Service {
             return new Request(LibraryQuery.parse(json.getString("query")),json.getLong("tag"),ids);
         }
     }
-    static void start(Context c,String request,Uri imported,boolean mirror) {
+    static void start(Activity c,String request,Uri imported,boolean mirror) {
         Intent intent=new Intent(c,AutoTagScanService.class).putExtra("request",request).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         c.startForegroundService(intent);
+        Ui.toast(c,"正在建立视觉索引");
     }
     static void changed(Context c){
         c.sendBroadcast(new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName()));
@@ -49,21 +50,21 @@ public final class AutoTagScanService extends Service {
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"自动补标索引",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pause=false;
-        startForeground(NOTICE,notification(spec,"正在准备视觉索引",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        worker.execute(()->run(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false),manager));
+        startForeground(NOTICE,notification("正在准备视觉索引",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        worker.execute(()->run(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
         return START_NOT_STICKY;
     }
-    private Notification notification(String spec,String text,boolean ongoing){
+    private Notification notification(String text,boolean ongoing){
         Intent open=new Intent(this,ModelTasksActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent p=PendingIntent.getActivity(this,NOTICE,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
                 .setContentTitle("次元相册 · 自动补标").setContentText(text).setContentIntent(p)
-                .setOngoing(ongoing).setAutoCancel(!ongoing).build();
+                .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing).build();
     }
-    private boolean canNotify(){
-        return Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+    private void report(String text){
+        TaskFeedback.post(this,null,NOTICE,notification(text,true));
     }
-    private void run(String token,String spec,Uri imported,boolean mirror,NotificationManager nm){
+    private void run(String token,String spec,Uri imported,boolean mirror){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         String state="PAUSED",message="已暂停，可继续扫描";
         AutoTagStore store=new AutoTagStore(AppDatabase.get(this));
@@ -80,13 +81,11 @@ public final class AutoTagScanService extends Service {
         };
         try{
             store.start(token,spec);changed(this);Request request=Request.parse(spec);
-            IntConsumer download=percent->{if(percent%5==0){tasks.preparing(token,percent);if(canNotify())nm.notify(NOTICE,notification(spec,"准备视觉模型 "+percent+"%",true));}};
+            IntConsumer download=percent->{if(percent%5==0){tasks.preparing(token,percent);report("准备视觉模型 "+percent+"%");}};
             if(!AutoTagModel.install(this,imported,mirror,stopped,download)||stopped.getAsBoolean())return;
             try(AutoTagModel model=new AutoTagModel(this)){
                 Stats result=scan(this,store,request,token,stopped,model::embedding,
-                        (done,failed,total)->{
-                            if(canNotify())nm.notify(NOTICE,notification(spec,"已处理 "+done+" 张，失败 "+failed+" 张",true));
-                        });
+                        (done,failed,total)->report("已索引 "+done+" 张，失败 "+failed+" 张"));
                 if(!stopped.getAsBoolean()){
                     state=result.failed==0?"DONE":"PARTIAL";message="本次新增索引 "+result.done+" 张"+(result.failed==0?"":"，未能处理 "+result.failed+" 张");
                 }
@@ -95,10 +94,11 @@ public final class AutoTagScanService extends Service {
         catch(OutOfMemoryError|LinkageError e){state="ERROR";message="设备无法运行视觉识别模型";}
         finally{
             try{store.finish(token,state,message);}finally{
-                String summary=message;
+                String summary=message,feedback=TaskFeedback.modelOutcome("视觉索引",state);
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
-                    if(canNotify())nm.notify(NOTICE+1,notification(spec,summary,false));
+                    Ui.toast(this,feedback);
+                    TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+summary,false));
                     changed(this);stopSelf();
                 });
             }

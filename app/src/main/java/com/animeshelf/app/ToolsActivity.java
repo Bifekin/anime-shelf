@@ -19,6 +19,8 @@ public class ToolsActivity extends BaseGalleryActivity {
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         section("图库与文件");
         button("统一文件授权",StorageAccess.allFilesAccess()?"已开启，可管理本机图片和 XMP":"允许管理本机图片和 XMP",()->FilePermissionUi.explain(this));
+        button("任务通知","在系统设置中管理进度和结果通知",()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
         button("排除、包含文件夹","设置图库显示的文件夹范围和点号排除规则",()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
         section("文件整理");
         button("查找完全相同的文件","校验文件内容并查看重复图片",this::duplicates);

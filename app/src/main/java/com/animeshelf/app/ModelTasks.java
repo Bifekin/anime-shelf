@@ -83,6 +83,24 @@ final class ModelTasks {
     boolean delete(AutoTagStore.Scan task,String liveToken){
         return !task.token.equals(liveToken)&&db().delete("model_tasks","id=? AND token=?",new String[]{""+task.id,task.token})==1;
     }
+    int deleteCompleted(android.content.Context context){
+        Set<String> selections=new HashSet<>();
+        SQLiteDatabase sql=db();
+        int count;
+        sql.beginTransactionNonExclusive();
+        try{
+            try(Cursor rows=sql.rawQuery("SELECT DISTINCT scope FROM model_tasks WHERE state='DONE' AND kind=? AND scope LIKE '%selection:%'",new String[]{RECOGNITION})){
+                while(rows.moveToNext()){
+                    String payload=AssistEngine.payload(rows.getString(0));
+                    if(payload.startsWith("selection:"))selections.add(payload.substring(10));
+                }
+            }
+            count=sql.delete("model_tasks","state='DONE'",null);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        for(String key:selections)SelectionStore.releaseUnusedModelTask(context,this,key);
+        return count;
+    }
     boolean usesSelection(String selection){
         String scope="selection:"+selection;
         List<String> args=new ArrayList<>();args.add(RECOGNITION);

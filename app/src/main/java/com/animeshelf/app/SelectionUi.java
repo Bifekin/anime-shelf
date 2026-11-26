@@ -10,7 +10,7 @@ final class SelectionUi {
     static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);row.setBackgroundColor(a.getColor(R.color.toolbar));row.setTag(ids);
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
-        String[] icons={"rename","save","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
+        String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
         for(int i=0;i<keys.length;i++){final int n=i;ViewerButton button=button(a,icons[i],labels[i]);button.setId(keys[i]);row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));
             button.setOnClickListener(v->{List<Long> chosen=new ArrayList<>(ids.get());if(chosen.isEmpty())return;
                 if(n<5&&"smart".equals(query.get().mode)&&TrashUi.archivedCount(AppDatabase.get(a),chosen)>0){Ui.toast(a,"请先从回收站恢复所选媒体");return;}

@@ -9,6 +9,16 @@ import android.widget.*;
 final class SettingsUi {
     static void chrome(android.app.Activity a,View root){Ui.blueChrome(a,a.getWindow(),root,R.color.settings_background);}
     static LinearLayout toolbar(android.app.Activity a,String title){LinearLayout bar=Ui.toolbar(a,title,null,null);bar.removeViewAt(0);ImageButton back=ToolbarIcons.button(a,"back","返回",a::finish);back.setImageDrawable(new ToolbarIcons.Icon("back",android.graphics.Color.WHITE));bar.addView(back,0,new LinearLayout.LayoutParams(Ui.dp(a,48),-1));return bar;}
+    static void taskHistoryMenu(android.app.Activity a,LinearLayout bar,Runnable clear){
+        ImageButton more=ToolbarIcons.button(a,"more","更多选项",()->{});
+        more.setImageDrawable(new ToolbarIcons.Icon("more",android.graphics.Color.WHITE));
+        more.setOnClickListener(v->{
+            PopupMenu menu=new PopupMenu(a,more);
+            menu.getMenu().add("删除所有完成任务记录").setOnMenuItemClickListener(item->{clear.run();return true;});
+            menu.show();
+        });
+        bar.addView(more);
+    }
     static TextView section(Context c,String text){TextView title=Ui.muted(c,text);title.setTextSize(13);title.setTextColor(c.getColor(R.color.dialog_action));title.setPadding(Ui.dp(c,16),Ui.dp(c,16),Ui.dp(c,16),Ui.dp(c,6));return title;}
     static LinearLayout row(Context c,String title,String hint,Runnable action){
         LinearLayout row=new LinearLayout(c);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(Ui.dp(c,52));row.setPadding(Ui.dp(c,16),Ui.dp(c,10),Ui.dp(c,16),Ui.dp(c,10));

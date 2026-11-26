@@ -14,10 +14,17 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         unfinished=getIntent().getBooleanExtra("onlyUnfinished",false);
         if(saved!=null){incomplete=saved.getBoolean("incomplete");unfinished=saved.getBoolean("unfinished");listPage=saved.getInt("listPage");page=Math.max(0,saved.getInt("page"));}
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
-        LinearLayout bar=SettingsUi.toolbar(this,"文件任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());title=(TextView)bar.getChildAt(1);root.addView(bar);
+        LinearLayout bar=SettingsUi.toolbar(this,"文件任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());title=(TextView)bar.getChildAt(1);
+        SettingsUi.taskHistoryMenu(this,bar,this::clearCompleted);root.addView(bar);
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,20));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
     @Override protected void onResume(){super.onResume();resumed=true;handler.post(poll);}
+    private void clearCompleted(){
+        TaskUi.notice(this,"清理任务记录",p->{
+            int count=FileJobs.get(this).deleteCompleted();
+            return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
+        },()->{generation++;loading=false;listPage=0;render();});
+    }
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}
     @Override protected void onFilesChanged(){if(resumed)render();}
     @Override public void onBackPressed(){if(selected!=null){selected=null;page=0;render();}else super.onBackPressed();}
@@ -106,21 +113,25 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
     private void startRecovery(){
         Context context=getApplicationContext();
+        Ui.toast(this,"正在核对文件操作");
         TaskUi.result(this,RECOVERY_TITLE,progress->{
-            progress.set("正在核对文件记录…");
+            String status="正在核对文件记录";
+            progress.set(status);
+            FileJobService.recoveryNotice(context,status,true);
+            String details;
             try{
                 int count=new FileOperations(context).recover(progress);
-                return count==0?"没有需要恢复的操作":"已处理 "+count+" 项操作";
+                status=details=count==0?"没有待核对操作":"已核对 "+count+" 项操作";
             }catch(Exception error){
-                return progress.cancelled?"已停止，已完成的步骤保留":"恢复已停止："+SidecarManager.message(error);
+                status=progress.cancelled?"核对已暂停":"核对失败";
+                details=status+" · "+SidecarManager.message(error);
             }finally{
                 context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
             }
-        },result->{
-            render();
-            new AlertDialog.Builder(this).setTitle(RECOVERY_TITLE).setMessage(result)
-                    .setPositiveButton("关闭",null).show();
-        });
+            TaskFeedback.toast(context,status);
+            FileJobService.recoveryNotice(context,details,false);
+            return status;
+        },result->render());
     }
     private void pagination(int total){
         LinearLayout footer=new LinearLayout(this);

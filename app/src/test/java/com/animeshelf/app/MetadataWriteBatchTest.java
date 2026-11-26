@@ -17,6 +17,15 @@ public class MetadataWriteBatchTest {
     @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();sql=f.db.getWritableDatabase();MetadataWriteService.running=false;}
     List<Long> images(int count)throws Exception{List<Long> ids=new ArrayList<>();sql.beginTransaction();try{for(int n=0;n<count;n++)ids.add(f.media("write-"+n+".png").id);sql.setTransactionSuccessful();}finally{sql.endTransaction();}return ids;}
     File xmp(long id){return new File(f.directory,SidecarManager.baseName(f.db.getMedia(id).name)+".xmp");}
+    @Test public void saveFeedbackDistinguishesCompletePartialAndPaused(){
+        MetadataWriteBatch.Run run=new MetadataWriteBatch.Run();
+        run.status="COMPLETED";run.saved=run.total=5;
+        assertEquals("元数据已保存",MetadataWriteService.outcome(run));
+        run.saved=3;run.failed=1;
+        assertEquals("部分保存 3/5 张，失败 2 张",MetadataWriteService.outcome(run));
+        run.status="PAUSED";
+        assertEquals("元数据保存已暂停",MetadataWriteService.outcome(run));
+    }
     @Test public void externalConflictBatchCoversEveryPageAndLeavesOrdinaryPendingItems()throws Exception{
         List<Long> ids=images(MetadataWriteBatch.PAGE+2);
         long pending=ids.remove(ids.size()-1);

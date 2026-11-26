@@ -31,9 +31,9 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     void changed(){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));MetadataQueue.changed(this);reload();}
     void edit(Row row){
         if(groups){TagGroupEditor.open(this,row.id,id->changed());return;}
-        TagUi.input(this,"重命名标签","新名称",row.name,name->TaskUi.run(this,"重命名标签",p->{if(!db.renameTag(row.id,name))throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");return "已更新图库标签；相关图片已加入更新元数据，尚未修改 XMP。";},this::changed));
+        TagUi.input(this,"重命名标签","新名称",row.name,name->TaskUi.notice(this,"重命名标签",p->{if(!db.renameTag(row.id,name))throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");return "已重命名标签";},this::changed));
     }
-    void remove(Row row){TagUi.confirm(this,groups?"删除标签组":"删除标签",groups?"删除“"+row.name+"”的分组关系，保留标签和图片标注。":"从所有图片和标签组移除“"+row.name+"”，不删除图片。相关图片将进入更新元数据；XMP 在明确保存前保持原样。",()->TaskUi.run(this,groups?"删除标签组":"删除标签",p->{if(groups)new TagGroups(db).delete(row.id);else db.deleteTag(row.id);return groups?"已删除分组，标签和图片保留。":"已从图库移除标签，相关图片等待保存元数据。";},this::changed));}
+    void remove(Row row){TagUi.confirm(this,groups?"删除标签组":"删除标签",groups?"删除“"+row.name+"”的分组关系，保留标签和图片标注。":"从所有图片和标签组移除“"+row.name+"”，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",()->TaskUi.notice(this,groups?"删除标签组":"删除标签",p->{if(groups)new TagGroups(db).delete(row.id);else db.deleteTag(row.id);return groups?"已删除标签组":"已删除标签";},this::changed));}
     final BaseAdapter adapter=new BaseAdapter(){
         public int getCount(){return rows.size();}public Row getItem(int n){return rows.get(n);}public long getItemId(int n){return getItem(n).id;}
         public View getView(int n,View recycled,ViewGroup parent){Holder h=recycled!=null?(Holder)recycled.getTag():null;

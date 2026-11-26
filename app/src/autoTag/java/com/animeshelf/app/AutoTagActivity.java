@@ -225,7 +225,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private void launch(android.net.Uri uri,String request,boolean mirror){
         if(AssistScanService.running){Ui.toast(this,"请先暂停动漫识别");return;}
-        try{AutoTagScanService.start(this,request,uri,mirror);Ui.toast(this,"索引任务已启动，可以返回图库");status.setText("正在准备视觉索引…");}
+        try{AutoTagScanService.start(this,request,uri,mirror);status.setText("正在准备视觉索引…");}
         catch(RuntimeException e){Ui.toast(this,SidecarManager.message(e));}
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
@@ -316,7 +316,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         if("excluded".equals(mode)){work(()->store.exclude(tag,batch,true),count->reviewed(batch,"已撤销 "+count+" 张的排除"));return;}
         boolean artist=artistResults;
         TagUi.confirm(this,"应用标签到 "+batch.size()+" 张？",(artist?"画师是按画风推测，请先核对署名或来源。\n":"")+"将正式标签保存到试验图库；写入图片元数据仍由你决定。",()->
-                work(()->{int count=store.apply(tag,batch,artist);metadataChanged();return count;},count->reviewed(batch,"已补标 "+count+" 张")));
+                work(()->{int count=store.apply(tag,batch,artist);metadataChanged();return count;},count->reviewed(batch,count>0?"元数据已保存":"没有可新增的标注")));
     }
     private void reject(){
         List<Models.MediaItem> batch=picked();if(batch.isEmpty())return;

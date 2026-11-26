@@ -50,9 +50,46 @@ final class SelectionActions {
     }
     static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){
         if(!restore){Ui.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP；外部冲突保留供核对。保存期间可离开页面，中断后可继续。",()->MetadataSave.start(a,ids,false));return;}
-        Ui.confirm(a,restore?"还原磁盘上的元数据":"保存元数据",restore?"将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。":"将所选图片的图库标注写入 XMP；外部冲突仍保留供核对。",()->TaskUi.result(a,restore?"还原元数据":"保存元数据",p->{
-            AppDatabase db=AppDatabase.get(a);SidecarManager sidecar=new SidecarManager(a,db);int ok=0,processed=0;List<String> errors=new ArrayList<>();for(long id:ids){p.check();Models.MediaItem m=db.getMedia(id);boolean success=m!=null&&(restore?sidecar.importSidecar(m,true):sidecar.exportById(id));if(success)ok++;else if(errors.size()<10){String error="图片已变化或无法读取附带文件";try(Cursor c=db.getReadableDatabase().rawQuery("SELECT error FROM sidecar_jobs WHERE media_id=?",new String[]{""+id})){if(c.moveToFirst()&&!c.isNull(0))error=c.getString(0);}errors.add((m==null?"图片 "+id:m.name)+"："+error);}p.set("已处理 "+(++processed)+" / "+ids.size());}return "成功 "+ok+" / "+ids.size()+" 张"+(ok==ids.size()?"。":"；未完成 "+(ids.size()-ok)+" 张。\n\n"+String.join("\n",errors));
-        },message->{done.run();new AlertDialog.Builder(a).setTitle(restore?"元数据还原结果":"元数据保存结果").setMessage(message).setPositiveButton("关闭",null).setNeutralButton("保存状态",(d,n)->a.startActivity(new Intent(a,MetadataStatusActivity.class))).show();}));
+        Ui.confirm(a,"还原磁盘上的元数据","将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。",()->{
+            android.content.Context context=a.getApplicationContext();
+            String task=UUID.randomUUID().toString();
+            Ui.toast(a,"正在还原元数据");
+            TaskUi.result(a,"还原元数据",p->{
+                int saved=0,processed=0,total=ids.size();
+                long lastReport=0;
+                List<String> errors=new ArrayList<>();
+                MetadataWriteService.report(context,task,"正在还原元数据",true);
+                try{
+                    AppDatabase db=AppDatabase.get(context);
+                    SidecarManager sidecar=new SidecarManager(context,db);
+                    for(long id:ids){
+                        p.check();
+                        Models.MediaItem media=db.getMedia(id);
+                        if(media!=null&&sidecar.importSidecar(media,true))saved++;
+                        else if(errors.size()<10){
+                            String error="图片已变化或无法读取附带文件";
+                            try(Cursor c=db.getReadableDatabase().rawQuery("SELECT error FROM sidecar_jobs WHERE media_id=?",new String[]{""+id})){
+                                if(c.moveToFirst()&&!c.isNull(0))error=c.getString(0);
+                            }
+                            errors.add((media==null?"图片 "+id:media.name)+"："+error);
+                        }
+                        processed++;
+                        long now=android.os.SystemClock.elapsedRealtime();
+                        if(now-lastReport>=750){
+                            lastReport=now;
+                            String progress="正在还原元数据 · "+processed+"/"+total+" 张";
+                            p.set(progress);
+                            MetadataWriteService.report(context,task,progress,true);
+                        }
+                    }
+                }catch(Exception error){errors.add(SidecarManager.message(error));}
+                String message=p.cancelled?"元数据还原已暂停":saved==total?"元数据已还原":saved>0?"元数据部分还原":"元数据还原失败";
+                String details=message+"（"+saved+"/"+total+" 张）";
+                if(!errors.isEmpty())details+="\n"+String.join("\n",errors);
+                MetadataWriteService.showResult(context,task,message,details);
+                return saved;
+            },saved->done.run());
+        });
     }
     static void details(Activity a,List<Long> ids){if(ids.size()==1){MediaDetails.show(a,ids.get(0));return;}TaskUi.load(a,"详情",()->{AppDatabase db=AppDatabase.get(a);List<Models.MediaItem> rows=new ArrayList<>();for(long id:ids){Models.MediaItem m=db.getMedia(id);if(m!=null)rows.add(m);}return rows;},rows->{
         long size=0;for(Models.MediaItem m:rows)size+=m.size;String message="所选图片："+rows.size()+" 张\n总大小："+Ui.size(size);if(rows.size()==1){Models.MediaItem m=rows.get(0);message="文件："+m.name+"\n尺寸："+m.width+" × "+m.height+"\n大小："+Ui.size(m.size)+"\n修改时间："+Ui.date(m.dateModified)+"\n路径："+m.path+"\n评分："+m.rating+" · 收藏："+(m.favorite?"是":"否");}

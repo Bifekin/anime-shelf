@@ -32,6 +32,16 @@ final class FileJobs extends SQLiteOpenHelper {
     static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
     static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
     static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";default:return operation;}}
+    static String action(String operation){
+        return switch(operation){
+            case "TRASH","PURGE" -> "删除";
+            case "COPY" -> "复制";
+            case "MOVE" -> "移动";
+            case "RENAME" -> "重命名";
+            case "RESTORE" -> "恢复";
+            default -> "处理";
+        };
+    }
     static final class Item {String id,uri,name,sourcePath,sourceProof,dir,target,status,error;long media;int position;}
     static final class Summary {String id,operation,status;int total,done,failed;long updated,epoch;}
     String create(String operation,List<Long> ids,StorageAccess.Ref destination)throws Exception{
@@ -137,6 +147,12 @@ final class FileJobs extends SQLiteOpenHelper {
     synchronized boolean deleteTask(String task){
         if(active.containsKey(task))return false;
         return getWritableDatabase().delete("tasks","id=?",new String[]{task})==1;
+    }
+    synchronized int deleteCompleted(){
+        String where="status='COMPLETE' AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
+        String[] running=active.keySet().toArray(new String[0]);
+        if(running.length>0)where+=" AND id NOT IN ("+BulkMetadataEdit.marks(running.length)+")";
+        return getWritableDatabase().delete("tasks",where,running);
     }
     String sourceLocation(Summary task,Item item){
         if(hasLocation(item.sourcePath))return item.sourcePath;

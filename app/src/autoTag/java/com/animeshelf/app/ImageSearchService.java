@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -29,7 +30,7 @@ public final class ImageSearchService extends Service {
     static boolean running() { return liveToken!=null; }
     static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
 
-    static boolean launch(Context context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
+    static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         if (modelBusy()) {
             Ui.toast(context,"已有模型任务正在处理，请先暂停或等待完成");
             return false;
@@ -39,7 +40,7 @@ public final class ImageSearchService extends Service {
         if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             context.startForegroundService(intent);
-            Ui.toast(context,setup==null?"图像搜索索引已启动，可以返回图库":"正在准备 "+setup.label+" 模型");
+            Ui.toast(context,setup==null?"正在建立搜图索引":"正在准备 "+setup.label+" 模型");
             return true;
         } catch (RuntimeException error) {
             Ui.toast(context,"暂时无法启动图像搜索索引");
@@ -71,24 +72,26 @@ public final class ImageSearchService extends Service {
         liveToken=token;
         NotificationManager notifications=getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"图像搜索索引",NotificationManager.IMPORTANCE_LOW));
-        startForeground(NOTICE,notification("正在准备"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        startForeground(NOTICE,notification("正在准备",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         String setup=intent.getStringExtra("setup");
-        worker.execute(()->scan(id,token,spec,setup==null?null:ImageSearchModel.Kind.valueOf(setup),intent.getData(),notifications));
+        worker.execute(()->scan(id,token,spec,setup==null?null:ImageSearchModel.Kind.valueOf(setup),intent.getData()));
         return START_NOT_STICKY;
     }
 
-    private Notification notification(String detail) {
+    private Notification notification(String detail,boolean ongoing) {
         Intent intent=new Intent(this,ModelTasksActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent open=PendingIntent.getActivity(this,NOTICE,intent,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
-                .setContentTitle("图像搜索索引").setContentText(detail).setContentIntent(open).setOngoing(true).build();
+                .setContentTitle("图像搜索索引").setContentText(detail).setContentIntent(open)
+                .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing).build();
     }
 
-    private void scan(int id,String token,String scope,ImageSearchModel.Kind setup,Uri imported,NotificationManager notifications) {
+    private void scan(int id,String token,String scope,ImageSearchModel.Kind setup,Uri imported) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         ImageSearchEngine engine=new ImageSearchEngine(this);
         ModelTasks tasks=new ModelTasks(engine.index.library);
         String state="PAUSED", message="已暂停，可继续扫描";
+        String modelFeedback=null;
         int done=0, failed=0, total=0;
         long[] lastCheck={0};
         boolean[] interrupted={false};
@@ -112,6 +115,7 @@ public final class ImageSearchService extends Service {
                     if (percent%5==0) {
                         tasks.preparing(token,percent);
                         AutoTagScanService.changed(this);
+                        TaskFeedback.post(this,null,NOTICE,notification("正在准备 "+setup.label+" · "+percent+"%",true));
                     }
                 })) {
                     if (!stop.getAsBoolean()) throw new IOException("无法保存 "+setup.label+" 模型");
@@ -123,6 +127,7 @@ public final class ImageSearchService extends Service {
             ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
             if (missing!=null) {
                 message=(setup==null?"":setup.label+" 模型已就绪 · ")+"请继续准备 "+missing.label+" 模型";
+                modelFeedback=setup==null?"搜图模型尚未就绪":setup.label+" 模型已就绪";
                 return;
             }
             long ceiling=engine.index.ceiling(), after=0, reported=0;
@@ -143,9 +148,7 @@ public final class ImageSearchService extends Service {
                         if (now-reported>=1000) {
                             tasks.progress(token,done,failed,total);
                             AutoTagScanService.changed(this);
-                            if (android.os.Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                                    ==android.content.pm.PackageManager.PERMISSION_GRANTED)
-                                notifications.notify(NOTICE,notification("本次已处理 "+done+" 张 · 未能处理 "+failed+" 张"));
+                            TaskFeedback.post(this,null,NOTICE,notification("本次已索引 "+done+" 张 · 失败 "+failed+" 张",true));
                             reported=now;
                         }
                     }
@@ -160,6 +163,8 @@ public final class ImageSearchService extends Service {
             Thread.currentThread().interrupt();
         } catch (Exception error) {
             if (!stop.getAsBoolean()) { state="ERROR"; message=SidecarManager.message(error); }
+        } catch (OutOfMemoryError | LinkageError error) {
+            state="ERROR"; message="设备无法运行图像搜索模型";
         } finally {
             try {
                 tasks.progress(token,done,failed,total);
@@ -168,6 +173,9 @@ public final class ImageSearchService extends Service {
                 liveToken=null;
                 AutoTagScanService.changed(this);
                 stopForeground(STOP_FOREGROUND_REMOVE);
+                String feedback=modelFeedback==null?TaskFeedback.modelOutcome("搜图索引",state):modelFeedback;
+                TaskFeedback.toast(this,feedback);
+                TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+message,false));
                 stopSelf(id);
             }
         }

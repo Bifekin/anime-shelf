@@ -22,5 +22,5 @@ final class MetadataSave {
         if(run!=null&&run.active()&&run.conflictsOnly()){Ui.toast(a,"请在元数据任务中继续或结束当前冲突处理");return;}
         String message=run!=null&&run.active()?"先继续当前未完成的保存批次；其他新改动可在之后再次保存。"+(run.force?"该批次采用图库数据，将覆盖对应 XMP 字段。":"外部冲突会保留供核对。"):"确认保存图库中全部未保存的元数据到 XMP？外部冲突会保留供核对。";Ui.confirm(a,"保存全部元数据",message,()->show(a,null));}
     static void show(Activity a,Runnable refresh){start(a,null,false);}
-    static void start(Activity a,List<Long> ids,boolean force){TaskUi.load(a,"准备保存元数据",()->new MetadataWriteBatch(a).create(ids,force),run->{MetadataWriteService.start(a,run.id);if(a instanceof MetadataStatusActivity)((MetadataStatusActivity)a).reload();else Ui.toast(a,"正在保存元数据");});}
+    static void start(Activity a,List<Long> ids,boolean force){TaskUi.load(a,"准备保存元数据",()->new MetadataWriteBatch(a).create(ids,force),run->{MetadataWriteService.start(a,run.id);if(a instanceof MetadataStatusActivity)((MetadataStatusActivity)a).reload();});}
 }

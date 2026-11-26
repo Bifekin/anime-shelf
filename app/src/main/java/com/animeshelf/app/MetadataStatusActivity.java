@@ -16,7 +16,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);page=saved==null?0:saved.getInt("page");
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
-        LinearLayout bar=SettingsUi.toolbar(this,"元数据任务");more=ToolbarIcons.button(this,"save","保存全部元数据",this::confirmSave);more.setImageDrawable(new ToolbarIcons.Icon("save",android.graphics.Color.WHITE));bar.addView(more);root.addView(bar);
+        LinearLayout bar=SettingsUi.toolbar(this,"元数据任务");more=ToolbarIcons.button(this,"metadataUpdate","保存全部元数据",this::confirmSave);more.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",android.graphics.Color.WHITE));bar.addView(more);root.addView(bar);
         LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);heading.setPadding(Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,16));
         summary=Ui.title(this,"正在读取保存状态…",16);summary.setTypeface(summary.getTypeface(),android.graphics.Typeface.NORMAL);heading.addView(summary);
         runNote=Ui.muted(this,"");runNote.setTextSize(13);runNote.setPadding(0,Ui.dp(this,6),0,0);heading.addView(runNote);

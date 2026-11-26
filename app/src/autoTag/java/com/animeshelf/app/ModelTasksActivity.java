@@ -22,7 +22,8 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         Ui.prepare(this);super.onCreate(saved);store=new ModelTasks(AppDatabase.get(this));
         if(saved!=null){selected=saved.getLong("task");page=saved.getInt("page");unfinished=saved.getBoolean("unfinished");importTask=saved.getLong("import");}
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);
-        LinearLayout bar=SettingsUi.toolbar(this,"模型任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());root.addView(bar);
+        LinearLayout bar=SettingsUi.toolbar(this,"模型任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());
+        SettingsUi.taskHistoryMenu(this,bar,this::clearCompleted);root.addView(bar);
         scroll=new ScrollView(this);body=TagUi.column(this);body.setPadding(0,0,0,Ui.dp(this,20));scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
@@ -34,6 +35,13 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);unregisterReceiver(changes);super.onPause();}
     @Override protected void onSaveInstanceState(Bundle out){out.putLong("task",selected);out.putInt("page",page);out.putBoolean("unfinished",unfinished);out.putLong("import",importTask);super.onSaveInstanceState(out);}
     @Override public void onBackPressed(){if(selected!=0)go(0,page);else super.onBackPressed();}
+    private void clearCompleted(){
+        TaskUi.notice(this,"清理任务记录",p->{
+            int count=store.deleteCompleted(this);
+            if(count>0)AutoTagScanService.changed(this);
+            return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
+        },()->{generation++;loading=false;go(selected,0);});
+    }
     private void go(long id,int next){selected=id;page=next;stamp="";scroll.scrollTo(0,0);load();}
     private record Entry(AutoTagStore.Scan task,String title,String scope,String status,boolean live,boolean pausing) {
         String progress(){
@@ -164,7 +172,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理");return;}
         try{
             if(recognition(task))AssistScanService.launch(this,task.scope,uri,mirror);
-            else{AutoTagScanService.start(this,task.scope,uri,mirror);Ui.toast(this,"视觉索引已启动，可以返回图库");}
+            else AutoTagScanService.start(this,task.scope,uri,mirror);
         }catch(RuntimeException e){Ui.toast(this,SidecarManager.message(e));}
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
@@ -180,7 +188,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         TagUi.confirm(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{
             try{
                 boolean deleted=store.delete(task,liveToken(task));
-                String key=selection(task);if(deleted&&key!=null&&!store.usesSelection(key))SelectionStore.releaseModelTask(this,key);
+                if(deleted)SelectionStore.releaseUnusedModelTask(this,store,selection(task));
                 if(deleted)AutoTagScanService.changed(this);
                 runOnUiThread(()->{if(!resumed)return;if(deleted)go(0,0);else Ui.toast(this,"任务状态已变化，请刷新后重试");});
             }catch(Exception e){runOnUiThread(()->{if(resumed)Ui.toast(this,SidecarManager.message(e));});}

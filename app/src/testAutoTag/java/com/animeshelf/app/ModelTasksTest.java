@@ -53,6 +53,36 @@ public class ModelTasksTest {
         assertTrue(tasks.delete(migrated,null));assertFalse(tasks.usesSelection(key));SelectionStore.releaseModelTask(context,key);
         assertThrows(java.io.IOException.class,()->SelectionStore.read(context,key));
     }
+    @Test public void clearingCompletedTasksKeepsUnfinishedHistoryAndTheirSelections()throws Exception{
+        String key=SelectionStore.save(context,List.of(19L));
+        SelectionStore.keepForModelTask(context,key);
+        String scope="selection:"+key;
+        tasks.start(ModelTasks.RECOGNITION,"done",AssistEngine.HARUKA.request(scope));
+        tasks.finish("done","DONE","完成");
+        tasks.start(ModelTasks.VISUAL,"completed-visual","{}");
+        tasks.finish("completed-visual","DONE","完成");
+        tasks.start(ModelTasks.IMAGE_SEARCH,"partial","{}");
+        tasks.finish("partial","PARTIAL","有未索引图片");
+        tasks.start(ModelTasks.RECOGNITION,"live",AssistEngine.PIXAI.request(scope));
+        assertTrue(new File(new File(context.getCacheDir(),"selections"),key).delete());
+        try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){
+            ArrayList<View> buttons=new ArrayList<>();
+            host.get().findViewById(android.R.id.content).findViewsWithText(buttons,"更多选项",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertEquals(1,buttons.size());assertTrue(buttons.get(0).performClick());
+            var menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertEquals("删除所有完成任务记录",menu.getItem(0).getTitle());
+            assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
+            settle();
+        }
+        assertNull(tasks.attempt(ModelTasks.RECOGNITION,"done"));
+        assertNull(tasks.attempt(ModelTasks.VISUAL,"completed-visual"));
+        assertEquals("PARTIAL",tasks.attempt(ModelTasks.IMAGE_SEARCH,"partial").state);
+        assertEquals("RUNNING",tasks.attempt(ModelTasks.RECOGNITION,"live").state);
+        assertEquals(List.of(19L),SelectionStore.read(context,key));
+        tasks.finish("live","DONE","完成");
+        assertEquals(1,tasks.deleteCompleted(context));
+        assertThrows(java.io.IOException.class,()->SelectionStore.read(context,key));
+    }
     @Test public void navigationBadgeUpdatesAndTaskPageCanPauseOrReturnToTheOriginalModel()throws Exception{
         String key=SelectionStore.save(context,List.of(13L));String spec=AssistEngine.PIXAI.request("selection:"+key);
         tasks.start(ModelTasks.VISUAL,"done","{}");tasks.finish("done","DONE","已完成");

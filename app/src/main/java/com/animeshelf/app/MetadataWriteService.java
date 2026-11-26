@@ -8,12 +8,22 @@ import java.util.concurrent.*;
 
 /** Explicit foreground saves survive navigation. Process death leaves the durable batch resumable. */
 public final class MetadataWriteService extends Service {
+    private static final String CHANNEL="metadata";
+    private static final int PROGRESS=41,RESULT=43;
     static volatile boolean running;
     private volatile boolean paused;
     private long runId;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
-    static void start(Context context,long run){context.startForegroundService(new Intent(context,MetadataWriteService.class).putExtra("run",run));}
+    static void start(Activity activity,long run){
+        try{
+            activity.startForegroundService(new Intent(activity,MetadataWriteService.class).putExtra("run",run));
+        }catch(IllegalStateException|SecurityException error){
+            showResult(activity,Long.toString(run),"元数据保存未启动",SidecarManager.message(error));
+            return;
+        }
+        Ui.toast(activity,"正在保存元数据");
+    }
     static void pause(Context context){context.startService(new Intent(context,MetadataWriteService.class).setAction("pause"));}
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
@@ -21,14 +31,65 @@ public final class MetadataWriteService extends Service {
         if(running)return START_NOT_STICKY;
         runId=intent==null?0:intent.getLongExtra("run",0);if(runId==0){stopSelf(startId);return START_NOT_STICKY;}
         paused=false;running=true;
-        NotificationManager notifications=getSystemService(NotificationManager.class);notifications.createNotificationChannel(new NotificationChannel("metadata","元数据保存",NotificationManager.IMPORTANCE_LOW));
-        startForeground(41,notification("正在准备元数据任务"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        createChannel(this);
+        startForeground(PROGRESS,notification("正在保存元数据"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         worker.execute(()->{
-            String outcome;try{MetadataWriteBatch.Run completed=new MetadataWriteBatch(this).run(runId,new MetadataWriteBatch.Progress(){public boolean stopped(){return paused;}public void update(MetadataWriteBatch.Run run){if(run!=null&&(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED))notifications.notify(41,notification(run.processed+" / "+run.total+" · 成功 "+run.saved+"，未完成 "+run.failed));}});outcome=completed==null?"元数据任务未完成":completed.message();}catch(Exception error){outcome="处理失败，详情见元数据任务";}final String message=outcome;
-            main.post(()->{Ui.toast(this,message);running=false;sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});
+            String message,details;
+            try{
+                MetadataWriteBatch.Run completed=new MetadataWriteBatch(this).run(runId,new MetadataWriteBatch.Progress(){
+                    public boolean stopped(){return paused;}
+                    public void update(MetadataWriteBatch.Run run){
+                        if(run!=null)TaskFeedback.post(MetadataWriteService.this,null,PROGRESS,
+                                notification("已处理 "+run.processed+"/"+run.total+" 张 · 成功 "+run.saved+" 张，失败 "+run.failed+" 张"));
+                    }
+                });
+                message=outcome(completed);
+                details=completed==null?message:message+"（"+completed.saved+"/"+completed.total+" 张）";
+                if(completed!=null&&"COMPLETED".equals(completed.status)&&completed.saved<completed.total)details=message;
+            }catch(Exception error){
+                message="元数据保存失败";
+                details=message+" · "+SidecarManager.message(error);
+            }
+            showResult(this,Long.toString(runId),message,details);
+            main.post(()->{running=false;sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});
         });return START_NOT_STICKY;
     }
-    private Notification notification(String text){PendingIntent open=PendingIntent.getActivity(this,41,new Intent(this,MetadataStatusActivity.class),PendingIntent.FLAG_IMMUTABLE);PendingIntent pause=PendingIntent.getService(this,42,new Intent(this,MetadataWriteService.class).setAction("pause"),PendingIntent.FLAG_IMMUTABLE);return new Notification.Builder(this,"metadata").setSmallIcon(android.R.drawable.ic_menu_save).setContentTitle("次元相册 · 元数据任务").setContentText(text).setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"安全暂停",pause).build()).build();}
+    static String outcome(MetadataWriteBatch.Run run){
+        if(run==null)return "元数据保存失败";
+        if("INVALIDATED".equals(run.status))return "图库已更换，保存已停止";
+        if(!"COMPLETED".equals(run.status))return run.active()?"元数据保存已暂停":"元数据保存已停止";
+        int failed=run.total-run.saved;
+        if(run.conflictsOnly()){
+            if(failed==0)return "冲突处理完成";
+            return "处理 "+run.saved+"/"+run.total+" 张，失败 "+failed+" 张";
+        }
+        if(failed==0)return "元数据已保存";
+        return (run.saved>0?"部分保存 ":"保存失败 ")+run.saved+"/"+run.total+" 张，失败 "+failed+" 张";
+    }
+    private static void createChannel(Context context){
+        context.getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel(CHANNEL,"元数据保存",NotificationManager.IMPORTANCE_LOW));
+    }
+    static void showResult(Context context,String task,String message,String details){
+        TaskFeedback.toast(context,message);
+        report(context,task,details,false);
+    }
+    static void report(Context context,String task,String details,boolean ongoing){
+        createChannel(context);
+        Notification.Builder notice=builder(context).setContentText(details).setOngoing(ongoing).setAutoCancel(!ongoing);
+        if(!ongoing)notice.setStyle(new Notification.BigTextStyle().bigText(details));
+        TaskFeedback.post(context,task,RESULT,notice.build());
+    }
+    private static Notification.Builder builder(Context context){
+        PendingIntent open=PendingIntent.getActivity(context,PROGRESS,new Intent(context,MetadataStatusActivity.class),PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(context,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_save)
+                .setContentTitle("次元相册 · 元数据任务").setContentIntent(open).setOnlyAlertOnce(true);
+    }
+    private Notification notification(String text){
+        PendingIntent pause=PendingIntent.getService(this,42,new Intent(this,MetadataWriteService.class).setAction("pause"),PendingIntent.FLAG_IMMUTABLE);
+        return builder(this).setContentText(text).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null,"安全暂停",pause).build()).build();
+    }
     @Override public void onDestroy(){paused=true;worker.shutdown();super.onDestroy();}
     @Override public void onTimeout(int startId,int type){paused=true;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
 }

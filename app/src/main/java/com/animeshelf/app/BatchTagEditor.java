@@ -36,11 +36,11 @@ public final class BatchTagEditor {
                     LinkedHashSet<String> add=parse(db,adds.getText().toString()),remove=parse(db,removes.getText().toString());Set<String> both=new HashSet<>(add);both.retainAll(remove);
                     if(!both.isEmpty())throw new IllegalArgumentException("同一标签不能同时添加和移除："+both);if(add.isEmpty()&&remove.isEmpty())throw new IllegalArgumentException("请填写要添加或移除的标签");
                     String preview="将处理 "+ids.size()+" 张图片\n\n添加："+String.join("、",add)+"\n移除："+String.join("、",remove)+"\n\n其他标签、评分和收藏保持原样。";
-                    Ui.confirm(a,"批量标签预览",preview,()->{dialog.dismiss();TaskUi.run(a,"批量编辑标签",p->{
+                    Ui.confirm(a,"批量标签预览",preview,()->{dialog.dismiss();TaskUi.result(a,"批量编辑标签",p->{
                         LibraryOps ops=new LibraryOps(a);List<Long> addIds=new ArrayList<>(),removeIds=new ArrayList<>();for(String name:add)addIds.add(ops.resolveTag(name));
                         for(String name:remove)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{name})){if(q.moveToFirst())removeIds.add(q.getLong(0));}
-                        try{int count; synchronized(SidecarManager.LOCK){count=BulkMetadataEdit.tags(db,ids,addIds,removeIds,p);}return "已更新 "+count+" 张的图库标签；可继续保存到 XMP";}finally{MetadataQueue.changed(a);}
-                    },refresh);});
+                        try{synchronized(SidecarManager.LOCK){BulkMetadataEdit.tags(db,ids,addIds,removeIds,p);}return "元数据已保存";}finally{MetadataQueue.changed(a);}
+                    },message->{if(refresh!=null)refresh.run();Ui.toast(a,message);});});
                 }catch(Exception error){Ui.toast(a,SidecarManager.message(error));}});
             });dialog.show();
         });

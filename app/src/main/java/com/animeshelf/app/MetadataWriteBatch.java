@@ -14,8 +14,6 @@ final class MetadataWriteBatch {
         boolean conflictsOnly(){return policy==CONFLICT_LIBRARY||policy==CONFLICT_EXTERNAL;}
         boolean external(){return policy==CONFLICT_EXTERNAL;}
         boolean active(){return "READY".equals(status)||"RUNNING".equals(status)||"PAUSED".equals(status);}
-        String message(){String action=conflictsOnly()?"冲突处理":"保存";String state="COMPLETED".equals(status)?action+"完成":active()?action+"已暂停或中断，可继续":"任务已结束";
-            return state+"："+processed+" / "+total+" 张；成功 "+saved+"，未完成 "+failed+(error==null?"":"\n"+error);}
     }
     interface Progress {boolean stopped();void update(Run run);}
     final Context context;final AppDatabase db;final SQLiteDatabase sql;
