@@ -98,7 +98,11 @@ public class ActivitySmokeTest {
         Context c=RuntimeEnvironment.getApplication();java.io.File image=new java.io.File(c.getFilesDir(),"trash-screen.png");byte[] bytes={1,2,3};java.nio.file.Files.write(image.toPath(),bytes);AppDatabase db=AppDatabase.get(c);Models.MediaItem media=new Models.MediaItem();media.name=image.getName();media.path=image.getAbsolutePath();media.uri=android.net.Uri.fromFile(image).toString();media.mime="image/png";media.relativePath="Test/";long id=db.upsertMedia(media);
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=host.get();TrashUi.confirm(a,java.util.Collections.singletonList(id));org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();drain();assertTrue("Recording a task is not completion",image.exists());assertFalse(a.isFinishing());assertNull(Shadows.shadowOf(a).getNextStartedActivity());
-            String task=FileJobs.get(c).list().get(0).id;FileJobs.get(c).run(task,text->{});FileJobService.resultNotice(c,task);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("删除成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());assertFalse(image.exists());assertTrue(new java.io.File(db.getMedia(id).path).isFile());
+            String task=FileJobs.get(c).list().get(0).id;
+            Intent request=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+            assertNotNull(request);assertEquals(task,request.getStringExtra("task"));
+            FileJobs.get(c).run(task,text->{});FileJobService.resultNotice(c,task,request.getStringExtra("feedback"),null);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals("删除成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());assertFalse(image.exists());assertTrue(new java.io.File(db.getMedia(id).path).isFile());
         }
         new FileOperations(c).restore(db.getMedia(id),null);assertArrayEquals(bytes,java.nio.file.Files.readAllBytes(image.toPath()));
     }

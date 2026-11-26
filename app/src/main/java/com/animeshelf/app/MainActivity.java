@@ -417,8 +417,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private void startScan() {
-        if(ScanService.begin(this))Ui.toast(this,"正在全量扫描");
-        else Ui.toast(this,"暂时无法开始扫描，请重试");
+        if(!ScanService.begin(this))Ui.toast(this,"暂时无法开始扫描，请重试");
     }
 
     // ============================================================

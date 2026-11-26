@@ -36,7 +36,6 @@ public final class AutoTagScanService extends Service {
         Intent intent=new Intent(c,AutoTagScanService.class).putExtra("request",request).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         c.startForegroundService(intent);
-        Ui.toast(c,"正在建立视觉索引");
     }
     static void changed(Context c){
         c.sendBroadcast(new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName()));
@@ -51,6 +50,7 @@ public final class AutoTagScanService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"自动补标索引",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pause=false;
         startForeground(NOTICE,notification("正在准备视觉索引",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        TaskFeedback.started(this,token,"正在建立视觉索引");
         worker.execute(()->run(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
         return START_NOT_STICKY;
     }
@@ -97,7 +97,7 @@ public final class AutoTagScanService extends Service {
                 String summary=message,feedback=TaskFeedback.modelOutcome("视觉索引",state);
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
-                    Ui.toast(this,feedback);
+                    TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+summary,false));
                     changed(this);stopSelf();
                 });

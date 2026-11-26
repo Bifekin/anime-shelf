@@ -28,9 +28,7 @@ public class ScanService extends Service {
         return request(activity,"quick",null,false);
     }
     static boolean request(Activity activity,String folder){
-        boolean started=request(activity,"quick",folder,true);
-        if(started)Ui.toast(activity,"正在刷新图库");
-        return started;
+        return request(activity,"quick",folder,true);
     }
     private static boolean request(Activity activity,String action,String folder,boolean showResult){
         if(libraryRequested&&!showResult&&"quick".equals(action)&&folder==null)return true;
@@ -51,7 +49,6 @@ public class ScanService extends Service {
             Ui.toast(activity,"GPS 检查未启动");
             return;
         }
-        Ui.toast(activity,"正在检查 GPS");
     }
     static volatile ScanService active;
     @Override public void onCreate(){super.onCreate();active=this;}
@@ -61,6 +58,7 @@ public class ScanService extends Service {
     boolean pendingGps,pendingQuick,pendingFull;
     private boolean showResult,pendingQuickResult;
     private String running;
+    private String feedback;
     private final Set<String> pendingFolders=new LinkedHashSet<>();
     volatile boolean destroyed;
     public IBinder onBind(Intent i){return null;}
@@ -82,7 +80,10 @@ public class ScanService extends Service {
                 pendingQuick=true;
                 pendingQuickResult|=report;
                 if(folder!=null)pendingFolders.add(folder);
-            }else showResult|=report;
+            }else if(report&&!showResult){
+                showResult=true;
+                TaskFeedback.started(this,feedback,"正在刷新图库");
+            }
             return START_NOT_STICKY;
         }
         launch(action,folder==null?Collections.emptySet():Collections.singleton(folder),report);return START_NOT_STICKY;
@@ -91,12 +92,14 @@ public class ScanService extends Service {
         running=action;
         boolean gps="gps".equals(action),full="full".equals(action);
         showResult=report||gps||full;
+        feedback=UUID.randomUUID().toString();
         String label=gps?"GPS 检查":full?"全量扫描":"快速刷新";
         if(!gps)setLibraryRunning(true);
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("scan","图库扫描",NotificationManager.IMPORTANCE_LOW));
         status=gps?"正在读取 GPS 有无状态":full?"正在全量扫描图库":"正在快速刷新图库";
         startForeground(18,notification(status,true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        if(showResult)TaskFeedback.started(this,feedback,gps?"正在检查 GPS":full?"正在全量扫描":"正在刷新图库");
         MediaScanner task=new MediaScanner(this,AppDatabase.get(this));scanner=task;
         worker.execute(()->{MediaScanner.Callback callback=new MediaScanner.Callback(){
             public void onProgress(int done,int total){String progress=(gps?"GPS 已检查 ":task.phase+" ")+done+" / "+total;main.post(()->{if(destroyed||scanner!=task)return;status=progress;TaskFeedback.post(ScanService.this,null,18,notification(status,true));});}
@@ -116,7 +119,7 @@ public class ScanService extends Service {
     }
     private void finishScan(String message,boolean failed){
         if(showResult||failed){
-            Ui.toast(this,message);
+            TaskFeedback.finished(this,feedback,message);
             TaskFeedback.post(this,running,19,notification(status,false));
         }
         scanner=null;

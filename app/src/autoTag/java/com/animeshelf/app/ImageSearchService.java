@@ -40,7 +40,6 @@ public final class ImageSearchService extends Service {
         if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             context.startForegroundService(intent);
-            Ui.toast(context,setup==null?"正在建立搜图索引":"正在准备 "+setup.label+" 模型");
             return true;
         } catch (RuntimeException error) {
             Ui.toast(context,"暂时无法启动图像搜索索引");
@@ -73,8 +72,10 @@ public final class ImageSearchService extends Service {
         NotificationManager notifications=getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"图像搜索索引",NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTICE,notification("正在准备",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        String setup=intent.getStringExtra("setup");
-        worker.execute(()->scan(id,token,spec,setup==null?null:ImageSearchModel.Kind.valueOf(setup),intent.getData()));
+        String requested=intent.getStringExtra("setup");
+        ImageSearchModel.Kind setup=requested==null?null:ImageSearchModel.Kind.valueOf(requested);
+        TaskFeedback.started(this,token,setup==null?"正在建立搜图索引":"正在准备 "+setup.label+" 模型");
+        worker.execute(()->scan(id,token,spec,setup,intent.getData()));
         return START_NOT_STICKY;
     }
 
@@ -174,7 +175,7 @@ public final class ImageSearchService extends Service {
                 AutoTagScanService.changed(this);
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 String feedback=modelFeedback==null?TaskFeedback.modelOutcome("搜图索引",state):modelFeedback;
-                TaskFeedback.toast(this,feedback);
+                TaskFeedback.finished(this,token,feedback);
                 TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+message,false));
                 stopSelf(id);
             }

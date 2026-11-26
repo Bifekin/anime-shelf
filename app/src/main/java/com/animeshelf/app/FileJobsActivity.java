@@ -113,7 +113,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
     private void startRecovery(){
         Context context=getApplicationContext();
-        Ui.toast(this,"正在核对文件操作");
+        String feedback=UUID.randomUUID().toString();
+        TaskFeedback.started(this,feedback,"正在核对文件操作");
         TaskUi.result(this,RECOVERY_TITLE,progress->{
             String status="正在核对文件记录";
             progress.set(status);
@@ -128,7 +129,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             }finally{
                 context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
             }
-            TaskFeedback.toast(context,status);
+            TaskFeedback.finished(context,feedback,status);
             FileJobService.recoveryNotice(context,details,false);
             return status;
         },result->render());

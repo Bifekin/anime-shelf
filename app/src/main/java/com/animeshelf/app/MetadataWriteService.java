@@ -22,7 +22,6 @@ public final class MetadataWriteService extends Service {
             showResult(activity,Long.toString(run),"元数据保存未启动",SidecarManager.message(error));
             return;
         }
-        Ui.toast(activity,"正在保存元数据");
     }
     static void pause(Context context){context.startService(new Intent(context,MetadataWriteService.class).setAction("pause"));}
     @Override public IBinder onBind(Intent intent){return null;}
@@ -33,6 +32,7 @@ public final class MetadataWriteService extends Service {
         paused=false;running=true;
         createChannel(this);
         startForeground(PROGRESS,notification("正在保存元数据"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        TaskFeedback.started(this,Long.toString(runId),"正在保存元数据");
         worker.execute(()->{
             String message,details;
             try{
@@ -71,7 +71,7 @@ public final class MetadataWriteService extends Service {
                 new NotificationChannel(CHANNEL,"元数据保存",NotificationManager.IMPORTANCE_LOW));
     }
     static void showResult(Context context,String task,String message,String details){
-        TaskFeedback.toast(context,message);
+        TaskFeedback.finished(context,task,message);
         report(context,task,details,false);
     }
     static void report(Context context,String task,String details,boolean ongoing){

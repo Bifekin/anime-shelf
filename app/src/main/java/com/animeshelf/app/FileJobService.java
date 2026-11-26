@@ -13,14 +13,15 @@ public final class FileJobService extends Service {
     final ExecutorService worker=Executors.newSingleThreadExecutor();final Set<String> queued=new HashSet<>();
     private boolean stopping;
     private int latestStart;
-    static void start(Context c,String task){start(c,task,false);}
-    static void start(Context c,String task,boolean numberConflicts){
-        c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task).putExtra("numberConflicts",numberConflicts));
+    static void start(Context c,String task,boolean numberConflicts,String feedback){
+        c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task)
+                .putExtra("numberConflicts",numberConflicts).putExtra("feedback",feedback));
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String task=intent==null?null:intent.getStringExtra("task");if(task==null){stopSelf(startId);return START_NOT_STICKY;}
         boolean numberConflicts=intent.getBooleanExtra("numberConflicts",false);
+        String feedback=intent.getStringExtra("feedback");
         synchronized(queued){
             latestStart=startId;
             if(stopping||!queued.add(task))return START_NOT_STICKY;
@@ -51,7 +52,7 @@ public final class FileJobService extends Service {
                 android.util.Log.w("AnimeShelf","File task stopped",error);
             }finally{
                 try{
-                    resultNotice(this,task);
+                    resultNotice(this,task,feedback,null);
                     sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()).putExtra("finishedFileTask",task));
                 }finally{
                     synchronized(queued){queued.remove(task);if(queued.isEmpty()){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf(latestStart);}}
@@ -72,10 +73,7 @@ public final class FileJobService extends Service {
                 .setContentTitle("次元相册 · 文件任务").setContentText(text).setContentIntent(open).setOnlyAlertOnce(true);
     }
     Notification notification(String task,String text){return taskNotice(this,task,PROGRESS_NOTIFICATION,text).setOngoing(true).build();}
-    static void resultNotice(Context context,String task){
-        resultNotice(context,task,null);
-    }
-    static void resultNotice(Context context,String task,String startError){
+    static void resultNotice(Context context,String task,String feedback,String startError){
         FileJobs.Summary result=FileJobs.get(context).summary(task);
         if(result==null)return;
         String label=FileJobs.action(result.operation);
@@ -86,7 +84,7 @@ public final class FileJobService extends Service {
             case "LIBRARY_CHANGED" -> "图库已更换，任务已停用";
             default -> result.done>0?label+"部分完成":label+"失败";
         };
-        TaskFeedback.toast(context,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
+        TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
         createChannel(context.getSystemService(NotificationManager.class));
         String details=message+count+(startError==null?"":" · "+startError);
         TaskFeedback.post(context,task,RESULT_NOTIFICATION,taskNotice(context,task,RESULT_NOTIFICATION,details)

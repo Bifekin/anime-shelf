@@ -6,6 +6,7 @@ import android.widget.Toast;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.Set;
+import java.util.UUID;
 import java.util.WeakHashMap;
 
 /** Confirm background submission separately from the eventual file result. */
@@ -17,12 +18,11 @@ final class FileWorkUi {
         Context app=a.getApplicationContext();
         WeakReference<Activity> owner=new WeakReference<>(a);
         Handler main=new Handler(Looper.getMainLooper());
-        Toast preparing=Toast.makeText(app,"正在"+label,Toast.LENGTH_SHORT);
-        Runnable showPreparing=preparing::show;
+        String feedback=UUID.randomUUID().toString();
+        Runnable showPreparing=()->TaskFeedback.started(app,feedback,"正在"+label);
         main.postDelayed(showPreparing,300);
         Runnable finishSubmitting=()->{
             main.removeCallbacks(showPreparing);
-            preparing.cancel();
             Activity activity=owner.get();if(activity!=null)submitting.remove(activity);
         };
         TaskUi.worker.execute(()->{
@@ -30,30 +30,31 @@ final class FileWorkUi {
                 String id=create.run();
                 main.post(()->{
                     finishSubmitting.run();
-                    try{FileJobService.start(app,id);}
+                    try{FileJobService.start(app,id,false,feedback);}
                     catch(Exception error){
                         TaskUi.worker.execute(()->{
                             String reason=SidecarManager.message(error);
                             FileJobs.get(app).startFailed(id,reason);
-                            FileJobService.resultNotice(app,id,reason);
+                            FileJobService.resultNotice(app,id,feedback,reason);
                         });
                         return;
                     }
                     Activity activity=owner.get();
-                    Ui.toast(app,"正在"+label);
+                    showPreparing.run();
                     if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()&&accepted!=null)accepted.run();
                 });
             }catch(Exception error){
                 main.post(()->{
                     finishSubmitting.run();
-                    Toast.makeText(app,label+"任务创建失败："+SidecarManager.message(error),Toast.LENGTH_LONG).show();
+                    TaskFeedback.finished(app,feedback,label+"任务创建失败："+SidecarManager.message(error),Toast.LENGTH_LONG);
                 });
             }
         });
     }
 
     static void restart(Activity a,String task,boolean numberConflicts){
-        try{FileJobService.start(a,task,numberConflicts);Ui.toast(a,"正在重试");}
-        catch(RuntimeException error){TaskUi.worker.execute(()->FileJobService.resultNotice(a,task,SidecarManager.message(error)));}
+        String feedback=UUID.randomUUID().toString();
+        try{FileJobService.start(a,task,numberConflicts,feedback);TaskFeedback.started(a,feedback,"正在重试");}
+        catch(RuntimeException error){TaskUi.worker.execute(()->FileJobService.resultNotice(a,task,feedback,SidecarManager.message(error)));}
     }
 }

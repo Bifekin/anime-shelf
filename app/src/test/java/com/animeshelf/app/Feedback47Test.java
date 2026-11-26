@@ -22,21 +22,30 @@ public class Feedback47Test {
  @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();ShadowToast.reset();}
  Models.MediaItem media(String name)throws Exception{File dir=new File(f.c.getFilesDir(),"files-"+UUID.randomUUID());assertTrue(dir.mkdir());File file=new File(dir,name);Files.write(file.toPath(),new byte[]{1,2,3,4});Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getPath();m.uri=Uri.fromFile(file).toString();m.relativePath="Test/";m.mime="image/jpeg";m.volume="primary";m.size=file.length();m.id=f.db.upsertMedia(m);f.db.addTagToMedia(m.id,"文件操作测试","MANUAL",1);f.db.setRating(m.id,4);assertTrue(new SidecarManager(f.c,f.db).exportById(m.id));return f.db.getMedia(m.id);}
  void settle()throws Exception{SettingsLayoutTest.settle();}
- void run(String id)throws Exception{ServiceController<FileJobService> h=Robolectric.buildService(FileJobService.class).create();try{FileJobService s=h.get();s.onStartCommand(new Intent(f.c,FileJobService.class).putExtra("task",id),0,1);s.worker.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}finally{h.destroy();}}
+ void run(String id)throws Exception{
+  Intent request=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+  assertNotNull(request);assertEquals(id,request.getStringExtra("task"));
+  ServiceController<FileJobService> host=Robolectric.buildService(FileJobService.class).create();
+  try{
+   FileJobService service=host.get();service.onStartCommand(request,0,1);
+   service.worker.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();
+  }finally{host.destroy();}
+ }
+ void finishToast(){Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));}
  void stay(Activity a){assertNull("No operation may start an application page",Shadows.shadowOf(a).getNextStartedActivity());assertFalse(a.isFinishing());}
  void xmp(File file)throws Exception{XmpCodec.Data data=XmpCodec.read(Files.readAllBytes(file.toPath()));assertTrue(data.tags.contains("文件操作测试"));assertEquals(Integer.valueOf(4),data.rating);}
  String latest(){try(android.database.Cursor c=FileJobs.get(f.c).getReadableDatabase().rawQuery("SELECT id FROM tasks ORDER BY rowid DESC LIMIT 1",null)){assertTrue(c.moveToFirst());return c.getString(0);}}
  @Test public void trashRestoreAndPurgeNeverStartAHandlerOrTaskActivity()throws Exception{
   Models.MediaItem m=media("remove.jpg");try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();List<Long> ids=Collections.singletonList(m.id);
    TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);assertTrue(new File(m.path).exists());assertEquals("正在删除",ShadowToast.getTextOfLatestToast());run(latest());stay(a);assertEquals("删除成功",ShadowToast.getTextOfLatestToast());assertFalse(new File(m.path).exists());
-   TrashUi.restore(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertEquals("恢复成功",ShadowToast.getTextOfLatestToast());assertTrue(new File(m.path).exists());
-   TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();run(latest());TrashUi.purge(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertNull(f.db.getMedia(m.id));assertEquals("删除成功",ShadowToast.getTextOfLatestToast());
+   finishToast();TrashUi.restore(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertEquals("恢复成功",ShadowToast.getTextOfLatestToast());assertTrue(new File(m.path).exists());
+   finishToast();TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();run(latest());finishToast();TrashUi.purge(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertNull(f.db.getMedia(m.id));assertEquals("删除成功",ShadowToast.getTextOfLatestToast());
   }
  }
  @Test public void copyingAndMovingRetainThePageAndPreserveTheXmpPair()throws Exception{
   Models.MediaItem m=media("transfer.jpg");File target=new File(f.c.getFilesDir(),"copy-"+UUID.randomUUID());assertTrue(target.mkdir());try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();List<Long> ids=Collections.singletonList(m.id);
    FileActionUi.submit(a,ids,"copy",new StorageAccess.Ref(null,target));settle();stay(a);run(latest());stay(a);assertEquals("复制成功",ShadowToast.getTextOfLatestToast());assertTrue(new File(m.path).exists());assertArrayEquals(Files.readAllBytes(new File(m.path).toPath()),Files.readAllBytes(new File(target,m.name).toPath()));xmp(new File(target,"transfer.xmp"));
-   File move=new File(f.c.getFilesDir(),"move-"+UUID.randomUUID());assertTrue(move.mkdir());FileActionUi.submit(a,ids,"move",new StorageAccess.Ref(null,move));settle();stay(a);run(latest());stay(a);assertEquals("移动成功",ShadowToast.getTextOfLatestToast());assertFalse(new File(m.path).exists());assertTrue(new File(move,m.name).isFile());xmp(new File(move,"transfer.xmp"));assertEquals(m.id,f.db.getMedia(m.id).id);
+   finishToast();File move=new File(f.c.getFilesDir(),"move-"+UUID.randomUUID());assertTrue(move.mkdir());FileActionUi.submit(a,ids,"move",new StorageAccess.Ref(null,move));settle();stay(a);run(latest());stay(a);assertEquals("移动成功",ShadowToast.getTextOfLatestToast());assertFalse(new File(m.path).exists());assertTrue(new File(move,m.name).isFile());xmp(new File(move,"transfer.xmp"));assertEquals(m.id,f.db.getMedia(m.id).id);
   }
  }
  static EditText input(View root){if(root instanceof EditText)return (EditText)root;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++){EditText e=input(((ViewGroup)root).getChildAt(n));if(e!=null)return e;}return null;}

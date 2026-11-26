@@ -28,7 +28,7 @@ public final class AssistScanService extends Service {
         Intent intent=new Intent(a,AssistScanService.class).putExtra("spec",spec).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         try{
-            a.startForegroundService(intent);Ui.toast(a,"正在识别");
+            a.startForegroundService(intent);
             TaskFeedback.requestNotifications(a);
             return true;
         }catch(RuntimeException error){Ui.toast(a,SidecarManager.message(error));return false;}
@@ -47,6 +47,7 @@ public final class AssistScanService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;
         startForeground(NOTICE,notice("正在准备本地识别",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        TaskFeedback.started(this,token,"正在识别");
         worker.execute(()->scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
         return START_NOT_STICKY;
     }
@@ -93,7 +94,7 @@ public final class AssistScanService extends Service {
                 String summary=message,feedback=TaskFeedback.modelOutcome("识别",state);
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
-                    Ui.toast(this,feedback);
+                    TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
                     AutoTagScanService.changed(this);
                     if(newScores[0])sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));

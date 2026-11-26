@@ -53,7 +53,7 @@ final class SelectionActions {
         Ui.confirm(a,"还原磁盘上的元数据","将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。",()->{
             android.content.Context context=a.getApplicationContext();
             String task=UUID.randomUUID().toString();
-            Ui.toast(a,"正在还原元数据");
+            TaskFeedback.started(a,task,"正在还原元数据");
             TaskUi.result(a,"还原元数据",p->{
                 int saved=0,processed=0,total=ids.size();
                 long lastReport=0;

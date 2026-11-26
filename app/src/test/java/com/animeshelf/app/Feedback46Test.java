@@ -38,7 +38,9 @@ public class Feedback46Test {
   String paused=jobs.create("TRASH",List.of(copy.id),null);jobs.cancel(paused);
   Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
   runService(moved);assertEquals("移动成功",ShadowToast.getTextOfLatestToast());
-  runService(copied);assertEquals("复制成功",ShadowToast.getTextOfLatestToast());
+  runService(copied);assertEquals("移动成功",ShadowToast.getTextOfLatestToast());
+  Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+  assertEquals("复制成功",ShadowToast.getTextOfLatestToast());
   Map<String,Notification> notices=new HashMap<>();
   for(var entry:f.c.getSystemService(NotificationManager.class).getActiveNotifications())notices.put(entry.getTag(),entry.getNotification());
   assertEquals("移动成功（1/1）",notices.get(moved).extras.getCharSequence(Notification.EXTRA_TEXT));
