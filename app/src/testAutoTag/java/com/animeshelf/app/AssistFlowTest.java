@@ -290,7 +290,7 @@ public class AssistFlowTest {
         Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id,c.id)));
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();View root=screen.findViewById(android.R.id.content);
-            ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 推荐 2/3 张");
+            ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 2");
             ActivitySmokeTest.drain();AlertDialog grid=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
             matches.performItemClick(null,1,b.id);AssistReviewTest.action("加入本批");

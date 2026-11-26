@@ -67,8 +67,8 @@ public class AssistReviewTest {
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
             View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
             View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
-            row(rows,"蓝天 · 推荐");settle();action("加入本批");
-            row(rows,"发现新特征");row(rows,"和服 · 推荐");action("新建标签");
+            row(rows,"蓝天 · ");settle();action("加入本批");
+            row(rows,"发现新特征");row(rows,"和服 · ");action("新建标签");
             dialog().getButton(-1).performClick();settle();action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
@@ -87,11 +87,11 @@ public class AssistReviewTest {
         image("a","kimono=240");
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
-            row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
             assertNotNull(child(preview.getWindow().getDecorView(),GridView.class));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
             assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
             description(preview.getWindow().getDecorView(),"关闭核对窗口").performClick();settle();assertFalse(preview.isShowing());assertSame(preview,dialog());
-            row(rows,"和服 · 推荐");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            row(rows,"和服 · ");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
             action("忽略标签");org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(101,0);settle();assertFalse(preview.isShowing());
             assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertTrue(java.util.stream.IntStream.range(0,rows.getCount())
@@ -107,7 +107,7 @@ public class AssistReviewTest {
             Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
             TextView status=org.robolectric.util.ReflectionHelpers.getField(activity,"status");
             assertTrue(status.getText().toString().contains("已读取本地识别缓存"));
-            assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均"));
+            assertFalse(status.getText().toString().contains("本次使用"));assertFalse(status.getText().toString().contains("平均 "));
             assertEquals(View.GONE,scan.getVisibility());
             store.start("probe",spec);store.progress("probe",0,0,1);new ModelTasks(db).note("probe",report);
             AssistScanService.running=true;AssistScanService.liveToken="probe";call(activity,"refresh");
@@ -117,13 +117,13 @@ public class AssistReviewTest {
             assertTrue(status.getText().toString().contains("CPU 平均"));
             store.start("reuse",spec);store.progress("reuse",0,0,1);new ModelTasks(db).note("reuse","本次使用 NPU＋CPU");
             AssistScanService.running=true;AssistScanService.liveToken="reuse";call(activity,"refresh");
-            assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));assertFalse(status.getText().toString().contains("平均"));
+            assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));assertFalse(status.getText().toString().contains("平均 "));
             store.finish("reuse","DONE","本次新增识别 1 张\n本次使用 NPU＋CPU");AssistScanService.running=false;call(activity,"refresh");
             assertEquals(View.GONE,scan.getVisibility());
             assertNull(ActivitySmokeTest.text(root,"刷新推荐"));
             assertTrue(status.getText().toString().contains("本次使用 NPU＋CPU"));
             store.start("failed",spec);store.finish("failed","PARTIAL","图片读取失败，可重试\n"+report);call(activity,"refresh");
-            assertTrue(status.getText().toString().contains("图片读取失败"));assertFalse(status.getText().toString().contains("平均"));assertFalse(status.getText().toString().contains("本次使用"));
+            assertTrue(status.getText().toString().contains("图片读取失败"));assertFalse(status.getText().toString().contains("平均 "));assertFalse(status.getText().toString().contains("本次使用"));
         }
     }
     @Test public void onlyPendingImagesShowStartOrContinue()throws Exception{
@@ -157,35 +157,35 @@ public class AssistReviewTest {
             View root=host.get().findViewById(android.R.id.content);
             ListView list=child(root,ListView.class);
             row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
-            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
             MenuItem toggle=translationMenuItem(root);
             assertEquals(2,toggle.getGroupId());
             assertTrue(toggle.isCheckable());
             assertFalse(toggle.isChecked());
             toggleTranslation(toggle);
-            ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · 推荐");
+            ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · ");
             TextView title=(TextView)normal.getChildAt(0),reference=(TextView)normal.getChildAt(1);
-            assertEquals("1girl · 推荐 1/1 张",title.getText().toString());
+            assertEquals("1girl · 1",title.getText().toString());
             assertEquals("一个女孩",reference.getText().toString());
             assertTrue(reference.getTextSize()<title.getTextSize());
             GalleryInteractionTest.layout(normal,360,80);
             assertTrue(reference.getLeft()>title.getLeft());
             assertEquals(360,reference.getRight());
-            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · 推荐"),"倾斜视角"));
-            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · 推荐"),"蕾米莉亚·斯卡雷特"));
-            assertTrue(recommendationCell(list,"我的蓝天 · 推荐") instanceof TextView);
-            assertTrue(recommendationCell(list,"c.c. · 推荐") instanceof TextView);
-            assertTrue(recommendationCell(list,"dairi · 推荐") instanceof TextView);
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · "),"倾斜视角"));
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · "),"蕾米莉亚·斯卡雷特"));
+            assertTrue(recommendationCell(list,"我的蓝天 · ") instanceof TextView);
+            assertTrue(recommendationCell(list,"c.c. · ") instanceof TextView);
+            assertTrue(recommendationCell(list,"dairi · ") instanceof TextView);
         }
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);
             ListView list=child(root,ListView.class);
             row(list,"发现新特征");
-            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"1girl · 推荐"),"一个女孩"));
+            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"1girl · "),"一个女孩"));
             MenuItem toggle=translationMenuItem(root);
             assertTrue(toggle.isChecked());
             toggleTranslation(toggle);
-            assertTrue(recommendationCell(list,"1girl · 推荐") instanceof TextView);
+            assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
             assertFalse(context.getSharedPreferences("assist",0).getBoolean("translateModelTags",true));
         }
     }
@@ -243,8 +243,8 @@ public class AssistReviewTest {
         db.addTagToMedia(b.id,sky,"MANUAL",1);
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
-            row(rows,"蓝天 · 推荐");settle();action("加入本批");
-            row(rows,"发现新特征");row(rows,"天空 · 推荐");action("新建标签");
+            row(rows,"蓝天 · ");settle();action("加入本批");
+            row(rows,"发现新特征");row(rows,"天空 · ");action("新建标签");
             child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
             assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();

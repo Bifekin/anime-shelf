@@ -23,13 +23,13 @@ public class AssistNavigationTest {
     static void popup(String title){PopupMenu popup=ShadowPopupMenu.getLatestPopupMenu();MenuItem item=item(popup.getMenu(),title);assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));settle();}
     static ListView list(AlertDialog dialog){return child(dialog.getWindow().getDecorView(),ListView.class);}
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
-    private void ignoreLocal(ListView rows){row(rows,"发现新特征");row(rows,"和服 · 推荐");action("忽略标签");popup("本次忽略");}
+    private void ignoreLocal(ListView rows){row(rows,"发现新特征");row(rows,"和服 · ");action("忽略标签");popup("本次忽略");}
     @Test public void expandingAnInlineGroupKeepsItsPositionAndNeutralHeading()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240","kimono=240");
         try(var host=f.open()){
             AssistActivity activity=host.get();
             View root=activity.findViewById(android.R.id.content);
-            GalleryInteractionTest.layout(root,393,380);
+            GalleryInteractionTest.layout(root,393,480);
             ListView rows=child(root,ListView.class);
             int position=indexOf(rows,"▸ 发现新特征");
             int top=visibleRow(rows,position).getTop();
@@ -44,7 +44,7 @@ public class AssistNavigationTest {
             assertEquals(activity.getColor(R.color.surface2),((android.graphics.drawable.ColorDrawable)heading.getBackground()).getColor());
             assertEquals(activity.getColor(R.color.text),heading.getCurrentTextColor());
             assertEquals(View.INVISIBLE,((FrameLayout)rows.getParent()).getChildAt(1).getVisibility());
-            assertTrue(indexOf(rows,"和服 · 推荐")>position);
+            assertTrue(indexOf(rows,"和服 · ")>position);
         }
     }
     @Test public void recommendationHeaderPinsAfterIntroductionAndCollapsesAtGroupStart()throws Exception{
@@ -55,7 +55,7 @@ public class AssistNavigationTest {
             ListView rows=child(root,ListView.class);
             assertEquals(1,rows.getHeaderViewsCount());
             assertNotNull(containing(rows.getChildAt(0),"本批"));
-            int group=indexOf(rows,"▾ 推荐标签"),candidate=indexOf(rows,"蓝天 · 推荐");
+            int group=indexOf(rows,"▾ 推荐标签"),candidate=indexOf(rows,"蓝天 · ");
             assertTrue(candidate>group);
             assertTrue(indexOf(rows,"▸ 角色候选")>candidate);
             TextView pinned=(TextView)((FrameLayout)rows.getParent()).getChildAt(1);
@@ -98,21 +98,28 @@ public class AssistNavigationTest {
     private static void dispatchScroll(ListView rows){
         Shadows.shadowOf(rows).getOnScrollListener().onScroll(rows,rows.getFirstVisiblePosition(),rows.getChildCount(),rows.getCount());
     }
-    @Test public void characterAndArtistRowsShowAverageAndEachMatchingImageScore()throws Exception{
-        f.image("a","hatsune_miku=240","kantoku=224");
+    @Test public void compactRowsShowCountsAndAverageWhileTitleShowsTheBatchTotal()throws Exception{
+        f.db.createTag("蓝天");
+        f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
         f.image("b","hatsune_miku=180","kantoku=160");
         try(var host=f.open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            View root=host.get().findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,393,480);
+            assertNotNull(ActivitySmokeTest.text(root,"推荐标签 · 2"));
+            String description=containing(root,"格式：").getText().toString();
+            assertTrue(description.endsWith("\n格式：标签名 · 推荐张数 x · 平均模型分 x%"));
+            ListView rows=child(root,ListView.class);
+            assertEquals("蓝天 · 1",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"角色候选");int role=indexOf(rows,"初音未来");
-            assertTrue(rows.getItemAtPosition(role).toString().contains("平均模型分 82%"));
-            row(rows,"初音未来 · 推荐");
+            assertEquals("初音未来 · 2 · 82%",rows.getItemAtPosition(role));
+            row(rows,"初音未来 · ");
             GridView images=child(dialog().getWindow().getDecorView(),GridView.class);
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"94%"));
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"71%"));
             dialog().dismiss();
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
-            assertTrue(rows.getItemAtPosition(artist).toString().contains("平均模型分 75%"));
-            row(rows,"kantoku · 推荐");
+            assertEquals("kantoku · 2 · 75%",rows.getItemAtPosition(artist));
+            row(rows,"kantoku · ");
             images=child(dialog().getWindow().getDecorView(),GridView.class);
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"88%"));
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"63%"));
@@ -121,7 +128,7 @@ public class AssistNavigationTest {
     @Test public void reviewUsesThreeEqualTextActionsAndAnchoredIgnoreKeepsSelection()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240");
         try(var host=f.open()){
-            row(child(host.get().findViewById(android.R.id.content),ListView.class),"蓝天 · 推荐");settle();AlertDialog review=dialog();
+            row(child(host.get().findViewById(android.R.id.content),ListView.class),"蓝天 · ");settle();AlertDialog review=dialog();
             View root=review.getWindow().getDecorView();assertNotNull(ActivitySmokeTest.text(root,"加入本批"));assertNull(ActivitySmokeTest.text(root,"更多"));assertNotNull(ActivitySmokeTest.text(root,"不符合"));
             action("忽略标签");PopupMenu ignore=ShadowPopupMenu.getLatestPopupMenu();assertEquals(2,ignore.getMenu().size());ignore.dismiss();visible(review);
             assertEquals(1,child(root,GridView.class).getCount());action("加入本批");assertNotNull(ActivitySmokeTest.text(host.get().findViewById(android.R.id.content),"已确认标签 · 1 项"));
@@ -134,7 +141,7 @@ public class AssistNavigationTest {
             f.store.ignore(new AssistStore.Ignore(0,"blue_sky","蓝天"),true);call(host.get(),"refresh");
             row(rows,"本次忽略标签 (1)");row(rows,"和服 · 本次忽略");assertEquals(1,child(dialog().getWindow().getDecorView(),GridView.class).getCount());action("重新加入候选");
             assertEquals(1,f.store.ignores().size());row(rows,"全局忽略标签 (1)");row(rows,"蓝天 · 全局忽略");settle();assertEquals(1,child(dialog().getWindow().getDecorView(),GridView.class).getCount());action("取消全局忽略");settle();
-            assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"蓝天 · 推荐");
+            assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"蓝天 · ");
         }
     }
     @Test public void globalRuleReplacesTheSameLocalIgnoreAndUnmatchedGlobalRulesRemainManageable()throws Exception{
@@ -157,7 +164,7 @@ public class AssistNavigationTest {
         f.image("a","kimono=240");try(var host=f.open()){
             ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);ignoreLocal(rows);
             long tag=f.db.createTag("和装");f.store.link("kimono",tag);call(host.get(),"refresh");
-            for(int n=0;n<rows.getCount();n++)assertFalse(rows.getAdapter().getItem(n).toString().contains("和装 · 推荐"));
+            for(int n=0;n<rows.getCount();n++)assertFalse(rows.getAdapter().getItem(n).toString().contains("和装 · "));
             row(rows,"本次忽略标签 (1)");f.store.ignore(new AssistStore.Ignore(tag,null,"和装"),true);call(host.get(),"refresh");
             row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (1)");assertTrue(f.store.tagsFor(f.images.get(0).id,false).isEmpty());
         }
@@ -199,7 +206,7 @@ public class AssistNavigationTest {
     }
     @Test public void cancellingCreateAndLinkReturnsToTheSamePreviewWithoutCreatingTags()throws Exception{
         f.image("a","kimono=240");try(var host=f.open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
             action("新建标签");dialog().getButton(-2).performClick();settle();visible(preview);assertTrue(TagDraft.load(f.db,List.of()).tags.isEmpty());
             ActivitySmokeTest.text(preview.getWindow().getDecorView(),"关联标签").performClick();settle();dialog().cancel();settle();visible(preview);
             assertEquals(1,child(preview.getWindow().getDecorView(),GridView.class).getCount());assertTrue(f.store.mappings().isEmpty());
@@ -210,27 +217,27 @@ public class AssistNavigationTest {
         long a=f.db.createTag("甲"),b=f.db.createTag("乙");f.store.link("blue_sky",a);f.store.link("sky",b);
         f.image("a","blue_sky=160","sky=250");f.image("b","blue_sky=160","sky=80");
         try(var host=f.open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"乙 · 推荐")<indexOf(rows,"甲 · 推荐"));
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
-            assertTrue(sorting.findItem(300).isChecked());assertTrue(sorting.performIdentifierAction(301,0));settle();assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+            assertTrue(sorting.findItem(300).isChecked());assertTrue(sorting.performIdentifierAction(301,0));settle();assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
         }
-        try(var host=f.open()){ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));assertFalse(AssistScanService.running);}
+        try(var host=f.open()){ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));assertFalse(AssistScanService.running);}
     }
     @Test public void recommendationCountSortIsRememberedWithoutRescanning()throws Exception{
         long a=f.db.createTag("甲"),b=f.db.createTag("乙");f.store.link("blue_sky",a);f.store.link("sky",b);
         f.image("a","blue_sky=160","sky=250");f.image("b","blue_sky=160");
         try(var host=f.open()){
             ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
-            assertTrue(indexOf(rows,"乙 · 推荐")<indexOf(rows,"甲 · 推荐"));
+            assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();
             SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
             assertEquals("推荐图片数量（降序）",sorting.findItem(302).getTitle().toString());
             assertTrue(sorting.performIdentifierAction(302,0));settle();
-            assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+            assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
         }
         try(var host=f.open()){
             ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
-            assertTrue(indexOf(rows,"甲 · 推荐")<indexOf(rows,"乙 · 推荐"));
+            assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
             assertFalse(AssistScanService.running);
         }
     }
@@ -253,8 +260,8 @@ public class AssistNavigationTest {
         f.image("a","blue_sky=220","cloud=210","hatsune_miku=230","kantoku=100");
         try(var host=f.open()){
             ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);assertNotNull(f.db.getTag(general));
-            assertExistingName(host.get(),rows,"蓝天 · 推荐");row(rows,"角色候选");assertExistingName(host.get(),rows,"初音未来 · 推荐");row(rows,"画师候选");TextView recycled=assertExistingName(host.get(),rows,"kantoku · 推荐");
-            row(rows,"发现新特征");TextView unknown=(TextView)rows.getAdapter().getView(indexOf(rows,"云 · 推荐"),recycled,rows);
+            assertExistingName(host.get(),rows,"蓝天 · ");row(rows,"角色候选");assertExistingName(host.get(),rows,"初音未来 · ");row(rows,"画师候选");TextView recycled=assertExistingName(host.get(),rows,"kantoku · ");
+            row(rows,"发现新特征");TextView unknown=(TextView)rows.getAdapter().getView(indexOf(rows,"云 · "),recycled,rows);
             assertFalse(unknown.getText() instanceof android.text.Spanned);assertEquals(host.get().getColor(R.color.text),unknown.getCurrentTextColor());
         }
     }
@@ -264,14 +271,14 @@ public class AssistNavigationTest {
     }
     @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");try(var host=f.open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
             action("新建标签");dialog().getButton(-1).performClick();settle();AlertDialog review=dialog();assertNotSame(preview,review);assertNotNull(ActivitySmokeTest.text(review.getWindow().getDecorView(),"加入本批"));
             review.cancel();settle();visible(preview);assertNotNull(TagDraft.load(f.db,List.of()).names.get("和服"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
         }
     }
     @Test public void rejectingReturnsThroughConfirmationAndRetainsTheCheckboxSelection()throws Exception{
         Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");try(var host=f.open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · 推荐");AlertDialog preview=dialog();action("不符合");AlertDialog marking=dialog();
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();action("不符合");AlertDialog marking=dialog();
             GridView grid=child(marking.getWindow().getDecorView(),GridView.class);grid.performItemClick(null,1,b.id);action("记为不符合");dialog().getButton(-2).performClick();settle();visible(marking);
             assertNotNull(containing(marking.getWindow().getDecorView(),"已选 1 / 2"));assertFalse(f.store.rejected("kimono",a.id));marking.cancel();settle();visible(preview);
         }

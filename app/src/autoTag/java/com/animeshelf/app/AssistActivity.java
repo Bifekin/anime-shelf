@@ -12,6 +12,7 @@ import java.util.function.*;
 /** Review each proposed relationship before applying any tags. */
 public final class AssistActivity extends BaseGalleryActivity {
     private static final int IMPORT=195;
+    private static final String ROW_FORMAT="格式：标签名 · 推荐张数 x · 平均模型分 x%";
     private String selection,spec;
     private List<Long> ids;
     private List<Models.MediaItem> images=Collections.emptyList();
@@ -23,7 +24,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private List<AssistStore.Ignore> globalIgnores=Collections.emptyList();
     private final Set<String> hiddenKeys=new HashSet<>(),hiddenFeatures=new HashSet<>();
     private final Set<Long> hiddenTags=new HashSet<>();
-    private TextView status;
+    private TextView title,status;
     private Button scan,retry;
     private AutoTagStore.Scan scanJob;
     private boolean readFailed;
@@ -76,13 +77,15 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(state!=null&&state.getBoolean("libraryChanged")){libraryChanged=true;setResult(RESULT_OK);}
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));setContentView(root);Ui.blueChrome(this,root);
         LinearLayout toolbar=Ui.toolbar(this,"推荐标签",null,null);root.addView(toolbar);toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());
+        title=(TextView)toolbar.getChildAt(1);
         apply=ToolbarIcons.button(this,"check","应用已确认标签",this::apply);
         apply.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));toolbar.addView(apply);
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","辅助标注选项",()->{});toolbar.addView(menu);menu.setOnClickListener(v->menu(menu));
         LinearLayout statusRow=new LinearLayout(this);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));
-        status=Ui.muted(this,"正在读取本批图片…");
+        status=Ui.muted(this,"");
+        showStatus("正在读取本批图片…");
         statusRow.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         retry=Ui.button(this,"重试");
         retry.setVisibility(View.GONE);
@@ -137,7 +140,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void refresh(){
         if(!alive())return;
         if(readFailed){
-            status.setText("正在重新读取推荐…");
+            showStatus("正在重新读取推荐…");
             retry.setEnabled(false);
         }
         updateScanAction();
@@ -154,11 +157,13 @@ public final class AssistActivity extends BaseGalleryActivity {
                 runOnUiThread(()->{if(alive()&&request==generation){
                     readFailed=false;
                     retry.setVisibility(View.GONE);
-                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;render();showProgress(job);
+                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;
+                    title.setText("推荐标签 · "+images.size());
+                    render();showProgress(job);
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){
                 readFailed=true;
-                status.setText("读取推荐失败 · "+SidecarManager.message(e));
+                showStatus("读取推荐失败 · "+SidecarManager.message(e));
                 retry.setEnabled(true);
                 retry.setVisibility(View.VISIBLE);
                 updateScanAction();
@@ -200,9 +205,12 @@ public final class AssistActivity extends BaseGalleryActivity {
             String previous=AssistScanService.running?note:mine&&!"DONE".equals(job.state)?withoutTiming(note):"";
             note="已读取本地识别缓存，无需重新推理"+(previous.isEmpty()?"":"\n"+previous);
         }
-        status.setText(engine.title+"\n本批 "+images.size()+" 张 · 已识别 "+result.indexed+" 张"
+        showStatus(engine.title+"\n本批已识别 "+result.indexed+" 张"
                 +(images.size()>result.indexed?" · 待扫描 "+(images.size()-result.indexed)+" 张":"")
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
+    }
+    private void showStatus(String message){
+        status.setText(message+"\n"+ROW_FORMAT);
     }
     private static String withoutTiming(String message){
         List<String> kept=new ArrayList<>();
@@ -446,9 +454,9 @@ public final class AssistActivity extends BaseGalleryActivity {
         }
         AssistStore.Confirmation c=staged.get(row.key());
         if(c!=null&&c.tag!=row.tag)c=null;
-        String score=scoredCandidate(row)?" · 平均模型分 "+AssistRank.percent(
+        String score=scoredCandidate(row)?" · "+AssistRank.percent(
                 row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)):"";
-        labels.add(row.title+" · 推荐 "+row.scores.size()+"/"+images.size()+" 张"+score+(c==null?"":" · 已核对 "+c.images.size()+" 张"));
+        labels.add(row.title+" · "+row.scores.size()+score+(c==null?"":" · 已核对 "+c.images.size()+" 张"));
         actions.add(action);
     }
     private void chooseKnown(AssistRank.Row row){
