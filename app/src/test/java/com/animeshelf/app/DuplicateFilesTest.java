@@ -49,9 +49,10 @@ public class DuplicateFilesTest {
             query=LibraryQuery.parse(launched.getStringExtra("query"));
             assertEquals("duplicates",query.mode);
         }
-        try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,launched).setup().visible()){
+        try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,launched).create()){
             GalleryActivity gallery=host.get();
             assertNotNull(ActivitySmokeTest.text(gallery.findViewById(R.id.empty),"正在载入查找结果"));
+            host.start().resume().visible();
             PagedGrid pager=drain(gallery);
             assertEquals(2,pager.total);
             MediaGridView grid=gallery.findViewById(R.id.grid);
