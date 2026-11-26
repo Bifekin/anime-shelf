@@ -149,7 +149,7 @@ public class AssistReviewTest {
             assertEquals(View.GONE,scan.getVisibility());
         }
     }
-    @Test public void chineseReferencesAreOptionalAndOnlyAppearBesideUnlinkedHarukaLabels()throws Exception{
+    @Test public void rightColumnsToggleIndependentlyAndRememberBothChoices()throws Exception{
         long mapped=db.createTag("我的蓝天");
         store.link("blue_sky",mapped);
         image("translation","1girl=250","dutch_angle=248","blue_sky=246","remilia_scarlet=254","c.c.=240","dairi=255");
@@ -158,11 +158,32 @@ public class AssistReviewTest {
             ListView list=child(root,ListView.class);
             row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
             assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
-            MenuItem toggle=translationMenuItem(root);
-            assertEquals(2,toggle.getGroupId());
-            assertTrue(toggle.isCheckable());
-            assertFalse(toggle.isChecked());
-            toggleTranslation(toggle);
+            MenuItem confidence=settingMenuItem(root,"显示置信度");
+            assertEquals(2,confidence.getGroupId());
+            assertTrue(confidence.isCheckable());
+            assertTrue(confidence.isChecked());
+            int role=AssistNavigationTest.indexOf(list,"remilia scarlet · ");
+            ViewGroup roleRow=(ViewGroup)list.getAdapter().getView(role,null,list);
+            assertSideText(roleRow,1,null);
+            assertSideText(roleRow,2,"100%");
+            GalleryInteractionTest.layout(roleRow,360,80);
+            assertEquals(360,roleRow.getChildAt(2).getRight());
+
+            MenuItem translation=settingMenuItem(root,"翻译模型标签");
+            assertEquals(2,translation.getGroupId());
+            assertTrue(translation.isCheckable());
+            assertFalse(translation.isChecked());
+            toggleSetting(translation);
+            assertSame(roleRow,list.getAdapter().getView(role,roleRow,list));
+            assertSideText(roleRow,1,"蕾米莉亚·斯卡雷特");
+            assertSideText(roleRow,2,"100%");
+            GalleryInteractionTest.layout(roleRow,360,80);
+            TextView translated=(TextView)roleRow.getChildAt(1),score=(TextView)roleRow.getChildAt(2);
+            assertTrue(translated.getRight()<=score.getLeft());
+            assertEquals(360,score.getRight());
+            assertTrue(score.getTextSize()<((TextView)roleRow.getChildAt(0)).getTextSize());
+            assertNotEquals(translated.getCurrentTextColor(),score.getCurrentTextColor());
+
             ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · ");
             TextView title=(TextView)normal.getChildAt(0),reference=(TextView)normal.getChildAt(1);
             assertEquals("1girl · 1",title.getText().toString());
@@ -174,28 +195,44 @@ public class AssistReviewTest {
             assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · "),"倾斜视角"));
             assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · "),"蕾米莉亚·斯卡雷特"));
             assertTrue(recommendationCell(list,"我的蓝天 · ") instanceof TextView);
-            assertTrue(recommendationCell(list,"c.c. · ") instanceof TextView);
+            assertSideText((ViewGroup)recommendationCell(list,"c.c. · "),1,null);
+            assertSideText((ViewGroup)recommendationCell(list,"dairi · "),1,null);
+
+            toggleSetting(settingMenuItem(root,"显示置信度"));
+            assertSame(roleRow,list.getAdapter().getView(role,roleRow,list));
+            assertSideText(roleRow,1,"蕾米莉亚·斯卡雷特");
+            assertSideText(roleRow,2,null);
+            GalleryInteractionTest.layout(roleRow,360,80);
+            assertEquals(360,translated.getRight());
             assertTrue(recommendationCell(list,"dairi · ") instanceof TextView);
+
+            toggleSetting(settingMenuItem(root,"翻译模型标签"));
+            View plain=list.getAdapter().getView(role,roleRow,list);
+            assertTrue(plain instanceof TextView);
+            assertEquals("remilia scarlet · 1",((TextView)plain).getText().toString());
         }
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);
             ListView list=child(root,ListView.class);
-            row(list,"发现新特征");
-            assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"1girl · "),"一个女孩"));
-            MenuItem toggle=translationMenuItem(root);
-            assertTrue(toggle.isChecked());
-            toggleTranslation(toggle);
-            assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
+            row(list,"角色候选");
+            assertTrue(recommendationCell(list,"remilia scarlet · ") instanceof TextView);
+            assertFalse(settingMenuItem(root,"翻译模型标签").isChecked());
+            assertFalse(settingMenuItem(root,"显示置信度").isChecked());
             assertFalse(context.getSharedPreferences("assist",0).getBoolean("translateModelTags",true));
+            assertFalse(context.getSharedPreferences("assist",0).getBoolean("showConfidence",true));
         }
     }
-    private static MenuItem translationMenuItem(View root){
+    private static void assertSideText(ViewGroup row,int column,String expected){
+        TextView text=(TextView)row.getChildAt(column);
+        assertEquals(expected==null?View.GONE:View.VISIBLE,text.getVisibility());
+        assertEquals(expected==null?"":expected,text.getText().toString());
+    }
+    private static MenuItem settingMenuItem(View root,String label){
         description(root,"辅助标注选项").performClick();
         Menu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
-        for(int i=0;i<menu.size();i++)if("翻译模型标签".contentEquals(menu.getItem(i).getTitle()))return menu.getItem(i);
-        throw new AssertionError("找不到翻译模型标签开关");
+        return AssistNavigationTest.item(menu,label);
     }
-    private static void toggleTranslation(MenuItem item){
+    private static void toggleSetting(MenuItem item){
         var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
         assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));
         popup.dismiss();settle();

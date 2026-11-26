@@ -5,6 +5,7 @@
     <color name="surface2">#303030</color>
     <color name="text">#F2F3F7</color>
     <color name="muted">#9AA3B5</color>
+    <color name="recommendation_confidence">#A7AAAE</color>
     <color name="accent">#9DAFFF</color>
     <color name="accent2">#B4C2FF</color>
     <color name="line">#3A3A3A</color>

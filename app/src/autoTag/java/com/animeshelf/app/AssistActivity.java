@@ -12,7 +12,7 @@ import java.util.function.*;
 /** Review each proposed relationship before applying any tags. */
 public final class AssistActivity extends BaseGalleryActivity {
     private static final int IMPORT=195;
-    private static final String ROW_FORMAT="格式：标签名 · 推荐张数 x · 平均模型分 x%";
+    private static final String ROW_FORMAT="格式：标签名 · 推荐数量。右侧可显示译名和平均置信度。";
     private String selection,spec;
     private List<Long> ids;
     private List<Models.MediaItem> images=Collections.emptyList();
@@ -44,7 +44,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     private int recommendationSort;
     private final Map<Integer,Integer> libraryTitles=new HashMap<>();
     private final Map<Integer,String> referenceTitles=new HashMap<>();
-    private boolean translateModelTags,loadingTranslations;
+    private final Map<Integer,String> confidenceScores=new HashMap<>();
+    private boolean translateModelTags,showConfidence,loadingTranslations;
     private String[] translations;
     private boolean discovery,showCharacters,showArtists,showRatings,busy,registered;
     private volatile int generation;
@@ -58,6 +59,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         Ui.prepare(this);super.onCreate(state);
         recommendationSort=getSharedPreferences("assist",0).getInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
         translateModelTags=getSharedPreferences("assist",0).getBoolean("translateModelTags",false);
+        showConfidence=getSharedPreferences("assist",0).getBoolean("showConfidence",true);
         selection=getIntent().getStringExtra("selection");
         try{ids=SelectionStore.read(this,selection);String requested=getIntent().getStringExtra("taskModel");
             loadEngine(requested==null?AssistEngine.selected(this):AssistEngine.ofRequest(requested));}
@@ -245,6 +247,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void render(int groupOffset){
         libraryTitles.clear();
         referenceTitles.clear();
+        confidenceScores.clear();
         hiddenKeys.clear();hiddenFeatures.clear();hiddenTags.clear();hiddenKeys.addAll(ignored.keySet());
         for(var row:ignored.values()){
             if(row.tag>0)hiddenTags.add(row.tag);
@@ -301,7 +304,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         View anchorView=rows.getChildAt(anchor-first);
         int top=anchorView==null?0:anchorView.getTop()-rows.getPaddingTop();
         groups=headers;
-        recommendationRows.update(labels,libraryTitles,referenceTitles);
+        recommendationRows.update(labels,libraryTitles,referenceTitles,confidenceScores);
         if(groupOffset>=0)rows.setSelectionFromTop(groupOffset+headerCount,0);
         else if(anchorView!=null)rows.setSelectionFromTop(Math.min(anchor,headerCount+labels.size()-1),top);
         rows.setOnItemClickListener((parent,view,position,id)->{
@@ -361,12 +364,14 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final class RecommendationAdapter extends ArrayAdapter<String>{
         private Map<Integer,Integer> existingNames=Collections.emptyMap();
         private Map<Integer,String> references=Collections.emptyMap();
+        private Map<Integer,String> scores=Collections.emptyMap();
 
         RecommendationAdapter(){super(AssistActivity.this,android.R.layout.simple_list_item_1);}
 
-        void update(List<String> labels,Map<Integer,Integer> existing,Map<Integer,String> translated){
+        void update(List<String> labels,Map<Integer,Integer> existing,Map<Integer,String> translated,Map<Integer,String> confidence){
             existingNames=new HashMap<>(existing);
             references=new HashMap<>(translated);
+            scores=new HashMap<>(confidence);
             setNotifyOnChange(false);
             clear();
             addAll(labels);
@@ -374,7 +379,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         }
 
         @Override public int getViewTypeCount(){return 3;}
-        @Override public int getItemViewType(int position){return groups.containsKey(position)?2:references.containsKey(position)?1:0;}
+        @Override public int getItemViewType(int position){return groups.containsKey(position)?2:
+                references.containsKey(position)||scores.containsKey(position)?1:0;}
         @Override public View getView(int position,View view,ViewGroup parent){
             String header=groups.get(position);
             if(header!=null){
@@ -382,38 +388,56 @@ public final class AssistActivity extends BaseGalleryActivity {
                 heading.setText(header);
                 return heading;
             }
-            String label=getItem(position);
-            String reference=references.get(position);
-            if(reference!=null){
-                TranslatedRow cell=view instanceof TranslatedRow?(TranslatedRow)view:new TranslatedRow(AssistActivity.this);
-                cell.title.setText(label);
-                cell.reference.setText(reference);
-                return cell;
-            }
-            TextView cell=(TextView)super.getView(position,view instanceof TextView?view:null,parent);
-            cell.setTextColor(getColor(R.color.text));
+            CharSequence label=getItem(position);
             Integer end=existingNames.get(position);
             if(end!=null){
                 android.text.SpannableString text=new android.text.SpannableString(label);
                 text.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.dialog_action)),0,end,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                cell.setText(text);
+                label=text;
             }
+            String reference=references.get(position),confidence=scores.get(position);
+            if(reference!=null||confidence!=null){
+                AnnotatedRow cell=view instanceof AnnotatedRow?(AnnotatedRow)view:new AnnotatedRow(AssistActivity.this);
+                cell.bind(label,reference,confidence);
+                return cell;
+            }
+            TextView cell=(TextView)super.getView(position,view instanceof TextView?view:null,parent);
+            cell.setTextColor(getColor(R.color.text));
+            cell.setText(label);
             return cell;
         }
     }
-    private static class TranslatedRow extends LinearLayout{
-        final TextView title,reference;
-        TranslatedRow(Context context){
+    private static final class AnnotatedRow extends LinearLayout{
+        final TextView title,reference,confidence;
+        private final int inset,gap,vertical;
+        AnnotatedRow(Context context){
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
+            inset=Ui.dp(context,16);
+            gap=Ui.dp(context,4);
+            vertical=Ui.dp(context,8);
             title=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,this,false);
             title.setTextColor(context.getColor(R.color.text));
-            title.setPaddingRelative(Ui.dp(context,16),Ui.dp(context,8),Ui.dp(context,4),Ui.dp(context,8));
+            title.setPaddingRelative(inset,vertical,gap,vertical);
             addView(title,new LinearLayout.LayoutParams(0,-2,2));
             reference=Ui.muted(context,"");
             reference.setGravity(Gravity.END);
-            reference.setPaddingRelative(Ui.dp(context,4),Ui.dp(context,8),Ui.dp(context,16),Ui.dp(context,8));
             addView(reference,new LinearLayout.LayoutParams(0,-2,1));
+            confidence=Ui.muted(context,"");
+            confidence.setTextSize(11);
+            confidence.setSingleLine(true);
+            confidence.setTextColor(context.getColor(R.color.recommendation_confidence));
+            confidence.setPaddingRelative(gap,vertical,inset,vertical);
+            addView(confidence,new LinearLayout.LayoutParams(-2,-2));
+        }
+        void bind(CharSequence label,String translated,String score){
+            title.setText(label);
+            reference.setText(translated);
+            reference.setPaddingRelative(gap,vertical,score==null?inset:gap,vertical);
+            reference.setVisibility(translated==null?View.GONE:View.VISIBLE);
+            confidence.setText(score);
+            confidence.setContentDescription(score==null?null:"平均置信度 "+score);
+            confidence.setVisibility(score==null?View.GONE:View.VISIBLE);
         }
     }
     private void loadTranslations(){
@@ -452,11 +476,9 @@ public final class AssistActivity extends BaseGalleryActivity {
             String reference=translations[row.feature.id];
             if(reference!=null&&!reference.equals(row.title))referenceTitles.put(labels.size(),reference);
         }
-        AssistStore.Confirmation c=staged.get(row.key());
-        if(c!=null&&c.tag!=row.tag)c=null;
-        String score=scoredCandidate(row)?" · "+AssistRank.percent(
-                row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)):"";
-        labels.add(row.title+" · "+row.scores.size()+score+(c==null?"":" · 已核对 "+c.images.size()+" 张"));
+        if(showConfidence&&scoredCandidate(row))confidenceScores.put(labels.size(),AssistRank.percent(
+                row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)));
+        labels.add(row.title+" · "+row.scores.size());
         actions.add(action);
     }
     private void chooseKnown(AssistRank.Row row){
@@ -634,6 +656,13 @@ public final class AssistActivity extends BaseGalleryActivity {
                     getSharedPreferences("assist",0).edit().putBoolean("translateModelTags",translateModelTags).apply();
                     render();
                     loadTranslations();
+                    return true;
+                });
+        m.getMenu().add(2,m.getMenu().size()+1,0,"显示置信度")
+                .setCheckable(true).setChecked(showConfidence).setOnMenuItemClickListener(item->{
+                    showConfidence=!showConfidence;
+                    getSharedPreferences("assist",0).edit().putBoolean("showConfidence",showConfidence).apply();
+                    render();
                     return true;
                 });
         menuHeading(m.getMenu(),3,"对当前所选图片操作");

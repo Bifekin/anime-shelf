@@ -107,18 +107,20 @@ public class AssistNavigationTest {
             GalleryInteractionTest.layout(root,393,480);
             assertNotNull(ActivitySmokeTest.text(root,"推荐标签 · 2"));
             String description=containing(root,"格式：").getText().toString();
-            assertTrue(description.endsWith("\n格式：标签名 · 推荐张数 x · 平均模型分 x%"));
+            assertTrue(description.endsWith("\n格式：标签名 · 推荐数量。右侧可显示译名和平均置信度。"));
             ListView rows=child(root,ListView.class);
             assertEquals("蓝天 · 1",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"角色候选");int role=indexOf(rows,"初音未来");
-            assertEquals("初音未来 · 2 · 82%",rows.getItemAtPosition(role));
+            assertEquals("初音未来 · 2",rows.getItemAtPosition(role));
+            assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(role,null,rows),"82%"));
             row(rows,"初音未来 · ");
             GridView images=child(dialog().getWindow().getDecorView(),GridView.class);
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"94%"));
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"71%"));
             dialog().dismiss();
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
-            assertEquals("kantoku · 2 · 75%",rows.getItemAtPosition(artist));
+            assertEquals("kantoku · 2",rows.getItemAtPosition(artist));
+            assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(artist,null,rows),"75%"));
             row(rows,"kantoku · ");
             images=child(dialog().getWindow().getDecorView(),GridView.class);
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"88%"));
@@ -200,7 +202,7 @@ public class AssistNavigationTest {
         f.image("a");try(var host=f.open()){
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
-            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","翻译模型标签","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
+            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }
     }
@@ -266,7 +268,9 @@ public class AssistNavigationTest {
         }
     }
     private static TextView assertExistingName(Activity activity,ListView rows,String prefix){
-        TextView text=(TextView)rows.getAdapter().getView(indexOf(rows,prefix),null,rows);assertTrue(text.getText() instanceof android.text.Spanned);
+        View cell=rows.getAdapter().getView(indexOf(rows,prefix),null,rows);
+        TextView text=(TextView)(cell instanceof ViewGroup group?group.getChildAt(0):cell);
+        assertTrue(text.getText() instanceof android.text.Spanned);
         var value=(android.text.Spanned)text.getText();var spans=value.getSpans(0,value.length(),android.text.style.ForegroundColorSpan.class);assertEquals(1,spans.length);assertEquals(activity.getColor(R.color.dialog_action),spans[0].getForegroundColor());assertEquals(prefix.indexOf(" ·"),value.getSpanEnd(spans[0]));return text;
     }
     @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
