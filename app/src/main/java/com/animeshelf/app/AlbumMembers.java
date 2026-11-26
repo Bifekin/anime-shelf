@@ -10,7 +10,7 @@ final class AlbumMembers {
     static int change(Context context,long album,Collection<Long> selection,boolean remove)throws Exception{
         AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty())return 0;
         sql.beginTransaction();try{
-            if(AlbumOps.require(db,album).smart)throw new IllegalArgumentException("智能相册根据条件收集图片，请编辑智能条件");
+            if(AlbumOps.require(db,album).smart)throw new IllegalArgumentException("智能相册根据规则收集图片，请编辑规则");
             String historyGroup="相册移除-"+UUID.randomUUID();int existing=0;
             for(int start=0;start<ids.size();start+=400){List<String> marks=new ArrayList<>(),args=new ArrayList<>();for(int i=start;i<Math.min(start+400,ids.size());i++){marks.add("?");args.add(""+ids.get(i));}String in=String.join(",",marks);JSONArray removed=new JSONArray();
                 if(!remove)try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media WHERE deleted=0 AND excluded=0 AND id IN("+in+")",args.toArray(new String[0]))){c.moveToFirst();if(c.getInt(0)!=args.size())throw new IllegalArgumentException("部分图片已删除或不再可用，请刷新后重新选择");}

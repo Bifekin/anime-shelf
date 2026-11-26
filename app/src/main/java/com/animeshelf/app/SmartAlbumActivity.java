@@ -14,13 +14,14 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);albumId=getIntent().getLongExtra("id",getIntent().getLongExtra("albumId",0));
         Models.Album album=albumId>0?AlbumRules.definition(db,albumId):null;
+        if(albumId>0&&(album==null||!album.smart)){Ui.toast(this,"智能相册已不存在");finish();return;}
         parentId=album==null?(getIntent().getLongExtra("parentId",0)>0?getIntent().getLongExtra("parentId",0):null):album.parentId;
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);
         LinearLayout toolbar=Ui.toolbar(this,"智能相册",null,null);ImageButton pageMore=ToolbarIcons.button(this,"more","智能相册更多操作",()->{});pageMore.setOnClickListener(v->pageMenu(v));toolbar.addView(pageMore);toolbar.addView(ToolbarIcons.button(this,"check","保存智能相册",this::save));toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());root.addView(toolbar);Ui.blueChrome(this,root);
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(this,12),Ui.dp(this,12),Ui.dp(this,12),Ui.dp(this,24));scroll.addView(body);
         TextView nameLabel=Ui.muted(this,"智能相册名称：");nameLabel.setTextSize(12);body.addView(nameLabel);
         name=new EditText(this);name.setTextSize(16);name.setMinimumHeight(Ui.dp(this,48));name.setSingleLine(true);name.setHint("相册名称");name.setTextColor(getColor(R.color.text));
-        if(album!=null)name.setText(album.name);body.addView(name);
+        if(album!=null){name.setText(album.name);name.setFocusable(false);name.setCursorVisible(false);}body.addView(name);
         SmartRule r=album==null?new SmartRule():SmartRule.fromJson(album.ruleJson);
         if(album==null&&getIntent().hasExtra("sourceQuery")){try{r=SmartSource.convert(LibraryQuery.parse(getIntent().getStringExtra("sourceQuery")));}catch(Exception e){Ui.toast(this,e.getMessage());finish();return;}}
 
@@ -51,7 +52,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     void save(){
         if(saving)return;if(invalidOriginal!=null){Ui.toast(this,"请先修复原有规则文本");raw();return;}
         try{SmartRule r=collect();String title=name.getText().toString().trim();if(title.isEmpty())throw new IllegalArgumentException("请填写相册名称");saving=true;
-            worker.execute(()->{try{android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{AlbumRules.draft(db,r,parentId,albumId);if(albumId>0){Models.Album original=AlbumRules.definition(db,albumId);if(original==null||!original.smart||!Objects.equals(parentId,original.parentId))throw new IllegalArgumentException("原相册或上级已变化，请返回重试");db.updateSmartAlbum(albumId,title,r.toJson());}else if(db.createAlbum(title,parentId,true,r.toJson())<=0)throw new IllegalStateException("无法创建相册");sql.setTransactionSuccessful();}finally{sql.endTransaction();}runOnUiThread(()->{if(!isDestroyed()){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finish();}});}catch(Exception e){runOnUiThread(()->{saving=false;if(!isDestroyed())Ui.toast(this,SidecarManager.message(e));});}});
+            worker.execute(()->{try{android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{AlbumRules.draft(db,r,parentId,albumId);if(albumId>0){Models.Album original=AlbumRules.definition(db,albumId);if(original==null||!original.smart||!Objects.equals(parentId,original.parentId))throw new IllegalArgumentException("原相册或上级已变化，请返回重试");db.updateSmartAlbum(albumId,original.name,r.toJson());}else if(db.createAlbum(title,parentId,true,r.toJson())<=0)throw new IllegalStateException("无法创建相册");sql.setTransactionSuccessful();}finally{sql.endTransaction();}runOnUiThread(()->{if(!isDestroyed()){Ui.toast(this,albumId>0?"规则已保存":"已创建智能相册");sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finish();}});}catch(Exception e){runOnUiThread(()->{saving=false;if(!isDestroyed())Ui.toast(this,SidecarManager.message(e));});}});
 
         }catch(Exception e){saving=false;Ui.toast(this,SidecarManager.message(e));}
     }

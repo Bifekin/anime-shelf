@@ -41,10 +41,6 @@ final class CategoryCovers {
     static void folderMenu(Activity a,String key,String name,Runnable done){
         menu(a,name,folderQuery(key),id->folder(AppDatabase.get(a),key,id),done);
     }
-    static void albumMenu(Activity a,Models.Album album,Runnable done){
-        // Album covers may be chosen anywhere in the library, without adding membership.
-        LibraryQuery q=new LibraryQuery();q.filter="images";menu(a,album.name,q,id->album(AppDatabase.get(a),album.id,id),done);
-    }
     static void tagMenu(Activity a,Models.Tag tag,Runnable done){
         LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag.id;q.filter="images";
         menu(a,tag.name,q,id->TagCatalog.cover(AppDatabase.get(a),tag.id,id),done);

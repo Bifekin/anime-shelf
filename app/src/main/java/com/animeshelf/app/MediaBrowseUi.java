@@ -87,7 +87,7 @@ final class MediaBrowseUi {
             popup.getMenu().add(0,5,5,"元数据保存状态");
         }
         if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
-            popup.getMenu().add(0,6,6,"保存为智能相册");
+            popup.getMenu().add(2,6,11,"保存为智能相册");
         if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
             popup.getMenu().add(0,7,7,"查找待补标图片");
         popup.setOnMenuItemClickListener(item->{

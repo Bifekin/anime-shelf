@@ -8,6 +8,14 @@ final class AlbumRules {
     static Models.Album definition(AppDatabase db,long id){
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT a.*,0 AS cnt,0 AS child_cnt FROM albums a WHERE id=?",new String[]{""+id})){return c.moveToFirst()?db.readAlbum(c):null;}
     }
+    static List<Models.Album> definitions(AppDatabase db){
+        List<Models.Album> rows=new ArrayList<>();
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT a.*,0 AS cnt,0 AS child_cnt FROM albums a ORDER BY sort_order,name COLLATE NOCASE,id",null)){
+            while(c.moveToNext())rows.add(db.readAlbum(c));
+        }
+        return rows;
+    }
     static SmartRule.Group group(SmartRule rule){SmartRule.Group g=new SmartRule.Group();g.match=rule.match;g.not=rule.not;g.conditions.addAll(rule.conditions);g.groups.addAll(rule.groups);return g;}
     static SmartRule.Sql sql(AppDatabase db,long id){try{return resolve(db,id,new LinkedHashSet<>()).toLibrarySql();}catch(IllegalArgumentException e){return new SmartRule.Sql("0=1",new ArrayList<>());}}
     static SmartRule.Sql sql(AppDatabase db,SmartRule rule){try{if(rule.parentOnly)throw new IllegalArgumentException("需要上级相册范围");return expand(db,rule,new LinkedHashSet<>()).toLibrarySql();}catch(IllegalArgumentException e){return new SmartRule.Sql("0=1",new ArrayList<>());}}

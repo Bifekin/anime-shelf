@@ -38,8 +38,19 @@ public class Workflow43Test {
  @Test public void conflictAdoptionKeepsStatusPageAndUpdatesRemainingList()throws Exception{
   long id=f.media("conflict43.jpg").id;f.db.setRating(id,4);try(ActivityController<MetadataStatusActivity> h=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){MetadataStatusActivity a=h.get();SettingsLayoutTest.settle();MetadataConflict.show(a,id,"conflict43.jpg",a::reload);SettingsLayoutTest.settle();AlertDialog compare=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();compare.getButton(-1).performClick();SettingsLayoutTest.settle();AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();confirm.getButton(-1).performClick();SettingsLayoutTest.settle();assertNull(Shadows.shadowOf(a).getNextStartedActivity());assertFalse(a.isFinishing());assertEquals("SAVED",f.state(id));assertEquals(0,a.pending);}
  }
- @Test public void editingSelectedSmartAlbumEndsSelectionImmediately()throws Exception{
-  long id=f.db.createAlbum("智能",null,true,new SmartRule().toJson());try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();LinearLayout root=new LinearLayout(a);TextView title=new TextView(a);root.addView(title);a.setContentView(root);AlbumSelection selection=new AlbumSelection(a,title,()->{},()->{});selection.rows(f.db.getAlbums());selection.toggle(f.db.getAlbum(id));assertTrue(selection.active());selection.edit();assertFalse(selection.active());assertEquals(SmartAlbumActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());}
+ @Test public void savingRulesPreservesAlbumNameChangedWhileEditorWasOpen()throws Exception{
+  SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("rating","gte","3"));
+  long id=f.db.createAlbum("智能",null,true,rule.toJson());
+  Intent intent=new Intent(f.context,SmartAlbumActivity.class).putExtra("albumId",id);
+  try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class,intent).setup()){
+   SmartAlbumActivity a=h.get();assertFalse(a.name.isFocusable());
+   f.db.renameAlbum(id,"新的名称");
+   a.editor.add(new SmartRule.Condition("favorite","eq","1"));a.save();
+   a.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);ActivitySmokeTest.drain();
+   assertTrue(a.isFinishing());
+   Models.Album album=f.db.getAlbum(id);assertEquals("新的名称",album.name);
+   assertEquals(2,SmartRule.fromJson(album.ruleJson).conditions.size());
+  }
  }
  @Test public void restoredProviderNumberCannotTransferOldTagsToADifferentImage()throws Exception{
   Models.MediaItem original=f.media("original.jpg");original.uri="content://media/external/images/media/55";f.db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{original.uri,original.id});f.db.addTagToMedia(original.id,"原标签","MANUAL",1);File zip=File.createTempFile("identity-",".zip",f.context.getCacheDir());LibraryBackup.export(f.context,Uri.fromFile(zip));LibraryBackup.restore(f.context,LibraryBackup.inspect(f.context,Uri.fromFile(zip)));

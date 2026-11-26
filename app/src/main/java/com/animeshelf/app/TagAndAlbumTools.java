@@ -19,10 +19,6 @@ public final class TagAndAlbumTools {
             if(current==ancestor||!seen.add(current))return true;Models.Album a=db.getAlbum(current);current=a==null?null:a.parentId;
         }return false;
     }
-    public static void albums(Activity a){
-        albums(a,()->{});
-    }
-    public static void albums(Activity a,Runnable changed){a.startActivity(new Intent(a,AlbumManagementActivity.class));}
     public static void removeFromAlbum(Activity a,long album,Runnable done){
         LibraryQuery q=new LibraryQuery();q.mode="album";q.id=album;MediaPicker.choose(a,q,m->{AppDatabase.get(a).removeFromAlbum(album,Collections.singletonList(m.id));done.run();});
     }

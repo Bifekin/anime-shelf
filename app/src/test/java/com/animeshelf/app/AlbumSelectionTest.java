@@ -20,12 +20,66 @@ public class AlbumSelectionTest {
  EditText input(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof ViewGroup)for(int n=0;n<((ViewGroup)v).getChildCount();n++){EditText found=input(((ViewGroup)v).getChildAt(n));if(found!=null)return found;}return null;}
  @Test public void longPressUsesContextToolbarAndCompactMenuAndBackRestoresBrowsing()throws Exception{
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
-   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);View card=b.adapter.getView(0,null,b.grid);b.grid.getOnItemLongClickListener().onItemLongClick(b.grid,card,0,b.adapter.getItemId(0));AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());View selected=b.adapter.getView(0,card,b.grid);assertTrue(selected.isActivated());assertNotNull(selected.getForeground());assertEquals(6,s.bar.getChildCount());PopupMenu menu=s.menu();assertEquals(3,menu.getMenu().size());assertEquals("添加到书签",menu.getMenu().getItem(0).getTitle());assertEquals("恢复默认缩略图",menu.getMenu().getItem(1).getTitle());assertEquals("置顶",menu.getMenu().getItem(2).getTitle());menu.dismiss();s.toggle(b.adapter.getItem(1));assertFalse(s.edit.isEnabled());s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());assertNull(b.adapter.getView(0,selected,b.grid).getForeground());
+   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);View card=b.adapter.getView(0,null,b.grid);b.grid.getOnItemLongClickListener().onItemLongClick(b.grid,card,0,b.adapter.getItemId(0));AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());View selected=b.adapter.getView(0,card,b.grid);assertTrue(selected.isActivated());assertNotNull(selected.getForeground());assertEquals(5,s.bar.getChildCount());
+   PopupMenu menu=s.menu();
+   assertEquals("管理当前相册",menu.getMenu().getItem(0).getTitle());
+   assertEquals("移动相册",menu.getMenu().getItem(1).getTitle());
+   assertEquals("添加到书签",menu.getMenu().findItem(1).getTitle());
+   assertEquals("置顶",menu.getMenu().findItem(3).getTitle());
+   assertEquals("恢复默认缩略图",menu.getMenu().findItem(2).getTitle());
+   assertNotEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(3).getGroupId());
+   menu.dismiss();s.toggle(b.adapter.getItem(1));
+   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());assertNull(b.adapter.getView(0,selected,b.grid).getForeground());
   }
  }
- @Test public void editingOrdinaryOnlyRenamesWhileSmartOpensItsRulePage()throws Exception{
+ @Test public void managementRenamesBothAlbumTypesAndMoveUsesTheAlbumPicker()throws Exception{
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
-   MainActivity a=h.get();settle(a);AlbumSelection s=browser(a).selection;s.toggle(f.db.getAlbum(f.album));s.edit.performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();EditText name=input(dialog.getWindow().getDecorView());assertNotNull(name);name.setCursorVisible(false);name.setText("重新命名");dialog.getButton(-1).performClick();settle(a);assertEquals("重新命名",f.db.getAlbum(f.album).name);assertEquals(2,f.db.getAlbum(f.album).count);s.cancel();s.toggle(f.db.getAlbum(smart));s.edit.performClick();Intent target=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(SmartAlbumActivity.class.getName(),target.getComponent().getClassName());assertEquals(smart,target.getLongExtra("albumId",0));
+   MainActivity a=h.get();settle(a);AlbumSelection s=browser(a).selection;
+   for(long id:new long[]{f.album,smart}){
+    s.toggle(f.db.getAlbum(id));
+    PopupMenu popup=s.menu();SubMenu menu=popup.getMenu().findItem(10).getSubMenu();
+    assertEquals(id==smart?1:2,menu.size());
+    assertEquals("重命名",menu.getItem(0).getTitle());
+    assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
+    AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+    EditText name=input(dialog.getWindow().getDecorView());assertNotNull(name);name.setCursorVisible(false);
+    name.setText("重新命名 "+id);dialog.getButton(-1).performClick();settle(a);
+    assertEquals("重新命名 "+id,f.db.getAlbum(id).name);
+    assertEquals("相册已重命名",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+    popup.dismiss();
+    if(id==smart){
+     popup=s.menu();assertEquals("固定为普通相册",popup.getMenu().findItem(12).getTitle());
+     assertTrue(popup.getMenu().performIdentifierAction(11,0));
+     Intent target=Shadows.shadowOf(a).getNextStartedActivity();
+     assertEquals(AlbumDestinationActivity.class.getName(),target.getComponent().getClassName());
+     assertEquals(smart,target.getLongExtra("source",0));
+     popup.dismiss();
+    }
+    s.cancel();
+   }
+   assertEquals(2,f.db.getAlbum(f.album).count);
+  }
+ }
+ @Test public void nestedSmartAlbumCanBeFrozenWithOnlyOneDialog()throws Exception{
+  SmartRule restricted=new SmartRule();restricted.parentOnly=true;
+  restricted.conditions.add(new SmartRule.Condition("favorite","eq","1"));
+  long child=f.db.createAlbum("智能子相册",f.album,true,restricted.toJson());
+  Intent parent=new Intent(f.c,GalleryActivity.class).putExtra("mode","album").putExtra("id",f.album).putExtra("title","Album");
+  try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class,parent).setup()){
+   GalleryActivity a=h.get();ActivitySmokeTest.drain();f.drain((PagedGrid)f.field(a,"pager"));
+   a.selectAlbum(f.db.getAlbum(child));
+   PopupMenu popup=a.albumSelection.menu();
+   assertTrue(popup.getMenu().performIdentifierAction(12,0));popup.dismiss();
+   AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"将当前结果创建为同一级的普通相册，原智能相册保留。"));
+   EditText name=input(dialog.getWindow().getDecorView());name.setCursorVisible(false);name.setText("固定收录");
+   dialog.getButton(-1).performClick();SettingsLayoutTest.settle();
+   assertFalse(dialog.isShowing());
+   assertSame(dialog,org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+   assertEquals("成功固定为普通相册",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+   Models.Album fixed=f.db.getChildAlbums(f.album).stream().filter(row->row.name.equals("固定收录")).findFirst().get();
+   assertFalse(fixed.smart);assertTrue(f.db.getAlbum(child).smart);
+   assertEquals(AlbumSelection.query(f.db.getAlbum(child)).ids(f.db),AlbumSelection.query(fixed).ids(f.db));
   }
  }
  @Test public void selectionSurvivesRecreationAndManualLastDeselectExits()throws Exception{
@@ -44,7 +98,7 @@ public class AlbumSelectionTest {
  }
  @Test public void selectionActionsChangeOnlyAlbumDataAndDeleteRequiresConfirmation()throws Exception{
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
-   MainActivity a=h.get();settle(a);AlbumSelection s=browser(a).selection;Models.MediaItem before=f.db.getMedia(f.first);long revision=f.db.getReadableDatabase().compileStatement("SELECT SUM(revision) FROM sidecar_jobs").simpleQueryForLong();s.toggle(f.db.getAlbum(f.album));s.menu().getMenu().performIdentifierAction(1,0);settle(a);try(android.database.Cursor row=f.db.getReadableDatabase().rawQuery("SELECT spec FROM bookmarks",null)){assertTrue(row.moveToFirst());LibraryQuery q=LibraryQuery.parse(row.getString(0));assertEquals(f.album,q.id);assertEquals("album",q.mode);}s.menu().getMenu().performIdentifierAction(2,0);settle(a);assertEquals(0,f.db.getAlbum(f.album).coverMediaId);s.menu().getMenu().performIdentifierAction(3,0);settle(a);assertTrue(f.db.getAlbum(f.album).sortOrder<0);PopupMenu menu=s.menu();assertEquals("取消置顶",menu.getMenu().getItem(2).getTitle());menu.dismiss();s.delete.performClick();AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(f.db.getAlbum(f.album));confirm.getButton(-2).performClick();assertNotNull(f.db.getAlbum(f.album));s.delete.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle(a);assertNull(f.db.getAlbum(f.album));assertNotNull(f.db.getMedia(f.first));assertEquals(before.dateModified,f.db.getMedia(f.first).dateModified);assertEquals(revision,f.db.getReadableDatabase().compileStatement("SELECT SUM(revision) FROM sidecar_jobs").simpleQueryForLong());assertEquals(1,f.db.getTagsForMedia(f.first).size());assertFalse(s.active());
+   MainActivity a=h.get();settle(a);AlbumSelection s=browser(a).selection;Models.MediaItem before=f.db.getMedia(f.first);long revision=f.db.getReadableDatabase().compileStatement("SELECT SUM(revision) FROM sidecar_jobs").simpleQueryForLong();s.toggle(f.db.getAlbum(f.album));s.menu().getMenu().performIdentifierAction(1,0);settle(a);try(android.database.Cursor row=f.db.getReadableDatabase().rawQuery("SELECT spec FROM bookmarks",null)){assertTrue(row.moveToFirst());LibraryQuery q=LibraryQuery.parse(row.getString(0));assertEquals(f.album,q.id);assertEquals("album",q.mode);}s.menu().getMenu().performIdentifierAction(2,0);settle(a);assertEquals(0,f.db.getAlbum(f.album).coverMediaId);s.menu().getMenu().performIdentifierAction(3,0);settle(a);assertTrue(f.db.getAlbum(f.album).sortOrder<0);PopupMenu menu=s.menu();assertEquals("取消置顶",menu.getMenu().findItem(3).getTitle());menu.dismiss();s.delete.performClick();AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(f.db.getAlbum(f.album));confirm.getButton(-2).performClick();assertNotNull(f.db.getAlbum(f.album));s.delete.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle(a);assertNull(f.db.getAlbum(f.album));assertNotNull(f.db.getMedia(f.first));assertEquals(before.dateModified,f.db.getMedia(f.first).dateModified);assertEquals(revision,f.db.getReadableDatabase().compileStatement("SELECT SUM(revision) FROM sidecar_jobs").simpleQueryForLong());assertEquals(1,f.db.getTagsForMedia(f.first).size());assertFalse(s.active());
   }
  }
 }

@@ -17,7 +17,21 @@ public class NestedAlbumGridTest {
         SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("name","eq","never"));long parent=f.db.createAlbum("父智能",null,true,r.toJson());for(int i=0;i<30;i++)f.db.createAlbum("子"+i,parent,i%2==0,i%2==0?r.toJson():null);
         try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class,new Intent(f.c,GalleryActivity.class).putExtra("mode","smart").putExtra("id",parent).putExtra("title","父智能").putExtra("rule",r.toJson())).setup()){
             GalleryActivity a=h.get();ActivitySmokeTest.drain();PagedGrid p=(PagedGrid)f.field(a,"pager");f.drain(p);assertEquals(0,p.total);assertEquals(11,p.grid.prefixCount());assertEquals(View.VISIBLE,p.grid.getVisibility());assertEquals(View.GONE,a.findViewById(R.id.childScroll).getVisibility());assertEquals(View.GONE,a.findViewById(R.id.empty).getVisibility());assertTrue(((TextView)p.grid.getAdapter().getView(0,null,p.grid)).getText().toString().startsWith("相册"));assertFalse(p.grid.getAdapter().isEnabled(1));LinearLayout row=(LinearLayout)p.grid.getAdapter().getView(1,null,p.grid);row.getChildAt(0).performClick();Intent launch=Shadows.shadowOf(a).getNextStartedActivity();assertTrue(launch.getLongExtra("id",0)>0);assertEquals("smart",launch.getStringExtra("mode"));
-            a.findViewById(R.id.btnSelect).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();android.view.MenuItem child=null;for(int i=0;i<menu.getMenu().size();i++)if(menu.getMenu().getItem(i).getTitle().equals("新建子相册"))child=menu.getMenu().getItem(i);assertNotNull(child);child.getSubMenu().performIdentifierAction(31,0);Intent editor=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(SmartAlbumActivity.class.getName(),editor.getComponent().getClassName());assertEquals(parent,editor.getLongExtra("parentId",0));assertEquals(32,f.db.getAlbums().size());
+            a.findViewById(R.id.btnSelect).performClick();
+            PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            for(int i=0;i<menu.getMenu().size();i++)assertNotEquals("管理当前相册",menu.getMenu().getItem(i).getTitle());
+            assertEquals("编辑规则",menu.getMenu().findItem(34).getTitle());
+            assertTrue(menu.getMenu().performIdentifierAction(34,0));
+            Intent existing=Shadows.shadowOf(a).getNextStartedActivity();
+            assertEquals(SmartAlbumActivity.class.getName(),existing.getComponent().getClassName());
+            assertEquals(parent,existing.getLongExtra("albumId",0));menu.dismiss();
+            a.findViewById(R.id.btnSelect).performClick();
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            MenuItem child=menu.getMenu().findItem(35);assertEquals("新建子相册",child.getTitle());
+            assertTrue(child.getSubMenu().performIdentifierAction(31,0));
+            Intent editor=Shadows.shadowOf(a).getNextStartedActivity();
+            assertEquals(SmartAlbumActivity.class.getName(),editor.getComponent().getClassName());
+            assertEquals(parent,editor.getLongExtra("parentId",0));assertEquals(32,f.db.getAlbums().size());
         }
     }
     @Test public void childRowsDoNotShiftViewerIndicesOrJoinMediaSelection()throws Exception{

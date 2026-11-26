@@ -27,7 +27,11 @@ final class TagUi {
         return text;
     }
     static AlertDialog input(Activity a,String title,String hint,String initial,Consumer<String> saved){
+        return input(a,title,hint,initial,null,saved);
+    }
+    static AlertDialog input(Activity a,String title,String hint,String initial,String note,Consumer<String> saved){
         LinearLayout body=column(a);body.setPadding(Ui.dp(a,20),Ui.dp(a,4),Ui.dp(a,20),Ui.dp(a,8));EditText text=field(a,hint);text.setText(initial);body.addView(text);
+        if(note!=null){TextView explanation=Ui.muted(a,note);explanation.setPadding(0,Ui.dp(a,8),0,0);body.addView(explanation);}
         AlertDialog dialog=new AlertDialog.Builder(a).setTitle(title).setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();dialog.show();
         dialog.getButton(-1).setOnClickListener(v->{String value=text.getText().toString().trim();if(value.isEmpty()){text.setError("请输入内容");return;}try{saved.accept(value);dialog.dismiss();}catch(Exception e){text.setError(SidecarManager.message(e));}});
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);return dialog;

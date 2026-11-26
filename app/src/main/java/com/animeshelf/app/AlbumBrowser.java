@@ -10,7 +10,7 @@ import java.util.function.*;
 final class AlbumBrowser extends LinearLayout {
     final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;MediaBrowseUi header;int generation;boolean disposed;AlbumSelection selection;
     private List<Models.Album> catalog=Collections.emptyList();
-    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,BiConsumer<Models.Album,View> menu,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
+    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
     void attachHeader(TextView title,boolean expanded){header=new MediaBrowseUi(activity,title,activity.findViewById(R.id.btnSearch),text,expanded,"相册","按相册名称实时搜索",value->{text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);});selection=new AlbumSelection(activity,title,adapter::notifyDataSetChanged,this::reload);adapter.selection=selection;}
     void search(){header.toggle();}
     void reload(){
@@ -52,6 +52,18 @@ final class AlbumBrowser extends LinearLayout {
     PopupWindow sort(){return ToolbarChoices.sort(activity,activity.findViewById(R.id.btnSort),"album",new String[]{"name","created","count"},new String[]{"名称","创建时间","媒体文件数量"},true,this::reload);}
     PopupWindow presentation(){return CategoryView.ALBUMS.show(activity,activity.findViewById(R.id.topBadge),this::reload);}
     PopupMenu createMenu(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnAlbumAdd));menu.getMenu().add(0,0,0,"新建普通相册");menu.getMenu().add(0,1,1,"新建智能相册");menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)create.run();else smart.run();return true;});menu.show();return menu;}
-    PopupMenu more(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.topBadge));menu.getMenu().add(0,10,0,"更改视图");menu.getMenu().add(0,1,1,"管理相册");menu.getMenu().add(0,2,2,"备份相册");menu.getMenu().add(0,4,3,"还原相册");menu.setOnMenuItemClickListener(item->{int id=item.getItemId();if(id==10)presentation();else if(id==1)TagAndAlbumTools.albums(activity,this::reload);else if(id==2||id==4)activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",id==2?"export":"restore"));return true;});menu.show();return menu;}
+    PopupMenu more(){
+        PopupMenu popup=new PopupMenu(activity,activity.findViewById(R.id.topBadge));
+        Menu menu=popup.getMenu();
+        menu.setGroupDividerEnabled(true);
+        menu.add(1,10,0,"更改视图").setOnMenuItemClickListener(item->{presentation();return true;});
+        menu.add(2,2,10,"备份相册").setOnMenuItemClickListener(item->{archive("export");return true;});
+        menu.add(2,4,11,"还原相册").setOnMenuItemClickListener(item->{archive("restore");return true;});
+        popup.show();
+        return popup;
+    }
+    private void archive(String action){
+        activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",action));
+    }
     @Override protected void onDetachedFromWindow(){disposed=true;generation++;super.onDetachedFromWindow();}
 }

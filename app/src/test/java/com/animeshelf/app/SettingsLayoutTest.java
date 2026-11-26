@@ -87,7 +87,8 @@ public class SettingsLayoutTest {
         for(String method:new String[]{"tree","grants","cleanTags"})for(java.lang.reflect.Method declared:ToolsActivity.class.getDeclaredMethods())assertNotEquals(method,declared.getName());
         for(java.lang.reflect.Method method:TagAndAlbumTools.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("tags","groups").contains(method.getName()));
         for(java.lang.reflect.Method method:LibraryOps.class.getDeclaredMethods())assertFalse(method.getName(),Arrays.asList("alias","mergeTag").contains(method.getName()));
-        TagGroupUi.class.getDeclaredMethod("manage",Activity.class,Runnable.class);TagAndAlbumTools.class.getDeclaredMethod("albums",Activity.class,Runnable.class);
+        TagGroupUi.class.getDeclaredMethod("manage",Activity.class,Runnable.class);
+        assertThrows(NoSuchMethodException.class,()->TagAndAlbumTools.class.getDeclaredMethod("albums",Activity.class,Runnable.class));
         long tag=f.db.createTag("保留的标签");
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();

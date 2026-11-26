@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.view.*;
@@ -9,7 +10,7 @@ import java.util.*;
 
 /** Album selection is separate from photo selection and never changes media files. */
 final class AlbumSelection {
- final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,edit,delete,more;
+ final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;
  AlbumSelection(Activity a,View title,Runnable repaint,Runnable refresh){this.a=a;original=(View)title.getParent();this.repaint=repaint;this.refresh=refresh;}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}
  boolean active(){return bar!=null;}
@@ -17,15 +18,78 @@ final class AlbumSelection {
  void restore(long[] ids){if(ids!=null)for(long id:ids)selected.add(id);}
  void rows(List<Models.Album> rows){this.rows=new ArrayList<>(rows);Set<Long> available=new HashSet<>();for(Models.Album r:rows)available.add(r.id);selected.retainAll(available);if(!selected.isEmpty()&&!active())show();if(active()){if(selected.isEmpty())cancel();else render();}}
  void toggle(Models.Album album){if(!selected.remove(album.id))selected.add(album.id);if(selected.isEmpty()){cancel();return;}if(!active())show();render();repaint.run();}
- void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(button("back","取消相册选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));count.setOnClickListener(v->{if(selected.size()==rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);render();repaint.run();});play=button("play","播放所选相册",this::slideshow);edit=button("edit","编辑所选相册",this::edit);delete=button("trash","删除所选相册",this::delete);more=button("more","所选相册更多操作",()->menu());bar.addView(play);bar.addView(edit);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
- void render(){count.setText(selected.size()+"/"+rows.size());count.setContentDescription("已选择 "+selected.size()+" 个相册，共 "+rows.size()+" 个；点击全选或清空");edit.setEnabled(selected.size()==1);play.setEnabled(!selected.isEmpty());delete.setEnabled(!selected.isEmpty());more.setEnabled(!selected.isEmpty());for(View v:new View[]{play,edit,delete,more})v.setAlpha(v.isEnabled()?1f:.35f);}
+ void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(button("back","取消相册选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));count.setOnClickListener(v->{if(selected.size()==rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);render();repaint.run();});play=button("play","播放所选相册",this::slideshow);delete=button("trash","删除所选相册",this::delete);more=button("more","所选相册更多操作",()->menu());bar.addView(play);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
+ void render(){count.setText(selected.size()+"/"+rows.size());count.setContentDescription("已选择 "+selected.size()+" 个相册，共 "+rows.size()+" 个；点击全选或清空");play.setEnabled(!selected.isEmpty());delete.setEnabled(!selected.isEmpty());more.setEnabled(!selected.isEmpty());for(View v:new View[]{play,delete,more})v.setAlpha(v.isEnabled()?1f:.35f);}
  void cancel(){selected.clear();if(bar!=null){((ViewGroup)bar.getParent()).removeView(bar);bar=null;original.setVisibility(View.VISIBLE);}repaint.run();}
  List<Long> snapshot(){return new ArrayList<>(selected);}
  Models.Album single(){if(selected.size()!=1)return null;return AlbumRules.definition(AppDatabase.get(a),selected.iterator().next());}
- void edit(){Models.Album album=single();if(album!=null){cancel();AlbumUi.edit(a,album,refresh);}}
- PopupMenu menu(){PopupMenu menu=new PopupMenu(a,more);menu.getMenu().add(0,1,0,"添加到书签");menu.getMenu().add(0,2,1,"恢复默认缩略图");boolean pinned=false;for(Models.Album r:rows)if(selected.contains(r.id)&&r.sortOrder<0)pinned=true;final boolean unpin=pinned;menu.getMenu().add(0,3,2,pinned?"取消置顶":"置顶");menu.setOnMenuItemClickListener(item->{List<Long> ids=snapshot();TaskUi.run(a,item.getTitle().toString(),p->{AppDatabase db=AppDatabase.get(a);android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{for(long id:ids){p.check();Models.Album album=AlbumOps.require(db,id);if(item.getItemId()==1){LibraryQuery q=query(album);ContentValues value=new ContentValues();value.put("name",album.name);value.put("spec",q.json());sql.insertOrThrow("bookmarks",null,value);}else if(item.getItemId()==2){sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE id=?",new Object[]{id});}else if(unpin)sql.execSQL("UPDATE albums SET sort_order=0 WHERE id=?",new Object[]{id});else AlbumOps.pin(db,id);}sql.setTransactionSuccessful();}finally{sql.endTransaction();}return "已处理 "+ids.size()+" 个相册";},()->AlbumUi.changed(a,refresh));return true;});menu.show();return menu;}
+ PopupMenu menu(){
+    PopupMenu popup=new PopupMenu(a,more);
+    Menu menu=popup.getMenu();
+    menu.setGroupDividerEnabled(true);
+    Models.Album album=single();
+    if(album!=null){
+        AlbumUi.managementItems(a,menu.addSubMenu(1,10,0,"管理当前相册"),album,refresh);
+        menu.add(1,11,1,"移动相册").setOnMenuItemClickListener(item->{
+            AlbumDestinationActivity.open(a,album.id,false);
+            return true;
+        });
+        if(album.smart)menu.add(1,12,2,"固定为普通相册").setOnMenuItemClickListener(item->{
+            AlbumUi.freeze(a,album,refresh);
+            return true;
+        });
+    }
+    List<Long> ids=snapshot();
+    menu.add(2,1,10,"添加到书签").setOnMenuItemClickListener(item->{
+        batch("添加到书签","已添加到书签",ids,(db,sql,row)->{
+            ContentValues value=new ContentValues();
+            value.put("name",row.name);value.put("spec",query(row).json());
+            sql.insertOrThrow("bookmarks",null,value);
+        });
+        return true;
+    });
+    boolean unpin=rows.stream().anyMatch(row->selected.contains(row.id)&&row.sortOrder<0);
+    String pin=unpin?"取消置顶":"置顶";
+    menu.add(3,3,20,pin).setOnMenuItemClickListener(item->{
+        batch(pin,"已"+pin,ids,(db,sql,row)->{
+            if(unpin)sql.execSQL("UPDATE albums SET sort_order=0 WHERE id=?",new Object[]{row.id});
+            else if(row.sortOrder>=0)AlbumOps.pin(db,row.id);
+        });
+        return true;
+    });
+    menu.add(3,2,21,"恢复默认缩略图").setOnMenuItemClickListener(item->{
+        batch("恢复默认缩略图","已恢复默认缩略图",ids,(db,sql,row)->
+                sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE id=?",new Object[]{row.id}));
+        return true;
+    });
+    popup.show();
+    return popup;
+ }
+
+ private interface Update {void run(AppDatabase db,SQLiteDatabase sql,Models.Album album);}
+ private void batch(String title,String result,List<Long> ids,Update update){
+    TaskUi.notice(a,title,p->{
+        AppDatabase db=AppDatabase.get(a);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(long id:ids)update.run(db,sql,AlbumOps.require(db,id));
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        return result;
+    },()->AlbumUi.changed(a,refresh));
+ }
+
  static LibraryQuery query(Models.Album album){LibraryQuery q=new LibraryQuery();q.mode=album.smart?"smart":"album";q.id=album.id;return q;}
- void delete(){List<Long> ids=snapshot();if(ids.isEmpty())return;TagUi.confirm(a,"删除所选相册？","删除 "+ids.size()+" 个相册的组织关系，保留图片、标签和 XMP。子相册移到上一级；依赖这些相册的智能条件需重新选择。",()->TaskUi.run(a,"删除相册",p->{AppDatabase db=AppDatabase.get(a);android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{for(long id:ids){p.check();db.deleteAlbum(id);}sql.setTransactionSuccessful();}finally{sql.endTransaction();}return "已删除 "+ids.size()+" 个相册，图片保留";},()->{cancel();AlbumUi.changed(a,refresh);}));}
+ void delete(){
+    List<Long> ids=snapshot();
+    if(ids.isEmpty())return;
+    TagUi.confirm(a,"删除所选相册？","将删除 "+ids.size()+" 个相册，保留图片、标签和 XMP。未选的子相册移到最近保留的上级；引用已删除相册的规则需要重新设置。",()->
+        TaskUi.notice(a,"删除相册",p->{
+            AlbumOps.delete(AppDatabase.get(a),ids);
+            return "已删除 "+ids.size()+" 个相册";
+        },()->{cancel();AlbumUi.changed(a,refresh);}));
+ }
  void slideshow(){List<Long> ids=snapshot();TaskUi.load(a,"读取相册图片",()->{AppDatabase db=AppDatabase.get(a);Set<Long> media=new LinkedHashSet<>();for(long id:ids){Models.Album album=AlbumOps.require(db,id);LibraryQuery q=query(album);DisplayOptions.apply(a,q);media.addAll(q.imageIds(db));}return new ArrayList<>(media);},media->{if(media.isEmpty()){Ui.toast(a,"所选相册没有图片");return;}a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,media)).putExtra("slideshow",true));});}
  static void mark(View view,boolean selected){view.setForeground(selected?new Mark():null);view.setActivated(selected);}
  static final class Mark extends Drawable {final Paint p=new Paint(3);public void draw(Canvas c){Rect b=getBounds();p.setColor(0x55498ca8);p.setStyle(Paint.Style.FILL);c.drawRect(b,p);float s=Math.min(b.width(),b.height())*.25f,x=b.exactCenterX(),y=b.exactCenterY();p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(3,s*.16f));p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);Path path=new Path();path.moveTo(x-s*.6f,y);path.lineTo(x-s*.15f,y+s*.42f);path.lineTo(x+s*.7f,y-s*.5f);c.drawPath(path,p);}public void setAlpha(int alpha){}public void setColorFilter(ColorFilter filter){}public int getOpacity(){return PixelFormat.TRANSLUCENT;}}

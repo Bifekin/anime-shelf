@@ -38,6 +38,23 @@ public class AlbumScopeTest {
     @Test public void freezeIsAnExplicitSnapshotAndInvalidMemberBatchRollsBack(){
         long source=f.db.createAlbum("动态",null,true,rule("favorite","eq","1",false).toJson()),fixed=AlbumOps.freeze(f.db,source,"固定");f.db.setFavorite(f.second,true);assertEquals(2,ids(source).size());assertEquals(Collections.singletonList(f.first),queryForAlbum(fixed).ids(f.db));try{f.db.addToAlbum(fixed,Arrays.asList(f.second,999999L));fail();}catch(IllegalArgumentException expected){}assertEquals(Collections.singletonList(f.first),queryForAlbum(fixed).ids(f.db));try{f.db.addToAlbum(source,Collections.singletonList(f.second));fail();}catch(IllegalArgumentException expected){}
     }
+    @Test public void batchDeletionValidatesPromotedNamesAndKeepsTheNearestSurvivingParent(){
+        long parent=f.db.createAlbum("上级",null,false,null);
+        long removing=f.db.createAlbum("待删",parent,false,null);
+        long selectedChild=f.db.createAlbum("待删子相册",removing,false,null);
+        long surviving=f.db.createAlbum("同名",selectedChild,true,rule("rating","gte","0",true).toJson());
+        long sibling=f.db.createAlbum("同名",parent,false,null);
+        assertThrows(IllegalArgumentException.class,()->AlbumOps.delete(f.db,List.of(removing,selectedChild)));
+        assertEquals(Long.valueOf(selectedChild),f.db.getAlbum(surviving).parentId);
+        assertNotNull(f.db.getAlbum(removing));
+        assertNotNull(f.db.getAlbum(selectedChild));
+        f.db.renameAlbum(sibling,"改名");
+        AlbumOps.delete(f.db,List.of(selectedChild,removing));
+        assertEquals(Long.valueOf(parent),f.db.getAlbum(surviving).parentId);
+        assertNull(f.db.getAlbum(selectedChild));
+        assertNull(f.db.getAlbum(removing));
+        assertTrue(ids(surviving).isEmpty());
+    }
     @Test public void nestedEditorRestoresScopeAndSavesOnlyToItsParent()throws Exception{
         Bundle state=new Bundle();Intent intent=new Intent(f.c,SmartAlbumActivity.class).putExtra("parentId",f.album);try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class,intent).setup()){SmartAlbumActivity a=h.get();a.name.setText("待保存子条件");a.editor.add(new SmartRule.Condition("rating","gte","4"));a.parentOnly.setChecked(true);h.saveInstanceState(state);}
         try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class,intent).create(state).start().resume().visible()){SmartAlbumActivity a=h.get();assertTrue(a.parentOnly.isChecked());assertTrue(a.collect().parentOnly);a.save();a.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);ActivitySmokeTest.drain();Models.Album created=f.db.getAlbums().stream().filter(x->x.name.equals("待保存子条件")).findFirst().get();assertEquals(Long.valueOf(f.album),created.parentId);assertEquals(Collections.singleton(f.first),ids(created.id));assertTrue(a.isFinishing());}

@@ -316,7 +316,7 @@ public class MainActivity extends BaseGalleryActivity {
     // Albums
     // ============================================================
 
-    private void showAlbums(){albumBrowser=new AlbumBrowser(this,albumSearch,this::openAlbum,(album,anchor)->albumMenu(album,anchor),()->newAlbumDialog(null),this::newSmartAlbumDialog);content.addView(albumBrowser);albumBrowser.attachHeader(title,albumSearchExpanded||!albumSearch.isEmpty());albumBrowser.selection.restore(savedAlbumSelection);savedAlbumSelection=null;}
+    private void showAlbums(){albumBrowser=new AlbumBrowser(this,albumSearch,this::openAlbum,()->newAlbumDialog(null),this::newSmartAlbumDialog);content.addView(albumBrowser);albumBrowser.attachHeader(title,albumSearchExpanded||!albumSearch.isEmpty());albumBrowser.selection.restore(savedAlbumSelection);savedAlbumSelection=null;}
 
     private void openAlbum(Models.Album a) {
         Intent it = new Intent(this, GalleryActivity.class);
@@ -329,7 +329,6 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void newAlbumDialog(Long parentId) {AlbumUi.ordinary(this,parentId,()->showSection(1));}
     private void newSmartAlbumDialog() {AlbumUi.smart(this,null);}
-    private void albumMenu(Models.Album a,View anchor) {AlbumUi.menu(this,anchor,a,()->showSection(1));}
 
     // ============================================================
     // Tags

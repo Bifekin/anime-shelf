@@ -53,7 +53,7 @@
             android:exported="false" />
 
         <activity android:name=".TagManagementActivity" android:exported="false" />
-        <activity android:name=".AlbumManagementActivity" android:exported="false" />
+        <activity android:name=".AlbumDestinationActivity" android:exported="false" />
         <activity android:name=".AlbumMemberPickerActivity" android:exported="false" />
         <activity android:name=".AlbumArchiveActivity" android:exported="false" />
         <activity android:name=".ToolsActivity" android:exported="false" />
