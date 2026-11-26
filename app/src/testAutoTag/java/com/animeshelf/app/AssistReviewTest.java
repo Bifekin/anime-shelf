@@ -186,7 +186,7 @@ public class AssistReviewTest {
 
             ViewGroup normal=(ViewGroup)recommendationCell(list,"1girl · ");
             TextView title=(TextView)normal.getChildAt(0),reference=(TextView)normal.getChildAt(1);
-            assertEquals("1girl · 1",title.getText().toString());
+            assertEquals("1girl · 1/1",title.getText().toString());
             assertEquals("一个女孩",reference.getText().toString());
             assertTrue(reference.getTextSize()<title.getTextSize());
             GalleryInteractionTest.layout(normal,360,80);
@@ -209,7 +209,7 @@ public class AssistReviewTest {
             toggleSetting(settingMenuItem(root,"翻译模型标签"));
             View plain=list.getAdapter().getView(role,roleRow,list);
             assertTrue(plain instanceof TextView);
-            assertEquals("remilia scarlet · 1",((TextView)plain).getText().toString());
+            assertEquals("remilia scarlet · 1/1",((TextView)plain).getText().toString());
         }
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);

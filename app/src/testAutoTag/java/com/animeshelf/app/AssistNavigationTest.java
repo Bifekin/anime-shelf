@@ -98,20 +98,77 @@ public class AssistNavigationTest {
     private static void dispatchScroll(ListView rows){
         Shadows.shadowOf(rows).getOnScrollListener().onScroll(rows,rows.getFirstVisiblePosition(),rows.getChildCount(),rows.getCount());
     }
-    @Test public void compactRowsShowCountsAndAverageWhileTitleShowsTheBatchTotal()throws Exception{
+    @Test @Config(sdk=34,qualifiers="w320dp-h640dp-night") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void longCharacterRowFitsAfterCollapsingPinnedArtists()throws Exception{
+        f.context.getSharedPreferences("assist",0).edit().putBoolean("translateModelTags",true).apply();
+        f.image("firefly","firefly_(spring_missive)_(honkai:_star_rail)=249","kantoku=254");
+        for(String artist:List.of("dairi","wlop","swd3e2","abmayo","lack","tiv","toi8"))
+            f.image(artist,artist+"=250");
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,320,350);
+            ListView rows=child(root,ListView.class);
+            assertTrue(indexOf(rows,"▸ 角色候选")<indexOf(rows,"▸ 画师候选"));
+            row(rows,"画师候选");
+            layoutRows(rows);
+            int artist=indexOf(rows,"▾ 画师候选");
+            rows.setSelectionFromTop(artist,-8);
+            layoutRows(rows);
+            TextView pinned=(TextView)((FrameLayout)rows.getParent()).getChildAt(1);
+            assertEquals(View.VISIBLE,pinned.getVisibility());
+            assertTrue("Pinned "+pinned.getText()+" at "+rows.getFirstVisiblePosition()
+                    +" when artist header is at "+artist,pinned.getText().toString().startsWith("▾ 画师候选"));
+            assertTrue(pinned.performClick());
+            layoutRows(rows);
+            int role=indexOf(rows,"▸ 角色候选");
+            assertTrue(role<indexOf(rows,"▸ 画师候选"));
+            if(role<rows.getFirstVisiblePosition()){
+                rows.setSelectionFromTop(role,0);
+                layoutRows(rows);
+            }
+            visibleRow(rows,role);
+            row(rows,"角色候选");
+            layoutRows(rows);
+            ViewGroup character=(ViewGroup)visibleRow(rows,indexOf(rows,"firefly"));
+            TextView title=(TextView)character.getChildAt(0);
+            assertTrue(title.getLayout().getLineCount()>1);
+            assertTextFits(title,character);
+            assertTextFits((TextView)character.getChildAt(1),character);
+            int originalHeight=character.getHeight();
+            row(rows,"画师候选");
+            layoutRows(rows);
+            assertEquals(originalHeight,visibleRow(rows,indexOf(rows,"firefly")).getHeight());
+        }
+    }
+    private static void layoutRows(ListView rows){
+        rows.forceLayout();
+        GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+        dispatchScroll(rows);
+    }
+    private static void assertTextFits(TextView text,ViewGroup row){
+        android.text.Layout layout=text.getLayout();
+        int last=layout.getLineCount()-1;
+        assertEquals(text.length(),layout.getLineEnd(last));
+        assertEquals(0,layout.getEllipsisCount(last));
+        int needed=layout.getHeight()+text.getCompoundPaddingTop()+text.getCompoundPaddingBottom();
+        assertTrue("Text exceeds its allotted height",needed<=text.getHeight());
+        assertTrue("Text extends beyond the row",text.getTop()+needed<=row.getHeight());
+    }
+    @Test public void compactRowsShowBatchRatiosAndAverage()throws Exception{
         f.db.createTag("蓝天");
         f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
         f.image("b","hatsune_miku=180","kantoku=160");
         try(var host=f.open()){
             View root=host.get().findViewById(android.R.id.content);
             GalleryInteractionTest.layout(root,393,480);
-            assertNotNull(ActivitySmokeTest.text(root,"推荐标签 · 2"));
+            assertNotNull(ActivitySmokeTest.text(root,"推荐标签"));
+            assertNull(ActivitySmokeTest.text(root,"推荐标签 · 2"));
             String description=containing(root,"格式：").getText().toString();
-            assertTrue(description.endsWith("\n格式：标签名 · 推荐数量。右侧可显示译名和平均置信度。"));
+            assertTrue(description.endsWith("\n格式：标签名 · 推荐张数/总张数。右侧可显示译名和平均置信度。"));
             ListView rows=child(root,ListView.class);
-            assertEquals("蓝天 · 1",rows.getItemAtPosition(indexOf(rows,"蓝天")));
+            assertEquals("蓝天 · 1/2",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"角色候选");int role=indexOf(rows,"初音未来");
-            assertEquals("初音未来 · 2",rows.getItemAtPosition(role));
+            assertEquals("初音未来 · 2/2",rows.getItemAtPosition(role));
             assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(role,null,rows),"82%"));
             row(rows,"初音未来 · ");
             GridView images=child(dialog().getWindow().getDecorView(),GridView.class);
@@ -119,7 +176,7 @@ public class AssistNavigationTest {
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"71%"));
             dialog().dismiss();
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
-            assertEquals("kantoku · 2",rows.getItemAtPosition(artist));
+            assertEquals("kantoku · 2/2",rows.getItemAtPosition(artist));
             assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(artist,null,rows),"75%"));
             row(rows,"kantoku · ");
             images=child(dialog().getWindow().getDecorView(),GridView.class);

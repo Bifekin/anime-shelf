@@ -12,7 +12,7 @@ import java.util.function.*;
 /** Review each proposed relationship before applying any tags. */
 public final class AssistActivity extends BaseGalleryActivity {
     private static final int IMPORT=195;
-    private static final String ROW_FORMAT="格式：标签名 · 推荐数量。右侧可显示译名和平均置信度。";
+    private static final String ROW_FORMAT="格式：标签名 · 推荐张数/总张数。右侧可显示译名和平均置信度。";
     private String selection,spec;
     private List<Long> ids;
     private List<Models.MediaItem> images=Collections.emptyList();
@@ -24,7 +24,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private List<AssistStore.Ignore> globalIgnores=Collections.emptyList();
     private final Set<String> hiddenKeys=new HashSet<>(),hiddenFeatures=new HashSet<>();
     private final Set<Long> hiddenTags=new HashSet<>();
-    private TextView title,status;
+    private TextView status;
     private Button scan,retry;
     private AutoTagStore.Scan scanJob;
     private boolean readFailed;
@@ -79,7 +79,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(state!=null&&state.getBoolean("libraryChanged")){libraryChanged=true;setResult(RESULT_OK);}
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));setContentView(root);Ui.blueChrome(this,root);
         LinearLayout toolbar=Ui.toolbar(this,"推荐标签",null,null);root.addView(toolbar);toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());
-        title=(TextView)toolbar.getChildAt(1);
         apply=ToolbarIcons.button(this,"check","应用已确认标签",this::apply);
         apply.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));toolbar.addView(apply);
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","辅助标注选项",()->{});toolbar.addView(menu);menu.setOnClickListener(v->menu(menu));
@@ -160,7 +159,6 @@ public final class AssistActivity extends BaseGalleryActivity {
                     readFailed=false;
                     retry.setVisibility(View.GONE);
                     syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;
-                    title.setText("推荐标签 · "+images.size());
                     render();showProgress(job);
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){
@@ -402,8 +400,13 @@ public final class AssistActivity extends BaseGalleryActivity {
                 return cell;
             }
             TextView cell=(TextView)super.getView(position,view instanceof TextView?view:null,parent);
-            cell.setTextColor(getColor(R.color.text));
+            if(cell!=view){
+                cell.setTextColor(getColor(R.color.text));
+                cell.setSingleLine(false);
+                cell.setEllipsize(null);
+            }
             cell.setText(label);
+            cell.requestLayout();
             return cell;
         }
     }
@@ -413,11 +416,15 @@ public final class AssistActivity extends BaseGalleryActivity {
         AnnotatedRow(Context context){
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
+            setBaselineAligned(false);
+            setLayoutParams(new AbsListView.LayoutParams(-1,-2));
             inset=Ui.dp(context,16);
             gap=Ui.dp(context,4);
             vertical=Ui.dp(context,8);
             title=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,this,false);
             title.setTextColor(context.getColor(R.color.text));
+            title.setSingleLine(false);
+            title.setEllipsize(null);
             title.setPaddingRelative(inset,vertical,gap,vertical);
             addView(title,new LinearLayout.LayoutParams(0,-2,2));
             reference=Ui.muted(context,"");
@@ -438,6 +445,11 @@ public final class AssistActivity extends BaseGalleryActivity {
             confidence.setText(score);
             confidence.setContentDescription(score==null?null:"平均置信度 "+score);
             confidence.setVisibility(score==null?View.GONE:View.VISIBLE);
+            // Measure wrapped text at the new column widths when ListView reuses the row.
+            title.forceLayout();
+            reference.forceLayout();
+            confidence.forceLayout();
+            requestLayout();
         }
     }
     private void loadTranslations(){
@@ -478,7 +490,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         }
         if(showConfidence&&scoredCandidate(row))confidenceScores.put(labels.size(),AssistRank.percent(
                 row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)));
-        labels.add(row.title+" · "+row.scores.size());
+        labels.add(row.title+" · "+row.scores.size()+"/"+images.size());
         actions.add(action);
     }
     private void chooseKnown(AssistRank.Row row){

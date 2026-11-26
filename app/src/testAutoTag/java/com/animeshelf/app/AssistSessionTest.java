@@ -82,7 +82,7 @@ public class AssistSessionTest {
             awaitRow(rows,"不符合标签 (1)");
             row(rows,"不符合标签 (1)");row(rows,"和服 · 不符合 1 张");assertEquals(1,grid().getCount());assertEquals(a.id,grid().getAdapter().getItemId(0));
             action("重新加入候选");assertFalse(f.store.rejected("kimono",a.id));assertTrue(f.store.tagsFor(a.id,false).isEmpty());
-            boolean found=false;for(int i=0;i<rows.getCount();i++)if(rows.getAdapter().getItem(i).toString().contains("和服 · 2"))found=true;assertTrue(found);
+            boolean found=false;for(int i=0;i<rows.getCount();i++)if(rows.getAdapter().getItem(i).toString().contains("和服 · 2/2"))found=true;assertTrue(found);
         }
     }
     private static void awaitRow(ListView list,String text){
