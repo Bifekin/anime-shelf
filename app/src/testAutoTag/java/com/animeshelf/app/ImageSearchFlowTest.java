@@ -270,7 +270,12 @@ public class ImageSearchFlowTest {
 
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void tappingAResultShowsComparisonAndCanOpenViewerWhileSearchWorkerIsBusy() throws Exception {
-        Models.MediaItem query=readableImage("tap-query"),result=readableImage("tap-result");
+        Models.MediaItem query=readableImage("tap-duplicate","Pictures/原图/"),
+                result=readableImage("tap-duplicate","Download/副本/");
+        String resultPath="/storage/1234-5678/Download/副本/"+result.name;
+        db.getWritableDatabase().execSQL("UPDATE media SET path=?,volume=? WHERE id=?",
+                new Object[]{resultPath,"1234-5678",result.id});
+        result=db.getMedia(result.id);
         assertTrue(index.save(query,features("same-sha",0)));
         assertTrue(index.save(result,features("same-sha",0)));
         Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
@@ -296,7 +301,25 @@ public class ImageSearchFlowTest {
                 AlertDialog comparison=ShadowAlertDialog.getLatestAlertDialog();
                 assertNotNull(comparison);
                 assertTrue(comparison.isShowing());
-                assertNotNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"图库图"));
+                View decor=comparison.getWindow().getDecorView();
+                String queryPath=StoragePaths.media(query.volume,query.relativePath,query.name);
+                View queryDetails=ActivitySmokeTest.text(decor,queryPath+"\n200 × 200");
+                View resultDetails=ActivitySmokeTest.text(decor,resultPath+"\n200 × 200");
+                assertNotNull(queryDetails);
+                assertNotNull(resultDetails);
+                assertNotNull(ActivitySmokeTest.text((View)queryDetails.getParent(),"查询图"));
+                assertNotNull(ActivitySmokeTest.text((View)resultDetails.getParent(),"图库图"));
+                assertNull(ActivitySmokeTest.text(decor,"返回"));
+                long now=SystemClock.uptimeMillis();
+                MotionEvent outside=MotionEvent.obtain(now,now,MotionEvent.ACTION_OUTSIDE,0,0,0);
+                try { assertTrue(comparison.onTouchEvent(outside)); }
+                finally { outside.recycle(); }
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(comparison.isShowing());
+                host.windowFocusChanged(true);
+                tapTile(grid,tile);
+                comparison=ShadowAlertDialog.getLatestAlertDialog();
+                assertTrue(comparison.isShowing());
                 ExecutorService previews=ReflectionHelpers.getField(activity,"comparisonWorker");
                 previews.submit(()->{}).get(5,TimeUnit.SECONDS);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -370,6 +393,10 @@ public class ImageSearchFlowTest {
     }
 
     private Models.MediaItem readableImage(String name) throws Exception {
+        return readableImage(name,"Pictures/A/");
+    }
+
+    private Models.MediaItem readableImage(String name,String directory) throws Exception {
         File file=File.createTempFile(name,".jpg",context.getCacheDir());
         try (InputStream sample=getClass().getResourceAsStream("/plain.jpg")) {
             assertNotNull(sample);
@@ -378,7 +405,7 @@ public class ImageSearchFlowTest {
         Models.MediaItem media=new Models.MediaItem();
         media.name=name+".jpg";
         media.uri=Uri.fromFile(file).toString();
-        media.relativePath="Pictures/A/";
+        media.relativePath=directory;
         media.dateModified=file.lastModified();
         media.size=file.length();
         media.width=200;

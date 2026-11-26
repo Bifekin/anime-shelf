@@ -19,6 +19,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +35,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private ImageSearchEngine engine;
     private long sourceId;
     private Uri source;
+    private Models.MediaItem sourceMedia;
     private LibraryQuery initialScope,scope,importScope;
     private RectF crop;
     private Bitmap preview;
@@ -221,6 +223,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             if (picked<=0) return;
             sourceId=picked;
             source=null;
+            sourceMedia=null;
             crop=null;
             preview=null;
             results=new ArrayList<>();
@@ -239,19 +242,16 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         ++generation;
         int request=++previewGeneration;
         worker.execute(()->{
-            Uri uri=external;
             try {
-                if (id>0) {
-                    Models.MediaItem item=engine.index.media(id);
-                    if (item==null) throw new IllegalStateException("查询图已移出普通图库");
-                    uri=Uri.parse(item.uri);
-                }
+                Models.MediaItem item=id>0?engine.index.media(id):null;
+                if (id>0 && item==null) throw new IllegalStateException("查询图已移出普通图库");
+                Uri uri=item==null?external:Uri.parse(item.uri);
                 Bitmap image=ImageSearchPixels.decode(this,uri,640,null);
-                Uri loaded=uri;
                 runOnUiThread(()->{
                     if (request!=previewGeneration || isDestroyed()) { image.recycle(); return; }
                     preview=image;
-                    source=loaded;
+                    source=uri;
+                    sourceMedia=item;
                     showPreview();
                     search(true);
                 });
@@ -259,6 +259,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 runOnUiThread(()->{
                     if (request!=previewGeneration || isDestroyed()) return;
                     preview=null;
+                    sourceMedia=null;
                     showPreview();
                     results.clear();
                     searchStatus=SidecarManager.message(error);
@@ -518,23 +519,23 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         ImageSearchEngine.Hit hit=visible.get(position);
         Models.MediaItem media=hit.media();
         Uri uri=source;
+        Uri resultUri=Uri.parse(media.uri);
         RectF selected=crop==null?null:new RectF(crop);
         LibraryQuery requested=scope;
         long[] ids=visible.stream().mapToLong(value->value.media().id).toArray();
-        LinearLayout body=TagUi.column(this);
         LinearLayout images=new LinearLayout(this);
-        ComparisonPane query=comparisonImage("查询图");
-        ComparisonPane result=comparisonImage("图库图");
+        images.setBaselineAligned(false);
+        ComparisonPane query=comparisonImage("查询图",comparisonDetails(sourceMedia,uri));
+        ComparisonPane result=comparisonImage("图库图",comparisonDetails(media,resultUri));
         images.addView(query.root,new LinearLayout.LayoutParams(0,-2,1));
         images.addView(result.root,new LinearLayout.LayoutParams(0,-2,1));
+        ScrollView body=new ScrollView(this);
         body.addView(images);
-        String directory=media.relativePath.isEmpty()?media.volume:media.volume+" / "+media.relativePath;
-        String resolution=media.width>0&&media.height>0?media.width+" × "+media.height+"\n":"";
-        body.addView(SettingsUi.note(this,media.name+"\n"+resolution+directory));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body)
-                .setNegativeButton("返回",null).setPositiveButton("打开大图",(d,w)->startActivity(
+                .setPositiveButton("打开大图",(d,w)->startActivity(
                         new Intent(this,ViewerActivity.class).putExtra("ids",ids).putExtra("index",position)
                                 .putExtra("imageSearchScope",requested.json()))).create();
+        dialog.setCanceledOnTouchOutside(true);
         comparisonDialog=dialog;
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -556,7 +557,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             runOnUiThread(()->{
                 if (comparisonDialog==dialog&&dialog.isShowing()) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
             });
-            loadComparison(dialog,result,Uri.parse(media.uri),null,hit.matchBox());
+            loadComparison(dialog,result,resultUri,null,hit.matchBox());
             if (!usePreview) loadComparison(dialog,query,uri,selected,hit.queryBox());
         });
         dialog.setOnDismissListener(d->{
@@ -596,7 +597,20 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
     }
 
-    private ComparisonPane comparisonImage(String label) {
+    private static String comparisonDetails(Models.MediaItem media,Uri uri) {
+        if (media==null) {
+            String file=uri!=null&&"file".equals(uri.getScheme())?uri.getPath():null;
+            return TextUtils.isEmpty(file)?"路径不可用":file;
+        }
+        String path=media.path;
+        if (TextUtils.isEmpty(path)) {
+            path=TextUtils.isEmpty(media.volume)?MediaAdapter.shortPath(media)
+                    :StoragePaths.media(media.volume,media.relativePath,media.name);
+        }
+        return media.width>0&&media.height>0?path+"\n"+media.width+" × "+media.height:path;
+    }
+
+    private ComparisonPane comparisonImage(String label,String details) {
         LinearLayout column=TagUi.column(this);
         column.addView(SettingsUi.section(this,label));
         ImageSearchPreview image=new ImageSearchPreview(this);
@@ -607,6 +621,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         loading.setGravity(android.view.Gravity.CENTER);
         frame.addView(loading,new FrameLayout.LayoutParams(-1,-1));
         column.addView(frame,new LinearLayout.LayoutParams(-1,dp(184)));
+        TextView caption=SettingsUi.note(this,details);
+        caption.setPadding(dp(10),dp(8),dp(10),dp(8));
+        column.addView(caption,new LinearLayout.LayoutParams(-1,-2));
         return new ComparisonPane(column,image,loading);
     }
 }
