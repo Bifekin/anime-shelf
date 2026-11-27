@@ -490,7 +490,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         }
         if(showConfidence&&scoredCandidate(row))confidenceScores.put(labels.size(),AssistRank.percent(
                 row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)));
-        labels.add(row.title+" · "+row.scores.size()+"/"+images.size());
+        AssistStore.Confirmation confirmation=staged.get(row.key());
+        String reviewed=confirmation!=null&&confirmation.tag==row.tag&&!confirmation.images.isEmpty()
+                ?" · 已核对 "+confirmation.images.size()+" 张":"";
+        labels.add(row.title+" · "+row.scores.size()+"/"+images.size()+reviewed);
         actions.add(action);
     }
     private void chooseKnown(AssistRank.Row row){
@@ -717,7 +720,16 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注");refresh();return;}
         TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),()->work(()->{
             int n=store.apply(pending,reviewSession);if(n>0)changed();return n;
-        },n->{staged.clear();if(n>0){for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);reportChange();}Ui.toast(this,n>0?"元数据已保存":"没有可新增的标注");refresh();}));
+        },n->{
+            staged.clear();
+            render();
+            if(n>0){
+                for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);
+                reportChange();
+            }
+            Ui.toast(this,n>0?"元数据已保存":"没有可新增的标注");
+            refresh();
+        }));
         });
     }
     private void undoBatch(){

@@ -156,6 +156,7 @@ public class AssistNavigationTest {
     }
     @Test public void compactRowsShowBatchRatiosAndAverage()throws Exception{
         f.db.createTag("蓝天");
+        f.db.createTag("初音未来");
         f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
         f.image("b","hatsune_miku=180","kantoku=160");
         try(var host=f.open()){
@@ -170,11 +171,26 @@ public class AssistNavigationTest {
             row(rows,"角色候选");int role=indexOf(rows,"初音未来");
             assertEquals("初音未来 · 2/2",rows.getItemAtPosition(role));
             assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(role,null,rows),"82%"));
-            row(rows,"初音未来 · ");
+            row(rows,"初音未来 · ");settle();
             GridView images=child(dialog().getWindow().getDecorView(),GridView.class);
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(0,null,images),"94%"));
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"71%"));
-            dialog().dismiss();
+            action("加入本批");
+            assertEquals("初音未来 · 2/2 · 已核对 2 张",rows.getItemAtPosition(role));
+            View reviewed=rows.getAdapter().getView(role,null,rows);
+            assertNotNull(ActivitySmokeTest.text(reviewed,"初音未来 · 2/2 · 已核对 2 张"));
+            assertNotNull(ActivitySmokeTest.text(reviewed,"82%"));
+            assertEquals("蓝天 · 1/2",rows.getItemAtPosition(indexOf(rows,"蓝天")));
+            row(rows,"初音未来 · ");settle();
+            images=child(dialog().getWindow().getDecorView(),GridView.class);
+            assertTrue(images.performItemClick(null,1,images.getItemIdAtPosition(1)));
+            action("加入本批");
+            assertEquals("初音未来 · 2/2 · 已核对 1 张",rows.getItemAtPosition(role));
+            row(rows,"初音未来 · ");settle();
+            images=child(dialog().getWindow().getDecorView(),GridView.class);
+            assertTrue(images.performItemClick(null,0,images.getItemIdAtPosition(0)));
+            action("加入本批");
+            assertEquals("初音未来 · 2/2",rows.getItemAtPosition(role));
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
             assertEquals("kantoku · 2/2",rows.getItemAtPosition(artist));
             assertNotNull(ActivitySmokeTest.text(rows.getAdapter().getView(artist,null,rows),"75%"));

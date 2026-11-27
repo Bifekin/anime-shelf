@@ -68,14 +68,17 @@ public class AssistReviewTest {
             View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
             View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
             row(rows,"蓝天 · ");settle();action("加入本批");
+            assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.getItemAtPosition(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
             row(rows,"发现新特征");row(rows,"和服 · ");action("新建标签");
             dialog().getButton(-1).performClick();settle();action("加入本批");
+            assertEquals("和服 · 2/2 · 已核对 2 张",rows.getItemAtPosition(AssistNavigationTest.indexOf(rows,"和服 · ")));
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
             assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
             assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · 和服 · 2 张"));
             assertNotNull(TagDraft.load(db,List.of()).names.get("和服"));
             dialog().getButton(-1).performClick();settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
+            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
             assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
             call(activity,"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"撤销上一批标签标注"));
             String summary=containing(dialog().getWindow().getDecorView(),"本次进入推荐页").getText().toString();assertTrue(summary.contains("蓝天 · 1 张"));assertTrue(summary.contains("和服 · 2 张"));
