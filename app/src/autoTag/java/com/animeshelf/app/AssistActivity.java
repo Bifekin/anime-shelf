@@ -568,7 +568,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private AssistImageSheet candidateSheet(AssistRank.Row row,String title,List<Models.MediaItem> items,Set<Long> checked){
         AssistImageSheet page=sheet(title,items,checked);
-        if(scoredCandidate(row))page.scores(row.scores);
+        if(showConfidence&&scoredCandidate(row))page.scores(row.scores);
         return page;
     }
     private void rejectCandidate(AssistRank.Row row,List<Models.MediaItem> matches,AssistDialogs.Navigator parent){

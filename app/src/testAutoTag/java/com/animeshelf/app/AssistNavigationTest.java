@@ -183,12 +183,12 @@ public class AssistNavigationTest {
             assertEquals("蓝天 · 1/2",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"初音未来 · ");settle();
             images=child(dialog().getWindow().getDecorView(),GridView.class);
-            assertTrue(child(images.getAdapter().getView(1,null,images),CheckBox.class).performClick());
+            assertTrue(images.getOnItemLongClickListener().onItemLongClick(images,null,1,images.getItemIdAtPosition(1)));
             action("加入本批");
             assertEquals("初音未来 · 2/2 · 已核对 1 张",rows.getItemAtPosition(role));
             row(rows,"初音未来 · ");settle();
             images=child(dialog().getWindow().getDecorView(),GridView.class);
-            assertTrue(child(images.getAdapter().getView(0,null,images),CheckBox.class).performClick());
+            assertTrue(images.getOnItemLongClickListener().onItemLongClick(images,null,0,images.getItemIdAtPosition(0)));
             action("加入本批");
             assertEquals("初音未来 · 2/2",rows.getItemAtPosition(role));
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
@@ -200,6 +200,52 @@ public class AssistNavigationTest {
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"63%"));
         }
     }
+    @Test public void showConfidenceControlsCandidateRowsAndThumbnailBadges()throws Exception{
+        f.db.createTag("蓝天");
+        f.db.createTag("初音未来");
+        f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            ListView rows=child(root,ListView.class);
+            row(rows,"蓝天 · ");
+            settle();
+            assertConfidenceBadge("94%",false);
+            row(rows,"角色候选");
+            row(rows,"画师候选");
+            for(boolean show:new boolean[]{true,false}){
+                assertConfidence(rows,"初音未来","94%",show);
+                assertConfidence(rows,"kantoku","88%",show);
+                description(root,"辅助标注选项").performClick();
+                assertEquals(show,item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"显示置信度").isChecked());
+                popup("显示置信度");
+            }
+            assertConfidence(rows,"初音未来","94%",true);
+            assertConfidence(rows,"kantoku","88%",true);
+        }
+    }
+
+    private static void assertConfidence(ListView rows,String title,String percent,boolean show){
+        View row=rows.getAdapter().getView(indexOf(rows,title+" · "),null,rows);
+        assertEquals(show,ActivitySmokeTest.text(row,percent)!=null);
+        row(rows,title+" · ");
+        settle();
+        assertConfidenceBadge(percent,show);
+    }
+
+    private static void assertConfidenceBadge(String percent,boolean show){
+        AlertDialog sheet=dialog();
+        GridView grid=child(sheet.getWindow().getDecorView(),GridView.class);
+        View tile=grid.getAdapter().getView(0,null,grid);
+        View badge=ActivitySmokeTest.text(tile,percent);
+        if(show){
+            assertNotNull(badge);
+            assertEquals(View.VISIBLE,badge.getVisibility());
+            assertEquals(Gravity.TOP|Gravity.END,((FrameLayout.LayoutParams)badge.getLayoutParams()).gravity);
+        }else assertNull(badge);
+        sheet.dismiss();
+        settle();
+    }
+
     @Test public void reviewViewerShowsAndUpdatesTheCurrentImageCheck()throws Exception{
         f.db.createTag("蓝天");
         f.image("a","blue_sky=240");
@@ -240,8 +286,12 @@ public class AssistNavigationTest {
                 host.get().onActivityResult(started.requestCode,result.getResultCode(),result.getResultIntent());
                 settle();
                 assertNotNull(containing(sheet,"已选 1 / 2 张"));
-                assertFalse(child(grid.getAdapter().getView(0,null,grid),CheckBox.class).isChecked());
-                assertTrue(child(grid.getAdapter().getView(1,null,grid),CheckBox.class).isChecked());
+                View unchecked=grid.getAdapter().getView(0,null,grid);
+                View checked=grid.getAdapter().getView(1,null,grid);
+                assertNull(child(unchecked,CheckBox.class));
+                assertNull(child(checked,CheckBox.class));
+                assertEquals(View.GONE,ActivitySmokeTest.text(unchecked,"✓").getVisibility());
+                assertEquals(View.VISIBLE,ActivitySmokeTest.text(checked,"✓").getVisibility());
                 action("加入本批");
                 assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));
             }

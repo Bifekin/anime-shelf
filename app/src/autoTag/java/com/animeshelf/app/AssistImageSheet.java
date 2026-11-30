@@ -57,9 +57,8 @@ final class AssistImageSheet {
                 FrameLayout.LayoutParams tickSize=(FrameLayout.LayoutParams)tick.getLayoutParams();
                 int gravity=(raw==null?Gravity.TOP:Gravity.BOTTOM)|Gravity.END;
                 if(tickSize.gravity!=gravity){tickSize.gravity=gravity;tick.setLayoutParams(tickSize);}
-                tick.setVisibility(editablePreview==null&&selected?View.VISIBLE:View.GONE);
+                tick.setVisibility(selected?View.VISIBLE:View.GONE);
                 tile.getChildAt(2).setVisibility(have?View.VISIBLE:View.GONE);
-                if(editablePreview!=null)bindCheck(tile,image,selected,gravity);
                 ThumbnailLoader.get(activity).load(image,(ImageView)tile.getChildAt(0),Math.min(edge,256));return tile;
             }
         };
@@ -69,30 +68,11 @@ final class AssistImageSheet {
             else toggle(id);
         });
         if(checked!=null)grid.setOnItemLongClickListener((p,v,position,id)->{
-            (editablePreview==null?preview:editablePreview).accept(id);
+            if(editablePreview!=null)toggle(id);
+            else preview.accept(id);
             return true;
         });
         sync();
-    }
-
-    private void bindCheck(FrameLayout tile,Models.MediaItem image,boolean selected,int gravity){
-        CheckBox check;
-        int edge=Ui.dp(activity,44);
-        if(tile.getChildCount()==4){
-            check=new CheckBox(activity);
-            check.setFocusable(false);
-            check.setPaddingRelative(Ui.dp(activity,10),0,0,0);
-            check.setButtonTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE));
-            check.setBackground(Ui.roundRect(0xaa222222,Ui.dp(activity,4)));
-            tile.addView(check,new FrameLayout.LayoutParams(edge,edge,gravity));
-        }else{
-            check=(CheckBox)tile.getChildAt(4);
-            FrameLayout.LayoutParams size=(FrameLayout.LayoutParams)check.getLayoutParams();
-            if(size.gravity!=gravity){size.gravity=gravity;check.setLayoutParams(size);}
-        }
-        check.setChecked(selected);
-        check.setContentDescription("勾选 "+image.name);
-        check.setOnClickListener(v->toggle(image.id));
     }
 
     private void toggle(long id){
@@ -126,7 +106,7 @@ final class AssistImageSheet {
     }
     List<Models.MediaItem> picked(){List<Models.MediaItem> selected=new ArrayList<>();for(Models.MediaItem image:images)if(checked==null||checked.contains(image.id))selected.add(image);return selected;}
     void sync(){count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
-            +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，点勾选框调整")
+            +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
             +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));}
     AlertDialog show(){return show(navigation);}
     AlertDialog show(AssistDialogs.Navigator parent){
