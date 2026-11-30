@@ -1,37 +1,24 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.VideoView;
 
 import java.io.InputStream;
-import java.time.DateTimeException;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.ResolverStyle;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ViewerActivity extends BaseGalleryActivity {
-    private static final DateTimeFormatter MODIFIED_TIME=DateTimeFormatter
-            .ofPattern("uuuu-MM-dd HH:mm:ss",Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
 
     private AppDatabase db;
     private SidecarManager sidecar;
@@ -300,37 +287,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void editModifiedTime(){
         Models.MediaItem item=media;
         long epoch=FileJobs.epoch(this);
-        ZoneId zone=ZoneId.systemDefault();
-        LinearLayout form=TagUi.column(this);
-        int padding=Ui.dp(this,24);
-        form.setPadding(padding,0,padding,0);
-        EditText input=new EditText(this);
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setHint("yyyy-MM-dd HH:mm:ss");
-        if(item.dateModified>0)input.setText(MODIFIED_TIME.format(Instant.ofEpochMilli(item.dateModified).atZone(zone)));
-        form.addView(input,new LinearLayout.LayoutParams(-1,-2));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改最近修改时间")
-                .setMessage(item.name+"\n按设备时区输入，例如 2026-01-15 14:30:00。")
-                .setView(form).setPositiveButton("保存",null).setNegativeButton("取消",null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            long result;
-            try{
-                String value=input.getText().toString().trim();
-                if(value.length()!=19)throw new DateTimeException("Invalid timestamp length");
-                LocalDateTime time=LocalDateTime.parse(value,MODIFIED_TIME);
-                var offsets=zone.getRules().getValidOffsets(time);
-                if(offsets.isEmpty())throw new DateTimeException("Invalid time for this zone");
-                result=time.toInstant(offsets.get(0)).toEpochMilli();
-            }catch(DateTimeException invalid){
-                input.setError("请输入有效的日期时间，格式为 yyyy-MM-dd HH:mm:ss");
-                return;
-            }
-            if(result<=0){
-                input.setError("文件修改时间须晚于 1970-01-01 00:00:00 UTC");
-                return;
-            }
-            dialog.dismiss();
+        DateTimePickerUi.modifiedTime(this,item.name,item.dateModified,result->{
             android.content.Context context=getApplicationContext();
             TaskUi.notice(this,"修改时间",progress->{
                 new FileOperations(context).changeModifiedTime(item,result,epoch);

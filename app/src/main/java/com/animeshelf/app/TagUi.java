@@ -40,8 +40,12 @@ final class TagUi {
         dialog(a,title,message).setPositiveButton("确定",(x,n)->yes.run()).setNegativeButton("取消",null).show();
     }
     static final class Choice {
-        final long id;final String name,hint,search;
-        Choice(long id,String name,String hint){this.id=id;this.name=name;this.hint=hint;search=(name+" "+hint).toLowerCase(Locale.ROOT);}
+        final long id;final String name,hint,search;final int depth;
+        Choice(long id,String name,String hint){this(id,name,hint,0);}
+        Choice(long id,String name,String hint,int depth){
+            this.id=id;this.name=name;this.hint=hint;this.depth=depth;
+            search=(name+" "+hint).toLowerCase(Locale.ROOT);
+        }
     }
     static final class ChoiceViews {LinearLayout row;TextView name,hint;CompoundButton check;boolean multi;}
     static View choiceRow(Activity a,Choice choice,boolean selected,boolean multi){return choiceRow(a,choice,selected,multi,null);}
@@ -51,7 +55,8 @@ final class TagUi {
             LinearLayout labels=column(a);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);h.row.addView(labels,p);h.name=Ui.title(a,"",15);h.name.setTypeface(h.name.getTypeface(),android.graphics.Typeface.NORMAL);labels.addView(h.name);h.hint=Ui.muted(a,"");h.hint.setPadding(0,Ui.dp(a,3),0,0);labels.addView(h.hint);
             h.check=multi?new CheckBox(a):new RadioButton(a);h.check.setClickable(false);h.check.setFocusable(false);h.check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);h.row.addView(h.check,new LinearLayout.LayoutParams(Ui.dp(a,40),Ui.dp(a,40)));
         }
-        h.name.setText(choice.name);h.hint.setText(choice.hint);h.hint.setVisibility(choice.hint==null||choice.hint.isEmpty()?View.GONE:View.VISIBLE);h.check.setChecked(selected);h.check.setButtonTintList(ColorStateList.valueOf(a.getColor(selected?R.color.dialog_action:R.color.muted)));h.row.setContentDescription(choice.name+(choice.hint==null||choice.hint.isEmpty()?"":"，"+choice.hint)+(selected?"，已选":"，未选"));h.row.setActivated(selected);return h.row;
+        h.row.setPaddingRelative(Ui.dp(a,12+Math.min(choice.depth,8)*14),Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8));
+        h.name.setText(choice.depth>0?"↳ "+choice.name:choice.name);h.hint.setText(choice.hint);h.hint.setVisibility(choice.hint==null||choice.hint.isEmpty()?View.GONE:View.VISIBLE);h.check.setChecked(selected);h.check.setButtonTintList(ColorStateList.valueOf(a.getColor(selected?R.color.dialog_action:R.color.muted)));h.row.setContentDescription(choice.name+(choice.hint==null||choice.hint.isEmpty()?"":"，"+choice.hint)+(selected?"，已选":"，未选"));h.row.setActivated(selected);return h.row;
     }
     static final class Chooser {
         final Activity activity;final List<Choice> all,visible=new ArrayList<>();final Set<Long> selected;final boolean multi;

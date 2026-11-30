@@ -1,5 +1,8 @@
 package com.animeshelf.app;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageButton;
+import android.widget.ListView;
 import java.time.*;
 import java.util.*;
 import org.junit.*;
@@ -50,6 +53,44 @@ public class SmartTypedValuesTest {
         String literalPath=SmartValues.folders(Collections.singleton("primary|Pictures/a*"),false);
         assertEquals(Collections.singleton(literal),ids("folder","in",literalPath));
     }
+    @Test public void folderPickerShowsBranchesAndRetainsChecksWhenCollapsed()throws Exception{
+        media("tree.jpg","Pictures/Tree/Leaf/","primary");
+        String key="primary|Pictures/Tree/Leaf";
+        String path=SmartValues.folderLabel(key);
+        try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+            SmartAlbumActivity activity=host.get();
+            activity.name.setCursorVisible(false);
+            activity.openCondition(activity.editor,null,new SmartRule.Condition("nestedFolder","in",
+                    SmartValues.folders(Collections.singleton(key),true)));
+            activity.activeForm.choose.performClick();
+            SettingsLayoutTest.settle();
+            RulePage picker=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            ListView list=picker.findViewById(android.R.id.list);
+            int expandedSize=list.getCount();
+            assertTrue(expandedSize>=4);
+            ImageButton rootArrow=(ImageButton)((ViewGroup)list.getAdapter().getView(0,null,list)).getChildAt(0);
+            assertEquals(View.VISIBLE,rootArrow.getVisibility());
+            rootArrow.performClick();
+            assertEquals(1,list.getCount());
+            rootArrow.performClick();
+            assertEquals(expandedSize,list.getCount());
+            int leaf=-1;
+            for(int i=0;i<list.getCount();i++){
+                View row=list.getAdapter().getView(i,null,list);
+                if(ActivitySmokeTest.text(row,"./Leaf")!=null){leaf=i;break;}
+            }
+            assertTrue(leaf>=0);
+            assertTrue(list.isItemChecked(leaf));
+            View leafRow=list.getAdapter().getView(leaf,null,list);
+            assertEquals(View.INVISIBLE,((ViewGroup)leafRow).getChildAt(0).getVisibility());
+            assertTrue(list.getOnItemLongClickListener().onItemLongClick(list,leafRow,leaf,leaf));
+            assertNotNull(ActivitySmokeTest.text(picker.root,path));
+            picker.confirm.performClick();
+            assertEquals(Collections.singleton(key),SmartValues.paths(activity.activeForm.value().value));
+            activity.activeDialog.close.performClick();
+        }
+    }
+
     @Test public void dateRangeIncludesWholeDaysAcrossDaylightSavingBoundary(){
         TimeZone old=TimeZone.getDefault();TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));try{LocalDate date=LocalDate.of(2026,3,8);String range=SmartValues.dateRange(date,date);org.json.JSONArray numbers=new org.json.JSONArray(range);assertEquals(23L*3600000-1,numbers.getLong(1)-numbers.getLong(0));long start=numbers.getLong(0),end=numbers.getLong(1);f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{end,f.first});f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{start-1,f.second});assertEquals(Collections.singleton(f.first),ids("dateModified","between",range));assertTrue(SmartValues.display(new SmartRule.Condition("dateModified","between",range)).contains("2026-03-08"));try{SmartValues.dateRange(date,date.minusDays(1));fail();}catch(IllegalArgumentException expected){}
         }catch(Exception e){throw new AssertionError(e);}finally{TimeZone.setDefault(old);}

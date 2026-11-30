@@ -1,24 +1,22 @@
 package com.animeshelf.app;
 
 import android.app.*;
-import android.database.Cursor;
 import java.util.*;
 import java.util.function.*;
 
 /** Choosing a range needs album identities, never the result of every smart rule. */
 final class SmartAlbumReferences {
     static List<TagUi.Choice> choices(AppDatabase db,boolean ordinaryOnly,long current){
-        Map<Long,Models.Album> albums=new LinkedHashMap<>();
-        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT a.*,0 AS cnt,0 AS child_cnt FROM albums a ORDER BY sort_order,name COLLATE NOCASE",null)){
-            while(rows.moveToNext()){Models.Album album=db.readAlbum(rows);albums.put(album.id,album);}
-        }
+        List<Models.Album> catalog=AlbumRules.definitions(db);
+        Map<Long,Models.Album> albums=new HashMap<>();
+        for(Models.Album album:catalog)albums.put(album.id,album);
         List<TagUi.Choice> result=new ArrayList<>();
-        for(Models.Album album:albums.values()){
+        for(Models.Album album:Models.flattenAlbums(catalog)){
             if((ordinaryOnly&&album.smart)||(!ordinaryOnly&&album.id==current))continue;
             LinkedList<String> path=new LinkedList<>();Set<Long> seen=new HashSet<>();Models.Album parent=album;
             while(parent.parentId!=null){if(!seen.add(parent.id)){path.addFirst("层级循环");break;}parent=albums.get(parent.parentId);if(parent==null){path.addFirst("上级已删除");break;}path.addFirst(parent.name);}
             String location=path.isEmpty()?"顶层":String.join(" / ",path);
-            result.add(new TagUi.Choice(album.id,album.name,(album.smart?"智能相册":"普通相册")+" · "+location));
+            result.add(new TagUi.Choice(album.id,album.name,(album.smart?"智能相册":"普通相册")+" · "+location,album.depth));
         }
         return result;
     }

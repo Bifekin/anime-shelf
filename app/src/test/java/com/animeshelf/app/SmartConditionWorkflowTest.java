@@ -12,6 +12,33 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w320dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class SmartConditionWorkflowTest {
+ @Test public void numericAndFilenameListsAcceptMultipleValuesInTheForm()throws Exception{
+  MediaBrowseTest fixture=new MediaBrowseTest();
+  fixture.setup();
+  try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+   SmartAlbumActivity activity=host.get();
+   activity.name.setCursorVisible(false);
+   activity.openCondition(activity.editor,null,new SmartRule.Condition("tagCount","in",""));
+   SmartAlbumActivity.ConditionForm count=activity.activeForm;
+   count.value.setCursorVisible(false);
+   assertFalse(Arrays.asList(count.ops).contains("isEmpty"));
+   assertTrue(count.inputHint.getText().toString().contains("逗号"));
+   count.value.setText("0, 2，5");
+   activity.activeDialog.confirm.performClick();
+   assertEquals("[0,2,5]",activity.editor.cs.get(0).condition.value);
+   activity.openCondition(activity.editor,null,new SmartRule.Condition("name","notIn",""));
+   SmartAlbumActivity.ConditionForm name=activity.activeForm;
+   name.value.setCursorVisible(false);
+   assertFalse(Arrays.asList(name.ops).contains("isNotEmpty"));
+   assertTrue(name.inputHint.getText().toString().contains("每行"));
+   name.value.setText("[封面].jpg\n海报,缩略图.png");
+   activity.activeDialog.confirm.performClick();
+   org.json.JSONArray names=new org.json.JSONArray(activity.editor.cs.get(1).condition.value);
+   assertEquals("[封面].jpg",names.getString(0));
+   assertEquals("海报,缩略图.png",names.getString(1));
+  }
+ }
+
  @Test public void allTwelveConditionFormsSaveAndReopenAsTheSameQueryWithoutChangingMedia()throws Exception{
   MediaBrowseTest f=new MediaBrowseTest();f.setup();long modified=System.currentTimeMillis()-10000;f.db.getWritableDatabase().execSQL("UPDATE media SET width=1600,height=1200,extension='jpg',date_modified=? WHERE id=?",new Object[]{modified,f.first});long revision=f.db.getReadableDatabase().compileStatement("SELECT COALESCE(SUM(revision),0) FROM sidecar_jobs").simpleQueryForLong();
   List<SmartRule.Condition> seeds=Arrays.asList(new SmartRule.Condition("folder","in",SmartValues.folders(Collections.singleton("primary|Pictures/Test"),false)),new SmartRule.Condition("tag","allTags",SmartTagRules.value(Collections.singleton(f.tag))),new SmartRule.Condition("tagCount","eq","1"),new SmartRule.Condition("rating","in","[4,5]"),new SmartRule.Condition("orientation","in","[\"landscape\"]"),new SmartRule.Condition("video","eq","0"),new SmartRule.Condition("extension","in","[\"jpg\"]"),new SmartRule.Condition("name","contains","abc_100%"),new SmartRule.Condition("fullPath","contains","/Pictures/Test/"),new SmartRule.Condition("megapixels","gte","1.5"),new SmartRule.Condition("favorite","eq","1"),new SmartRule.Condition("dateModified","lastDays","7"));

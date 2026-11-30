@@ -27,6 +27,10 @@ public class SmartAlbumReferencesTest {
     void field(SmartAlbumActivity.ConditionForm form,String key){for(int n=0;n<form.keys.length;n++)if(key.equals(form.keys[n])){form.field.setSelection(n);Shadows.shadowOf(Looper.getMainLooper()).idleFor(100,TimeUnit.MILLISECONDS);return;}fail(key);}
     @Test public void catalogShowsParentPathsAndKeepsSameNamedAlbumsDistinct(){
         List<TagUi.Choice> rows=SmartAlbumReferences.choices(db,true,smart);assertEquals(4,rows.size());TagUi.Choice a=rows.stream().filter(x->x.id==first).findFirst().get(),b=rows.stream().filter(x->x.id==second).findFirst().get();assertEquals(a.name,b.name);assertTrue(a.hint.contains("甲组"));assertTrue(b.hint.contains("乙组"));assertTrue(b.search.contains("乙组"));assertFalse(SmartAlbumReferences.choices(db,false,smart).stream().anyMatch(x->x.id==smart));assertTrue(SmartAlbumReferences.choices(db,false,0).stream().anyMatch(x->x.id==smart));
+        assertEquals(1,a.depth);
+        assertEquals(1,b.depth);
+        assertEquals(alpha,rows.get(rows.indexOf(a)-1).id);
+        assertEquals(beta,rows.get(rows.indexOf(b)-1).id);
     }
     @Test public void albumNamesAndEditorLabelsNeverEvaluateMediaQueries()throws Exception{
         // A name-only picker remains usable even while its media source cannot query.
@@ -40,10 +44,10 @@ public class SmartAlbumReferencesTest {
     @Test public void searchablePickerSelectsTheRightDuplicateLeafWithoutChangingAlbums()throws Exception{
         try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
             SmartAlbumActivity a=host.get();quiet(a.getWindow().getDecorView());a.editor.add.performClick();settle();SmartAlbumActivity.ConditionForm form=a.activeForm;
-            assertTrue(form.field.isShown());field(form,"albumRef");assertFalse(form.field.isShown());assertTrue(form.op.isShown());assertEquals("包括",form.op.getSelectedItem());assertTrue(form.choose.isShown());assertEquals("选择来源相册",form.choose.getText().toString());
+            assertTrue(form.field.isShown());field(form,"albumRef");assertTrue(form.field.isShown());assertEquals("来源相册",form.field.getSelectedItem());assertTrue(form.op.isShown());assertEquals("包括",form.op.getSelectedItem());assertTrue(form.choose.isShown());assertEquals("选择来源相册",form.choose.getText().toString());
             form.choose.performClick();settle();AlertDialog picker=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertTrue(picker.isShowing());EditText input=search(picker.getWindow().getDecorView());assertNotNull(input);input.setText("叶子 普通相册 · 乙组");quiet(picker.getWindow().getDecorView());ListView list=picker.findViewById(android.R.id.list);assertEquals(1,list.getAdapter().getCount());assertEquals(second,list.getAdapter().getItemId(0));list.performItemClick(null,0,second);settle();assertEquals(""+second,form.value().value);assertTrue(form.dialogs.isEmpty());a.activeDialog.getButton(-1).performClick();assertEquals("albumRef",a.collect().conditions.get(0).field);assertEquals(""+second,a.collect().conditions.get(0).value);assertEquals(5,db.getAlbums().size());assertEquals(0,db.getAlbum(second).count);
             a.editor.cs.get(0).summary.performClick();settle();SmartAlbumActivity.ConditionForm existing=a.activeForm;
-            assertFalse(existing.field.isShown());assertEquals("包括",existing.op.getSelectedItem());assertTrue(existing.choose.isShown());assertEquals("选择来源相册 · 叶子",existing.choose.getText().toString());assertEquals(""+second,existing.value().value);
+            assertTrue(existing.field.isShown());assertEquals("包括",existing.op.getSelectedItem());assertTrue(existing.choose.isShown());assertEquals("选择来源相册 · 叶子",existing.choose.getText().toString());assertEquals(""+second,existing.value().value);
             a.activeDialog.getButton(-2).performClick();
         }
     }

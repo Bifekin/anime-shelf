@@ -1,10 +1,8 @@
 package com.animeshelf.app;
 import android.app.Activity;
-import android.app.Dialog;
 import android.database.Cursor;
 import android.widget.*;
 import java.util.*;
-import java.util.function.*;
 
 /** Keeps live query scopes intact, rather than freezing their current image IDs. */
 final class SmartSource {
@@ -74,48 +72,69 @@ final class SmartSource {
 
     private static String volumeName(String volume){return volume.isEmpty()?"所有存储":"primary".equalsIgnoreCase(volume)?"内部存储":"存储 "+volume;}
 
-    static void choose(Activity a,AppDatabase db,String original,BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
-        LibraryQuery query;
-        try{query=original.isEmpty()?new LibraryQuery():parse(original);}
-        catch(IllegalArgumentException invalid){Ui.toast(a,invalid.getMessage());return;}
-        TaskUi.load(a,"读取图库范围",()->{
-            Set<String> volumes=new LinkedHashSet<>(Arrays.asList("","primary"));
-            try(Cursor c=db.getReadableDatabase().rawQuery("SELECT DISTINCT volume FROM media WHERE deleted IN(0,1) AND COALESCE(volume,'')<>'' ORDER BY volume",null)){
-                while(c.moveToNext())volumes.add(c.getString(0));
+    static final class Fields {
+        final LinearLayout root;
+        private final Activity activity;
+        private final LibraryQuery original;
+        private final List<String> filterKeys=new ArrayList<>(FILTERS.keySet());
+        private List<String> volumes;
+        private final Spinner filter,volume;
+        private final CheckBox keep;
+
+        Fields(Activity activity,AppDatabase db,String value){
+            this.activity=activity;
+            original=value.isEmpty()?new LibraryQuery():parse(value);
+            root=TagUi.column(activity);
+            if(!filterKeys.contains(original.filter))filterKeys.add(original.filter);
+            filter=addSpinner("媒体范围",filterKeys.stream().map(SmartSource::filterName).toArray(String[]::new));
+            filter.setSelection(filterKeys.indexOf(original.filter));
+
+            Set<String> initial=new LinkedHashSet<>(Arrays.asList("","primary",original.volume));
+            volumes=new ArrayList<>(initial);
+            volume=addSpinner("存储位置",volumeLabels());
+            volume.setSelection(volumes.indexOf(original.volume));
+
+            keep=new CheckBox(activity);
+            keep.setText("保留原有分类和搜索");
+            keep.setTextColor(activity.getColor(R.color.text));
+            keep.setChecked(true);
+            if(!"filter".equals(original.mode)||!original.text.trim().isEmpty()||!original.filename.isEmpty()){
+                root.addView(keep);
+                root.addView(SettingsUi.note(activity,describe(original)));
             }
-            volumes.add(query.volume);
-            return new ArrayList<>(volumes);
-        },volumes->{
-            if(!active.getAsBoolean())return;
-            List<String> keys=new ArrayList<>(FILTERS.keySet());
-            List<String> labels=new ArrayList<>(FILTERS.values());
-            LinearLayout body=TagUi.column(a);
-            body.setPadding(Ui.dp(a,12),0,Ui.dp(a,12),0);
-            body.addView(SettingsUi.section(a,"媒体范围"));
-            Spinner filter=DisplayOptions.choices(a,labels.toArray(new String[0]));
-            filter.setSelection(Math.max(0,keys.indexOf(query.filter)));
-            body.addView(filter,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));
-            body.addView(SettingsUi.section(a,"存储位置"));
-            Spinner volume=DisplayOptions.choices(a,volumes.stream().map(SmartSource::volumeName).toArray(String[]::new));
-            volume.setSelection(volumes.indexOf(query.volume));
-            body.addView(volume,new LinearLayout.LayoutParams(-1,Ui.dp(a,48)));
-            CheckBox keep=new CheckBox(a);
-            keep.setText("保留原有分类和搜索");keep.setChecked(true);
-            if(!"filter".equals(query.mode)||!query.text.trim().isEmpty()||!query.filename.isEmpty()){
-                body.addView(keep);
-                body.addView(SettingsUi.note(a,describe(query)));
-            }
-            RulePage page=new RulePage(a,"选择图库范围",body);
-            register.accept(page);
-            page.confirm.setOnClickListener(v->{
-                if(!active.getAsBoolean()){page.cancel();return;}
-                LibraryQuery scope=keep.isChecked()?LibraryQuery.parse(query.json()):new LibraryQuery();
-                scope.filter=keys.get(filter.getSelectedItemPosition());
-                scope.volume=volumes.get(volume.getSelectedItemPosition());
-                selected.accept(scope.json());
-                page.dismiss();
+            TaskUi.worker.execute(()->{
+                Set<String> found=new LinkedHashSet<>(initial);
+                try(Cursor rows=db.getReadableDatabase().rawQuery(
+                        "SELECT DISTINCT volume FROM media WHERE deleted IN(0,1) AND COALESCE(volume,'')<>'' ORDER BY volume",null)){
+                    while(rows.moveToNext())found.add(rows.getString(0));
+                }catch(RuntimeException error){
+                    android.util.Log.w("SmartSource","Unable to read storage volumes",error);
+                    return;
+                }
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||!root.isAttachedToWindow())return;
+                    String selected=volumes.get(volume.getSelectedItemPosition());
+                    volumes=new ArrayList<>(found);
+                    volume.setAdapter(DisplayOptions.choices(activity,volumeLabels()).getAdapter());
+                    volume.setSelection(volumes.indexOf(selected));
+                });
             });
-            page.show();
-        });
+        }
+
+        private Spinner addSpinner(String title,String[] labels){
+            root.addView(SettingsUi.section(activity,title));
+            Spinner spinner=DisplayOptions.choices(activity,labels);
+            root.addView(spinner,new LinearLayout.LayoutParams(-1,Ui.dp(activity,48)));
+            return spinner;
+        }
+
+        private String[] volumeLabels(){return volumes.stream().map(SmartSource::volumeName).toArray(String[]::new);}
+
+        String json(){
+            LibraryQuery scope=keep.isChecked()?LibraryQuery.parse(original.json()):new LibraryQuery();
+            scope.filter=filterKeys.get(filter.getSelectedItemPosition());
+            scope.volume=volumes.get(volume.getSelectedItemPosition());
+            return scope.json();
+        }
     }
 }

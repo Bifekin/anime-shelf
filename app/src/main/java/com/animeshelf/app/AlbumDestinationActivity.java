@@ -79,8 +79,7 @@ public final class AlbumDestinationActivity extends BaseGalleryActivity {
         public boolean isEnabled(int position){return getItem(position).enabled;}
         public View getView(int position,View recycled,ViewGroup parent){
             Destination row=getItem(position);
-            String label=TagAndAlbumTools.indent(row.depth)+(row.depth>0?"↳ ":"")+row.name;
-            View view=TagUi.choiceRow(AlbumDestinationActivity.this,new TagUi.Choice(row.id,label,row.hint),
+            View view=TagUi.choiceRow(AlbumDestinationActivity.this,new TagUi.Choice(row.id,row.name,row.hint,row.depth),
                     selected==row.id,false,recycled);
             view.setEnabled(row.enabled);
             view.setAlpha(row.enabled?1f:.5f);

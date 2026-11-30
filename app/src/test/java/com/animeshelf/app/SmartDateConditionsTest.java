@@ -48,6 +48,47 @@ public class SmartDateConditionsTest {
    SmartAlbumActivity a=host.get();a.name.setCursorVisible(false);a.name.clearFocus();a.activeForm.dateQuantity.setCursorVisible(false);settle();assertEquals("lastMonths",a.activeForm.value().op);assertEquals("14",a.activeForm.dateQuantity.getText().toString());assertEquals(1,a.activeForm.dateUnit.getSelectedItemPosition());assertTrue(a.draft().conditions.isEmpty());assertEquals(1,f.db.getAlbums().size());a.activeDialog.close.performClick();
   }
  }
+ @Test public void viewerTimePickerCommitsOnlyAfterSavingAndKeepsSecondPrecision(){
+  try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+   SmartAlbumActivity activity=host.get();
+   ZoneId zone=ZoneId.systemDefault();
+   long seed=LocalDateTime.of(2026,3,5,11,22,33).atZone(zone).toInstant().toEpochMilli();
+   long[] saved={0};
+   DateTimePickerUi.modifiedTime(activity,"media.jpg",seed,value->saved[0]=value);
+   AlertDialog dialog=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"日期 · 2026-03-05").performClick();
+   DatePickerDialog date=(DatePickerDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   date.updateDate(2026,3,10);
+   date.getButton(-1).performClick();
+   settle();
+   ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"时间 · 11:22:33").performClick();
+   AlertDialog time=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+   View root=time.getWindow().getDecorView();
+   TimePicker clock=find(root,TimePicker.class);
+   assertNotNull(clock);
+   clock.setHour(15);
+   clock.setMinute(45);
+   NumberPicker seconds=find(root,NumberPicker.class);
+   assertNotNull(seconds);
+   seconds.setValue(7);
+   time.getButton(-1).performClick();
+   settle();
+   assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"时间 · 15:45:07"));
+   assertEquals(0,saved[0]);
+   dialog.getButton(-1).performClick();
+   assertEquals(LocalDateTime.of(2026,4,10,15,45,7).atZone(zone).toInstant().toEpochMilli(),saved[0]);
+  }
+ }
+
+ private static <T extends View> T find(View view,Class<T> type){
+  if(type.isInstance(view))return type.cast(view);
+  if(view instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){
+   T result=find(group.getChildAt(i),type);
+   if(result!=null)return result;
+  }
+  return null;
+ }
+
  @Test public void rangeChangesStayLocalUntilConfirmedAndInvalidOrderKeepsTheDialogOpen()throws Exception{
   try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
    SmartAlbumActivity a=host.get();String original=SmartValues.dateRange(LocalDate.of(2026,1,1),LocalDate.of(2026,1,3));SmartAlbumActivity.ConditionForm form=open(a,"between",original);form.choose.performClick();AlertDialog range=(AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();Button from=ActivitySmokeTest.text(range.getWindow().getDecorView(),"开始日期 · 2026-01-01") instanceof Button?(Button)ActivitySmokeTest.text(range.getWindow().getDecorView(),"开始日期 · 2026-01-01"):null;assertNotNull(from);from.performClick();DatePickerDialog calendar=(DatePickerDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();calendar.updateDate(2026,0,5);calendar.getButton(-1).performClick();settle();assertEquals(original,form.value().value);range.getButton(-1).performClick();assertTrue(range.isShowing());Button to=(Button)ActivitySmokeTest.text(range.getWindow().getDecorView(),"结束日期 · 2026-01-03");to.performClick();calendar=(DatePickerDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();calendar.updateDate(2026,0,6);calendar.getButton(-1).performClick();settle();range.getButton(-1).performClick();assertEquals(SmartValues.dateRange(LocalDate.of(2026,1,5),LocalDate.of(2026,1,6)),form.value().value);assertTrue(a.draft().conditions.isEmpty());a.activeDialog.close.performClick();assertTrue(a.draft().conditions.isEmpty());

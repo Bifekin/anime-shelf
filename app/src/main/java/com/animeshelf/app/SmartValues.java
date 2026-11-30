@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.*;
-import android.content.DialogInterface;
 import android.database.Cursor;
 import android.text.InputType;
 import android.widget.*;
@@ -160,7 +159,7 @@ final class SmartValues {
         if("megapixels".equals(field))return value+" MP";return value;
     }
     static String folderLabel(String key){int split=key.indexOf('|');if(split<0)return key;String volume=key.substring(0,split),path=key.substring(split+1);return StoragePaths.root(volume).getAbsolutePath()+(path.isEmpty()?"":"/"+path);}
-    private static boolean hasWildcard(String path){return path.indexOf('*')>=0||path.indexOf('?')>=0;}
+    static boolean hasWildcard(String path){return path.indexOf('*')>=0||path.indexOf('?')>=0;}
 
     private static void requireDirectoryComponents(String relative){
         for(String component:relative.split("/"))
@@ -189,110 +188,75 @@ final class SmartValues {
         return volume+"|"+(relative.replace("/","").isEmpty()?"":FolderUtils.normalize(relative));
     }
 
-    private static final class FolderChoice {
-        final String key;
-        final boolean pattern;
-        FolderChoice(String key,boolean pattern){this.key=key;this.pattern=pattern;}
-        String label(){return (pattern?"通配 · ":"")+folderLabel(key);}
+    static void chooseFolders(Activity activity,String original,boolean nested,
+                              java.util.function.BooleanSupplier active,Consumer<String> selected,
+                              Consumer<Dialog> register){
+        FolderRulePicker.show(activity,original,nested,active,selected,register);
     }
 
-    static void chooseFolders(Activity a,String original,boolean nested,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
-        TaskUi.load(a,"读取文件夹",()->AppDatabase.get(a).getFolderTree(),roots->{
-            if(!active.getAsBoolean())return;
-            LinkedHashSet<String> exactChoices=new LinkedHashSet<>();
-            flatten(roots,exactChoices);
-            LinkedHashSet<String> checked=new LinkedHashSet<>(),patterns=new LinkedHashSet<>();
-            if(!original.isEmpty())try{
-                FolderScope scope=FolderScope.read(original);
-                checked.addAll(scope.paths);if(nested)patterns.addAll(scope.patterns);
-            }catch(IllegalArgumentException ignored){}
-            exactChoices.addAll(checked);
-            LinkedHashSet<String> patternChoices=new LinkedHashSet<>(patterns);
-            List<FolderChoice> rows=new ArrayList<>();
-            for(String key:patternChoices)rows.add(new FolderChoice(key,true));
-            for(String key:exactChoices)rows.add(new FolderChoice(key,false));
-
-            LinearLayout body=TagUi.column(a);
-            body.setPadding(Ui.dp(a,8),0,Ui.dp(a,8),0);
-            LinearLayout entry=new LinearLayout(a);
-            EditText path=new EditText(a);
-            path.setSingleLine(true);path.setTextSize(14);path.setHint(nested?"完整目录路径或通配路径":"完整目录路径");
-            entry.addView(path,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));
-            ImageButton add=ToolbarIcons.button(a,"add","添加文件夹路径",()->{});
-            entry.addView(add);body.addView(entry);
-            TextView hint=Ui.muted(a,nested?"包含所选目录及其子目录。* 和 ? 在单级目录名内匹配，如 /sdcard/Pictures/旅行*。":"仅匹配所选目录直属的媒体。");
-            hint.setPadding(Ui.dp(a,8),Ui.dp(a,4),Ui.dp(a,8),Ui.dp(a,6));
-            body.addView(hint);
-
-            List<String> labels=new ArrayList<>();
-            for(FolderChoice row:rows)labels.add(row.label());
-            ListView list=new ListView(a);
-            list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
-            ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,labels);
-            list.setAdapter(adapter);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-            Runnable render=()->{
-                adapter.notifyDataSetChanged();
-                for(int n=0;n<rows.size();n++){
-                    FolderChoice row=rows.get(n);
-                    list.setItemChecked(n,(row.pattern?patterns:checked).contains(row.key));
-                }
-            };
-            render.run();
-            list.setOnItemClickListener((p,v,n,id)->{
-                FolderChoice row=rows.get(n);
-                Set<String> selection=row.pattern?patterns:checked;
-                if(list.isItemChecked(n))selection.add(row.key);else selection.remove(row.key);
-            });
-
-            Runnable addPath=()->{
-                String key=folderKey(path.getText().toString());
-                boolean pattern=hasWildcard(key);
-                if(pattern&&!nested)throw new IllegalArgumentException("请在嵌套文件夹条件中使用通配符");
-                Set<String> target=pattern?patterns:checked;
-                if(!target.contains(key)&&checked.size()+patterns.size()>=200)
-                    throw new IllegalArgumentException("最多选择 200 个文件夹或通配路径");
-                if(pattern)new FolderScope(Collections.emptyList(),Collections.singleton(key),true);
-                if((pattern?patternChoices:exactChoices).add(key)){
-                    FolderChoice row=new FolderChoice(key,pattern);
-                    rows.add(row);labels.add(row.label());
-                }
-                target.add(key);
-                path.setText("");
-                render.run();
-            };
-            add.setOnClickListener(v->{try{addPath.run();}catch(IllegalArgumentException e){path.setError(e.getMessage());}});
-            RulePage page=new RulePage(a,nested?"选择嵌套文件夹":"选择文件夹",body);
-            register.accept(page);
-            page.getButton(-1).setOnClickListener(v->{
-                if(!active.getAsBoolean()){page.cancel();return;}
-                if(path.length()>0&&!path.getText().toString().trim().isEmpty()){
-                    try{addPath.run();}catch(IllegalArgumentException e){path.setError(e.getMessage());return;}
-                }
-                try{
-                    selected.accept(new FolderScope(checked,patterns,nested).serialize());
-                    page.dismiss();
-                }catch(IllegalArgumentException e){Ui.toast(a,e.getMessage());}
-            });
-            page.show();
-        });
+    static String listInput(String field,String input){
+        boolean numeric="tagCount".equals(field);
+        if(input.startsWith("[")&&(numeric||input.substring(1).trim().startsWith("\""))){
+            try{return new JSONArray(input).toString();}
+            catch(JSONException invalid){if(numeric)throw new IllegalArgumentException("请输入数字列表，例如 0, 2, 5");}
+        }
+        JSONArray values=new JSONArray();
+        for(String part:input.split(numeric?"[,，、\\s]+":"\\r?\\n")){
+            String item=part.trim();
+            if(item.isEmpty())continue;
+            if(!numeric){values.put(item);continue;}
+            try{
+                long number=Long.parseLong(item);
+                if(number<0)throw new NumberFormatException();
+                values.put(number);
+            }catch(NumberFormatException invalid){
+                throw new IllegalArgumentException("标签数须为非负整数，例如 0, 2, 5");
+            }
+        }
+        return values.toString();
     }
-    private static void flatten(List<Models.FolderNode> nodes,Set<String> out){for(Models.FolderNode n:nodes){out.add(n.path);flatten(n.children,out);}}
-    static void chooseDate(Activity a,String op,String original,Consumer<String> selected){chooseDate(a,op,original,()->true,selected,dialog->{});}
-    static void calendar(Activity a,LocalDate seed,java.util.function.BooleanSupplier active,Consumer<LocalDate> selected,Consumer<Dialog> register){
-        DatePickerDialog dialog=new DatePickerDialog(a,(p,y,m,d)->{if(active.getAsBoolean())selected.accept(LocalDate.of(y,m+1,d));},seed.getYear(),seed.getMonthValue()-1,seed.getDayOfMonth());
+
+    static void chooseDate(Activity a,String op,String original,Consumer<String> selected){
+        chooseDate(a,op,original,()->true,selected,dialog->{});
+    }
+    static void chooseDate(Activity a,String op,String original,java.util.function.BooleanSupplier active,
+                           Consumer<String> selected,Consumer<Dialog> register){
+        if(op.startsWith("last")){
+            TagUi.input(a,SmartRule.opLabel(op),"数量（1–9999）",original,value->{if(active.getAsBoolean())selected.accept(value);});
+            return;
+        }
+        LocalDate today=LocalDate.now();
+        if(!"between".equals(op)){
+            try{today=LocalDate.parse(original);}catch(Exception ignored){}
+            DateTimePickerUi.calendar(a,today,active,date->selected.accept(date.toString()),register);
+            return;
+        }
+        LocalDate[] range={today,today};
+        try{
+            JSONArray array=new JSONArray(original);
+            for(int n=0;n<range.length;n++)range[n]=Instant.ofEpochMilli(array.getLong(n)).atZone(ZoneId.systemDefault()).toLocalDate();
+        }catch(Exception ignored){}
+        LinearLayout form=RuleControls.dialogForm(a);
+        String[] labels={"开始日期 · ","结束日期 · "};
+        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("日期范围（包含首尾两天）").setView(form)
+                .setPositiveButton("应用",null).setNegativeButton("取消",null).create();
+        for(int n=0;n<range.length;n++){
+            int index=n;
+            Button button=RuleControls.addAction(a,form,labels[index]+range[index]);
+            button.setOnClickListener(v->DateTimePickerUi.calendar(a,range[index],
+                    ()->active.getAsBoolean()&&dialog.isShowing(),date->{
+                        range[index]=date;
+                        button.setText(labels[index]+date);
+                    },register));
+        }
         register.accept(dialog);
         dialog.show();
-        DisplayOptions.plain(dialog);
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(a.getColor(R.color.dialog_action));
-        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(a.getColor(R.color.dialog_action));
-    }
-    static void chooseDate(Activity a,String op,String original,java.util.function.BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
-        if(op.startsWith("last")){TagUi.input(a,SmartRule.opLabel(op),"数量（1–9999）",original,value->{if(active.getAsBoolean())selected.accept(value);});return;}
-        LocalDate today=LocalDate.now();if(!"between".equals(op)){try{today=LocalDate.parse(original);}catch(Exception ignored){}calendar(a,today,active,date->selected.accept(date.toString()),register);return;}
-        LocalDate[] range={today,today};try{JSONArray array=new JSONArray(original);for(int n=0;n<2;n++)range[n]=Instant.ofEpochMilli(array.getLong(n)).atZone(ZoneId.systemDefault()).toLocalDate();}catch(Exception ignored){}
-        LinearLayout form=new LinearLayout(a);form.setOrientation(LinearLayout.VERTICAL);Button from=Ui.button(a,"开始日期 · "+range[0]),to=Ui.button(a,"结束日期 · "+range[1]);form.addView(from);form.addView(to);
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("日期范围（包含首尾两天）").setView(form).setPositiveButton("应用",null).setNegativeButton("取消",null).create();register.accept(dialog);Button[] buttons={from,to};for(int n=0;n<2;n++){int index=n;buttons[n].setOnClickListener(v->calendar(a,range[index],()->active.getAsBoolean()&&dialog.isShowing(),date->{range[index]=date;buttons[index].setText((index==0?"开始日期 · ":"结束日期 · ")+date);},register));}
-        dialog.show();dialog.getButton(-1).setOnClickListener(v->{if(!active.getAsBoolean()){dialog.dismiss();return;}try{selected.accept(dateRange(range[0],range[1]));dialog.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});
+        DateTimePickerUi.style(dialog,a);
+        dialog.getButton(-1).setOnClickListener(v->{
+            if(!active.getAsBoolean()){dialog.dismiss();return;}
+            try{selected.accept(dateRange(range[0],range[1]));dialog.dismiss();}
+            catch(IllegalArgumentException error){Ui.toast(a,error.getMessage());}
+        });
     }
     static void chooseNumber(Activity a,String field,String op,String original,Consumer<String> selected){
         boolean range="between".equals(op);LinearLayout form=new LinearLayout(a);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(a,20),0,Ui.dp(a,20),0);EditText low=new EditText(a),high=new EditText(a);for(EditText input:new EditText[]{low,high}){input.setSingleLine(true);input.setTextColor(a.getColor(R.color.text));input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);}low.setHint(range?"下限":"数值");high.setHint("上限");form.addView(low);if(range)form.addView(high);Spinner units=new Spinner(a);long[] factors="size".equals(field)?new long[]{1,1024,1048576,1073741824}:"duration".equals(field)?new long[]{1,1000,60000}:new long[]{1};String[] labels="size".equals(field)?new String[]{"B","KB","MB","GB"}:"duration".equals(field)?new String[]{"毫秒","秒","分钟"}:new String[]{"megapixels".equals(field)?"MP":"数值"};units.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_spinner_dropdown_item,labels));form.addView(units);

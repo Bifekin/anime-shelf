@@ -117,6 +117,36 @@ public class SmartSourceTest {
             }
         }
     }
+    @Test public void galleryScopeChooseMediaAndStorageInlineWithoutDiscardingSource()throws Exception{
+        LibraryQuery original=new LibraryQuery();
+        original.mode="folder";
+        original.folder="primary|Pictures/Test";
+        original.filter="images";
+        original.filename="abc";
+        try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+            SmartAlbumActivity activity=host.get();
+            activity.name.setCursorVisible(false);
+            activity.openCondition(activity.editor,null,new SmartRule.Condition("queryScope","eq",original.json()));
+            SettingsLayoutTest.settle();
+            SmartAlbumActivity.ConditionForm form=activity.activeForm;
+            assertEquals(android.view.View.GONE,form.choose.getVisibility());
+            assertEquals("图库范围",form.field.getSelectedItem());
+            assertNotNull(ActivitySmokeTest.text(form.scopeFields.root,"媒体范围"));
+            assertNotNull(ActivitySmokeTest.text(form.scopeFields.root,"存储位置"));
+            android.widget.Spinner media=(android.widget.Spinner)form.scopeFields.root.getChildAt(1);
+            android.widget.Spinner storage=(android.widget.Spinner)form.scopeFields.root.getChildAt(3);
+            assertEquals("图片",media.getSelectedItem());
+            media.setSelection(1);
+            storage.setSelection(1);
+            assertTrue(activity.draft().conditions.isEmpty());
+            activity.activeDialog.confirm.performClick();
+            LibraryQuery updated=SmartSource.parse(activity.collect().conditions.get(0).value);
+            assertEquals("trash",updated.filter);
+            assertEquals("primary",updated.volume);
+            assertEquals(original.folder,updated.folder);
+            assertEquals(original.filename,updated.filename);
+        }
+    }
     @Test public void queryOpensEditableRuleWithoutSavingOrWritingMetadata(){
         LibraryQuery q=new LibraryQuery();q.filter="pending";q.filename="abc";int before=f.db.getAlbums().size();
         try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class,new Intent(f.c,SmartAlbumActivity.class).putExtra("sourceQuery",q.json())).setup()){
