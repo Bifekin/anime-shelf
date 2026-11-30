@@ -78,7 +78,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
         image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
-        videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls);
+        videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation);
         if(savedInstanceState!=null){
             restoredVideoId=savedInstanceState.getLong("videoId",0);
             restoredVideoPosition=savedInstanceState.getInt("videoPosition",0);
@@ -165,6 +165,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         videoPlayer.setControls(show);
         rememberChrome();
     }
+    private void toggleVideoInformation(){
+        informationVisible=!informationVisible;
+        refreshChrome();
+        rememberChrome();
+    }
+
     boolean hasCurrentMedia(){return media!=null;}
     void refreshChrome(){showControls(controlsVisible);}
     void toggleAllInformation(){boolean show=!(controlsVisible||informationVisible);informationVisible=show;showControls(show);rememberChrome();}
@@ -261,11 +267,15 @@ public class ViewerActivity extends BaseGalleryActivity {
         return bitmap==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),bitmap);
     }
 
+    private static VideoStage.Page videoPage(Models.MediaItem item,android.graphics.drawable.Drawable artwork){
+        return item==null?null:new VideoStage.Page(artwork,item.video&&!item.offline);
+    }
+
     void updatePreviews(){
         if(media==null||pager==null||previews==null)return;
         android.graphics.drawable.Drawable left=previewOf(before),right=previewOf(after);
         if(media.video){
-            videoPlayer.stage.neighbors(index>0,left,index+1<ids.length,right);
+            videoPlayer.stage.neighbors(videoPage(before,left),videoPage(after,right));
             videoPlayer.stage.fillPoster(previewOf(media));
         }else{
             pager.neighbors(index>0,index+1<ids.length,left,right);

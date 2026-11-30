@@ -40,6 +40,7 @@ final class VideoPlayer {
     private final SeekBar seek;
     private final TextView elapsed,duration;
     private final ProgressBar loading;
+    private final VideoSeekPreview seekPreview;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final AudioManager audio;
     private final AudioFocusRequest focus;
@@ -65,7 +66,7 @@ final class VideoPlayer {
         }
     };
 
-    VideoPlayer(Activity activity,IntConsumer page,Runnable tap){
+    VideoPlayer(Activity activity,IntConsumer page,Runnable tap,Runnable longPress){
         owner=activity;
         stage=activity.findViewById(R.id.videoStage);
         video=activity.findViewById(R.id.video);
@@ -81,19 +82,26 @@ final class VideoPlayer {
         video.setFocusable(false);
         video.setFocusableInTouchMode(false);
         stage.setOnClickListener(view->tap.run());
-        video.setContentDescription("视频，左右滑动切换媒体");
+        video.setContentDescription("视频，左右滑动切换媒体，长按切换详细信息");
         video.setOnClickListener(view->tap.run());
+        View.OnLongClickListener toggleInformation=view->{
+            stage.cancelPaging();
+            longPress.run();
+            return true;
+        };
+        video.setOnLongClickListener(toggleInformation);
+        stage.setOnLongClickListener(toggleInformation);
 
         stage.mountPreviews(video);
-        center=new ViewerButton(activity);
-        stage.addView(center,new FrameLayout.LayoutParams(Ui.dp(activity,72),Ui.dp(activity,72),Gravity.CENTER));
-        center.setBackground(Ui.roundRect(0xaa000000,Ui.dp(activity,36)));
+        center=VideoStage.playButton(activity);
+        stage.addView(center);
         center.setOnClickListener(view->toggle());
 
         loading=new ProgressBar(activity);
         loading.setVisibility(View.GONE);
         loading.setContentDescription("正在加载视频");
         stage.addView(loading,new FrameLayout.LayoutParams(Ui.dp(activity,38),Ui.dp(activity,38),Gravity.CENTER));
+        stage.moveCenterControls(center,loading);
 
         controls=new LinearLayout(activity);
         controls.setGravity(Gravity.CENTER_VERTICAL);
@@ -112,21 +120,32 @@ final class VideoPlayer {
         controls.addView(duration);
         stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         stage.pageWith(page,controls);
+        seekPreview=new VideoSeekPreview(stage,controls,seek);
+        seek.setOnTouchListener((view,event)->{
+            if(event.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL)finishScrub();
+            return false;
+        });
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             @Override public void onStartTrackingTouch(SeekBar bar){
+                if(!prepared)return;
                 dragging=true;
                 handler.removeCallbacks(hideControls);
+                seekPreview.start(source,timelinePosition(bar.getProgress()),length);
             }
             @Override public void onStopTrackingTouch(SeekBar bar){
-                dragging=false;
-                if(prepared)seekFromControls(timelinePosition(bar.getProgress()));
+                boolean commit=dragging&&prepared;
+                finishScrub();
+                if(commit)seekFromControls(timelinePosition(bar.getProgress()));
+                else updateTimeline();
                 refreshTimers();
             }
             @Override public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
                 if(!fromUser||!prepared)return;
                 int position=timelinePosition(progress);
-                if(dragging)setTime(elapsed,position);
-                else{
+                if(dragging){
+                    setTime(elapsed,position);
+                    seekPreview.progress(position,length);
+                }else{
                     seekFromControls(position);
                     refreshTimers();
                 }
@@ -152,7 +171,7 @@ final class VideoPlayer {
                 :String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60);
     }
 
-    private static void setTime(TextView label,int position){
+    static void setTime(TextView label,int position){
         int second=Math.max(0,position)/1000;
         if(label.getTag() instanceof Integer shown&&shown==second)return;
         label.setTag(second);
@@ -173,6 +192,7 @@ final class VideoPlayer {
     }
 
     void bind(Models.MediaItem item,int position,boolean play,Drawable poster){
+        seekPreview.reset();
         stage.bindPoster(poster);
         releaseDecoder();
         source=item.offline?null:Uri.parse(item.uri);
@@ -316,6 +336,12 @@ final class VideoPlayer {
         stage.postOnAnimation(()->{if(current(token)&&frameRendered)stage.revealVideo();});
     }
 
+    private void finishScrub(){
+        if(!dragging)return;
+        dragging=false;
+        seekPreview.end();
+    }
+
     private void seekFromControls(int position){
         previewSeek=true;
         seekTo(position);
@@ -378,6 +404,7 @@ final class VideoPlayer {
     }
 
     void onPause(){
+        finishScrub();
         if(source!=null)pause();
         foreground=false;
     }
@@ -388,6 +415,7 @@ final class VideoPlayer {
     }
 
     private void releaseDecoder(){
+        finishScrub();
         releaseFocus();
         handler.removeCallbacks(tick);
         handler.removeCallbacks(hideControls);
@@ -409,7 +437,7 @@ final class VideoPlayer {
         source=null;
         wantsPlayback=false;
         stage.bindPoster(null);
-        stage.neighbors(false,null,false,null);
+        stage.neighbors(null,null);
         releaseDecoder();
         stage.setVisibility(View.GONE);
         video.setVisibility(View.GONE);
@@ -417,6 +445,7 @@ final class VideoPlayer {
 
     void close(){
         hide();
+        seekPreview.close();
         handler.removeCallbacksAndMessages(null);
     }
 }

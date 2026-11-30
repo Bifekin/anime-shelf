@@ -29,14 +29,18 @@ public final class VideoStage extends FrameLayout {
     private final int slop,minVelocity,maxVelocity;
     private final Rect bounds=new Rect();
     private final Handler main=new Handler(Looper.getMainLooper());
+    record Page(Drawable artwork,boolean playable) {}
+
     private final ImageView previous,current,next;
     private SurfaceView surface;
-    private View controls;
+    private View controls,center,loading;
+    private ViewerButton previousPlay,nextPlay;
     private IntConsumer page;
     private VelocityTracker velocity;
-    private Drawable poster,leftPreview,rightPreview,arriving;
+    private Drawable poster,arriving;
+    private Page leftPage,rightPage;
     private float startX,startY,offset;
-    private boolean claimed,horizontal,hasPrevious,hasNext,posterVisible=true,moving,overlayReady;
+    private boolean claimed,horizontal,posterVisible=true,moving,overlayReady;
     private int frameRequest;
     ValueAnimator animation;
 
@@ -63,6 +67,31 @@ public final class VideoStage extends FrameLayout {
     void mountPreviews(SurfaceView surface){
         this.surface=surface;
         for(ImageView view:new ImageView[]{previous,current,next})addView(view,new LayoutParams(-1,-1));
+    }
+
+    static ViewerButton playButton(Context context){
+        ViewerButton button=new ViewerButton(context);
+        button.glyph("videoPlay",false);
+        button.setBackground(Ui.roundRect(0xaa000000,Ui.dp(context,36)));
+        button.setLayoutParams(new LayoutParams(Ui.dp(context,72),Ui.dp(context,72),android.view.Gravity.CENTER));
+        return button;
+    }
+
+    void moveCenterControls(View center,View loading){
+        this.center=center;
+        this.loading=loading;
+        previousPlay=addPreviewPlayButton();
+        nextPlay=addPreviewPlayButton();
+    }
+
+    private ViewerButton addPreviewPlayButton(){
+        ViewerButton button=playButton(getContext());
+        button.setVisibility(View.INVISIBLE);
+        button.setClickable(false);
+        button.setFocusable(false);
+        button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(button);
+        return button;
     }
 
     void pageWith(IntConsumer page,View controls){
@@ -92,11 +121,9 @@ public final class VideoStage extends FrameLayout {
         if(!moving)showRestingPage();
     }
 
-    void neighbors(boolean hasPrevious,Drawable left,boolean hasNext,Drawable right){
-        this.hasPrevious=hasPrevious;
-        this.hasNext=hasNext;
-        leftPreview=left;
-        rightPreview=right;
+    void neighbors(Page left,Page right){
+        leftPage=left;
+        rightPage=right;
     }
 
     Drawable arrivingPreview(){return arriving;}
@@ -144,7 +171,7 @@ public final class VideoStage extends FrameLayout {
                 int direction=0;
                 if(action==MotionEvent.ACTION_UP&&velocity!=null){
                     velocity.computeCurrentVelocity(1000,maxVelocity);
-                    direction=PageSwipe.destination(offset,velocity.getXVelocity(),getWidth(),hasPrevious,hasNext,minVelocity);
+                    direction=PageSwipe.destination(offset,velocity.getXVelocity(),getWidth(),leftPage!=null,rightPage!=null,minVelocity);
                 }
                 settle(direction);
             }
@@ -162,7 +189,7 @@ public final class VideoStage extends FrameLayout {
         try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
     }
 
-    private boolean available(int direction){return direction<0?hasPrevious:direction>0&&hasNext;}
+    private boolean available(int direction){return direction<0?leftPage!=null:direction>0&&rightPage!=null;}
 
     private boolean startedOnControls(){
         if(controls==null||controls.getVisibility()!=VISIBLE)return false;
@@ -172,8 +199,8 @@ public final class VideoStage extends FrameLayout {
 
     private void beginMotion(){
         moving=true;
-        previous.setImageDrawable(leftPreview);
-        next.setImageDrawable(rightPreview);
+        previous.setImageDrawable(leftPage==null?null:leftPage.artwork());
+        next.setImageDrawable(rightPage==null?null:rightPage.artwork());
         if(posterVisible||surface==null||!surface.getHolder().getSurface().isValid()
                 ||surface.getWidth()<=0||surface.getHeight()<=0){
             showOverlay(poster);
@@ -207,8 +234,12 @@ public final class VideoStage extends FrameLayout {
         overlayReady=true;
         current.setImageDrawable(frame);
         current.setVisibility(View.VISIBLE);
-        previous.setVisibility(hasPrevious?View.VISIBLE:View.INVISIBLE);
-        next.setVisibility(hasNext?View.VISIBLE:View.INVISIBLE);
+        previous.setVisibility(leftPage!=null?View.VISIBLE:View.INVISIBLE);
+        next.setVisibility(rightPage!=null?View.VISIBLE:View.INVISIBLE);
+        if(previousPlay!=null){
+            previousPlay.setVisibility(leftPage!=null&&leftPage.playable()?View.VISIBLE:View.INVISIBLE);
+            nextPlay.setVisibility(rightPage!=null&&rightPage.playable()?View.VISIBLE:View.INVISIBLE);
+        }
         position(offset);
     }
 
@@ -218,6 +249,12 @@ public final class VideoStage extends FrameLayout {
         current.setTranslationX(value);
         previous.setTranslationX(value-getWidth());
         next.setTranslationX(value+getWidth());
+        if(center!=null){
+            center.setTranslationX(value);
+            loading.setTranslationX(value);
+            previousPlay.setTranslationX(previous.getTranslationX());
+            nextPlay.setTranslationX(next.getTranslationX());
+        }
     }
 
     private void settle(int direction){
@@ -234,7 +271,7 @@ public final class VideoStage extends FrameLayout {
                 animation=null;
                 if(!cancelled&&direction!=0&&available(direction)&&page!=null){
                     Drawable shown=(direction<0?previous:next).getDrawable();
-                    arriving=shown!=null?shown:direction<0?leftPreview:rightPreview;
+                    arriving=shown!=null?shown:(direction<0?leftPage:rightPage).artwork();
                     try{page.accept(direction);}finally{arriving=null;showRestingPage();}
                 }else showRestingPage();
             }
@@ -247,6 +284,12 @@ public final class VideoStage extends FrameLayout {
         moving=overlayReady=false;
         offset=0;
         current.setTranslationX(0);
+        if(center!=null){
+            center.setTranslationX(0);
+            loading.setTranslationX(0);
+            previousPlay.setVisibility(View.INVISIBLE);
+            nextPlay.setVisibility(View.INVISIBLE);
+        }
         current.setImageDrawable(poster);
         current.setVisibility(posterVisible?View.VISIBLE:View.INVISIBLE);
         previous.setVisibility(View.INVISIBLE);

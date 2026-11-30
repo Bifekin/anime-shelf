@@ -57,12 +57,17 @@ public class ViewerRenderingTest {
             android.view.SurfaceView surface=new android.view.SurfaceView(activity);
             stage.addView(surface,new android.widget.FrameLayout.LayoutParams(-1,-1));
             stage.mountPreviews(surface);
+            ViewerButton play=VideoStage.playButton(activity);
+            stage.addView(play);
+            android.view.View loading=new android.view.View(activity);
+            stage.addView(loading);
+            stage.moveCenterControls(play,loading);
             stage.setOnClickListener(v->{});
             activity.setContentView(stage);
             GalleryInteractionTest.layout(stage,400,800);
             BitmapDrawable initial=drawable(360,640),incoming=drawable(640,360);
             stage.bindPoster(initial);
-            stage.neighbors(false,null,true,incoming);
+            stage.neighbors(null,new VideoStage.Page(incoming,true));
             int[] committed={0};
             stage.pageWith(delta->{
                 committed[0]=delta;
@@ -77,6 +82,10 @@ public class ViewerRenderingTest {
             assertEquals(0,committed[0]);
             assertEquals(-120f,visible.getTranslationX(),.01f);
             assertEquals(stage.getWidth()-120f,following.getTranslationX(),.01f);
+            assertEquals(visible.getTranslationX(),play.getTranslationX(),.01f);
+            android.view.View incomingPlay=stage.getChildAt(7);
+            assertEquals(android.view.View.VISIBLE,incomingPlay.getVisibility());
+            assertEquals(following.getTranslationX(),incomingPlay.getTranslationX(),.01f);
             assertSame(initial,visible.getDrawable());
             assertSame(incoming,following.getDrawable());
             sendTouch(stage,android.view.MotionEvent.ACTION_CANCEL,200,90,down,down+120);
@@ -91,6 +100,8 @@ public class ViewerRenderingTest {
             assertEquals(1,committed[0]);
             assertSame(incoming,visible.getDrawable());
             assertEquals(0f,visible.getTranslationX(),.01f);
+            assertEquals(0f,play.getTranslationX(),.01f);
+            assertEquals(android.view.View.INVISIBLE,incomingPlay.getVisibility());
         }
     }
 
@@ -132,6 +143,13 @@ public class ViewerRenderingTest {
             assertEquals("播放视频",player.center.getContentDescription());
             preparedPlayer.release();
 
+            boolean details=activity.informationVisible;
+            assertTrue(player.video.performLongClick());
+            assertEquals(!details,activity.informationVisible);
+            assertTrue(player.controlsVisible());
+            assertTrue(stage.performLongClick());
+            assertEquals(details,activity.informationVisible);
+
             assertEquals(android.view.View.VISIBLE,player.controls.getVisibility());
             assertTrue(player.controls.getHeight()>0);
             float y=(player.controls.getTop()+player.controls.getBottom())/2f;
@@ -152,6 +170,43 @@ public class ViewerRenderingTest {
             android.content.Intent chooser=Shadows.shadowOf(activity).getNextStartedActivity();
             android.content.Intent shared=chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT);
             assertEquals("video/*",shared.getType());
+        }
+    }
+
+    @Test public void videoSeekPreviewFollowsTheThumbAndCommitsOnlyOnRelease(){
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        long id=testVideo(AppDatabase.get(context),"seek-preview.mp4");
+        android.content.Intent intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{id});
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            ViewerActivity activity=host.get();
+            VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
+            VideoSeekPreview preview=org.robolectric.util.ReflectionHelpers.getField(player,"seekPreview");
+            var shadow=Shadows.shadowOf(player.video);
+            shadow.setDuration(60000);
+            android.media.MediaPlayer mediaPlayer=new android.media.MediaPlayer();
+            shadow.getOnPreparedListener().onPrepared(mediaPlayer);
+            GalleryInteractionTest.layout(player.stage,720,960);
+            android.widget.SeekBar bar=(android.widget.SeekBar)player.controls.getChildAt(2);
+            float y=bar.getHeight()/2f;
+            long down=android.os.SystemClock.uptimeMillis();
+            sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,bar.getWidth()*.2f,y,down,down);
+            assertEquals(android.view.View.VISIBLE,preview.bubble.getVisibility());
+            float left=preview.bubble.getTranslationX();
+            sendTouch(bar,android.view.MotionEvent.ACTION_MOVE,bar.getWidth()*.7f,y,down,down+90);
+            assertTrue(preview.bubble.getTranslationX()>left);
+            int target=bar.getProgress()*60;
+            assertEquals(VideoPlayer.format(target),preview.time.getText().toString());
+            assertEquals(0,player.position());
+            sendTouch(bar,android.view.MotionEvent.ACTION_UP,bar.getWidth()*.7f,y,down,down+120);
+            assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
+            assertEquals(target,player.position());
+
+            down+=200;
+            sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,bar.getWidth()*.1f,y,down,down);
+            sendTouch(bar,android.view.MotionEvent.ACTION_CANCEL,bar.getWidth()*.1f,y,down,down+100);
+            assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
+            assertEquals(target,player.position());
+            mediaPlayer.release();
         }
     }
 
