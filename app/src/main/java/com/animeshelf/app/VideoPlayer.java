@@ -49,12 +49,13 @@ final class VideoPlayer {
     };
 
     private Uri source;
+    private MediaPlayer preparedPlayer;
     private boolean foreground,opened,prepared,wantsPlayback,dragging,buffering,failed,ended,hasStarted;
     private boolean frameRendered,previewSeek;
     boolean focusHeld;
     private boolean noisyRegistered;
     final AudioManager.OnAudioFocusChangeListener focusListener=change->{if(focusHeld&&change<0)pause();};
-    private int generation,resumePosition,seekTarget=-1,length;
+    private int generation,resumePosition,seekTarget=-1,seekInFlight=-1,length;
 
     private final Runnable hideControls=()->setControls(false);
     private final Runnable showLoading=()->setLoadingVisible(true);
@@ -218,12 +219,11 @@ final class VideoPlayer {
         video.setOnPreparedListener(player->{
             if(!current(token))return;
             prepared=true;
+            preparedPlayer=player;
+            seekTarget=seekInFlight=-1;
             length=Math.max(0,video.getDuration());
             player.setOnSeekCompleteListener(mp->{
-                if(current(token)){
-                    seekTarget=-1;
-                    updateTimeline();
-                }
+                if(current(token)&&mp==preparedPlayer)completeSeek(token);
             });
             setLoading(false);
             int start=resumePosition;
@@ -234,7 +234,7 @@ final class VideoPlayer {
         video.setOnCompletionListener(player->{
             if(!current(token))return;
             ended=true;
-            seekTarget=-1;
+            seekTarget=seekInFlight=-1;
             resumePosition=length;
             wantsPlayback=false;
             releaseFocus();
@@ -333,7 +333,9 @@ final class VideoPlayer {
     private int timelinePosition(int progress){return (int)((long)length*progress/TIMELINE_STEPS);}
 
     private void revealVideo(int token){
-        stage.postOnAnimation(()->{if(current(token)&&frameRendered)stage.revealVideo();});
+        stage.postOnAnimation(()->{
+            if(current(token)&&frameRendered&&seekInFlight<0)stage.revealVideo();
+        });
     }
 
     private void finishScrub(){
@@ -345,13 +347,30 @@ final class VideoPlayer {
     private void seekFromControls(int position){
         previewSeek=true;
         seekTo(position);
-        if(frameRendered)revealVideo(generation);
     }
 
     private void seekTo(int position){
+        if(preparedPlayer==null)return;
         seekTarget=Math.min(Math.max(position,0),length);
         ended=ended&&seekTarget==length;
-        video.seekTo(seekTarget);
+        if(seekInFlight<0)dispatchSeek();
+        updateTimeline();
+    }
+
+    private void dispatchSeek(){
+        seekInFlight=seekTarget;
+        try{
+            preparedPlayer.seekTo((long)seekInFlight,MediaPlayer.SEEK_CLOSEST);
+        }catch(IllegalStateException unavailable){
+            seekTarget=seekInFlight=-1;
+        }
+    }
+
+    private void completeSeek(int token){
+        if(seekInFlight<0)return;
+        if(seekInFlight!=seekTarget)dispatchSeek();
+        else seekTarget=seekInFlight=-1;
+        if(wantsPlayback||previewSeek||hasStarted)revealVideo(token);
         updateTimeline();
     }
 
@@ -420,8 +439,9 @@ final class VideoPlayer {
         handler.removeCallbacks(tick);
         handler.removeCallbacks(hideControls);
         prepared=frameRendered=previewSeek=false;
+        preparedPlayer=null;
         stage.coverVideo();
-        seekTarget=-1;
+        seekTarget=seekInFlight=-1;
         if(opened){
             opened=false;
             generation++;

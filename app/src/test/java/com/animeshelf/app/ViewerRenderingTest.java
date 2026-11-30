@@ -182,8 +182,8 @@ public class ViewerRenderingTest {
             VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
             VideoSeekPreview preview=org.robolectric.util.ReflectionHelpers.getField(player,"seekPreview");
             var shadow=Shadows.shadowOf(player.video);
-            shadow.setDuration(60000);
-            android.media.MediaPlayer mediaPlayer=new android.media.MediaPlayer();
+            shadow.setDuration(100000);
+            RecordingSeekPlayer mediaPlayer=new RecordingSeekPlayer();
             shadow.getOnPreparedListener().onPrepared(mediaPlayer);
             GalleryInteractionTest.layout(player.stage,720,960);
             android.widget.SeekBar bar=(android.widget.SeekBar)player.controls.getChildAt(2);
@@ -194,20 +194,52 @@ public class ViewerRenderingTest {
             float left=preview.bubble.getTranslationX();
             sendTouch(bar,android.view.MotionEvent.ACTION_MOVE,bar.getWidth()*.7f,y,down,down+90);
             assertTrue(preview.bubble.getTranslationX()>left);
-            int target=bar.getProgress()*60;
+            int target=bar.getProgress()*100;
             assertEquals(VideoPlayer.format(target),preview.time.getText().toString());
             assertEquals(0,player.position());
             sendTouch(bar,android.view.MotionEvent.ACTION_UP,bar.getWidth()*.7f,y,down,down+120);
             assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
             assertEquals(target,player.position());
+            assertEquals(java.util.List.of((long)target),mediaPlayer.targets);
+            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
 
             down+=200;
             sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,bar.getWidth()*.1f,y,down,down);
             sendTouch(bar,android.view.MotionEvent.ACTION_CANCEL,bar.getWidth()*.1f,y,down,down+100);
             assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
             assertEquals(target,player.position());
+
+            down+=200;
+            bar.layout(bar.getLeft(),bar.getTop(),bar.getLeft()+bar.getPaddingLeft()+1000+bar.getPaddingRight(),bar.getBottom());
+            float betweenKeyframes=bar.getPaddingLeft()+470;
+            sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,betweenKeyframes,y,down,down);
+            sendTouch(bar,android.view.MotionEvent.ACTION_UP,betweenKeyframes,y,down,down+100);
+            assertEquals(47000,player.position());
+            assertEquals(java.util.List.of((long)target),mediaPlayer.targets);
+            mediaPlayer.completeSeek();
+            assertEquals(java.util.List.of((long)target,47000L),mediaPlayer.targets);
+            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
+            assertEquals(47000,player.position());
+            player.video.seekTo(47000);
+            mediaPlayer.completeSeek();
+            assertEquals(47000,player.position());
             mediaPlayer.release();
         }
+    }
+
+    private static final class RecordingSeekPlayer extends android.media.MediaPlayer {
+        final java.util.List<Long> targets=new java.util.ArrayList<>();
+        int mode;
+        private OnSeekCompleteListener listener;
+
+        @Override public void seekTo(long position,int mode){
+            targets.add(position);
+            this.mode=mode;
+        }
+
+        @Override public void setOnSeekCompleteListener(OnSeekCompleteListener listener){this.listener=listener;}
+
+        void completeSeek(){listener.onSeekComplete(this);}
     }
 
     private static long testVideo(AppDatabase db,String name){
