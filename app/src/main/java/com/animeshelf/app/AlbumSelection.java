@@ -29,19 +29,20 @@ final class AlbumSelection {
     menu.setGroupDividerEnabled(true);
     Models.Album album=single();
     if(album!=null){
-        menu.add(1,10,0,"重命名相册").setOnMenuItemClickListener(item->{
+        if(album.smart)menu.add(1,14,0,"编辑规则").setOnMenuItemClickListener(item->AlbumUi.editRules(a,album.id));
+        menu.add(1,10,1,"重命名相册").setOnMenuItemClickListener(item->{
             AlbumUi.rename(a,album,refresh);
             return true;
         });
-        menu.add(1,11,1,"移动相册").setOnMenuItemClickListener(item->{
+        menu.add(1,11,2,"移动相册").setOnMenuItemClickListener(item->{
             AlbumDestinationActivity.open(a,album.id,false);
             return true;
         });
-        if(album.smart)menu.add(1,12,2,"固定为普通相册").setOnMenuItemClickListener(item->{
+        if(album.smart)menu.add(1,12,3,"固定为普通相册").setOnMenuItemClickListener(item->{
             AlbumUi.freeze(a,album,refresh);
             return true;
         });
-        else menu.add(1,13,2,"合并到其他普通相册").setOnMenuItemClickListener(item->{
+        else menu.add(1,13,3,"合并到其他普通相册").setOnMenuItemClickListener(item->{
             AlbumDestinationActivity.open(a,album.id,true);
             return true;
         });

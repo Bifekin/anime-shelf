@@ -24,6 +24,7 @@ public final class NavigationMenu {
         for(int i=0;i<filters.length;i++){LibraryQuery q=new LibraryQuery();q.filter=filters[i];result.put(destinations[i],q.count(db));}
         result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums WHERE parent_id IS NULL"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());return result;
     }
+    static final int TILE_LABEL_SP=12;
     private static final int BACKGROUND=0xff383838, DIVIDER=0xff505050;
     private static final int[] COLLECTIONS=BuildConfig.AUTO_TAG
             ?new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS}
@@ -189,7 +190,7 @@ public final class NavigationMenu {
         TextView label=new TextView(activity);
         label.setText(LABELS[index]);
         label.setTextColor(textColor);
-        label.setTextSize(tile?12:15);
+        label.setTextSize(tile?TILE_LABEL_SP:15);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams labelSize=new LinearLayout.LayoutParams(tile?-1:0,-2,tile?0:1);
         if(tile)labelSize.topMargin=Ui.dp(activity,5);

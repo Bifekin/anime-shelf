@@ -298,7 +298,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         Models.Album album=AlbumRules.definition(db,id);if(album==null)return;
         menu.getMenu().setGroupDividerEnabled(true);
         if(!album.smart)AlbumUi.memberItems(this,menu.getMenu(),id);
-        if(album.smart)menu.getMenu().add(2,34,10,"编辑规则").setOnMenuItemClickListener(item->{startActivity(new Intent(this,SmartAlbumActivity.class).putExtra("albumId",id));return true;});
+        if(album.smart)menu.getMenu().add(2,34,10,"编辑规则").setOnMenuItemClickListener(item->AlbumUi.editRules(this,id));
         AlbumUi.createItems(this,menu.getMenu().addSubMenu(2,35,12,"新建子相册"),id,this::showChildren);
     }
 

@@ -57,6 +57,23 @@ final class Bookmarks {
         return ordered;
     }
 
+    static String displayName(Row row){
+        String name=row.name();
+        LibraryQuery query=row.query();
+        if(!"folder".equals(query.mode))return name;
+        String key=query.folder;
+        int separator=key.indexOf('|');
+        String path=key.substring(separator+1);
+        String label=name.replaceFirst("/+$","");
+        if(!label.equals(key)&&!label.equals(path)
+                &&!(label.startsWith("/")&&(label.equals(SmartValues.folderLabel(key))
+                        ||!path.isEmpty()&&label.endsWith("/"+path))))return name;
+        if(!path.isEmpty())return FolderUtils.name(path);
+        if(separator<0)return name;
+        String volume=key.substring(0,separator);
+        return "primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;
+    }
+
     static List<Card> cards(AppDatabase db){
         List<Row> bookmarks=rows(db.getReadableDatabase());
         Map<String,Models.FolderNode> folders=new HashMap<>();

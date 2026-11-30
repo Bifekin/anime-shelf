@@ -48,6 +48,17 @@ public class LibraryNavigationRegressionTest {
         assertNotNull(db.getMedia(media));
     }
 
+    @Test public void folderBookmarkCaptionsShortenPathsAndPreserveAliases(){
+        LibraryQuery folder=FolderSelection.query("primary|Pictures/Reference/Anime",false);
+        for(String path:List.of("/storage/emulated/0/Pictures/Reference/Anime/",
+                "Pictures/Reference/Anime","primary|Pictures/Reference/Anime")){
+            assertEquals("Anime",Bookmarks.displayName(new Bookmarks.Row(1,path,folder)));
+        }
+        assertEquals("待整理 / 本周",Bookmarks.displayName(new Bookmarks.Row(1,"待整理 / 本周",folder)));
+        LibraryQuery root=FolderSelection.query("primary|",true);
+        assertEquals("内部存储",Bookmarks.displayName(new Bookmarks.Row(2,"primary|",root)));
+    }
+
     @Test public void bookmarkIdentitySurvivesRenamingAndLegacyDuplicates(){
         LibraryQuery folder=FolderSelection.query("primary|Pictures",true);
         LibraryQuery another=RatingBrowser.query(5);

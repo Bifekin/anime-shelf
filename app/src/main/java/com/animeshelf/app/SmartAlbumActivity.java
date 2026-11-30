@@ -17,7 +17,14 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         if(albumId>0&&(album==null||!album.smart)){Ui.toast(this,"智能相册已不存在");finish();return;}
         parentId=album==null?(getIntent().getLongExtra("parentId",0)>0?getIntent().getLongExtra("parentId",0):null):album.parentId;
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);
-        LinearLayout toolbar=Ui.toolbar(this,"智能相册",null,null);ImageButton pageMore=ToolbarIcons.button(this,"more","智能相册更多操作",()->{});pageMore.setOnClickListener(v->pageMenu(v));toolbar.addView(pageMore);toolbar.addView(ToolbarIcons.button(this,"check","保存智能相册",this::save));toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());root.addView(toolbar);Ui.blueChrome(this,root);
+        LinearLayout toolbar=Ui.toolbar(this,"智能相册",null,null);
+        toolbar.addView(ToolbarIcons.button(this,"check","保存智能相册",this::save));
+        ImageButton pageMore=ToolbarIcons.button(this,"more","智能相册更多操作",()->{});
+        pageMore.setOnClickListener(v->pageMenu(v));
+        toolbar.addView(pageMore);
+        toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());
+        root.addView(toolbar);
+        Ui.blueChrome(this,root);
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(this,12),Ui.dp(this,12),Ui.dp(this,12),Ui.dp(this,24));scroll.addView(body);
         TextView nameLabel=Ui.muted(this,"智能相册名称：");nameLabel.setTextSize(12);body.addView(nameLabel);
         name=new EditText(this);name.setTextSize(16);name.setMinimumHeight(Ui.dp(this,48));name.setSingleLine(true);name.setHint("相册名称");name.setTextColor(getColor(R.color.text));

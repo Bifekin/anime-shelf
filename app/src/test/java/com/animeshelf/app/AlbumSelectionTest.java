@@ -36,7 +36,7 @@ public class AlbumSelectionTest {
    assertEquals("恢复默认缩略图",menu.getMenu().findItem(2).getTitle());
    assertNotEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(3).getGroupId());
    menu.dismiss();s.toggle(b.adapter.getItem(1));
-   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());assertNull(b.adapter.getView(0,selected,b.grid).getForeground());
+   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(14));assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());assertNull(b.adapter.getView(0,selected,b.grid).getForeground());
   }
  }
  @Test public void managementRenamesBothAlbumTypesAndMoveUsesTheAlbumPicker()throws Exception{
@@ -45,10 +45,18 @@ public class AlbumSelectionTest {
    for(long id:new long[]{f.album,smart}){
     s.toggle(f.db.getAlbum(id));
     PopupMenu popup=s.menu();Menu menu=popup.getMenu();
-    assertEquals("重命名相册",menu.getItem(0).getTitle());
-    assertEquals("移动相册",menu.getItem(1).getTitle());
-    assertEquals(id==smart?"固定为普通相册":"合并到其他普通相册",menu.getItem(2).getTitle());
-    assertFalse(menu.getItem(0).hasSubMenu());
+    int offset=id==smart?1:0;
+    if(id==smart){
+     assertEquals("编辑规则",menu.getItem(0).getTitle());
+     assertTrue(menu.performIdentifierAction(14,0));
+     Intent editor=Shadows.shadowOf(a).getNextStartedActivity();
+     assertEquals(SmartAlbumActivity.class.getName(),editor.getComponent().getClassName());
+     assertEquals(smart,editor.getLongExtra("albumId",0));
+    }else assertNull(menu.findItem(14));
+    assertEquals("重命名相册",menu.getItem(offset).getTitle());
+    assertEquals("移动相册",menu.getItem(offset+1).getTitle());
+    assertEquals(id==smart?"固定为普通相册":"合并到其他普通相册",menu.getItem(offset+2).getTitle());
+    assertFalse(menu.getItem(offset).hasSubMenu());
     assertTrue(menu.performIdentifierAction(10,0));
     AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
     EditText name=input(dialog.getWindow().getDecorView());assertNotNull(name);name.setCursorVisible(false);
@@ -102,7 +110,13 @@ public class AlbumSelectionTest {
  }
  @Test public void ruleEditorHasSeparatedRowsAndOnlyTwelveNewRuleCategories(){
   try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-   SmartAlbumActivity a=h.get();a.name.setCursorVisible(false);a.editor.add(new SmartRule.Condition("rating","gte","4"));assertTrue(a.editor.cs.get(0).root.getBackground() instanceof SmartAlbumActivity.RuleDivider);assertTrue(a.editor.root.indexOfChild(a.editor.children)>a.editor.root.indexOfChild(a.editor.root.findViewWithTag("smartGroupActions")));SmartAlbumActivity.ConditionForm form=a.new ConditionForm(new SmartRule.Condition("folder","in",""));assertEquals(15,form.field.getCount());assertEquals("文件夹",form.field.getItemAtPosition(0));assertEquals("嵌套文件夹",form.field.getItemAtPosition(1));assertEquals("来源相册",form.field.getItemAtPosition(2));assertEquals("图库范围",form.field.getItemAtPosition(3));assertEquals("包括",form.op.getItemAtPosition(0));assertEquals("选择文件夹",form.choose.getText().toString());SmartAlbumActivity.ConditionForm legacy=a.new ConditionForm(new SmartRule.Condition("cameraModel","eq","旧型号"));assertEquals("cameraModel",legacy.value().field);assertEquals("旧型号",legacy.value().value);
+   SmartAlbumActivity a=h.get();
+   View title=ActivitySmokeTest.text(a.getWindow().getDecorView(),"智能相册");
+   assertNotNull(title);
+   LinearLayout toolbar=(LinearLayout)title.getParent();
+   assertEquals("保存智能相册",toolbar.getChildAt(toolbar.getChildCount()-2).getContentDescription());
+   assertEquals("智能相册更多操作",toolbar.getChildAt(toolbar.getChildCount()-1).getContentDescription());
+   a.name.setCursorVisible(false);a.editor.add(new SmartRule.Condition("rating","gte","4"));assertTrue(a.editor.cs.get(0).root.getBackground() instanceof SmartAlbumActivity.RuleDivider);assertTrue(a.editor.root.indexOfChild(a.editor.children)>a.editor.root.indexOfChild(a.editor.root.findViewWithTag("smartGroupActions")));SmartAlbumActivity.ConditionForm form=a.new ConditionForm(new SmartRule.Condition("folder","in",""));assertEquals(15,form.field.getCount());assertEquals("文件夹",form.field.getItemAtPosition(0));assertEquals("嵌套文件夹",form.field.getItemAtPosition(1));assertEquals("来源相册",form.field.getItemAtPosition(2));assertEquals("图库范围",form.field.getItemAtPosition(3));assertEquals("包括",form.op.getItemAtPosition(0));assertEquals("选择文件夹",form.choose.getText().toString());SmartAlbumActivity.ConditionForm legacy=a.new ConditionForm(new SmartRule.Condition("cameraModel","eq","旧型号"));assertEquals("cameraModel",legacy.value().field);assertEquals("旧型号",legacy.value().value);
   }
  }
  @Test public void selectionActionsChangeOnlyAlbumDataAndDeleteRequiresConfirmation()throws Exception{
