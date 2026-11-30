@@ -121,13 +121,13 @@ public final class AssistScanService extends Service {
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0;
         byte[] buffer=new byte[128*1024];TagInference model=null;
         try{
-            for(int start=0;!stop.getAsBoolean();start+=48){
-                List<Models.MediaItem> page=ids==null?store.missing(query,last,ceiling):start>=ids.size()?Collections.emptyList():
-                        store.index.media(ids.subList(start,Math.min(start+48,ids.size())));
-                if(ids!=null&&start>=ids.size()||ids==null&&page.isEmpty())break;
+            for(int start=0;!stop.getAsBoolean()&&(ids==null||start<ids.size());start+=BulkMetadataEdit.PAGE){
+                List<Models.MediaItem> page=ids==null?store.missing(query,last,ceiling):
+                        store.missing(ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size())));
+                if(ids==null&&page.isEmpty())break;
                 for(Models.MediaItem m:page){
                     last=m.id;if(stop.getAsBoolean())break;
-                    if(ids!=null&&store.score(m.id)!=null)continue;
+
                     if(!AutoTagScanService.waitForIdle(this,stop))break;
                     Uri input=Uri.parse(m.uri);String digest;
                     try{digest=AutoTagModel.digest(this,input,stop,buffer);}

@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.view.*;
 import android.widget.*;
+import java.io.File;
 import java.util.*;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -247,6 +248,73 @@ public class AssistReviewTest {
         }
         throw new AssertionError("找不到推荐标签 "+label);
     }
+    @Test public void batchesReadOnlyLiveScoresAndKeepTagExclusions()throws Exception{
+        Models.MediaItem a=image("cached","blue_sky=240"),b=image("changed","blue_sky=240");
+        long tag=db.createTag("蓝天");
+        db.addTagToMedia(a.id,tag,"MANUAL",1);
+        store.index.exclude(tag,List.of(a),false);
+        store.reject("blue_sky",0,List.of(a),false);
+        db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{b.id});
+
+        AssistStore.RecommendationBatch batch=store.recommendationBatch(List.of(a,b));
+        assertEquals(Set.of(a.id),batch.scores().keySet());
+        assertEquals(Set.of(tag),batch.tags().get(a.id));
+        assertEquals(Set.of(tag),batch.excluded().get(a.id));
+        assertEquals(Set.of("blue_sky"),batch.rejected().get(a.id));
+        assertEquals(List.of(b.id),store.missing(List.of(a.id,b.id)).stream().map(item->item.id).toList());
+        assertArrayEquals(new int[]{2,1},store.counts(List.of(a.id,b.id)));
+
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        AssistRank.Result ranked=AssistRecommendationCache.recommend(context,store,features,List.of(a,b),()->false);
+        assertEquals(1,ranked.indexed);
+        assertTrue(ranked.known.isEmpty());
+        assertFalse(new File(context.getCacheDir(),"assist-summary-HARUKA.bin").exists());
+    }
+
+    @Test public void largeSummaryReopensFromDiskAndUpdatesAfterTheLibraryChanges()throws Exception{
+        Models.MediaItem a=image("first-page","blue_sky=240","hatsune_miku=229","rating_e=200");
+        long sky=db.createTag("蓝天");
+        var sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(int i=0;i<520;i++){
+                android.content.ContentValues row=new android.content.ContentValues();
+                row.put("uri","content://test/uncached/"+i);
+                row.put("name","uncached-"+i);
+                long id=sql.insertOrThrow("media",null,row);
+                Models.MediaItem item=new Models.MediaItem();item.id=id;images.add(item);
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        Models.MediaItem last=image("last-page","blue_sky=200");
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        AssistRank.Result cold=AssistRecommendationCache.recommend(context,store,features,images,()->false);
+        assertEquals(2,cold.indexed);
+        assertEquals(Map.of(a.id,240,last.id,200),cold.known.get(0).scores);
+        assertTrue(new File(context.getCacheDir(),"assist-summary-HARUKA.bin").length()>0);
+
+        java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+        AssistRank.Result warm=AssistRecommendationCache.recommend(context,store,features,images,()->{
+            checks.incrementAndGet();return false;
+        });
+        assertTrue("Cache hit should not re-rank images",checks.get()<=2);
+        assertEquals(cold.indexed,warm.indexed);
+        assertEquals(cold.known.get(0).scores,warm.known.get(0).scores);
+        assertSame(cold.characters.get(0).feature,warm.characters.get(0).feature);
+        assertSame(cold.ratings.get(0).feature,warm.ratings.get(0).feature);
+
+        String stamp=AssistRecommendationCache.revision(sql);
+        db.addTagToMedia(a.id,sky,"MANUAL",1);
+        assertNotEquals(stamp,AssistRecommendationCache.revision(sql));
+        AssistRank.Result changed=AssistRecommendationCache.recommend(context,store,features,images,()->false);
+        assertEquals(Set.of(last.id),changed.known.get(0).scores.keySet());
+
+        sql.execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{last.id});
+        AssistRank.Result stale=AssistRecommendationCache.recommend(context,store,features,images,()->false);
+        assertEquals(1,stale.indexed);
+        assertTrue(stale.known.isEmpty());
+    }
+
     @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{
         image("read-error","kimono=240");select();
         var sql=db.getWritableDatabase();

@@ -130,8 +130,24 @@ final class AssistStore {
         if(data[0]==0)return data.length==length+1?Arrays.copyOfRange(data,1,data.length):null;
         if(data[0]!=1)return null;
         Inflater inflater=new Inflater();
-        try{inflater.setInput(data,1,data.length-1);byte[] raw=new byte[length];int n=inflater.inflate(raw);return n==length&&inflater.finished()?raw:null;}
-        catch(DataFormatException error){return null;}finally{inflater.end();}
+        byte[] raw=new byte[length];
+        try{return unpackInto(data,raw,inflater)?raw:null;}
+        finally{inflater.end();}
+    }
+
+    static boolean unpackInto(byte[] data,byte[] raw,Inflater inflater){
+        if(data==null||data.length<2)return false;
+        if(data[0]==0){
+            if(data.length!=raw.length+1)return false;
+            System.arraycopy(data,1,raw,0,raw.length);
+            return true;
+        }
+        if(data[0]!=1)return false;
+        try{
+            inflater.reset();
+            inflater.setInput(data,1,data.length-1);
+            return inflater.inflate(raw)==raw.length&&inflater.finished();
+        }catch(DataFormatException error){return false;}
     }
     boolean cache(Models.MediaItem item,String digest,byte[] packed,String token){
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
@@ -152,6 +168,33 @@ final class AssistStore {
             return c.moveToFirst()?c.getBlob(0):null;
         }
     }
+    record RecommendationBatch(Map<Long,byte[]> scores,Map<Long,Set<Long>> tags,
+                               Map<Long,Set<Long>> excluded,Map<Long,Set<String>> rejected) {}
+
+    RecommendationBatch recommendationBatch(List<Models.MediaItem> media){
+        String[] args=media.stream().map(item->String.valueOf(item.id)).toArray(String[]::new);
+        Map<Long,byte[]> scores=new HashMap<>();
+        try(Cursor rows=db().rawQuery("SELECT m.id,w.scores FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+                +" AND w.media_id IS NOT NULL AND m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+            while(rows.moveToNext())scores.put(rows.getLong(0),rows.getBlob(1));
+        }
+        if(scores.isEmpty())return new RecommendationBatch(scores,Map.of(),Map.of(),Map.of());
+        args=scores.keySet().stream().map(String::valueOf).toArray(String[]::new);
+        String in=" WHERE media_id IN("+BulkMetadataEdit.marks(args.length)+")";
+        return new RecommendationBatch(scores,relations("media_tags","tag_id",in,args,rows->rows.getLong(1)),
+                relations("autotag_excluded","tag_id",in,args,rows->rows.getLong(1)),
+                relations("assist_rejected","feature",in,args,rows->rows.getString(1)));
+    }
+
+    private <T> Map<Long,Set<T>> relations(String table,String column,String where,String[] args,
+                                         java.util.function.Function<Cursor,T> read){
+        Map<Long,Set<T>> result=new HashMap<>();
+        try(Cursor rows=db().rawQuery("SELECT media_id,"+column+" FROM "+table+where,args)){
+            while(rows.moveToNext())result.computeIfAbsent(rows.getLong(0),id->new HashSet<>()).add(read.apply(rows));
+        }
+        return result;
+    }
+
     byte[] cachedScore(long id){
         try(Cursor c=library.getReadableDatabase().rawQuery("SELECT w.scores FROM "+engine.table+" w JOIN media m ON "+revision(engine)
                 +" WHERE m.id=? AND m.is_video=0",new String[]{""+id})){
@@ -160,7 +203,7 @@ final class AssistStore {
     }
     int[] counts(LibraryQuery q){
         SmartRule.Sql s=index.scope(q);
-        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+join()+" WHERE "+s.where,AutoTagStore.args(s))){
+        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.media_id) FROM media m"+join()+" WHERE "+s.where,AutoTagStore.args(s))){
             c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
         }
     }
@@ -168,11 +211,16 @@ final class AssistStore {
         int[] result=new int[2];
         for(int i=0;i<ids.size();i+=BulkMetadataEdit.PAGE){
             List<Long> part=ids.subList(i,Math.min(i+BulkMetadataEdit.PAGE,ids.size()));
-            try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.scores) FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+            try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(w.media_id) FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
                     +" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",part.stream().map(String::valueOf).toArray(String[]::new))){
                 c.moveToFirst();result[0]+=c.getInt(0);result[1]+=c.getInt(1);
             }
         }return result;
+    }
+    List<Models.MediaItem> missing(List<Long> ids){
+        return library.rawMedia("SELECT m.* FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+                        +" AND w.media_id IS NULL AND m.id IN("+BulkMetadataEdit.marks(ids.size())+")",
+                ids.stream().map(String::valueOf).toArray(String[]::new));
     }
     List<Models.MediaItem> missing(LibraryQuery q,long after,long ceiling){
         SmartRule.Sql s=index.scope(q);

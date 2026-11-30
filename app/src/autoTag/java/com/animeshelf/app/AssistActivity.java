@@ -153,20 +153,24 @@ public final class AssistActivity extends BaseGalleryActivity {
             retry.setEnabled(false);
         }
         updateScanAction();
-        int request=++generation;
+        int request=++generation, sorting=recommendationSort;
         AssistStore currentStore=store;
         TaskUi.worker.execute(()->{
+            if(request!=generation)return;
             try{
                 List<AssistRank.Feature> currentFeatures=AssistRank.load(this,currentStore.engine);
                 List<Models.MediaItem> current=currentStore.index.media(ids);
-                AssistRank.Result found=AssistRank.recommend(currentStore,currentFeatures,current,()->request!=generation);
+                AssistRank.Result found=AssistRecommendationCache.recommend(this,currentStore,currentFeatures,current,()->request!=generation);
+                if(request!=generation)return;
+                AssistRank.order(found,sorting);
                 List<AssistStore.Rejection> exclusions=currentStore.rejections(current,currentFeatures);
                 List<AssistStore.Ignore> global=currentStore.ignores();
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 runOnUiThread(()->{if(alive()&&request==generation){
                     readFailed=false;
                     retry.setVisibility(View.GONE);
-                    syncGlobalIgnores(global,found.links);images=current;result=found;AssistRank.order(result,recommendationSort);rejected=exclusions;
+                    if(sorting!=recommendationSort)AssistRank.order(found,recommendationSort);
+                    syncGlobalIgnores(global,found.links);images=current;result=found;rejected=exclusions;
                     render();showProgress(job);
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){

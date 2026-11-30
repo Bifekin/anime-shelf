@@ -293,7 +293,8 @@ public class AssistFlowTest {
             ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 2");
             ActivitySmokeTest.drain();AlertDialog grid=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
-            matches.performItemClick(null,1,b.id);AssistReviewTest.action("加入本批");
+            assertTrue(matches.getOnItemLongClickListener().onItemLongClick(matches,null,1,b.id));
+            AssistReviewTest.action("加入本批");
             assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
             AssistReviewTest.description(root,"应用已确认标签").performClick();ActivitySmokeTest.drain();
             AlertDialog apply=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
