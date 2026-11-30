@@ -50,6 +50,50 @@ public class ViewerRenderingTest {
             expected[0]=a;pager.neighbors(true,false,a,null);pager.go(-1);pager.animator.end();assertEquals(0,count[0]);assertSame(a,pager.image.getDrawable());assertNull(pager.arrivingPreview());assertEquals(0,pager.image.getTranslationX(),.01f);
         }
     }
+    @Test public void videoSwipeSlidesBothPreviewsAndKeepsTheIncomingPosterAtRest(){
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var activity=host.get();
+            VideoStage stage=new VideoStage(activity,null);
+            android.view.SurfaceView surface=new android.view.SurfaceView(activity);
+            stage.addView(surface,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            stage.mountPreviews(surface);
+            stage.setOnClickListener(v->{});
+            activity.setContentView(stage);
+            GalleryInteractionTest.layout(stage,400,800);
+            BitmapDrawable initial=drawable(360,640),incoming=drawable(640,360);
+            stage.bindPoster(initial);
+            stage.neighbors(false,null,true,incoming);
+            int[] committed={0};
+            stage.pageWith(delta->{
+                committed[0]=delta;
+                assertSame(incoming,stage.arrivingPreview());
+                stage.bindPoster(stage.arrivingPreview());
+            },null);
+            var visible=(android.widget.ImageView)stage.getChildAt(2);
+            var following=(android.widget.ImageView)stage.getChildAt(3);
+            long down=android.os.SystemClock.uptimeMillis();
+            sendTouch(stage,android.view.MotionEvent.ACTION_DOWN,320,90,down,down);
+            sendTouch(stage,android.view.MotionEvent.ACTION_MOVE,200,90,down,down+90);
+            assertEquals(0,committed[0]);
+            assertEquals(-120f,visible.getTranslationX(),.01f);
+            assertEquals(stage.getWidth()-120f,following.getTranslationX(),.01f);
+            assertSame(initial,visible.getDrawable());
+            assertSame(incoming,following.getDrawable());
+            sendTouch(stage,android.view.MotionEvent.ACTION_CANCEL,200,90,down,down+120);
+            finishVideoSlide(stage);
+            assertEquals(0,committed[0]);
+            assertSame(initial,visible.getDrawable());
+            assertEquals(0f,visible.getTranslationX(),.01f);
+
+            swipe(stage,320,90,80,90);
+            assertEquals(0,committed[0]);
+            finishVideoSlide(stage);
+            assertEquals(1,committed[0]);
+            assertSame(incoming,visible.getDrawable());
+            assertEquals(0f,visible.getTranslationX(),.01f);
+        }
+    }
+
     @Test public void videoSurfaceSwipesBothDirectionsWhileTimelineKeepsItsTouch(){
         android.content.Context context=RuntimeEnvironment.getApplication();
         AppDatabase db=AppDatabase.get(context);
@@ -63,15 +107,31 @@ public class ViewerRenderingTest {
             assertEquals("clip-b.mp4",videoTitle(activity));
 
             swipe(stage,320,90,80,90);
+            assertEquals("clip-b.mp4",videoTitle(activity));
+            finishVideoSlide(stage);
             GalleryInteractionTest.layout(stage,400,800);
             assertEquals("clip-c.mp4",videoTitle(activity));
             swipe(stage,320,90,80,90);
+            finishVideoSlide(stage);
             assertEquals("clip-c.mp4",videoTitle(activity));
-            swipe(stage,80,90,320,90);
-            GalleryInteractionTest.layout(stage,400,800);
-            assertEquals("clip-b.mp4",videoTitle(activity));
 
             VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
+            android.media.MediaPlayer preparedPlayer=new android.media.MediaPlayer();
+            var shadow=Shadows.shadowOf(player.video);
+            shadow.setDuration(120000);
+            shadow.getOnPreparedListener().onPrepared(preparedPlayer);
+            player.center.performClick();
+            assertTrue(player.wantsPlayback());
+            swipe(stage,80,90,320,90);
+            finishVideoSlide(stage);
+            GalleryInteractionTest.layout(stage,400,800);
+            assertEquals("clip-b.mp4",videoTitle(activity));
+            assertFalse(player.wantsPlayback());
+            assertFalse(player.video.isPlaying());
+            assertEquals(0,player.position());
+            assertEquals("播放视频",player.center.getContentDescription());
+            preparedPlayer.release();
+
             assertEquals(android.view.View.VISIBLE,player.controls.getVisibility());
             assertTrue(player.controls.getHeight()>0);
             float y=(player.controls.getTop()+player.controls.getBottom())/2f;
@@ -81,6 +141,7 @@ public class ViewerRenderingTest {
             assertEquals("clip-b.mp4",videoTitle(activity));
 
             activity.findViewById(R.id.btnPrev).performClick();
+            finishVideoSlide(stage);
             assertEquals("clip-a.mp4",videoTitle(activity));
 
             activity.more();
@@ -107,15 +168,23 @@ public class ViewerRenderingTest {
         return ((android.widget.TextView)activity.findViewById(R.id.title)).getText().toString();
     }
 
+    private static void finishVideoSlide(VideoStage stage){
+        assertNotNull(stage.animation);
+        stage.animation.end();
+    }
+
+    private static void sendTouch(android.view.View stage,int action,float x,float y,long down,long eventTime){
+        android.view.MotionEvent event=android.view.MotionEvent.obtain(down,eventTime,action,x,y,0);
+        try{stage.dispatchTouchEvent(event);}finally{event.recycle();}
+    }
+
     private static void swipe(android.view.View stage,float fromX,float fromY,float toX,float toY){
         long down=android.os.SystemClock.uptimeMillis();
         float[] xs={fromX,(fromX+toX)/2,toX};
         float[] ys={fromY,(fromY+toY)/2,toY};
         int[] actions={android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_MOVE,android.view.MotionEvent.ACTION_UP};
-        for(int step=0;step<actions.length;step++){
-            android.view.MotionEvent event=android.view.MotionEvent.obtain(down,down+step*90,actions[step],xs[step],ys[step],0);
-            try{stage.dispatchTouchEvent(event);}finally{event.recycle();}
-        }
+        for(int step=0;step<actions.length;step++)
+            sendTouch(stage,actions[step],xs[step],ys[step],down,down+step*90);
     }
 
     @Test public void fullDecodeWaitsForTheFingerToLeaveThePager()throws Exception{

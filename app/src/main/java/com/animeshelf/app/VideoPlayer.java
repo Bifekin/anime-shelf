@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -48,6 +49,7 @@ final class VideoPlayer {
 
     private Uri source;
     private boolean foreground,opened,prepared,wantsPlayback,dragging,buffering,failed,ended,hasStarted;
+    private boolean frameRendered,previewSeek;
     boolean focusHeld;
     private boolean noisyRegistered;
     final AudioManager.OnAudioFocusChangeListener focusListener=change->{if(focusHeld&&change<0)pause();};
@@ -82,6 +84,7 @@ final class VideoPlayer {
         video.setContentDescription("视频，左右滑动切换媒体");
         video.setOnClickListener(view->tap.run());
 
+        stage.mountPreviews(video);
         center=new ViewerButton(activity);
         stage.addView(center,new FrameLayout.LayoutParams(Ui.dp(activity,72),Ui.dp(activity,72),Gravity.CENTER));
         center.setBackground(Ui.roundRect(0xaa000000,Ui.dp(activity,36)));
@@ -116,7 +119,7 @@ final class VideoPlayer {
             }
             @Override public void onStopTrackingTouch(SeekBar bar){
                 dragging=false;
-                if(prepared)seekTo(timelinePosition(bar.getProgress()));
+                if(prepared)seekFromControls(timelinePosition(bar.getProgress()));
                 refreshTimers();
             }
             @Override public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
@@ -124,7 +127,7 @@ final class VideoPlayer {
                 int position=timelinePosition(progress);
                 if(dragging)setTime(elapsed,position);
                 else{
-                    seekTo(position);
+                    seekFromControls(position);
                     refreshTimers();
                 }
             }
@@ -169,7 +172,8 @@ final class VideoPlayer {
         }
     }
 
-    void bind(Models.MediaItem item,int position,boolean play){
+    void bind(Models.MediaItem item,int position,boolean play,Drawable poster){
+        stage.bindPoster(poster);
         releaseDecoder();
         source=item.offline?null:Uri.parse(item.uri);
         stage.setVisibility(View.VISIBLE);
@@ -190,7 +194,7 @@ final class VideoPlayer {
     private void openSource(){
         opened=true;
         int token=++generation;
-        setLoading(true);
+        setLoading(wantsPlayback);
         video.setOnPreparedListener(player->{
             if(!current(token))return;
             prepared=true;
@@ -203,7 +207,7 @@ final class VideoPlayer {
             });
             setLoading(false);
             int start=resumePosition;
-            if(start>0||!wantsPlayback&&length>1)seekTo(Math.max(1,start));
+            if(start>0)seekTo(start);
             if(wantsPlayback)startPlayback();
             else updateButtons();
         });
@@ -220,7 +224,11 @@ final class VideoPlayer {
         video.setOnInfoListener((player,what,extra)->{
             if(!current(token))return false;
             if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START)setLoading(wantsPlayback);
-            else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END||what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)setLoading(false);
+            else if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
+                frameRendered=true;
+                setLoading(false);
+                if(wantsPlayback||previewSeek||hasStarted)revealVideo(token);
+            }else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END)setLoading(false);
             else return false;
             return true;
         });
@@ -276,7 +284,7 @@ final class VideoPlayer {
             failed=false;
             openSource();
         }else if(prepared)startPlayback();
-        else updateButtons();
+        else setLoading(true);
     }
 
     private void startPlayback(){
@@ -297,11 +305,22 @@ final class VideoPlayer {
         if(ended||length>0&&position()>=length)seekTo(0);
         video.start();
         hasStarted=true;
+        if(frameRendered)revealVideo(generation);
         owner.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setControls(true);
     }
 
     private int timelinePosition(int progress){return (int)((long)length*progress/TIMELINE_STEPS);}
+
+    private void revealVideo(int token){
+        stage.postOnAnimation(()->{if(current(token)&&frameRendered)stage.revealVideo();});
+    }
+
+    private void seekFromControls(int position){
+        previewSeek=true;
+        seekTo(position);
+        if(frameRendered)revealVideo(generation);
+    }
 
     private void seekTo(int position){
         seekTarget=Math.min(Math.max(position,0),length);
@@ -364,6 +383,7 @@ final class VideoPlayer {
     }
 
     void onStop(){
+        stage.cancelPaging();
         if(source!=null)releaseDecoder();
     }
 
@@ -371,7 +391,8 @@ final class VideoPlayer {
         releaseFocus();
         handler.removeCallbacks(tick);
         handler.removeCallbacks(hideControls);
-        prepared=false;
+        prepared=frameRendered=previewSeek=false;
+        stage.coverVideo();
         seekTarget=-1;
         if(opened){
             opened=false;
@@ -387,6 +408,8 @@ final class VideoPlayer {
         if(stage.getVisibility()==View.GONE)return;
         source=null;
         wantsPlayback=false;
+        stage.bindPoster(null);
+        stage.neighbors(false,null,false,null);
         releaseDecoder();
         stage.setVisibility(View.GONE);
         video.setVisibility(View.GONE);

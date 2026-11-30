@@ -78,7 +78,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
         image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
-        videoPlayer=new VideoPlayer(this,this::move,this::toggleVideoControls);
+        videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls);
         if(savedInstanceState!=null){
             restoredVideoId=savedInstanceState.getLong("videoId",0);
             restoredVideoPosition=savedInstanceState.getInt("videoPosition",0);
@@ -146,12 +146,17 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(ids==null||ids.length==0||delta==0)return;
         int next=index+delta;
         if(next<0||next>=ids.length)return;
-        if(media!=null&&media.video){
-            boolean continuePlayback=videoPlayer.wantsPlayback();
-            index=next;
-            load(continuePlayback);
-        }else if(Math.abs(delta)==1)pager.go(delta);
+        if(media!=null&&media.video&&Math.abs(delta)==1)videoPlayer.stage.go(delta);
+        else if(Math.abs(delta)==1)pager.go(delta);
         else{index=next;load();}
+    }
+
+    private void commitVideoPage(int delta){
+        if(media==null||!media.video||ids==null)return;
+        int next=index+delta;
+        if(next<0||next>=ids.length)return;
+        index=next;
+        load();
     }
 
     private void toggleVideoControls(){
@@ -168,9 +173,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     void showControls(boolean visible){controlsVisible=visible;if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
-    private void load(){load(false);}
-
-    private void load(boolean continuePlayback){
+    private void load(){
         Models.MediaItem previous=media;
         media=viewerItem(ids[index]);
         actionsEnabled(media!=null);
@@ -188,17 +191,14 @@ public class ViewerActivity extends BaseGalleryActivity {
         fav.setText(media.favorite ? "♥" : "♡");
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
         rating.setText(media.rating == 0 ? "☆" : "★" + media.rating);
-        if(media.video){
-            before=after=null;
-            previews.retain(List.of());
-        }else{
-            before=index>0?viewerItem(ids[index-1]):null;
-            after=index+1<ids.length?viewerItem(ids[index+1]):null;
-            previews.retain(java.util.Arrays.asList(media,before,after));
-            updatePreviews();
-        }
+        before=index>0?viewerItem(ids[index-1]):null;
+        after=index+1<ids.length?viewerItem(ids[index+1]):null;
+        previews.retain(java.util.Arrays.asList(media,before,after));
         String version=ViewerPreviews.key(media);
-        if(version.equals(displayedVersion)&&fullLoaded&&!media.offline)return;
+        if(version.equals(displayedVersion)&&fullLoaded&&!media.offline){updatePreviews();return;}
+        android.graphics.drawable.Drawable initial=previous!=null&&previous.video
+                ?videoPlayer.stage.arrivingPreview():pager.arrivingPreview();
+        if(initial==null)initial=previewOf(media);
         displayedVersion=version;
         fullLoaded=false;
         progress.setVisibility(View.GONE);
@@ -211,14 +211,14 @@ public class ViewerActivity extends BaseGalleryActivity {
             int position=restoredVideoId==media.id?restoredVideoPosition:0;
             restoredVideoId=0;
             restoredVideoPosition=0;
-            if(previous!=null&&previous.video&&previous.id==media.id){
-                position=videoPlayer.position();
-                continuePlayback=videoPlayer.wantsPlayback();
-            }
+            boolean sameVideo=previous!=null&&previous.video&&previous.id==media.id;
+            if(sameVideo)position=videoPlayer.position();
+            boolean continuePlayback=sameVideo&&videoPlayer.wantsPlayback();
             releaseImage();
             pager.setVisibility(View.GONE);
             pager.neighbors(false,false,null,null);
-            videoPlayer.bind(media,position,continuePlayback);
+            videoPlayer.bind(media,position,continuePlayback,initial);
+            updatePreviews();
             fullLoaded=!media.offline;
             if(media.offline)Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
         }else{
@@ -226,13 +226,13 @@ public class ViewerActivity extends BaseGalleryActivity {
             pager.setVisibility(View.VISIBLE);
             if(media.offline){
                 releaseImage();
+                updatePreviews();
                 Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
                 return;
             }
             image.setMemoryKey(uri+"@"+media.dateModified);
-            android.graphics.drawable.Drawable initial=pager.arrivingPreview();
-            if(initial==null){Bitmap preview=previews.get(media);if(preview==null)preview=ThumbnailLoader.get(this).peek(media,320);if(preview!=null)initial=new android.graphics.drawable.BitmapDrawable(getResources(),preview);}
             replaceImage(initial,false);
+            updatePreviews();
             image.postDelayed(()->{if(token==loadGeneration&&!isFinishing()&&image.getDrawable()==null)progress.setVisibility(View.VISIBLE);},150);
             decodeRequest=new Runnable(){public void run(){
                 if(token!=loadGeneration||isFinishing()||isDestroyed())return;
@@ -254,9 +254,26 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void actionsEnabled(boolean enabled){
         for(int id:new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnViewerPanel})findViewById(id).setEnabled(enabled);
     }
+    private android.graphics.drawable.Drawable previewOf(Models.MediaItem item){
+        if(item==null||item.offline)return null;
+        Bitmap bitmap=previews.get(item);
+        if(bitmap==null)bitmap=ThumbnailLoader.get(this).peek(item,320);
+        return bitmap==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),bitmap);
+    }
+
     void updatePreviews(){
-        if(media==null||media.video||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
-        if(!media.video&&image.getDrawable()==null){Bitmap current=previews.get(media);if(current!=null)image.setImageBitmap(current);}
+        if(media==null||pager==null||previews==null)return;
+        android.graphics.drawable.Drawable left=previewOf(before),right=previewOf(after);
+        if(media.video){
+            videoPlayer.stage.neighbors(index>0,left,index+1<ids.length,right);
+            videoPlayer.stage.fillPoster(previewOf(media));
+        }else{
+            pager.neighbors(index>0,index+1<ids.length,left,right);
+            if(image.getDrawable()==null){
+                android.graphics.drawable.Drawable current=previewOf(media);
+                if(current!=null)image.setImageDrawable(current);
+            }
+        }
     }
 
     private Bitmap decode(String uri) {
