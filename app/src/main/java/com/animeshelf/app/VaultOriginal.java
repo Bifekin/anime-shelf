@@ -43,7 +43,40 @@ final class VaultOriginal {
         }
     }
 
+    static final int RESTORE_BATCH_SIZE=24;
+
     static void restore(Context context,VaultRepository vault,JSONObject asset,String chosenDirectory)throws Exception{
+        List<String> scans=new ArrayList<>(1);
+        restore(vault,asset,chosenDirectory,scans);
+        scan(context,scans);
+    }
+
+    static String restoreBatch(Context context,VaultRepository vault,List<JSONObject> assets,String directory)throws Exception{
+        int restored=0;
+        List<String> errors=new ArrayList<>();
+        for(int start=0;start<assets.size();start+=RESTORE_BATCH_SIZE){
+            List<JSONObject> batch=assets.subList(start,Math.min(start+RESTORE_BATCH_SIZE,assets.size()));
+            Map<String,String> names=new LinkedHashMap<>();
+            for(JSONObject asset:batch)names.put(asset.getString("id"),asset.optString("name"));
+            List<String> scans=new ArrayList<>(batch.size());
+            try{
+                Map<String,Exception> failed=vault.restoreAndRemove(new ArrayList<>(names.keySet()),
+                        asset->restore(vault,asset,directory,scans));
+                restored+=names.size()-failed.size();
+                for(var result:failed.entrySet()){
+                    if(errors.size()>=8)break;
+                    errors.add(names.get(result.getKey())+" · "+SidecarManager.message(result.getValue()));
+                }
+            }catch(Exception commitFailure){
+                errors.add("本批索引未能确认。已写回的文件可在原目录核对。"+SidecarManager.message(commitFailure));
+                break;
+            }finally{scan(context,scans);}
+        }
+        return "已移出并还原 "+restored+" / "+assets.size()+" 项"
+                +(errors.isEmpty()?"":"\n\n"+String.join("\n",errors));
+    }
+
+    private static void restore(VaultRepository vault,JSONObject asset,String chosenDirectory,List<String> scans)throws Exception{
         String origin=asset.optString("originalDirectory","");
         if(origin.isEmpty())origin=chosenDirectory;
         if(origin==null||origin.isEmpty())throw new IOException("缺少原目录，请手动选择");
@@ -51,9 +84,13 @@ final class VaultOriginal {
         if(!folder.isDirectory()||!folder.canRead())throw new IOException("原目录不可访问，请核对目录和统一文件授权");
         verifyOutsideVault(folder);
         File image=restorePair(vault,asset,folder);
-        if(!"ORPHAN".equals(asset.optString("status")))
-            try{MediaScannerConnection.scanFile(context,new String[]{image.getAbsolutePath()},null,null);}
-            catch(RuntimeException unavailable){android.util.Log.w("VaultOriginal","Media index refresh unavailable");}
+        if(!"ORPHAN".equals(asset.optString("status")))scans.add(image.getAbsolutePath());
+    }
+
+    private static void scan(Context context,List<String> paths){
+        if(paths.isEmpty())return;
+        try{MediaScannerConnection.scanFile(context,paths.toArray(new String[0]),null,null);}
+        catch(RuntimeException unavailable){android.util.Log.w("VaultOriginal","Media index refresh unavailable");}
     }
 
     static File restorePair(VaultRepository vault,JSONObject asset,File folder)throws Exception{
@@ -69,25 +106,23 @@ final class VaultOriginal {
             else if(VaultSources.isXmp(oldXmp))sidecar=stem+oldXmp.substring(oldXmp.lastIndexOf('.'));
             parts.add(new Part("xmp",xmp,new File(folder,sidecar),xmp.optLong("modified",0)));
         }
-        File[] existing=folder.listFiles();
+        for(Part part:parts)VaultRepository.validateName(part.target.getName());
+        String[] existing=folder.list();
         if(existing==null)throw new IOException("原目录不可读取");
-        if(xmp==null&&!"ORPHAN".equals(asset.optString("status")))for(File file:existing){
-            String base=SidecarManager.baseName(file.getName());
-            if(VaultSources.isXmp(file.getName())&&(base.equalsIgnoreCase(stem)||base.equalsIgnoreCase(name)))
-                throw new IOException("原目录已有同名 XMP，无法确认配对");
+        String sidecar=xmp==null?null:parts.get(1).target.getName();
+        for(String filename:existing){
+            for(Part part:parts){
+                String expected=part.target.getName();
+                if(filename.equalsIgnoreCase(expected)&&!filename.equals(expected))
+                    throw new IOException("原目录存在同名文件，未覆盖："+filename);
+            }
+            if(!filename.equals(sidecar)&&VaultSources.isXmp(filename)&&(sidecar!=null||!"ORPHAN".equals(asset.optString("status")))){
+                String base=SidecarManager.baseName(filename);
+                if(base.equalsIgnoreCase(stem)||base.equalsIgnoreCase(name))
+                    throw new IOException(sidecar==null?"原目录已有同名 XMP，无法确认配对":"原目录存在同名 XMP，未覆盖");
+            }
         }
         for(Part part:parts){
-            VaultRepository.validateName(part.target.getName());
-            for(File file:existing){
-                boolean otherCase=file.getName().equalsIgnoreCase(part.target.getName())&&!file.getName().equals(part.target.getName());
-                if(otherCase)throw new IOException("原目录存在同名文件，未覆盖："+file.getName());
-            }
-            if(xmp!=null&&part.role.equals("xmp"))for(File file:existing){
-                if(!file.equals(part.target)&&VaultSources.isXmp(file.getName())){
-                    String base=SidecarManager.baseName(file.getName());
-                    if(base.equalsIgnoreCase(stem)||base.equalsIgnoreCase(name))throw new IOException("原目录存在同名 XMP，未覆盖");
-                }
-            }
             if(exists(part.target))verify(part,part.target);
             else if(part.modified<=0)throw new IOException("缺少原始修改时间，未写入："+part.target.getName());
         }

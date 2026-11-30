@@ -198,18 +198,9 @@ final class VaultRepository implements AutoCloseable {
             int added = 0;
             Map<Source,String> imported = new LinkedHashMap<>();
             for (Source source : sources) {
-                validateName(source.name);
-                validateDirectory(source.directory);
-                String assetId = UUID.randomUUID().toString();
-                JSONObject primary = storeObject(assetId, "primary", source.name, source.primary);
-                JSONObject xmp = source.xmp == null ? null : storeObject(assetId, "xmp", source.xmpName, source.xmp);
-                JSONObject asset = new JSONObject().put("id", assetId).put("name", source.name)
-                        .put("directory", source.directory).put("modified", source.modified).put("primary", primary)
-                        .put("xmp", xmp == null ? JSONObject.NULL : xmp).put("status", source.status);
-                if(source.originalDirectory!=null)asset.put("originalDirectory",source.originalDirectory);
-                if(xmp!=null&&source.xmpModified>0)xmp.put("modified",source.xmpModified);
+                JSONObject asset=storeAsset(source,System.currentTimeMillis());
                 assets.add(asset);
-                imported.put(source, assetId);
+                imported.put(source,asset.getString("id"));
                 added++;
             }
             if (added > 0) {
@@ -218,6 +209,72 @@ final class VaultRepository implements AutoCloseable {
             }
             return added;
         }
+    }
+
+    private JSONObject storeAsset(Source source,long addedAt)throws Exception{
+        validateName(source.name);
+        validateDirectory(source.directory);
+        String assetId=UUID.randomUUID().toString();
+        JSONObject primary=storeObject(assetId,"primary",source.name,source.primary);
+        JSONObject xmp=source.xmp==null?null:storeObject(assetId,"xmp",source.xmpName,source.xmp);
+        JSONObject asset=new JSONObject().put("id",assetId).put("name",source.name)
+                .put("directory",source.directory).put("modified",source.modified).put("added",addedAt)
+                .put("primary",primary).put("xmp",xmp==null?JSONObject.NULL:xmp).put("status",source.status);
+        if(source.originalDirectory!=null)asset.put("originalDirectory",source.originalDirectory);
+        if(xmp!=null&&source.xmpModified>0)xmp.put("modified",source.xmpModified);
+        return asset;
+    }
+
+    synchronized Map<String,String> commitMoves(android.content.Context context,List<VaultMove.Entry> moves,
+            Map<String,Exception> errors,java.util.function.BooleanSupplier stopped,java.util.function.IntConsumer prepared)throws Exception{
+        synchronized(WRITE_LOCK){
+            checkWritable();
+            List<JSONObject> rows=assets();
+            Map<String,JSONObject> prior=new HashMap<>();
+            Map<String,List<JSONObject>> locations=new HashMap<>();
+            for(JSONObject asset:rows){
+                JSONArray movesForAsset=asset.optJSONArray("moveItems");
+                if(movesForAsset!=null)for(int i=0;i<movesForAsset.length();i++)
+                    prior.put(movesForAsset.getString(i),asset);
+                locations.computeIfAbsent(VaultMove.location(asset),key->new ArrayList<>()).add(asset);
+            }
+            Map<String,String> verified=new LinkedHashMap<>();
+            boolean changed=false;
+            long addedAt=System.currentTimeMillis();
+            int staged=0;
+            for(VaultMove.Entry entry:moves){
+                if(stopped.getAsBoolean())break;
+                try{
+                    JSONObject asset=prior.get(entry.id());
+                    if(asset==null){
+                        asset=VaultMove.prepare(context,entry.source(),locations.get(VaultMove.location(entry.source())));
+                        if(asset==null){
+                            asset=storeAsset(entry.source(),addedAt);
+                            rows.add(asset);
+                            locations.computeIfAbsent(VaultMove.location(asset),key->new ArrayList<>()).add(asset);
+                        }
+                        JSONArray moveItems=asset.optJSONArray("moveItems");
+                        if(moveItems==null){moveItems=new JSONArray();asset.put("moveItems",moveItems);}
+                        moveItems.put(entry.id());
+                        changed=true;
+                    }
+                    verified.put(entry.id(),asset.getString("id"));
+                }catch(Exception error){errors.put(entry.id(),error);}
+                prepared.accept(++staged);
+            }
+            if(changed)commit(new JSONArray(rows),Math.addExact(index.getLong("generation"),1));
+            return verified;
+        }
+    }
+
+    synchronized String sealMoveSource(String scope,JSONObject source)throws Exception{
+        requireOpen();
+        return VaultCrypto.encode(sealRecord("move",scope,bytes(source)));
+    }
+
+    synchronized JSONObject openMoveSource(String scope,String proof)throws Exception{
+        requireOpen();
+        return json(openRecord("move",scope,Base64.getUrlDecoder().decode(proof)));
     }
 
     synchronized void update(String assetId, String name, JSONObject annotations) throws Exception {
@@ -285,19 +342,35 @@ final class VaultRepository implements AutoCloseable {
     }
 
     interface OriginalWriter { void restore(JSONObject asset)throws Exception; }
-    synchronized void restoreAndRemove(String assetId,OriginalWriter writer)throws Exception{
+    void restoreAndRemove(String assetId,OriginalWriter writer)throws Exception{
+        Exception failed=restoreAndRemove(Collections.singletonList(assetId),writer).get(assetId);
+        if(failed!=null)throw failed;
+    }
+
+    synchronized Map<String,Exception> restoreAndRemove(List<String> ids,OriginalWriter writer)throws Exception{
         synchronized(WRITE_LOCK){
             checkWritable();
             List<JSONObject> rows=assets();
-            for(int i=0;i<rows.size();i++){
-                JSONObject asset=rows.get(i);
-                if(!assetId.equals(asset.getString("id")))continue;
-                writer.restore(asset);
-                rows.remove(i);
-                commit(new JSONArray(rows),Math.addExact(index.getLong("generation"),1));
-                return;
+            Map<String,JSONObject> byId=new HashMap<>();
+            for(JSONObject asset:rows)byId.put(asset.getString("id"),asset);
+            Set<String> restored=new HashSet<>();
+            Map<String,Exception> errors=new LinkedHashMap<>();
+            for(String id:new LinkedHashSet<>(ids)){
+                JSONObject asset=byId.get(id);
+                if(asset==null){
+                    errors.put(id,new IOException("保险箱资产已变化，请刷新"));
+                    continue;
+                }
+                try{
+                    writer.restore(asset);
+                    restored.add(id);
+                }catch(Exception failure){errors.put(id,failure);}
             }
-            throw new IOException("保险箱资产已变化，请刷新");
+            if(!restored.isEmpty()){
+                rows.removeIf(asset->restored.contains(asset.optString("id")));
+                commit(new JSONArray(rows),Math.addExact(index.getLong("generation"),1));
+            }
+            return errors;
         }
     }
 

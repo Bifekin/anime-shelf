@@ -15,6 +15,7 @@ import java.util.List;
 final class ModelRecommendationBrowser extends GridView {
     private static final String SORT_KEY="modelRecommendations";
     private final Activity activity;
+    final CollectionBookmarkSelection selection;
     private final List<Card> cards=new ArrayList<>();
     private int generation,mode;
 
@@ -23,6 +24,7 @@ final class ModelRecommendationBrowser extends GridView {
     ModelRecommendationBrowser(Activity activity){
         super(activity);
         this.activity=activity;
+        selection=new CollectionBookmarkSelection(activity,()->((BaseAdapter)getAdapter()).notifyDataSetChanged());
         setHorizontalSpacing(Ui.dp(activity,2));
         setVerticalSpacing(Ui.dp(activity,2));
         setAdapter(new BaseAdapter(){
@@ -31,7 +33,7 @@ final class ModelRecommendationBrowser extends GridView {
             @Override public long getItemId(int index){return getItem(index).engine().ordinal();}
             @Override public View getView(int index,View old,ViewGroup parent){
                 Card card=getItem(index);
-                View view=CoverCards.collection(activity,old,parent,mode,card.engine().shortTitle(),card.count()+" 张",card.cover());
+                View view=CoverCards.collection(activity,old,parent,mode,card.engine().shortTitle(),card.count(),"",card.cover());
                 CoverCards.Holder holder=(CoverCards.Holder)view.getTag();
                 if(card.cover()==null){
                     holder.image.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
@@ -39,13 +41,20 @@ final class ModelRecommendationBrowser extends GridView {
                     holder.image.setImageDrawable(new android.graphics.drawable.InsetDrawable(
                             new ToolbarIcons.Icon("modelRecommendations",activity.getColor(R.color.muted)),.30f));
                 }else holder.image.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                AlbumSelection.mark(view,selection.contains(query(card.engine())));
                 return view;
             }
         });
         setOnItemClickListener((parent,view,index,id)->{
             AssistEngine engine=cards.get(index).engine();
-            activity.startActivity(new Intent(activity,GalleryActivity.class)
+            if(selection.active())selection.toggle(new Bookmarks.Target(engine.shortTitle(),query(engine)));
+            else activity.startActivity(new Intent(activity,GalleryActivity.class)
                     .putExtra("query",query(engine).json()).putExtra("title",engine.shortTitle()));
+        });
+        setOnItemLongClickListener((parent,view,index,id)->{
+            AssistEngine engine=cards.get(index).engine();
+            selection.toggle(new Bookmarks.Target(engine.shortTitle(),query(engine)));
+            return true;
         });
         reload();
     }

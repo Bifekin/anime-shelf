@@ -1,6 +1,6 @@
 package com.animeshelf.app;
 import android.app.*;
-import android.content.*;
+import android.content.Intent;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
@@ -48,11 +48,8 @@ final class AlbumSelection {
     }
     List<Long> ids=snapshot();
     menu.add(2,1,10,"添加到书签").setOnMenuItemClickListener(item->{
-        batch("添加到书签","已添加到书签",ids,(db,sql,row)->{
-            ContentValues value=new ContentValues();
-            value.put("name",row.name);value.put("spec",query(row).json());
-            sql.insertOrThrow("bookmarks",null,value);
-        });
+        Bookmarks.add(a,rows.stream().filter(row->ids.contains(row.id))
+                .map(row->new Bookmarks.Target(row.name,query(row))).collect(java.util.stream.Collectors.toList()));
         return true;
     });
     boolean unpin=rows.stream().anyMatch(row->selected.contains(row.id)&&row.sortOrder<0);
@@ -91,11 +88,16 @@ final class AlbumSelection {
  void delete(){
     List<Long> ids=snapshot();
     if(ids.isEmpty())return;
-    TagUi.confirm(a,"删除所选相册？","将删除 "+ids.size()+" 个相册，保留图片、标签和 XMP。未选的子相册移到最近保留的上级；引用已删除相册的规则需要重新设置。",()->
-        TaskUi.notice(a,"删除相册",p->{
-            AlbumOps.delete(AppDatabase.get(a),ids);
-            return "已删除 "+ids.size()+" 个相册";
-        },()->{cancel();AlbumUi.changed(a,refresh);}));
+    ToolbarChoices.choose(a,delete,new String[]{"非递归删除","递归删除"},-1,Gravity.END,null,
+            index->confirmDelete(ids,index==1));
+ }
+ void confirmDelete(List<Long> ids,boolean recursive){
+    String action=recursive?"递归删除":"非递归删除";
+    String detail=recursive?"同时删除所选相册下所有层级的子相册。":"未选的子相册移到最近保留的上级。";
+    TagUi.confirm(a,action+"相册？","已选 "+ids.size()+" 个相册。"+detail
+            +"图片、标签和 XMP 会保留。引用已删除相册的规则需要重新设置。",()->
+        TaskUi.notice(a,action+"相册",p->"已删除 "+AlbumOps.delete(AppDatabase.get(a),ids,recursive)+" 个相册",
+                ()->{cancel();AlbumUi.changed(a,refresh);}));
  }
  void slideshow(){List<Long> ids=snapshot();TaskUi.load(a,"读取相册图片",()->{AppDatabase db=AppDatabase.get(a);Set<Long> media=new LinkedHashSet<>();for(long id:ids){Models.Album album=AlbumOps.require(db,id);LibraryQuery q=query(album);DisplayOptions.apply(a,q);media.addAll(q.imageIds(db));}return new ArrayList<>(media);},media->{if(media.isEmpty()){Ui.toast(a,"所选相册没有图片");return;}a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,media)).putExtra("slideshow",true));});}
  static void mark(View view,boolean selected){view.setForeground(selected?new Mark():null);view.setActivated(selected);}

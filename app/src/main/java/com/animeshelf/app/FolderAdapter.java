@@ -34,5 +34,5 @@ public class FolderAdapter extends BaseAdapter {
 
     FolderSelection selection;int mode;boolean nested=true;
     public void presentation(int value,boolean tree){mode=value;nested=tree;}
-    @Override public View getView(int position,View recycled,ViewGroup parent){Models.FolderNode f=getItem(position);String detail=(nested?f.totalCount:f.directCount)+" 张";if(mode==1)detail+=" · "+f.path;View card=CoverCards.collection(context,recycled,parent,mode,f.name,detail,f.coverUri);AlbumSelection.mark(card,selection!=null&&selection.selected.contains(f.path));return card;}
+    @Override public View getView(int position,View recycled,ViewGroup parent){Models.FolderNode f=getItem(position);int count=nested?f.totalCount:f.directCount;View card=CoverCards.collection(context,recycled,parent,mode,f.name,count,mode==CategoryView.LIST?f.path:"",f.coverUri);AlbumSelection.mark(card,selection!=null&&selection.selected.contains(f.path));return card;}
 }

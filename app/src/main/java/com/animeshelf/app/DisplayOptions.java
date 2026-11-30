@@ -10,6 +10,10 @@ public final class DisplayOptions {
         readOrder(c.getSharedPreferences("display",0),q);
         if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
     }
+    static void applyMedia(Context c,LibraryQuery q){
+        new MediaSort(c,q).read(q);
+        if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
+    }
     static void readOrder(SharedPreferences prefs,LibraryQuery q){
         q.namePrefixChars=Math.max(1,Math.min(4,prefs.getInt("namePrefixChars",1)));
         q.grouping=prefs.getString("dateGrouping","day");
@@ -18,7 +22,11 @@ public final class DisplayOptions {
     }
     public static PopupWindow show(Activity a,Runnable reload){return show(a,a.findViewById(R.id.btnSort),reload);}
     static PopupWindow show(Activity a,View anchor,Runnable reload){
-        SharedPreferences prefs=a.getSharedPreferences("display",0);
+        return show(a,anchor,null,reload);
+    }
+    static PopupWindow show(Activity a,View anchor,LibraryQuery scope,Runnable reload){
+        MediaSort order=new MediaSort(a,scope);
+        SharedPreferences prefs=order.prefs;
         String[] keys={"modified","name","rating","size","path","manual","custom"};
         String[] labels={"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"};
         String[] units={"day","week","month","year"};
@@ -41,19 +49,20 @@ public final class DisplayOptions {
         CheckBox grouping=new CheckBox(a);
         grouping.setText("显示分组");
         grouping.setPadding(Ui.dp(a,8),0,0,0);
-        grouping.setChecked(!"none".equals(prefs.getString("dateGrouping","day")));
+        grouping.setChecked(!"none".equals(order.string("dateGrouping","day")));
         TextView groupMode=ToolbarChoices.row(a,"");
         ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",a.getColor(R.color.muted));
         arrow.setBounds(0,0,Ui.dp(a,14),Ui.dp(a,14));
         groupMode.setCompoundDrawablesRelative(null,null,arrow,null);
         Runnable render=()->{
-            String sort=withoutCaptureSort(prefs);
+            String sort=order.sort();
+            grouping.setChecked(!"none".equals(order.string("dateGrouping","day")));
             for(int n=0;n<keys.length;n++)ToolbarChoices.underline(fields[n],keys[n].equals(sort));
-            boolean ascending=prefs.getBoolean("sortAscending","name".equals(sort)||"manual".equals(sort));
+            boolean ascending=order.bool("sortAscending","name".equals(sort)||"manual".equals(sort));
             for(int n=0;n<2;n++)ToolbarChoices.styleDirection(a,directions[n],ascending==(n==0));
             boolean date=MediaSections.chronological(sort),name="name".equals(sort);
-            int unit=Math.max(0,Arrays.asList(units).indexOf(prefs.getString("dateGroupUnit","day")));
-            int prefix=Math.max(0,Math.min(3,prefs.getInt("namePrefixChars",1)-1));
+            int unit=Math.max(0,Arrays.asList(units).indexOf(order.string("dateGroupUnit","day")));
+            int prefix=Math.max(0,Math.min(3,order.number("namePrefixChars",1)-1));
             groupMode.setText(date?intervals[unit]:prefixes[prefix]);
             groupMode.setVisibility(date||name?View.VISIBLE:View.GONE);
             groupMode.setEnabled(grouping.isChecked());
@@ -63,25 +72,26 @@ public final class DisplayOptions {
             String key=keys[n];
             TextView field=fields[n]=ToolbarChoices.row(a,labels[n]);
             body.addView(field,new LinearLayout.LayoutParams(-1,Ui.dp(a,42)));
-            field.setOnClickListener(v->{prefs.edit().putString("sort",key).apply();render.run();reload.run();});
+            field.setOnClickListener(v->{prefs.edit().putString(order.key("sort"),key).apply();render.run();reload.run();});
         }
         SettingsUi.divider(body);
         groupRow.addView(grouping,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));
         groupRow.addView(groupMode,new LinearLayout.LayoutParams(-2,Ui.dp(a,48)));
         body.addView(groupRow);
-        grouping.setOnCheckedChangeListener((button,checked)->{
-            prefs.edit().putString("dateGrouping",checked?prefs.getString("dateGroupUnit","day"):"none").apply();
+        grouping.setOnClickListener(button->{
+            boolean checked=grouping.isChecked();
+            prefs.edit().putString(order.key("dateGrouping"),checked?order.string("dateGroupUnit","day"):"none").apply();
             render.run();reload.run();
         });
         PopupWindow[] groupPopup={null};
         groupMode.setOnClickListener(v->{
-            boolean date=MediaSections.chronological(withoutCaptureSort(prefs));
-            int current=date?Math.max(0,Arrays.asList(units).indexOf(prefs.getString("dateGroupUnit","day")))
-                    :Math.max(0,Math.min(3,prefs.getInt("namePrefixChars",1)-1));
+            boolean date=MediaSections.chronological(order.sort());
+            int current=date?Math.max(0,Arrays.asList(units).indexOf(order.string("dateGroupUnit","day")))
+                    :Math.max(0,Math.min(3,order.number("namePrefixChars",1)-1));
             groupPopup[0]=ToolbarChoices.choose(a,groupMode,date?intervals:prefixes,current,Gravity.END,null,n->{
                 SharedPreferences.Editor edit=prefs.edit();
-                if(date)edit.putString("dateGroupUnit",units[n]).putString("dateGrouping",units[n]);
-                else edit.putInt("namePrefixChars",n+1);
+                if(date)edit.putString(order.key("dateGroupUnit"),units[n]).putString(order.key("dateGrouping"),units[n]);
+                else edit.putInt(order.key("namePrefixChars"),n+1);
                 edit.apply();render.run();reload.run();
             });
         });
@@ -92,6 +102,14 @@ public final class DisplayOptions {
         fit.setChecked(prefs.getBoolean("fit",false));
         fit.setOnCheckedChangeListener((button,checked)->{prefs.edit().putBoolean("fit",checked).apply();reload.run();});
         body.addView(fit,new LinearLayout.LayoutParams(-1,Ui.dp(a,44)));
+        if(scope!=null){
+            CheckBox local=new CheckBox(a);
+            local.setPadding(Ui.dp(a,8),0,0,0);
+            local.setText("排序只在当前界面生效");
+            local.setChecked(order.local());
+            local.setOnCheckedChangeListener((button,checked)->{order.setLocal(checked);render.run();reload.run();});
+            body.addView(local,new LinearLayout.LayoutParams(-1,Ui.dp(a,44)));
+        }
         LinearLayout directionRow=new LinearLayout(a);
         directionRow.setPadding(Ui.dp(a,8),Ui.dp(a,4),Ui.dp(a,8),Ui.dp(a,8));
         body.addView(directionRow);
@@ -101,15 +119,22 @@ public final class DisplayOptions {
             LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,Ui.dp(a,40),1);
             if(asc)size.rightMargin=Ui.dp(a,6);
             directionRow.addView(direction,size);
-            direction.setOnClickListener(v->{prefs.edit().putBoolean("sortAscending",asc).apply();reload.run();popup.dismiss();});
+            direction.setOnClickListener(v->{prefs.edit().putBoolean(order.key("sortAscending"),asc).apply();reload.run();popup.dismiss();});
         }
         render.run();
         int maxHeight=Ui.dp(a,Math.max(88,a.getResources().getConfiguration().screenHeightDp-112));
-        if(Ui.dp(a,476)>maxHeight)popup.setHeight(maxHeight);
+        if(Ui.dp(a,scope==null?476:520)>maxHeight)popup.setHeight(maxHeight);
         popup.showAsDropDown(anchor,0,0,Gravity.END);
         return popup;
     }
-    static String withoutCaptureSort(SharedPreferences prefs){String sort=prefs.getString("sort","date");if("date".equals(sort)||"oldest".equals(sort)||"taken".equals(sort)||"takenModified".equals(sort)){sort="modified";prefs.edit().putString("sort",sort).apply();}return sort;}
+    static String withoutCaptureSort(SharedPreferences prefs){
+        String sort=prefs.getString("sort","date"),normalized=normalizedSort(sort);
+        if(!normalized.equals(sort))prefs.edit().putString("sort",normalized).apply();
+        return normalized;
+    }
+    static String normalizedSort(String sort){
+        return switch(sort){case "date","oldest","taken","takenModified" -> "modified";default -> sort;};
+    }
     static PopupWindow views(Activity a,View anchor,Runnable reload){
         SharedPreferences p=a.getSharedPreferences("display",0);
         int columns=p.getInt("columns",3);

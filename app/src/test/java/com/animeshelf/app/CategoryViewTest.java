@@ -102,12 +102,27 @@ public class CategoryViewTest {
         assertEquals(16,list.name.getTextSize(),0.01);
     }
 
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void longCollectionNamesKeepTheCountAfterTheEllipsis(){
+        Context context=RuntimeEnvironment.getApplication();
+        GridView grid=new GridView(context);
+        grid.setNumColumns(4);
+        GalleryInteractionTest.layout(grid,320,700);
+        View tile=CoverCards.collection(context,null,grid,CategoryView.GRID,
+                "一个需要在固定字号下截断以保留媒体数量的超长名称".repeat(10),12345,"",null);
+        GalleryInteractionTest.layout(tile,76,76);
+        CoverCards.Holder holder=(CoverCards.Holder)tile.getTag();
+        assertTrue(holder.name.getText()+" at "+holder.name.getWidth()+" px",holder.name.getText().toString().endsWith("… 12345"));
+        assertEquals(12,holder.name.getTextSize(),0.01);
+        assertEquals(View.GONE,holder.detail.getVisibility());
+    }
+
     private static void openViews(MainActivity activity,int section){
         if(section==1||section==2){
             assertEquals(View.GONE,activity.findViewById(R.id.btnView).getVisibility());
             activity.findViewById(R.id.topBadge).performClick();
             android.widget.PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            assertEquals("更改视图",menu.getMenu().getItem(0).getTitle());
+            assertEquals("更改视图",menu.getMenu().findItem(10).getTitle());
             menu.getMenu().performIdentifierAction(10,0);
         }else assertTrue(activity.findViewById(R.id.btnView).performClick());
     }

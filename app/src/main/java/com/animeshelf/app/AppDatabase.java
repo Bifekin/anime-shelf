@@ -42,6 +42,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         super.onOpen(db);
         if(!db.isReadOnly()){
             DuplicateFiles.ensure(db);
+            GlobalSearch.ensure(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");

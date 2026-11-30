@@ -14,6 +14,8 @@ import org.json.JSONObject;
 final class FileJobs extends SQLiteOpenHelper {
     static final int BULK_THRESHOLD=32;
     private static final int WORK_PAGE=64;
+    private static final int VAULT_PAGE=24;
+    private static final String OPERATIONS="('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','VAULT_MOVE')";
     private static FileJobs instance;
     boolean interruptionNoticeShown;
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
@@ -31,7 +33,7 @@ final class FileJobs extends SQLiteOpenHelper {
     }
     static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
     static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
-    static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";default:return operation;}}
+    static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";case VaultMoveJobs.OPERATION:return "移入保险箱";default:return operation;}}
     static String action(String operation){
         return switch(operation){
             case "TRASH","PURGE" -> "删除";
@@ -39,6 +41,7 @@ final class FileJobs extends SQLiteOpenHelper {
             case "MOVE" -> "移动";
             case "RENAME" -> "重命名";
             case "RESTORE" -> "恢复";
+            case VaultMoveJobs.OPERATION -> "移入保险箱";
             default -> "处理";
         };
     }
@@ -74,8 +77,27 @@ final class FileJobs extends SQLiteOpenHelper {
     String createRename(RenamePlan plan)throws Exception{
         List<Item> items=new ArrayList<>();for(RenamePlan.Entry entry:plan.entries){Item i=new Item();i.media=entry.id;i.uri=entry.uri;i.name=entry.before;i.sourcePath=entry.path;i.sourceProof=entry.sourceProof;i.target=entry.after;i.dir=entry.directory.token();i.status=entry.changed?"PENDING":"DONE";items.add(i);}return create("RENAME",items,UUID.randomUUID().toString());
     }
+    String createVault(VaultRepository vault,List<VaultRepository.Source> sources)throws Exception{
+        String task=UUID.randomUUID().toString();
+        List<Item> items=new ArrayList<>();
+        for(VaultRepository.Source source:sources){
+            if("ORPHAN".equals(source.status))continue;
+            Item item=new Item();
+            item.dir=vault.id;
+            item.sourceProof=VaultMoveJobs.encode(vault,task,items.size(),source);
+            items.add(item);
+        }
+        return create(VaultMoveJobs.OPERATION,items,task);
+    }
+
+    String vaultDestination(String task){
+        try(Cursor row=getReadableDatabase().rawQuery("SELECT target_dir FROM items WHERE task_id=? LIMIT 1",new String[]{task})){
+            return row.moveToFirst()?row.getString(0):null;
+        }
+    }
+
     private String create(String operation,List<Item> items,String task)throws Exception{
-        if(!Arrays.asList("COPY","MOVE","RENAME","TRASH","RESTORE","PURGE").contains(operation)||items.isEmpty())throw new IOException("文件任务参数无效");
+        if(!Arrays.asList("COPY","MOVE","RENAME","TRASH","RESTORE","PURGE",VaultMoveJobs.OPERATION).contains(operation)||items.isEmpty())throw new IOException("文件任务参数无效");
         if(task==null||!task.matches("[0-9a-f-]{36}"))throw new IOException("任务编号无效");SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
         try{
             try(Cursor c=sql.rawQuery("SELECT 1 FROM tasks WHERE id=?",new String[]{task})){if(c.moveToFirst()){sql.setTransactionSuccessful();return task;}}
@@ -118,16 +140,16 @@ final class FileJobs extends SQLiteOpenHelper {
         return count;
     }
     int countLogs(boolean unfinished){
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM tasks WHERE operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')"
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM tasks WHERE operation IN"+OPERATIONS
                 +(unfinished?" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),null)){
             c.moveToFirst();return c.getInt(0);
         }
     }
     List<Summary> list(boolean unfinished,int offset,int limit){
-        return summaries("WHERE t.operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')"+(unfinished?" AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),new String[]{""+limit,""+offset});
+        return summaries("WHERE t.operation IN"+OPERATIONS+(unfinished?" AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),new String[]{""+limit,""+offset});
     }
     Summary summary(String task){
-        List<Summary> rows=summaries("WHERE t.operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE') AND t.id=?",new String[]{task,"1","0"});
+        List<Summary> rows=summaries("WHERE t.operation IN"+OPERATIONS+" AND t.id=?",new String[]{task,"1","0"});
         return rows.isEmpty()?null:rows.get(0);
     }
     private List<Summary> summaries(String filter,String[] args){
@@ -149,7 +171,7 @@ final class FileJobs extends SQLiteOpenHelper {
         return getWritableDatabase().delete("tasks","id=?",new String[]{task})==1;
     }
     synchronized int deleteCompleted(){
-        String where="status='COMPLETE' AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
+        String where="status='COMPLETE' AND operation IN"+OPERATIONS;
         String[] running=active.keySet().toArray(new String[0]);
         if(running.length>0)where+=" AND id NOT IN ("+BulkMetadataEdit.marks(running.length)+")";
         return getWritableDatabase().delete("tasks",where,running);
@@ -237,11 +259,16 @@ final class FileJobs extends SQLiteOpenHelper {
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
             if(active.containsKey(task))return;
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled FROM tasks WHERE id=? AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')",new String[]{task})){
+            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
                 if(!c.moveToFirst()||c.getInt(2)!=0)return;
                 operation=c.getString(0);taskEpoch=c.getLong(1);
             }
             active.put(task,p);
+        }
+        if(VaultMoveJobs.OPERATION.equals(operation)){
+            try{runVault(task,taskEpoch,p,changed);}
+            finally{synchronized(this){active.remove(task);}}
+            return;
         }
         FileOperations files=new FileOperations(context);
         try{
@@ -286,6 +313,40 @@ final class FileJobs extends SQLiteOpenHelper {
             AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
         }finally{files.flushMediaChanges();synchronized(this){active.remove(task);}}
     }
+    private void runVault(String task,long taskEpoch,TaskUi.Progress progress,java.util.function.Consumer<String> changed)throws Exception{
+        if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");return;}
+        VaultRepository vault=VaultMoveJobs.session(task);
+        if(vault==null){state(task,"PAUSED");return;}
+        state(task,"RUNNING");
+        Summary initial=summary(task);
+        int[] processed={initial.done};
+        boolean[] failed={false};
+        java.util.function.BooleanSupplier stopped=()->progress.cancelled||taskEpoch!=epoch(context)
+                ||Thread.currentThread().isInterrupted();
+        java.util.function.BiConsumer<String,Exception> complete=(id,error)->{
+            if(error==null)getWritableDatabase().execSQL("UPDATE items SET status='DONE',error='',source_proof=NULL WHERE id=?",new Object[]{id});
+            else{
+                failed[0]=true;
+                itemState(id,"FAILED","加密副本或原文件未能通过核对");
+            }
+            changed.accept((++processed[0])+" / "+initial.total);
+        };
+        for(int after=-1;!stopped.getAsBoolean();){
+            List<Item> items=readItems(task,true,0,VAULT_PAGE,after);
+            if(items.isEmpty())break;
+            after=items.get(items.size()-1).position;
+            List<VaultMove.Entry> batch=new ArrayList<>();
+            for(Item item:items){
+                if(stopped.getAsBoolean())break;
+                try{batch.add(new VaultMove.Entry(item.id,VaultMoveJobs.decode(context,vault,task,item)));}
+                catch(Exception error){complete.accept(item.id,error);}
+            }
+            if(!batch.isEmpty())VaultMove.batch(context,vault,batch,stopped,
+                    ready->changed.accept(processed[0]+" / "+initial.total+" · 准备本批 "+ready+" / "+batch.size()),complete);
+        }
+        state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":stopped.getAsBoolean()?"PAUSED":failed[0]?"PARTIAL":"COMPLETE");
+    }
+
     private TrashPurger.Removed runItem(Item item,String operation,long taskEpoch,FileOperations files,
                                       TrashPurger purger,TaskUi.Progress progress,boolean bulk,boolean historyChecked,boolean numberConflicts)throws Exception{
         synchronized(SidecarManager.LOCK){

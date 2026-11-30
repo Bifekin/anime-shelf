@@ -22,7 +22,7 @@ public final class NavigationMenu {
     public static Map<Integer,Integer> counts(AppDatabase db){
         Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED};
         for(int i=0;i<filters.length;i++){LibraryQuery q=new LibraryQuery();q.filter=filters[i];result.put(destinations[i],q.count(db));}
-        result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,scalar(db,"SELECT COUNT(*) FROM bookmarks"));return result;
+        result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums WHERE parent_id IS NULL"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());return result;
     }
     private static final int BACKGROUND=0xff383838, DIVIDER=0xff505050;
     private static final int[] COLLECTIONS=BuildConfig.AUTO_TAG
@@ -60,7 +60,8 @@ public final class NavigationMenu {
                 &&activity.getResources().getConfiguration().fontScale<=1.2f?3:2;
         Map<Integer,TextView> badges=new HashMap<>();
         IntConsumer open=index->{dialog.dismiss();select.accept(index);};
-        root.addView(button(activity,BOOKMARKS,selected,false,badges,open));
+        LinearLayout bookmarkButton=button(activity,BOOKMARKS,selected,false,badges,open);
+        BookmarkPanel bookmarks=new BookmarkPanel(activity,dialog,root,bookmarkButton,badges.remove(BOOKMARKS));
         section(activity,root,"集合",COLLECTIONS,columns,selected,badges,open);
         section(activity,root,"浏览",BROWSE,columns,selected,badges,open);
         section(activity,root,"工具",TOOLS,columns,selected,badges,open);
@@ -79,16 +80,20 @@ public final class NavigationMenu {
         dialog.show();
         if(window!=null)window.setLayout(drawerWidth,-1);
 
-        if(BuildConfig.AUTO_TAG){
-            BroadcastReceiver changes=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
+        BroadcastReceiver changes=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
+            if((activity.getPackageName()+Bookmarks.CHANGED).equals(intent.getAction())){
+                bookmarks.reload();
+            }else if(BuildConfig.AUTO_TAG){
                 TaskUi.worker.execute(()->{try{int count=new ModelTasks(AppDatabase.get(activity)).count();
                     activity.runOnUiThread(()->showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,count));}catch(Exception ignored){}});
-            }};
-            IntentFilter filter=new IntentFilter(activity.getPackageName()+ModelTasks.CHANGED);
-            if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);
-            else activity.registerReceiver(changes,filter);
-            dialog.setOnDismissListener(d->activity.unregisterReceiver(changes));
-        }
+            }
+        }};
+        IntentFilter changesFilter=new IntentFilter(activity.getPackageName()+Bookmarks.CHANGED);
+        if(BuildConfig.AUTO_TAG)changesFilter.addAction(activity.getPackageName()+ModelTasks.CHANGED);
+        if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,changesFilter,Context.RECEIVER_NOT_EXPORTED);
+        else activity.registerReceiver(changes,changesFilter);
+        dialog.setOnDismissListener(d->activity.unregisterReceiver(changes));
+        bookmarks.reload();
 
         TaskUi.worker.execute(()->{
             try{

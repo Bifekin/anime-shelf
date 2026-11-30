@@ -31,7 +31,16 @@ public final class VaultActivity extends BaseGalleryActivity {
     private LinearLayout page;
     private TextView title;
     private ImageButton back;
-    private GridView grid;
+    private VaultGrid grid;
+    private List<MediaSections.Row> gridRows=Collections.emptyList();
+    private List<String> rowIds=Collections.emptyList();
+    private boolean groupedByAdded;
+    private String resumeMove,shownMove;
+    private TextView moveStatus;
+    private final android.os.Handler moveHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable movePoll=new Runnable(){public void run(){
+        if(foreground&&!isFinishing()){showMoveProgress();moveHandler.postDelayed(this,1000);}
+    }};
     private TextView empty;
     private View sort;
     private MediaBrowseUi browse;
@@ -59,6 +68,8 @@ public final class VaultActivity extends BaseGalleryActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         gallerySelection = state == null ? getIntent().getStringExtra("selection") : state.getString("selection");
         picker = state == null ? 0 : state.getInt("picker");
+        resumeMove=state==null?getIntent().getStringExtra(VaultMoveJobs.EXTRA):state.getString(VaultMoveJobs.EXTRA);
+        shownMove=state==null?resumeMove:state.getString("shownMove");
         if(state!=null&&state.containsKey("archiveUri"))archiveUri=Uri.parse(state.getString("archiveUri"));
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -75,13 +86,16 @@ public final class VaultActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("selection", gallerySelection);
         state.putInt("picker", picker);
+        state.putString(VaultMoveJobs.EXTRA,resumeMove);
+        state.putString("shownMove",shownMove);
         if(archiveUri!=null)state.putString("archiveUri",archiveUri.toString());
         super.onSaveInstanceState(state);
     }
 
-    @Override protected void onStart() { super.onStart(); foreground = true; }
+    @Override protected void onStart() { super.onStart(); foreground = true; moveHandler.post(movePoll); }
     @Override protected void onStop() {
         foreground = false;
+        moveHandler.removeCallbacks(movePoll);
         if (picker == 0) {
             if (busy) lockAfterWork = true;
             else lock();
@@ -100,6 +114,8 @@ public final class VaultActivity extends BaseGalleryActivity {
         vault = null;
         assets = Collections.emptyList();
         rows = Collections.emptyList();
+        gridRows=Collections.emptyList();
+        rowIds=Collections.emptyList();
         filename="";
         searchExpanded=false;
         exporting = Collections.emptyList();
@@ -126,6 +142,9 @@ public final class VaultActivity extends BaseGalleryActivity {
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
         page.addView(bar);
+        moveStatus=SettingsUi.note(this,"");
+        page.addView(moveStatus);
+        showMoveProgress();
         updateSelection();
         if (busy) {
             page.addView(SettingsUi.note(this, "正在处理并验证数据…"));
@@ -139,6 +158,7 @@ public final class VaultActivity extends BaseGalleryActivity {
             page.addView(SettingsUi.note(this, saved.isEmpty()
                     ?"点击右上角更多菜单创建或恢复保险箱。"
                     :"保险箱正本存放在独立目录。重装后，重新授权原目录并输入恢复密码或恢复码即可读取。"));
+            if(resumeMove!=null)page.addView(SettingsUi.note(this,"解锁原保险箱后继续移入任务。"));
             if (!saved.isEmpty()) {
                 Uri tree = Uri.parse(saved);
                 if (VaultDeviceKey.configured(this, tree)) button(page, "使用生物识别快速解锁", () -> fastUnlock(tree));
@@ -149,7 +169,7 @@ public final class VaultActivity extends BaseGalleryActivity {
         ImageButton search=ToolbarIcons.button(this,"search","搜索文件名",()->{});
         ImageButton order=ToolbarIcons.button(this,"sort","排序",()->{});
         order.setOnClickListener(v->toolbarMenu=ToolbarChoices.sort(this,order,"vault",
-                new String[]{"modified","name","size"},new String[]{"原始修改时间","文件名","文件大小"},false,this::applyView));
+                new String[]{"added","name","size","modified"},new String[]{"加入保险箱时间","文件名","文件大小","原始修改时间"},false,this::applyView));
         sort=order;
         bar.addView(search,2);
         bar.addView(order,3);
@@ -157,30 +177,25 @@ public final class VaultActivity extends BaseGalleryActivity {
         if (vault.fallback()) page.addView(SettingsUi.note(this, "最新索引未通过认证，正在显示较早的只读快照。"));
         empty=SettingsUi.note(this,"");
         page.addView(empty);
-        grid = new GridView(this);
-        grid.setNumColumns(Math.max(2, Math.min(6, getSharedPreferences("display", 0).getInt("columns", 3))));
-        grid.setHorizontalSpacing(Ui.dp(this, 2)); grid.setVerticalSpacing(Ui.dp(this, 2));
-        grid.setAdapter(new VaultAdapter(grid));
-        grid.setOnItemClickListener((parent, cell, position, id) -> {
-            JSONObject asset = rows.get(position);
-            if (selected.isEmpty()) view(position);
-            else toggle(asset);
-        });
-        grid.setOnItemLongClickListener((parent, cell, position, id) -> {
-            toggle(rows.get(position)); return true;
-        });
+        grid = new VaultGrid();
+        grid.setItemsCanFocus(true);
+        grid.setDivider(null);
+        grid.setDividerHeight(0);
+        grid.setAdapter(new VaultAdapter());
         page.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
         applyView();
     }
 
-    private void toggle(JSONObject asset) {
-        String id = asset.optString("id");
+    private void toggle(int position) {
+        String id=rowIds.get(position);
+        grid.anchor=id;
         if (!selected.add(id)) selected.remove(id);
         updateSelection();
     }
 
     private void clearSelection() {
         selected.clear();
+        if(grid!=null)grid.anchor=null;
         updateSelection();
     }
 
@@ -206,14 +221,18 @@ public final class VaultActivity extends BaseGalleryActivity {
         if(sort!=null)sort.setVisibility(active?View.GONE:View.VISIBLE);
         if (grid == null) return;
         for (int i = 0; i < grid.getChildCount(); i++) {
-            View tile = grid.getChildAt(i);
-            updateChecked(tile, selected.contains(tile.getTag()));
+            if(!(grid.getChildAt(i) instanceof LinearLayout row)||row instanceof MediaGroupHeader)continue;
+            for(int column=0;column<row.getChildCount();column++){
+                View tile=row.getChildAt(column);
+                updateChecked(tile,selected.contains(tile.getTag()));
+            }
         }
     }
 
     private static void updateChecked(View tile, boolean checked) {
         tile.setActivated(checked);
-        tile.findViewById(R.id.selectionOverlay).setVisibility(checked ? View.VISIBLE : View.GONE);
+        View overlay=tile.findViewById(R.id.selectionOverlay);
+        if(overlay!=null)overlay.setVisibility(checked?View.VISIBLE:View.GONE);
     }
 
     private void button(LinearLayout parent, String name, Runnable action) {
@@ -429,12 +448,32 @@ public final class VaultActivity extends BaseGalleryActivity {
     }
 
     private void accept(Uri uri, VaultRepository opened) {
+        if(VaultMoveJobs.active(opened.id)){
+            WORK.execute(opened::close);
+            message("保险箱正在处理","移入任务运行中，可在文件任务中查看进度。");
+            return;
+        }
+        if(resumeMove!=null){
+            FileJobs store=FileJobs.get(this);
+            FileJobs.Summary saved=store.summary(resumeMove);
+            if(saved==null||"COMPLETE".equals(saved.status)||"LIBRARY_CHANGED".equals(saved.status))resumeMove=null;
+            else if(opened.fallback()||!opened.id.equals(store.vaultDestination(resumeMove))){
+                WORK.execute(opened::close);
+                message("暂时无法继续移入","请选择并解锁原保险箱。");
+                return;
+            }
+        }
         VaultRepository previous = vault;
         if (previous != null) WORK.execute(previous::close);
         vault = opened;
         selected.clear();
         thumbnails.evictAll();
         getSharedPreferences("vault", 0).edit().putString("tree", uri.toString()).apply();
+        if(resumeMove!=null){
+            try{launchMove(resumeMove,opened);}
+            catch(RuntimeException error){refresh();message("暂时无法继续移入",SidecarManager.message(error));}
+            return;
+        }
         refresh();
         if (gallerySelection != null && !opened.fallback()) {
             String token = gallerySelection;
@@ -542,18 +581,32 @@ public final class VaultActivity extends BaseGalleryActivity {
     private void moveSources(List<VaultRepository.Source> sources){
         VaultRepository current=vault;
         if(current==null)return;
-        work(()->{
-            int total=0,moved=0;
-            List<String> errors=new ArrayList<>();
-            for(VaultRepository.Source source:sources){
-                if("ORPHAN".equals(source.status))continue;
-                total++;
-                try{VaultMove.move(this,current,source);moved++;}
-                catch(Exception failure){if(errors.size()<8)errors.add(source.name+" · "+SidecarManager.message(failure));}
-            }
-            return "已移入并从原目录移除 "+moved+" / "+total+" 张"
-                    +(errors.isEmpty()?"":"\n\n未完成项目：\n"+String.join("\n",errors));
-        },result->{cleanupSources=Collections.emptyList();refresh();message("移入结果",result);});
+        work(()->FileJobs.get(this).createVault(current,sources),task->{
+            try{launchMove(task,current);}
+            catch(RuntimeException failure){message("无法启动移入任务","可到文件任务中选择继续，再次解锁保险箱。");}
+        });
+    }
+
+    private void launchMove(String task,VaultRepository repository){
+        VaultMoveJobs.launch(this,task,repository);
+        resumeMove=null;
+        shownMove=task;
+        vault=null;
+        lock();
+        TaskFeedback.requestNotifications(this);
+    }
+
+    private void showMoveProgress(){
+        TextView note=moveStatus;
+        if(note==null)return;
+        String task=shownMove!=null?shownMove:VaultMoveJobs.current();
+        if(task==null){note.setVisibility(View.GONE);return;}
+        FileJobs.Summary summary=FileJobs.get(this).summary(task);
+        if(summary==null){note.setVisibility(View.GONE);return;}
+        note.setVisibility(View.VISIBLE);
+        note.setText("移入保险箱 · "+summary.done+" / "+summary.total+" 已完成"
+                +(summary.failed>0?" · "+summary.failed+" 项未完成":"")+"\n"+FileJobsActivity.status(summary.status)+" · 查看文件任务");
+        note.setOnClickListener(v->startActivity(new Intent(this,FileJobsActivity.class).putExtra("task",task)));
     }
 
     private void confirmCleanup(){
@@ -635,17 +688,8 @@ public final class VaultActivity extends BaseGalleryActivity {
     private void removeProtection(List<JSONObject> assets,String directory){
         VaultRepository current=vault;
         if(current==null)return;
-        work(()->{
-            int restored=0;
-            List<String> errors=new ArrayList<>();
-            for(JSONObject asset:assets)try{
-                current.restoreAndRemove(asset.getString("id"),row->VaultOriginal.restore(this,current,row,directory));
-                restored++;
-            }catch(Exception error){
-                if(errors.size()<8)errors.add(asset.optString("name")+" · "+SidecarManager.message(error));
-            }
-            return "已移出并还原 "+restored+" / "+assets.size()+" 项"+(errors.isEmpty()?"":"\n\n"+String.join("\n",errors));
-        },report->{refresh();message("移出结果",report);});
+        work(()->VaultOriginal.restoreBatch(this,current,assets,directory),
+                report->{refresh();message("移出结果",report);});
     }
 
     private void export(VaultFiles.Saf directory) throws IOException {
@@ -767,13 +811,152 @@ public final class VaultActivity extends BaseGalleryActivity {
         finally { if (file != null) file.delete(); }
     }
 
+    private final class VaultGrid extends ListView {
+        String anchor;
+        private RangeSelection<String> range;
+        private boolean touching;
+        private float x,y;
+        private int last=-1;
+        private final Runnable edgeScroll=new Runnable(){
+            @Override public void run(){
+                if(range==null)return;
+                int edge=Math.min(Ui.dp(VaultActivity.this,56),Math.max(1,getHeight()/3));
+                int direction=y<edge?-1:y>getHeight()-edge?1:0;
+                if(direction!=0){
+                    smoothScrollBy(direction*Ui.dp(VaultActivity.this,22),32);
+                    int at=tileAt();
+                    extend(at>=0?at:edgeTile(direction));
+                }
+                postDelayed(this,40);
+            }
+        };
+
+        VaultGrid(){super(VaultActivity.this);}
+
+        void begin(int position){
+            int start=selected.isEmpty()?-1:rowIds.indexOf(anchor);
+            if(start<0)start=position;
+            range=new RangeSelection<>(rowIds,selected,start,!selected.contains(rowIds.get(position)));
+            extend(position);
+            if(!touching){finishRange();return;}
+            requestDisallowInterceptTouchEvent(true);
+            post(edgeScroll);
+        }
+
+        void extend(int position){
+            if(range==null||position<0||position>=rowIds.size())return;
+            last=position;
+            selected.clear();
+            selected.addAll(range.at(position));
+            updateSelection();
+        }
+
+        void finishRange(){
+            if(range!=null&&last>=0&&last<rowIds.size())anchor=rowIds.get(last);
+            range=null;
+            last=-1;
+            removeCallbacks(edgeScroll);
+            requestDisallowInterceptTouchEvent(false);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event){
+            x=event.getX();
+            y=event.getY();
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                finishRange();
+                touching=true;
+            }
+            if(range!=null&&action!=MotionEvent.ACTION_DOWN){
+                if(action==MotionEvent.ACTION_MOVE)extend(tileAt());
+                if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                    finishRange();
+                    touching=false;
+                }
+                MotionEvent cancel=MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                return true;
+            }
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)touching=false;
+            return super.dispatchTouchEvent(event);
+        }
+
+        private int tileAt(){
+            int position=pointToPosition((int)x,(int)y);
+            if(position<0||position>=gridRows.size()||gridRows.get(position).header)return -1;
+            View child=getChildAt(position-getFirstVisiblePosition());
+            if(!(child instanceof LinearLayout line))return -1;
+            MediaSections.Row row=gridRows.get(position);
+            for(int column=0;column<row.end-row.start;column++){
+                View tile=line.getChildAt(column);
+                int left=line.getLeft()+tile.getLeft(),top=line.getTop()+tile.getTop();
+                if(x>=left&&x<left+tile.getWidth()&&y>=top&&y<top+tile.getHeight())return row.start+column;
+            }
+            return -1;
+        }
+
+        private int edgeTile(int direction){
+            int first=getFirstVisiblePosition(),end=Math.min(gridRows.size(),first+getChildCount());
+            for(int at=direction<0?first:end-1;at>=first&&at<end;at-=direction){
+                MediaSections.Row row=gridRows.get(at);
+                if(!row.header)return direction<0?row.start:row.end-1;
+            }
+            return -1;
+        }
+
+        @Override protected void onDetachedFromWindow(){
+            finishRange();
+            touching=false;
+            super.onDetachedFromWindow();
+        }
+    }
+
     private final class VaultAdapter extends BaseAdapter {
-        private final GridView grid;
-        VaultAdapter(GridView grid) { this.grid = grid; }
-        @Override public int getCount() { return rows.size(); }
-        @Override public JSONObject getItem(int position) { return rows.get(position); }
-        @Override public long getItemId(int position) { return position; }
-        @Override public View getView(int position, View recycled, ViewGroup parent) {
+        @Override public int getCount(){return gridRows.size();}
+        @Override public MediaSections.Row getItem(int position){return gridRows.get(position); }
+        @Override public long getItemId(int position){return position;}
+        @Override public int getViewTypeCount(){return 2;}
+        @Override public int getItemViewType(int position){return getItem(position).header?0:1;}
+        @Override public boolean areAllItemsEnabled(){return false;}
+        @Override public boolean isEnabled(int position){return false;}
+        @Override public View getView(int position,View recycled,ViewGroup parent){
+            MediaSections.Row entry=getItem(position);
+            if(entry.header){
+                MediaGroupHeader header=recycled instanceof MediaGroupHeader?(MediaGroupHeader)recycled:new MediaGroupHeader(VaultActivity.this);
+                String label=groupedByAdded&&entry.key.isEmpty()?"加入日期未知":entry.label;
+                header.bind(label,entry.count,"");
+                return header;
+            }
+            LinearLayout line=recycled instanceof LinearLayout?(LinearLayout)recycled:new LinearLayout(VaultActivity.this);
+            int columns=columns(),gap=Ui.dp(VaultActivity.this,2);
+            int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
+            int side=Math.max(64,(width-gap*(columns-1))/columns);
+            if(line.getChildCount()!=columns)line.removeAllViews();
+            for(int column=0;column<columns;column++){
+                int index=entry.start+column;
+                FrameLayout tile=(FrameLayout)line.getChildAt(column);
+                if(index<entry.end){
+                    tile=tile(index,tile);
+                    tile.setVisibility(View.VISIBLE);
+                    tile.setOnClickListener(v->{if(selected.isEmpty())view(index);else toggle(index);});
+                    tile.setOnLongClickListener(v->{grid.begin(index);return true;});
+                }else{
+                    if(tile==null)tile=new FrameLayout(VaultActivity.this);
+                    tile.setVisibility(View.INVISIBLE);
+                    tile.setOnClickListener(null);
+                    tile.setOnLongClickListener(null);
+                }
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,side,1);
+                if(column>0)size.setMarginStart(gap);
+                size.bottomMargin=gap;
+                if(tile.getParent()==null)line.addView(tile,column,size);else tile.setLayoutParams(size);
+            }
+            return line;
+        }
+
+        private FrameLayout tile(int position,FrameLayout recycled){
             FrameLayout tile = recycled == null ? new FrameLayout(VaultActivity.this) : (FrameLayout)recycled;
             if (tile.getChildCount() == 0) {
                 ImageView preview = new ImageView(VaultActivity.this); preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -784,9 +967,7 @@ public final class VaultActivity extends BaseGalleryActivity {
                 overlay.setId(R.id.selectionOverlay);
                 tile.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
             }
-            int width = grid.getWidth() > 0 ? grid.getWidth() : getResources().getDisplayMetrics().widthPixels;
-            tile.setLayoutParams(new AbsListView.LayoutParams(-1, Math.max(64, width / Math.max(1, grid.getNumColumns()))));
-            JSONObject asset = getItem(position);
+            JSONObject asset=rows.get(position);
             String id = asset.optString("id");
             ((TextView)tile.getChildAt(1)).setText(asset.optString("name"));
             tile.setTag(id);
@@ -816,10 +997,33 @@ public final class VaultActivity extends BaseGalleryActivity {
         render();
     }
 
+    private int columns(){
+        return Math.max(2,Math.min(6,getSharedPreferences("display",0).getInt("columns",3)));
+    }
+
+    static List<MediaSections.Row> sections(List<JSONObject> assets,String sort,int columns,TimeZone zone){
+        List<Models.MediaItem> display=new ArrayList<>(assets.size());
+        for(JSONObject asset:assets){
+            Models.MediaItem item=new Models.MediaItem();
+            item.name=asset.optString("name");
+            item.dateModified=asset.optLong("added".equals(sort)?"added":"modified");
+            item.size=asset.optJSONObject("primary").optLong("length");
+            display.add(item);
+        }
+        String groupingSort="name".equals(sort)||"size".equals(sort)?sort:"modified";
+        return MediaSections.rows(display,columns,"day",groupingSort,1,Collections.emptyMap(),zone);
+    }
+
     private void applyView(){
         if(grid==null)return;
+        grid.finishRange();
         SharedPreferences prefs=getSharedPreferences("display",0);
-        rows=filterAndSort(assets,filename,prefs.getString("vaultSort","modified"),prefs.getBoolean("vaultAscending",false));
+        String sort=prefs.getString("vaultSort","added");
+        rows=filterAndSort(assets,filename,sort,prefs.getBoolean("vaultAscending",false));
+        rowIds=new ArrayList<>(rows.size());
+        for(JSONObject asset:rows)rowIds.add(asset.optString("id"));
+        groupedByAdded="added".equals(sort);
+        gridRows=sections(rows,sort,columns(),TimeZone.getDefault());
         if (!selected.isEmpty()) {
             Set<String> present = new HashSet<>();
             for (JSONObject row : rows) present.add(row.optString("id"));
@@ -845,12 +1049,14 @@ public final class VaultActivity extends BaseGalleryActivity {
         Comparator<JSONObject> name=Comparator.comparing(names::get);
         Comparator<JSONObject> order;
         switch(field){
-            case "name":order=name;break;
+            case "added":order=Comparator.comparingLong(asset->asset.optLong("added"));break;
+            case "name":order=Comparator.<JSONObject,String>comparing(asset->MediaSections.prefix(asset.optString("name"),1)).thenComparing(name);break;
             case "size":order=Comparator.comparingLong(asset->asset.optJSONObject("primary").optLong("length"));break;
             default:order=Comparator.comparingLong(asset->asset.optLong("modified"));break;
         }
         if(!ascending)order=order.reversed();
-        if("modified".equals(field))order=Comparator.<JSONObject,Boolean>comparing(asset->asset.optLong("modified")<=0).thenComparing(order);
+        if("modified".equals(field)||"added".equals(field))
+            order=Comparator.<JSONObject,Boolean>comparing(asset->asset.optLong(field)<=0).thenComparing(order);
         result.sort(order.thenComparing(name).thenComparing(asset->asset.optString("id")));
         return result;
     }

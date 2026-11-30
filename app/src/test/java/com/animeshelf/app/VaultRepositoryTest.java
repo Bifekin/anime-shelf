@@ -35,18 +35,21 @@ public class VaultRepositoryTest {
             VaultActivity activity=controller.get();
             org.robolectric.util.ReflectionHelpers.setField(activity,"vault",vault);
             org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity,"refresh");
-            android.widget.GridView grid=org.robolectric.util.ReflectionHelpers.getField(activity,"grid");
+            android.widget.ListView grid=org.robolectric.util.ReflectionHelpers.getField(activity,"grid");
             android.widget.TextView title=org.robolectric.util.ReflectionHelpers.getField(activity,"title");
             int measure=android.view.View.MeasureSpec.makeMeasureSpec(640,android.view.View.MeasureSpec.EXACTLY);
             grid.measure(measure,measure);
             grid.layout(0,0,640,640);
 
-            android.view.View first=grid.getChildAt(0);
-            android.view.View second=grid.getChildAt(1);
+            MediaGroupHeader header=(MediaGroupHeader)grid.getChildAt(0);
+            assertTrue(((android.widget.TextView)header.getChildAt(0)).getText().toString().matches("\\d{4}/\\d{2}/\\d{2}"));
+            android.widget.LinearLayout tiles=(android.widget.LinearLayout)grid.getChildAt(1);
+            android.view.View first=tiles.getChildAt(0);
+            android.view.View second=tiles.getChildAt(1);
             android.view.View check=first.findViewById(R.id.selectionOverlay);
             assertTrue(check instanceof SelectionOverlay);
             assertEquals(android.view.View.GONE,check.getVisibility());
-            assertTrue(grid.getOnItemLongClickListener().onItemLongClick(grid,first,0,0));
+            assertTrue(first.performLongClick());
             assertEquals("1/2",title.getText().toString());
             assertEquals(android.view.View.VISIBLE,check.getVisibility());
             android.widget.LinearLayout page=org.robolectric.util.ReflectionHelpers.getField(activity,"page");
@@ -64,7 +67,7 @@ public class VaultRepositoryTest {
             assertEquals("加密保险箱",title.getText().toString());
             assertEquals(android.view.View.GONE,check.getVisibility());
             assertFalse(title.isClickable());
-            assertTrue(grid.getOnItemLongClickListener().onItemLongClick(grid,first,0,0));
+            assertTrue(first.performLongClick());
             activity.onBackPressed();
             assertEquals("加密保险箱",title.getText().toString());
             assertFalse(title.isClickable());

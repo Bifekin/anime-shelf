@@ -120,10 +120,18 @@ final class VaultSources {
     }
 
     static void cleanVerifiedOriginal(Context context,VaultRepository recovered,VaultRepository.Source source,JSONObject asset)throws Exception{
-        synchronized(SidecarManager.LOCK){cleanOriginalLocked(context,recovered,source,asset);}
+        VaultMove.Changes changes=new VaultMove.Changes(context);
+        try{cleanVerifiedOriginal(context,recovered,source,asset,changes,false);}
+        finally{changes.flush();}
     }
 
-    private static void cleanOriginalLocked(Context context,VaultRepository recovered,VaultRepository.Source source,JSONObject asset)throws Exception{
+    static void cleanVerifiedOriginal(Context context,VaultRepository recovered,VaultRepository.Source source,JSONObject asset,
+                                      VaultMove.Changes changes,boolean allowMissing)throws Exception{
+        synchronized(SidecarManager.LOCK){cleanOriginalLocked(context,recovered,source,asset,changes,allowMissing);}
+    }
+
+    private static void cleanOriginalLocked(Context context,VaultRepository recovered,VaultRepository.Source source,JSONObject asset,
+                                            VaultMove.Changes changes,boolean allowMissing)throws Exception{
         Original original=source.original;
         if(original==null||original.image==null)throw new IOException("原文件没有可清理的目录授权");
         String stem=fold(SidecarManager.baseName(source.name));
@@ -137,6 +145,21 @@ final class VaultSources {
             if(isXmp(child.name)&&(base.equals(stem)||base.equals(fold(source.name))))sidecars.add(child);
             else if(isImage(child.name,child.mime)&&base.equals(stem))matchingImages++;
         }
+        if(sourceImage==null&&allowMissing&&children.stream().noneMatch(child->child.name.equalsIgnoreCase(source.name))){
+            JSONObject linked=asset.optJSONObject("xmp");
+            VaultMove.checkSavedMetadata(context,source,linked==null?null:linked.getString("sha"));
+            recovered.readObject(asset.getString("id"),"primary",asset.getJSONObject("primary"),null);
+            if(linked!=null)recovered.readObject(asset.getString("id"),"xmp",linked,null);
+            if(original.xmp!=null&&!sidecars.isEmpty()){
+                if(matchingImages!=0||sidecars.size()!=1||!original.xmp.equals(sidecars.get(0).uri)
+                        ||sidecars.get(0).modified!=source.xmpModified)
+                    throw new IOException("原图已清理，但原 XMP 关联已变化");
+                verifyOriginal(recovered,asset.getString("id"),"xmp",linked,original.parent,original.xmp);
+                if(!DocumentsContract.deleteDocument(original.parent.resolver,original.xmp))throw new IOException("原 XMP 删除失败");
+            }
+            VaultMove.forgetOriginal(context,source,original.image,changes);
+            return;
+        }
         if(original.xmp==null&&!sidecars.isEmpty()||original.xmp!=null&&(matchingImages!=1
                 ||sidecars.size()!=1||!original.xmp.equals(sidecars.get(0).uri)))
             throw new IOException("原目录的 XMP 关联已变化，源文件未删除");
@@ -149,7 +172,7 @@ final class VaultSources {
         verifyOriginal(recovered,asset.getString("id"),"primary",image,original.parent,original.image);
         if(xmp!=null)verifyOriginal(recovered,asset.getString("id"),"xmp",xmp,original.parent,original.xmp);
         if(!DocumentsContract.deleteDocument(original.parent.resolver,original.image))throw new IOException("原图删除失败");
-        VaultMove.forgetOriginal(context,source,original.image);
+        VaultMove.forgetOriginal(context,source,original.image,changes);
         if(original.xmp!=null){
             try{
                 if(!DocumentsContract.deleteDocument(original.parent.resolver,original.xmp))throw new IOException("XMP 删除失败");

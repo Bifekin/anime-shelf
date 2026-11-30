@@ -205,7 +205,7 @@ public class TagBrowserUiTest {
             index=0;while(a.rows.get(index).id!=group)index++;row=a.adapter.getView(index,row,a.list);holder=(TagManagementActivity.Holder)row.getTag();assertEquals("新作品",holder.name.getText().toString());row.performClick();groupDialog().getButton(-2).performClick();holder.delete.performClick();dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"删除标签组"));dialog.getButton(-2).performClick();assertNotNull(groups.get(group));holder.delete.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertNull(groups.get(group));assertNotNull(groups.get(other));assertNotNull(db.getTag(kept));assertEquals(shared,db.getTagsForMedia(media).get(0).id);
         }
     }
-    @Test public void selectingTagsKeepsOnlyCoverPinAndSingleRename()throws Exception{
+    @Test public void selectingTagsOffersPinBookmarkRenameAndRestoreInOrder()throws Exception{
         long a=db.createTag("甲"),b=db.createTag("乙");
         long media=sampleMedia("selection.jpg");
         db.addTagToMedia(media,a,"MANUAL",1);
@@ -215,10 +215,12 @@ public class TagBrowserUiTest {
             for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge})assertEquals(View.GONE,main.findViewById(id).getVisibility());assertEquals(View.VISIBLE,main.findViewById(R.id.btnTagSelectionMenu).getVisibility());assertEquals(View.GONE,browser.groupButton.getVisibility());
             main.findViewById(R.id.btnTagSelectionMenu).performClick();
             PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            String[] names={"恢复默认缩略图","置顶","重命名标签"};
-            assertEquals(3,menu.getMenu().size());
+            String[] names={"置顶","添加到书签","重命名标签","恢复默认缩略图"};
+            assertEquals(4,menu.getMenu().size());
             for(int i=0;i<names.length;i++)assertEquals(names[i],menu.getMenu().getItem(i).getTitle());
             assertTrue(menu.getMenu().getItem(2).isEnabled());
+            menu.getMenu().performIdentifierAction(3,0);drain();
+            assertEquals(1,Bookmarks.rows(db.getReadableDatabase()).size());
             menu.dismiss();
             browser.selectVisible();
             menu=browser.selectedMenu();

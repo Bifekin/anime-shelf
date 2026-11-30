@@ -7,7 +7,7 @@ import android.widget.*;
 import java.util.*;
 
 final class SelectionActions {
-    static final String[] LABELS={"复制","移动","设置自定义排序","添加到相册","保存元数据","还原磁盘上的元数据","设置为文件夹缩略图","详情","在文件夹中显示"};
+    static final String[] LABELS={"复制","移动","设置自定义排序","添加到普通相册","保存元数据","还原磁盘上的元数据","设置为文件夹缩略图","详情","在文件夹中显示"};
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
         List<Long> ids=new ArrayList<>(selection);LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);

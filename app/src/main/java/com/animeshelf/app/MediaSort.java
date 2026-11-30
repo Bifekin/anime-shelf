@@ -1,0 +1,61 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** Sort overrides follow the collection, regardless of the toolbar's filename filter. */
+final class MediaSort {
+    final SharedPreferences prefs;
+    private final String prefix;
+    private boolean local;
+
+    MediaSort(Context context,LibraryQuery scope){
+        prefs=context.getSharedPreferences("display",0);
+        prefix=scope==null?null:"mediaSort:"+scopeKey(scope)+":";
+        local=prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+    }
+
+    private static String scopeKey(LibraryQuery source){
+        LibraryQuery q=LibraryQuery.parse(source.json());
+        q.filename="";
+        q.text="";
+        if(("smart".equals(q.mode)&&q.id>0)||"globalSearch".equals(q.mode))q.rule="";
+        return (q.nestedFolderView?"nested:":"")+CustomOrder.scope(q);
+    }
+
+    boolean local(){return local;}
+    String key(String name){return local?prefix+name:name;}
+    String string(String name,String fallback){return prefs.getString(key(name),fallback);}
+    int number(String name,int fallback){return prefs.getInt(key(name),fallback);}
+    boolean bool(String name,boolean fallback){return prefs.getBoolean(key(name),fallback);}
+
+    String sort(){
+        return DisplayOptions.normalizedSort(string("sort","modified"));
+    }
+
+    void setLocal(boolean enabled){
+        if(prefix==null||local==enabled)return;
+        SharedPreferences.Editor edit=prefs.edit();
+        String[] strings={"sort","dateGrouping","dateGroupUnit"};
+        String[] defaults={"modified","day","day"};
+        if(enabled){
+            edit.putBoolean(prefix+"enabled",true);
+            for(int i=0;i<strings.length;i++)edit.putString(prefix+strings[i],prefs.getString(strings[i],defaults[i]));
+            edit.putInt(prefix+"namePrefixChars",prefs.getInt("namePrefixChars",1));
+            if(prefs.contains("sortAscending"))edit.putBoolean(prefix+"sortAscending",prefs.getBoolean("sortAscending",false));
+            else edit.remove(prefix+"sortAscending");
+        }else{
+            edit.remove(prefix+"enabled").remove(prefix+"namePrefixChars").remove(prefix+"sortAscending");
+            for(String name:strings)edit.remove(prefix+name);
+        }
+        edit.apply();
+        local=enabled;
+    }
+
+    void read(LibraryQuery q){
+        q.namePrefixChars=Math.max(1,Math.min(4,number("namePrefixChars",1)));
+        q.grouping=string("dateGrouping","day");
+        q.sort=sort();
+        q.ascending=prefs.contains(key("sortAscending"))?bool("sortAscending",false):null;
+    }
+}

@@ -316,8 +316,9 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 AppDatabase db=AppDatabase.get(this);
                 if(category.isEmpty())CustomOrder.save(db,query,ids);
                 else CategoryOrderEditor.save(db,category,tagGroup,ids,categoryKeys);
-                String key=category.isEmpty()?"sort":category+"Sort";
-                String direction=category.isEmpty()?"sortAscending":category+"Ascending";
+                MediaSort order=new MediaSort(this,query);
+                String key=category.isEmpty()?order.key("sort"):category+"Sort";
+                String direction=category.isEmpty()?order.key("sortAscending"):category+"Ascending";
                 if(!getSharedPreferences("display",0).edit().putString(key,"custom").putBoolean(direction,true).commit())
                     throw new java.io.IOException("无法保存排序偏好，请重试");
                 runOnUiThread(()->{setResult(RESULT_OK);finish();});

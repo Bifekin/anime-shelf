@@ -7,7 +7,7 @@ import java.util.*;
 
 /** View-scoped order references never rename or touch image files. */
 final class CustomOrder {
-    static String scope(LibraryQuery source){LibraryQuery q=LibraryQuery.parse(source.json());q.categoryCover=true;q.sort="";q.grouping="";q.ascending=null;q.namePrefixChars=1;return q.json();}
+    static String scope(LibraryQuery source){LibraryQuery q=LibraryQuery.parse(source.json());q.categoryCover=true;q.nestedFolderView=false;q.sort="";q.grouping="";q.ascending=null;q.namePrefixChars=1;return q.json();}
     static String scopeForTagColumn(String column){
         LibraryQuery tag=new LibraryQuery();
         tag.mode="tag";

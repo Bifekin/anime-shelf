@@ -16,7 +16,7 @@ public final class LibraryBackup {
         "tag_aliases","tag_groups","tag_group_items","tag_usage","folder_rules",
         "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order"};
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
-    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder')";
+    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
     private static final String COMPLETE="backup-complete";
     record Options(boolean thumbnails,boolean recommendations,boolean imageIndex) {}
     public static void beforeUpgrade(Context c,SQLiteDatabase db,int version){
@@ -363,7 +363,7 @@ public final class LibraryBackup {
                     // A library archive is not proof that old physical file jobs
                     // still own today's paths. Keep their history, never replay it.
                     db.execSQL("UPDATE file_journal SET status=CASE WHEN status IN('COMPLETE','BACKUP_COMPLETE') THEN 'BACKUP_COMPLETE' ELSE 'BACKUP_HISTORY' END");
-                    db.delete("scan_state",null,null);db.delete("library_settings",ORGANIZATION,null);if(backup.has("organization")){JSONObject settings=new JSONObject(backup.getString("organization"));Iterator<String> keys=settings.keys();while(keys.hasNext()){String pin=keys.next();if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("tagPin:[0-9]+")||pin.matches("tagOrder:-?[0-9]+")||pin.equals("folderOrder"))db.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{pin,settings.getString(pin)});}}
+                    db.delete("scan_state",null,null);db.delete("library_settings",ORGANIZATION,null);if(backup.has("organization")){JSONObject settings=new JSONObject(backup.getString("organization"));Iterator<String> keys=settings.keys();while(keys.hasNext()){String pin=keys.next();if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("tagPin:[0-9]+")||pin.matches("tagOrder:-?[0-9]+")||pin.equals("folderOrder")||pin.equals(Bookmarks.ORDER))db.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{pin,settings.getString(pin)});}}
                     db.delete("library_settings","key='folderRename'",null);
                     db.delete("library_settings","key LIKE 'album_restore/%'",null);
                     if(backup.has("migrationMatched")){db.execSQL("UPDATE media SET offline=CASE WHEN scan_token="+BackupMedia.VERIFIED_TOKEN+" THEN 0 ELSE 1 END");db.execSQL("UPDATE media SET scan_token=0");}else db.execSQL("UPDATE media SET offline=1");
@@ -379,6 +379,8 @@ public final class LibraryBackup {
             }finally{db.execSQL("DETACH DATABASE restored");}
             restorePreferences(c,backup,"display");
             restorePreferences(c,backup,"viewer");
+            c.getSharedPreferences("folderPositions",0).edit().clear().apply();
+            c.getSharedPreferences("browseState",0).edit().clear().apply();
             if(BuildConfig.AUTO_TAG&&backup.has("recommendationSort")){
                 int sort=backup.optInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
                 if(sort>=AssistRank.SORT_CONFIDENCE&&sort<=AssistRank.SORT_COUNT)

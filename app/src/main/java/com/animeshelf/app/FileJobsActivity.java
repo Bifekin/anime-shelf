@@ -40,8 +40,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             FileJobs.Summary task=requested==null?null:store.summary(requested);
             int totalPages=requested==null?Math.max(1,(store.countLogs(requestedUnfinished)+requestedSize-1)/requestedSize):1;
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
-            List<FileJobs.Item> details=requested==null?Collections.emptyList():store.visibleItems(requested,requestedIncomplete,requestedPage*200,201);
-            boolean running=requested!=null&&store.running(requested);
+            List<FileJobs.Item> details=task==null||VaultMoveJobs.OPERATION.equals(task.operation)?Collections.emptyList():store.visibleItems(requested,requestedIncomplete,requestedPage*200,201);
+            boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
             runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;loading=false;if(!Objects.equals(requested,selected)||requestedPage!=page||requestedIncomplete!=incomplete||requestedListPage!=listPage||requestedSize!=pageSize||requestedUnfinished!=unfinished){render();return;}
                 boolean updated=newest!=null&&!newest.equals(latestKey);
@@ -52,7 +52,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
     void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,boolean running,int totalPages,int recoverable){
         StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(listPage).append(pageSize).append(unfinished).append(totalPages).append('/').append(recoverable);
-        if(task!=null)stamp.append(task.id).append(task.status).append(task.updated);
+        if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append(task.failed).append(task.updated);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target);
         if(rendered.equals(stamp.toString()))return;rendered=stamp.toString();String viewKey=selected+"/"+page+"/"+incomplete+"/"+listPage+"/"+pageSize+"/"+unfinished;ScrollView scroll=(ScrollView)body.getParent();int offset=Objects.equals(viewKey,renderedSelection)?scroll.getScrollY():0;renderedSelection=viewKey;body.removeAllViews();body.post(()->scroll.scrollTo(0,offset));
@@ -60,16 +60,22 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(task==null){selected=null;rendered="";render();return;}
         title.setText(FileJobs.label(task.operation));body.addView(SettingsUi.section(this,"任务状态"));body.addView(SettingsUi.note(this,status(task.status)+"\n完成 "+task.done+" / "+task.total+" · 未完成 "+task.failed));
         String id=task.id;
+        boolean vaultMove=VaultMoveJobs.OPERATION.equals(task.operation);
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
         if(!running)row("删除任务",unfinishedTask?"放弃剩余操作并移出列表":"从文件任务列表移除",()->confirmDeleteTask(id,unfinishedTask));
-        if(running)row("安全停止","完成当前文件后停止，可稍后继续",()->{FileJobs.get(this).cancel(id);render();});
+        if(running)row("安全停止",vaultMove?"停止清理后续原文件，解锁保险箱后可继续":"完成当前文件后停止，可稍后继续",()->{FileJobs.get(this).cancel(id);render();});
         else if(unfinishedTask){
-            row("继续未完成项目","保留已完成的结果，按任务中的名称重试其余文件",()->{FileWorkUi.restart(this,id,false);render();});
+            row("继续未完成项目",vaultMove?"解锁原保险箱后继续移入":"保留已完成的结果，按任务中的名称重试其余文件",()->{
+                if(vaultMove)startActivity(new Intent(this,VaultActivity.class).putExtra(VaultMoveJobs.EXTRA,id));
+                else FileWorkUi.restart(this,id,false);
+                render();
+            });
             if(task.failed>0&&("COPY".equals(task.operation)||"MOVE".equals(task.operation)))
                 row("重名时编号并重试","遇到目标重名时为媒体和 XMP 一起编号",()->Ui.confirm(this,
                         "重名时编号并重试","重试未完成的项目。遇到目标名称冲突时，从 (1) 开始寻找可用名称，媒体和 XMP 使用同一编号，目标已有文件保留。",
                         ()->{FileWorkUi.restart(this,id,true);render();}));
         }
+        if(vaultMove){body.addView(SettingsUi.note(this,"任务编号："+task.id));return;}
         row(incomplete?"显示全部项目":"只看未完成项目",incomplete?"当前隐藏已完成文件":"当前显示任务中的所有文件",()->{incomplete=!incomplete;page=0;render();});
         body.addView(SettingsUi.section(this,"文件项目 · 第 "+(page+1)+" 页"));if(details.isEmpty())body.addView(SettingsUi.note(this,incomplete?"没有未完成的项目":"没有文件项目"));
         for(FileJobs.Item item:details.subList(0,Math.min(200,details.size()))){

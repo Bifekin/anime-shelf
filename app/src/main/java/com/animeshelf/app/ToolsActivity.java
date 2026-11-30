@@ -11,7 +11,7 @@ import java.util.*;
 public class ToolsActivity extends BaseGalleryActivity {
     AppDatabase db;StorageAccess storage;LinearLayout body;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
     String restoreUri,restoreName;AlertDialog restoreDialog;Button restoreFileButton;
-    @Override public void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);storage=new StorageAccess(this);backupThumbnails=saved!=null&&saved.getBoolean("backupThumbnails");backupModels=saved!=null&&saved.getBoolean("backupModels");backupIndex=saved!=null&&saved.getBoolean("backupIndex");home();if(saved!=null){restoreMigrate=saved.getBoolean("restoreMigrate");restoreUri=saved.getString("restoreUri");restoreName=saved.getString("restoreName");if(saved.getBoolean("backupPage"))backupHome();if(saved.getBoolean("restoreOpen"))showRestore();}if(getIntent().getBooleanExtra("bookmarks",false))bookmarks();if(getIntent().hasExtra("resolveMetadata")){long id=getIntent().getLongExtra("resolveMetadata",0);Models.MediaItem m=db.getMedia(id);if(m!=null)resolve(id,m.name);}}
+    @Override public void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);storage=new StorageAccess(this);backupThumbnails=saved!=null&&saved.getBoolean("backupThumbnails");backupModels=saved!=null&&saved.getBoolean("backupModels");backupIndex=saved!=null&&saved.getBoolean("backupIndex");home();if(saved!=null){restoreMigrate=saved.getBoolean("restoreMigrate");restoreUri=saved.getString("restoreUri");restoreName=saved.getString("restoreName");if(saved.getBoolean("backupPage"))backupHome();if(saved.getBoolean("restoreOpen"))showRestore();}if(getIntent().hasExtra("resolveMetadata")){long id=getIntent().getLongExtra("resolveMetadata",0);Models.MediaItem m=db.getMedia(id);if(m!=null)resolve(id,m.name);}}
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     void button(String text,String hint,Runnable action){body.addView(SettingsUi.row(this,text,hint,action));}
     void home(){backupPage=false;
@@ -29,12 +29,32 @@ public class ToolsActivity extends BaseGalleryActivity {
         button("大文件（20MB 以上）","浏览占用空间较大的媒体文件",()->openFilter("large","大文件"));
         section("图库备份");button("备份和还原","保存图库设置、缩略图与识别数据",this::backupHome);
         section("显示与存储");
+        button("启动画面",StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,"启动画面",
+                StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
+        displayToggle("记住位置","返回各文件夹时继续上次的浏览位置","rememberFolderPosition");
+        displayToggle("评级后继续","在大图模式对图像评级后自动切换到下一张图像","advanceRating");
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         button("主题","light".equals(theme)?"浅色":"system".equals(theme)?"跟随系统":"深色",()->new AlertDialog.Builder(this).setTitle("主题").setItems(new String[]{"深色","浅色","跟随系统"},(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("清理缩略图缓存","释放缓存空间，缩略图会按需重新生成",()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,"已清理，缩略图会按需重建");});
         section("帮助");button("APP 指南","操作用法、XMP 元数据、文件整理与备份规则",()->startActivity(new Intent(this,AppGuideActivity.class)));
         body.addView(SettingsUi.note(this,"次元相册 "+BuildConfig.VERSION_NAME+"\n标签、评分和收藏保存在同名 XMP；相册结构与规则使用图库备份。"));
         setContentView(page);SettingsUi.chrome(this,page);
+    }
+    private void displayToggle(String label,String hint,String key){
+        android.content.SharedPreferences settings=getSharedPreferences("display",0);
+        Switch control=new Switch(this);
+        control.setText(label);
+        control.setContentDescription(label+"，"+hint);
+        control.setTextColor(getColor(R.color.text));
+        control.setMinHeight(Ui.dp(this,48));
+        control.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),0);
+        control.setChecked(settings.getBoolean(key,false));
+        control.setOnCheckedChangeListener((button,on)->settings.edit().putBoolean(key,on).apply());
+        body.addView(control);
+        TextView description=Ui.muted(this,hint);
+        description.setTextSize(13);
+        description.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));
+        body.addView(description);
     }
     void backupHome(){backupPage=true;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
@@ -116,11 +136,6 @@ public class ToolsActivity extends BaseGalleryActivity {
     void openFilter(String filter,String title){LibraryQuery q=new LibraryQuery();q.filter=filter;open(q,title);}
     void open(LibraryQuery q,String title){Intent it=new Intent(this,GalleryActivity.class);it.putExtra("query",q.json());it.putExtra("title",title);if("folder".equals(q.mode)&&q.descendants)it.putExtra(GalleryActivity.NESTED_FOLDER,true);startActivity(it);}
     void resolve(long id,String name){MetadataConflict.show(this,id,name,()->{});}
-    void bookmarks(){
-        List<String[]> rows=new ArrayList<>();try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id,name,spec FROM bookmarks",null)){while(q.moveToNext())rows.add(new String[]{q.getString(0),q.getString(1),q.getString(2)});}
-        String[] names=new String[rows.size()];for(int i=0;i<names.length;i++)names[i]=rows.get(i)[1];
-        new AlertDialog.Builder(this).setTitle("书签").setItems(names,(d,n)->open(LibraryQuery.parse(rows.get(n)[2]),rows.get(n)[1])).show();
-    }
     void duplicates(){
         LibraryQuery query=new LibraryQuery();
         query.mode="duplicates";

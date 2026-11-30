@@ -75,9 +75,10 @@ public final class TagBrowser extends LinearLayout {
         Set<Long> pins=CategoryOrderEditor.tagPins(db);
         boolean unpin=!ids.isEmpty()&&pins.containsAll(ids);
         PopupMenu menu=new PopupMenu(activity,header.selectionMenu);
-        menu.getMenu().add(0,0,0,"恢复默认缩略图").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(0,1,1,unpin?"取消置顶":"置顶").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(0,1,0,unpin?"取消置顶":"置顶").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(0,3,1,"添加到书签").setEnabled(!ids.isEmpty());
         menu.getMenu().add(0,2,2,"重命名标签").setEnabled(ids.size()==1);
+        menu.getMenu().add(0,0,3,"恢复默认缩略图").setEnabled(!ids.isEmpty());
         menu.setOnMenuItemClickListener(item->{
             switch(item.getItemId()){
                 case 0:TaskUi.notice(activity,"恢复默认缩略图",p->{
@@ -88,6 +89,16 @@ public final class TagBrowser extends LinearLayout {
                     CategoryOrderEditor.pinTags(db,ids,!unpin);
                     return unpin?"已取消置顶":"已置顶";
                 },this::reload);break;
+                case 3:Bookmarks.add(activity,()->{
+                    List<Bookmarks.Target> targets=new ArrayList<>();
+                    for(long id:ids){
+                        Models.Tag tag=db.getTag(id);
+                        if(tag==null)continue;
+                        LibraryQuery query=new LibraryQuery();query.mode="tag";query.id=id;
+                        targets.add(new Bookmarks.Target(tag.name,query));
+                    }
+                    return targets;
+                });break;
                 case 2:
                     Models.Tag selected=db.getTag(ids.get(0));
                     if(selected!=null)TagUi.input(activity,"重命名标签","新名称",selected.name,name->{

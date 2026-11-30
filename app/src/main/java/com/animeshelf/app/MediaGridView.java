@@ -64,7 +64,7 @@ public final class MediaGridView extends GridView {
     }
     public int firstMediaPosition(){for(int row=Math.max(0,getFirstVisiblePosition()-prefixCount());row<rows.size();row++)if(!rows.get(row).header)return rows.get(row).start;return 0;}
     public int lastMediaPosition(){for(int row=Math.min(getLastVisiblePosition()-prefixCount(),rows.size()-1);row>=0;row--)if(!rows.get(row).header)return rows.get(row).end-1;return -1;}
-    long[] scrollAnchor(){if(hasPrefix()&&getFirstVisiblePosition()<prefixCount()&&getChildCount()>0)return new long[]{Long.MIN_VALUE,getFirstVisiblePosition(),getChildAt(0).getTop()};for(int child=0;child<getChildCount();child++){int index=getFirstVisiblePosition()+child-prefixCount();if(index>=0&&index<rows.size()&&!rows.get(index).header)return new long[]{media.getItem(rows.get(index).start).id,getChildAt(child).getTop()};}return null;}
+    long[] scrollAnchor(){if(hasPrefix()&&getFirstVisiblePosition()<prefixCount()&&getChildCount()>0)return new long[]{Long.MIN_VALUE,getFirstVisiblePosition(),getChildAt(0).getTop()-getListPaddingTop()};for(int child=0;child<getChildCount();child++){int index=getFirstVisiblePosition()+child-prefixCount();if(index>=0&&index<rows.size()&&!rows.get(index).header)return new long[]{media.getItem(rows.get(index).start).id,getChildAt(child).getTop()-getListPaddingTop()};}return null;}
     void restoreAnchor(long[] anchor){if(anchor==null)return;if(anchor[0]==Long.MIN_VALUE){if(hasPrefix())setSelectionFromTop(Math.min((int)anchor[1],prefixCount()-1),(int)anchor[2]);return;}for(int row=0;row<rows.size();row++){MediaSections.Row value=rows.get(row);if(!value.header)for(int i=value.start;i<value.end;i++)if(media.getItem(i).id==anchor[0]){setSelectionFromTop(row+prefixCount(),(int)anchor[1]);return;}}}
     public int mediaPositionAt(float x,float y){int row=super.pointToPosition((int)x,(int)y)-prefixCount();if(row<0||row>=rows.size()||rows.get(row).header)return -1;MediaSections.Row value=rows.get(row);int col=Math.max(0,Math.min(columns-1,(int)((x-getPaddingLeft())*columns/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight()))));int index=value.start+col;return index<value.end?index:-1;}
     void setFirstWindow(boolean value){
@@ -167,35 +167,17 @@ public final class MediaGridView extends GridView {
         return header!=null&&pressedGroup.equals(header.key)?header:null;
     }
     void startRegularScroll(MotionEvent down){super.dispatchTouchEvent(down);}
-    private final class GroupHeader extends LinearLayout {
-        final TextView title,count;
+    private final class GroupHeader extends MediaGroupHeader {
         String key;
 
-        GroupHeader(){
-            super(MediaGridView.this.getContext());
-            Context context=getContext();
-            setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
-            setBackgroundColor(context.getColor(R.color.toolbar));
-            setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,36)));
-            title=new TextView(context);
-            title.setTextColor(android.graphics.Color.WHITE);
-            title.setTextSize(16);
-            addView(title,new LinearLayout.LayoutParams(0,-2,1));
-            count=new TextView(context);
-            count.setTextColor(android.graphics.Color.WHITE);
-            count.setTextSize(13);
-            addView(count);
-        }
+        GroupHeader(){super(MediaGridView.this.getContext());}
+
         void bind(MediaSections.Row value){
             key=value.key;
             String heading=MediaSections.SIMILAR_GROUPS.equals(sort)
                     ?String.format(Locale.getDefault(),"%d",groupNumbers.getOrDefault(key,1)):value.label;
-            title.setText(heading);
-            count.setText(String.format(Locale.getDefault(),"%d",value.count));
             boolean canHold=groupAction!=null;
-            String operation=canHold?"，长按打开组操作":"";
-            setContentDescription(heading+"，"+value.count+" 项"+operation);
+            bind(heading,value.count,canHold?"，长按打开组操作":"");
             setOnLongClickListener(canHold?v->{groupAction.accept(key,v);return true;}:null);
             setLongClickable(canHold);
         }

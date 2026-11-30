@@ -12,11 +12,12 @@ public final class LibraryQuery {
     public long id;
     public int namePrefixChars=1;
     public boolean descendants;
+    boolean nestedFolderView;
     public boolean categoryCover=true;
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("ratingBucket",ratingBucket);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -24,7 +25,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     SmartRule.Sql where(){return where(null);}
@@ -44,7 +45,8 @@ public final class LibraryQuery {
             SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toLibrarySql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));
             w="("+r.where+")";a.addAll(r.args);
             if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
-        }else w=inheritState?"1=1":visibleMedia(filter);
+        }else if("globalSearch".equals(mode))w="m.deleted=0 AND m.excluded=0";
+        else w=inheritState?"1=1":visibleMedia(filter);
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
@@ -82,6 +84,10 @@ public final class LibraryQuery {
                 AssistEngine engine=AssistEngine.byId(rule);
                 if(!BuildConfig.AUTO_TAG||engine==null)w+=" AND 0";
                 else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
+                break;
+            case "globalSearch":
+                w+=" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
+                a.add(rule);
                 break;
             case "filter":break;
             default:throw new IllegalArgumentException("未知浏览类型");

@@ -298,12 +298,13 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(showGlobalIgnored)for(AssistStore.Ignore rule:globalIgnores){labels.add(rule.title()+" · 全局忽略");actions.add(()->restoreGlobalIgnore(rule));}
         int headerCount=rows.getHeaderViewsCount();
         int first=rows.getFirstVisiblePosition();
-        int anchor=Math.max(first,headerCount);
+        int anchor=first;
         View anchorView=rows.getChildAt(anchor-first);
         int top=anchorView==null?0:anchorView.getTop()-rows.getPaddingTop();
         groups=headers;
         recommendationRows.update(labels,libraryTitles,referenceTitles,confidenceScores);
         if(groupOffset>=0)rows.setSelectionFromTop(groupOffset+headerCount,0);
+        else if(first==0&&top>=0)rows.setSelectionFromTop(0,0);
         else if(anchorView!=null)rows.setSelectionFromTop(Math.min(anchor,headerCount+labels.size()-1),top);
         rows.setOnItemClickListener((parent,view,position,id)->{
             int item=position-headerCount;

@@ -23,8 +23,21 @@ public final class PagedGrid implements AutoCloseable {
     private int windowStart,windowEnd,pendingSeek=-1;
     private boolean busy,closed,initialized;
     private ScrollIndex index=new ScrollIndex();
+    private LibraryQuery pendingQuery;
+    private Position pendingPosition;
     private java.text.SimpleDateFormat dateLabel;
     private java.util.function.Consumer<Exception> loadError;
+    Runnable scrollSettled=()->{};
+
+    record Position(long[] ids,int index,int prefix,int offset) {
+        int locate(Map<Long,Integer> positions,int count){
+            for(long id:ids){
+                Integer found=positions.get(id);
+                if(found!=null)return found;
+            }
+            return Math.max(0,Math.min(index,count-1));
+        }
+    }
 
     private static final class ScrollIndex {
         final List<Long> ids=new ArrayList<>();
@@ -40,7 +53,9 @@ public final class PagedGrid implements AutoCloseable {
         grid.setFastScrollEnabled(false);
         grid.setVerticalScrollBarEnabled(false);
         grid.setOnScrollListener(new AbsListView.OnScrollListener(){
-            @Override public void onScrollStateChanged(AbsListView view,int state){}
+            @Override public void onScrollStateChanged(AbsListView view,int state){
+                if(state==SCROLL_STATE_IDLE)scrollSettled.run();
+            }
             @Override public void onScroll(AbsListView view,int first,int visible,int count){
                 fastScroll.scrolled();
                 if(visible==0||busy||closed||!initialized||fastScroll.dragging()||pendingSeek>=0)return;
@@ -50,7 +65,9 @@ public final class PagedGrid implements AutoCloseable {
         });
     }
 
-    public void load(LibraryQuery source){
+    public void load(LibraryQuery source){load(source,null);}
+
+    void load(LibraryQuery source,Position position){
         if(closed)return;
         initialized=false;total=0;selectionToken=null;
         index=new ScrollIndex();windowStart=windowEnd=0;
@@ -60,7 +77,7 @@ public final class PagedGrid implements AutoCloseable {
         adapter.setSelectionMode(false);
         adapter.setItems(Collections.emptyList());
         changed.accept(0);
-        reload(query,false);
+        reload(query,position);
     }
 
     public void filter(LibraryQuery source){
@@ -68,37 +85,58 @@ public final class PagedGrid implements AutoCloseable {
         if(!initialized&&adapter.getCount()==0){load(source);return;}
         adapter.setSelectionMode(false);
         changed.accept(total);
-        reload(source,false);
+        Position anchor=pendingQuery!=null&&pendingQuery.json().equals(source.json())?pendingPosition
+                :query.json().equals(source.json())?position():null;
+        reload(source,anchor);
     }
 
-    public void refreshVisible(MediaGridView grid){
-        if(!closed&&initialized)reload(query,true);
+    public void refreshVisible(MediaGridView grid){refreshAt(position());}
+
+    void refreshAt(Position anchor){
+        if(closed)return;
+        if(pendingQuery!=null)reload(pendingQuery,pendingPosition);
+        else if(initialized)reload(query,anchor);
     }
 
     boolean ready(){return initialized;}
     void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
 
-    private void reload(LibraryQuery source,boolean preserve){
+    Position position(){
+        if(!initialized||grid.getChildCount()==0)return null;
+        if(windowStart==0&&!grid.canScrollVertically(-1))return new Position(new long[0],0,0,0);
+        long[] anchor=grid.scrollAnchor();
+        if(anchor==null)return null;
+        if(anchor[0]==Long.MIN_VALUE)return new Position(new long[0],0,(int)anchor[1],(int)anchor[2]);
+        int at=index.position(anchor[0]);
+        if(at<0)return null;
+        long[] ids=new long[Math.min(17,index.ids.size())];
+        int used=0;
+        ids[used++]=anchor[0];
+        for(int distance=1;used<ids.length;distance++){
+            if(at+distance<index.ids.size())ids[used++]=index.ids.get(at+distance);
+            if(used<ids.length&&at-distance>=0)ids[used++]=index.ids.get(at-distance);
+        }
+        return new Position(ids,at,-1,(int)anchor[1]);
+    }
+
+    private void reload(LibraryQuery source,Position position){
         int token=++generation;
         worker.getQueue().clear();
         pendingSeek=-1;
         fastScroll.reset();
         busy=true;initialized=false;
         LibraryQuery spec=LibraryQuery.parse(source.json());
-        long[] anchor=preserve?grid.scrollAnchor():null;
-        int previousFirst=preserve?firstVisibleIndex():0;
-        int previousStart=preserve?windowStart:0;
+        pendingQuery=spec;
+        pendingPosition=position;
+        int previousStart=windowStart;
         worker.execute(()->{
             try{
                 ScrollIndex loaded=readIndex(spec,token);
                 if(loaded==null||token!=generation)return;
                 int count=loaded.ids.size();
-                int location=anchor==null||anchor[0]==Long.MIN_VALUE?previousFirst:loaded.position(anchor[0]);
-                if(location<0)location=previousFirst;
-                location=Math.min(location,Math.max(0,count-1));
-                int start=previousStart==0&&location<PAGE?0:seekStart(location,count);
-                int end=Math.min(count,start+PAGE*2);
-                if(!preserve)end=Math.min(count,PAGE);
+                int location=position==null?0:position.locate(loaded.positions,count);
+                int start=location<PAGE&&(position==null||previousStart==0||position.prefix()>=0)?0:seekStart(location,count);
+                int end=Math.min(count,start+(position==null?PAGE:PAGE*2));
                 List<Models.MediaItem> page=readPage(spec,loaded,start,end);
                 if(token!=generation)return;
                 Map<String,Integer> sections=MediaSections.counts(db,spec);
@@ -108,6 +146,7 @@ public final class PagedGrid implements AutoCloseable {
                 final int fallback=location;
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
+                    pendingQuery=null;pendingPosition=null;
                     query=spec;index=loaded;selectionToken=saved;total=count;
                     windowStart=start;windowEnd=limit;
                     dateLabel=dateFormat(spec);
@@ -116,9 +155,11 @@ public final class PagedGrid implements AutoCloseable {
                     adapter.getSelected().retainAll(loaded.positions.keySet());
                     if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                     adapter.replaceWindow(page);
-                    if(preserve&&anchor!=null&&(anchor[0]==Long.MIN_VALUE||loaded.position(anchor[0])>=0))
-                        grid.restoreAnchor(anchor);
-                    else if(!page.isEmpty())grid.scrollToMedia(localPosition(fallback),fallback==0,false);
+                    if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
+                        grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
+                    else if(position!=null&&position.ids().length>0&&!page.isEmpty())
+                        grid.restoreAnchor(new long[]{loaded.ids.get(fallback),position.offset()});
+                    else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                     busy=false;initialized=true;
                     changed.accept(total);
                 });
@@ -299,6 +340,7 @@ public final class PagedGrid implements AutoCloseable {
         activity.runOnUiThread(()->{
             if(!current(token))return;
             busy=false;pendingSeek=-1;
+            pendingQuery=null;pendingPosition=null;
             initialized=selectionToken!=null;
             if(loadError==null)Ui.toast(activity,SidecarManager.message(error));else loadError.accept(error);
         });

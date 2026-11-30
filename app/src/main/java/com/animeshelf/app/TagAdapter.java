@@ -33,15 +33,14 @@ public final class TagAdapter extends BaseAdapter {
 
     @Override public View getView(int position,View recycled,ViewGroup parent){
         Models.Tag tag=getItem(position);
-        String count=tag.count+" 张";
-        View card=CoverCards.collection(context,recycled,parent,mode,tag.name,count,tag.coverUri);
+        View card=CoverCards.collection(context,recycled,parent,mode,tag.name,tag.count,"",tag.coverUri);
         CoverCards.Holder holder=(CoverCards.Holder)card.getTag();
         holder.itemId=tag.id;
         if(mode==CategoryView.LIST){
             String groups=tag.groupNames==null||tag.groupNames.isEmpty()?"未分组":tag.groupNames;
             holder.extra.setText(groups);
             holder.extra.setVisibility(View.VISIBLE);
-            card.setContentDescription(tag.name+"，"+count+"，"+groups);
+            card.setContentDescription(tag.name+"，"+tag.count+"，"+groups);
         }
         int color=EMPTY_COVERS[Math.floorMod(tag.name.hashCode(),EMPTY_COVERS.length)];
         holder.image.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{color,0xFF20242B}));

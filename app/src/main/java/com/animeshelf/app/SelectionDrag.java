@@ -6,7 +6,7 @@ import java.util.*;
 
 public final class SelectionDrag {
     final GridView grid;final MediaAdapter adapter;final Runnable changed;final Handler handler=new Handler(Looper.getMainLooper());
-    RangeSelection range;long anchor=-1;boolean active;float x,y;int last=-1;
+    RangeSelection<Long> range;long anchor=-1;boolean active;float x,y;int last=-1;
     public SelectionDrag(MediaGridView view,MediaAdapter data,Runnable onChange){
         this((GridView)view,data,onChange);
         view.drag=this;
@@ -29,7 +29,7 @@ public final class SelectionDrag {
     List<Long> ids(){List<Long> ids=new ArrayList<>();for(Models.MediaItem m:adapter.getItems())ids.add(m.id);return ids;}
     void begin(int position){
         if(position<0||position>=adapter.getCount())return;List<Long> ids=ids();int start=adapter.isSelectionMode()&&!adapter.getSelected().isEmpty()?ids.indexOf(anchor):-1;if(start<0)start=position;
-        range=new RangeSelection(ids,adapter.getSelected(),start,!adapter.isSelected(ids.get(position)));adapter.setSelectionMode(true);active=true;last=position;
+        range=new RangeSelection<>(ids,adapter.getSelected(),start,!adapter.isSelected(ids.get(position)));adapter.setSelectionMode(true);active=true;last=position;
         if(grid.getParent()!=null)grid.getParent().requestDisallowInterceptTouchEvent(true);grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);move(position);handler.post(scroll);
     }
     public void tapped(int position){if(position>=0&&position<adapter.getCount())anchor=adapter.getItem(position).id;}

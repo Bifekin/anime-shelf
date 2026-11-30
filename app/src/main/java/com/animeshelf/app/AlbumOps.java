@@ -23,13 +23,28 @@ final class AlbumOps {
         delete(db,Collections.singletonList(id));
     }
     static void delete(AppDatabase db,Collection<Long> ids){
+        delete(db,ids,false);
+    }
+    static int delete(AppDatabase db,Collection<Long> ids,boolean recursive){
         SQLiteDatabase sql=db.getWritableDatabase();
         sql.beginTransaction();
         try{
             Map<Long,Models.Album> removing=new HashMap<>();
             for(long id:ids)removing.put(id,require(db,id));
+            List<Models.Album> definitions=AlbumRules.definitions(db);
+            if(recursive){
+                Map<Long,List<Models.Album>> children=new HashMap<>();
+                for(Models.Album album:definitions)
+                    children.computeIfAbsent(album.parentId,key->new ArrayList<>()).add(album);
+                Deque<Long> queue=new ArrayDeque<>(removing.keySet());
+                while(!queue.isEmpty()){
+                    for(Models.Album child:children.getOrDefault(queue.removeFirst(),Collections.emptyList())){
+                        if(removing.putIfAbsent(child.id,child)==null)queue.addLast(child.id);
+                    }
+                }
+            }
             Map<Models.Album,Long> promoted=new LinkedHashMap<>();
-            for(Models.Album child:AlbumRules.definitions(db)){
+            for(Models.Album child:definitions){
                 if(removing.containsKey(child.id)||!removing.containsKey(child.parentId))continue;
                 Long parent=child.parentId;
                 Set<Long> visited=new HashSet<>();
@@ -65,6 +80,7 @@ final class AlbumOps {
                 name(db,child.name,entry.getValue(),child.id);
             }
             sql.setTransactionSuccessful();
+            return removing.size();
         }finally{sql.endTransaction();}
     }
     static void pin(AppDatabase db,long id){require(db,id);db.getWritableDatabase().execSQL("UPDATE albums SET sort_order=(SELECT COALESCE(MIN(sort_order),0)-1 FROM albums) WHERE id=?",new Object[]{id});}

@@ -57,6 +57,8 @@
         <activity android:name=".AlbumMemberPickerActivity" android:exported="false" />
         <activity android:name=".AlbumArchiveActivity" android:exported="false" />
         <activity android:name=".ToolsActivity" android:exported="false" />
+        <activity android:name=".BookmarkOrderActivity" android:exported="false" />
+        <activity android:name=".GlobalSearchActivity" android:exported="false" />
         <activity android:name=".ExcludedFoldersActivity" android:exported="false" />
         <activity android:name=".MetadataStatusActivity" android:exported="false" />
         <activity android:name=".TagEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />

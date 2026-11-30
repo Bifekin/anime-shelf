@@ -293,7 +293,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void export(){MetadataQueue.changed(this);}
 
-    void quickRating(int value){if(media==null||readOnly())return;int stars=Math.max(0,Math.min(5,value));media.rating=stars;db.setRating(media.id,media.rating);rating.setText(media.rating==0?"☆":"★"+media.rating);export();if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}if(getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);}
+    void quickRating(int value){if(media==null||readOnly())return;int stars=Math.max(0,Math.min(5,value));media.rating=stars;db.setRating(media.id,media.rating);rating.setText(media.rating==0?"☆":"★"+media.rating);export();if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}if(!media.video&&getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);}
     void jumpTo(int position){if(ids==null||position<0||position>=ids.length||position==index)return;move(position-index);}
     void toggleSlideshow(){if(media==null)return;slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
     void fileAction(String action){if(media==null||readOnly())return;java.util.List<Long> ids=java.util.Collections.singletonList(media.id);if(action==null)FileActionUi.show(this,ids);else FileActionUi.perform(this,ids,action);}
