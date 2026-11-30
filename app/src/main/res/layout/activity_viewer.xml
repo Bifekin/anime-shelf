@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000" android:fitsSystemWindows="true">
 <com.animeshelf.app.PhotoPager android:id="@+id/photoPager" android:layout_width="match_parent" android:layout_height="match_parent"/>
-<FrameLayout android:id="@+id/videoStage" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+<com.animeshelf.app.VideoStage android:id="@+id/videoStage" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
 <VideoView android:id="@+id/video" android:layout_width="match_parent" android:layout_height="match_parent" android:layout_gravity="center" android:visibility="gone"/>
-</FrameLayout>
+</com.animeshelf.app.VideoStage>
 <ProgressBar android:id="@+id/progress" android:layout_width="36dp" android:layout_height="36dp" android:layout_gravity="center" android:indeterminateTint="@color/accent"/>
 <LinearLayout android:id="@+id/viewerToolbar" android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="top" android:background="#E6303F79" android:gravity="center_vertical">
 <com.animeshelf.app.ViewerButton android:id="@+id/btnBack" android:layout_width="48dp" android:layout_height="48dp"  android:contentDescription="返回"/>

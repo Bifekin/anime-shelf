@@ -17,6 +17,14 @@ public class ViewerRenderingTest {
     }
     ZoomImageView view(){ZoomImageView view=new ZoomImageView(RuntimeEnvironment.getApplication());view.layout(0,0,400,800);return view;}
     BitmapDrawable drawable(int width,int height){return new BitmapDrawable(RuntimeEnvironment.getApplication().getResources(),Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888));}
+    private static <T extends android.view.View> T findControl(android.view.View view,Class<T> type){
+        if(type.isInstance(view))return type.cast(view);
+        if(view instanceof android.view.ViewGroup group)for(int i=0;i<group.getChildCount();i++){
+            T result=findControl(group.getChildAt(i),type);
+            if(result!=null)return result;
+        }
+        return null;
+    }
     RectF bounds(ZoomImageView view){RectF bounds=new RectF(0,0,view.getDrawable().getIntrinsicWidth(),view.getDrawable().getIntrinsicHeight());view.getImageMatrix().mapRect(bounds);return bounds;}
     void sameBounds(RectF expected,RectF actual){assertEquals(expected.left,actual.left,.01f);assertEquals(expected.top,actual.top,.01f);assertEquals(expected.right,actual.right,.01f);assertEquals(expected.bottom,actual.bottom,.01f);}
     @Test public void aNewDrawableMustHaveItsCorrectMatrixBeforeAnyPostedWorkRuns(){
@@ -42,6 +50,74 @@ public class ViewerRenderingTest {
             expected[0]=a;pager.neighbors(true,false,a,null);pager.go(-1);pager.animator.end();assertEquals(0,count[0]);assertSame(a,pager.image.getDrawable());assertNull(pager.arrivingPreview());assertEquals(0,pager.image.getTranslationX(),.01f);
         }
     }
+    @Test public void videoSurfaceSwipesBothDirectionsWhileTimelineKeepsItsTouch(){
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(context);
+        long[] ids={testVideo(db,"clip-a.mp4"),testVideo(db,"clip-b.mp4"),testVideo(db,"clip-c.mp4")};
+        android.content.Intent intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",ids).putExtra("index",1);
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            ViewerActivity activity=host.get();
+            VideoStage stage=activity.findViewById(R.id.videoStage);
+            GalleryInteractionTest.layout(stage,400,800);
+            assertEquals(android.view.View.GONE,activity.findViewById(R.id.photoPager).getVisibility());
+            assertEquals("clip-b.mp4",videoTitle(activity));
+
+            swipe(stage,320,90,80,90);
+            GalleryInteractionTest.layout(stage,400,800);
+            assertEquals("clip-c.mp4",videoTitle(activity));
+            swipe(stage,320,90,80,90);
+            assertEquals("clip-c.mp4",videoTitle(activity));
+            swipe(stage,80,90,320,90);
+            GalleryInteractionTest.layout(stage,400,800);
+            assertEquals("clip-b.mp4",videoTitle(activity));
+
+            VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
+            assertEquals(android.view.View.VISIBLE,player.controls.getVisibility());
+            assertTrue(player.controls.getHeight()>0);
+            float y=(player.controls.getTop()+player.controls.getBottom())/2f;
+            swipe(stage,stage.getWidth()*.8f,y,stage.getWidth()*.2f,y);
+            assertEquals("clip-b.mp4",videoTitle(activity));
+            swipe(stage,200,100,220,430);
+            assertEquals("clip-b.mp4",videoTitle(activity));
+
+            activity.findViewById(R.id.btnPrev).performClick();
+            assertEquals("clip-a.mp4",videoTitle(activity));
+
+            activity.more();
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertNull(menu.findItem(3));
+            assertNull(menu.findItem(7));
+            assertTrue(menu.performIdentifierAction(10,0));
+            android.content.Intent chooser=Shadows.shadowOf(activity).getNextStartedActivity();
+            android.content.Intent shared=chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT);
+            assertEquals("video/*",shared.getType());
+        }
+    }
+
+    private static long testVideo(AppDatabase db,String name){
+        Models.MediaItem item=new Models.MediaItem();
+        item.name=name;
+        item.uri="content://video-viewer/"+name;
+        item.relativePath="Movies/";
+        item.video=true;
+        return db.upsertMedia(item);
+    }
+
+    private static String videoTitle(ViewerActivity activity){
+        return ((android.widget.TextView)activity.findViewById(R.id.title)).getText().toString();
+    }
+
+    private static void swipe(android.view.View stage,float fromX,float fromY,float toX,float toY){
+        long down=android.os.SystemClock.uptimeMillis();
+        float[] xs={fromX,(fromX+toX)/2,toX};
+        float[] ys={fromY,(fromY+toY)/2,toY};
+        int[] actions={android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_MOVE,android.view.MotionEvent.ACTION_UP};
+        for(int step=0;step<actions.length;step++){
+            android.view.MotionEvent event=android.view.MotionEvent.obtain(down,down+step*90,actions[step],xs[step],ys[step],0);
+            try{stage.dispatchTouchEvent(event);}finally{event.recycle();}
+        }
+    }
+
     @Test public void fullDecodeWaitsForTheFingerToLeaveThePager()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(context);Models.MediaItem item=new Models.MediaItem();item.name="idle-decode.png";item.uri="content://viewer-idle/decode";item.relativePath="Test/";item.id=db.upsertMedia(item);
         android.content.Intent intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{item.id});
@@ -105,17 +181,26 @@ public class ViewerRenderingTest {
             assertEquals("修改时间",menu.getMenu().findItem(15).getTitle());
             assertTrue(menu.getMenu().performIdentifierAction(15,0));
             var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            var input=Feedback47Test.input(dialog.getWindow().getDecorView());
-            assertEquals("2024-03-02 10:23:44",input.getText().toString());
-            for(String invalid:new String[]{"2020-2-29 14:15:16","2023-02-29 14:15:16"}){
-                input.setText(invalid);
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
-                assertTrue(dialog.isShowing());
-                assertNotNull(input.getError());
-                assertEquals(before,java.nio.file.Files.getLastModifiedTime(file).toMillis());
-            }
+            var body=dialog.getWindow().getDecorView();
+            assertNotNull(ActivitySmokeTest.text(body,"日期 · 2024-03-02"));
+            ActivitySmokeTest.text(body,"日期 · 2024-03-02").performClick();
+            var calendar=(android.app.DatePickerDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            calendar.updateDate(2020,1,29);
+            calendar.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            SettingsLayoutTest.settle();
 
-            input.setText("2020-02-29 14:15:16");
+            ActivitySmokeTest.text(body,"时间 · 10:23:44").performClick();
+            var clockDialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var clock=findControl(clockDialog.getWindow().getDecorView(),android.widget.TimePicker.class);
+            assertNotNull(clock);
+            clock.setHour(14);
+            clock.setMinute(15);
+            var seconds=findControl(clockDialog.getWindow().getDecorView(),android.widget.NumberPicker.class);
+            assertNotNull(seconds);
+            seconds.setValue(16);
+            clockDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            SettingsLayoutTest.settle();
+            assertEquals(before,java.nio.file.Files.getLastModifiedTime(file).toMillis());
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
             SettingsLayoutTest.settle();
             assertFalse(dialog.isShowing());

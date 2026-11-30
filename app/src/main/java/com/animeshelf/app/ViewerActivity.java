@@ -11,7 +11,6 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.VideoView;
 
 import java.io.InputStream;
 import java.util.List;
@@ -29,8 +28,9 @@ public class ViewerActivity extends BaseGalleryActivity {
     private ViewerChrome chrome;
     private PhotoPager pager;private ViewerPreviews previews;private Models.MediaItem before,after;
     private String displayedVersion="";private boolean fullLoaded;
-    private VideoView video;
-    private VideoPlayer videoPlayer;private int restoredVideoPosition;
+    private VideoPlayer videoPlayer;
+    private int restoredVideoPosition;
+    private long restoredVideoId;
     private ProgressBar progress;
     private TextView title;
     private TextView counter;
@@ -78,7 +78,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
         image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
-        video = findViewById(R.id.video);videoPlayer=new VideoPlayer(this);restoredVideoPosition=savedInstanceState==null?0:savedInstanceState.getInt("videoPosition",0);
+        videoPlayer=new VideoPlayer(this,this::move,this::toggleVideoControls);
+        if(savedInstanceState!=null){
+            restoredVideoId=savedInstanceState.getLong("videoId",0);
+            restoredVideoPosition=savedInstanceState.getInt("videoPosition",0);
+        }
         progress = findViewById(R.id.progress);
         title = findViewById(R.id.title);
         counter = findViewById(R.id.counter);
@@ -112,6 +116,9 @@ public class ViewerActivity extends BaseGalleryActivity {
                             long clicked=getIntent().getLongExtra("selectedId",0);
                             int chosen=selected.indexOf(clicked);
                             if(chosen>=0)index=chosen;
+                        }else if(restoredVideoId>0){
+                            int restored=selected.indexOf(restoredVideoId);
+                            if(restored>=0)index=restored;
                         }
                         if(ids.length==0){finish();return;}index=Math.max(0,Math.min(index,ids.length-1));load();});
                 }catch(Exception e){runOnUiThread(()->{Ui.toast(this,e.getMessage());finish();});}
@@ -136,10 +143,22 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     boolean readOnly(){return media!=null&&(getIntent().getBooleanExtra("readOnlyReview",false)||db.mediaState(media.id)!=0);}
     private void move(int delta) {
-        if(ids==null||ids.length==0)return;
-        int next = index + delta;
-        if (next < 0 || next >= ids.length) return;
-        if(Math.abs(delta)==1)pager.go(delta);else{index=next;load();}
+        if(ids==null||ids.length==0||delta==0)return;
+        int next=index+delta;
+        if(next<0||next>=ids.length)return;
+        if(media!=null&&media.video){
+            boolean continuePlayback=videoPlayer.wantsPlayback();
+            index=next;
+            load(continuePlayback);
+        }else if(Math.abs(delta)==1)pager.go(delta);
+        else{index=next;load();}
+    }
+
+    private void toggleVideoControls(){
+        boolean show=!controlsVisible||media!=null&&!media.offline&&!videoPlayer.controlsVisible();
+        showControls(show);
+        videoPlayer.setControls(show);
+        rememberChrome();
     }
     boolean hasCurrentMedia(){return media!=null;}
     void refreshChrome(){showControls(controlsVisible);}
@@ -149,33 +168,68 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     void showControls(boolean visible){controlsVisible=visible;if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
-    private void load() {
-        media = viewerItem(ids[index]);
+    private void load(){load(false);}
+
+    private void load(boolean continuePlayback){
+        Models.MediaItem previous=media;
+        media=viewerItem(ids[index]);
         actionsEnabled(media!=null);
         if (media == null) {
             finish();
             return;
         }
         title.setText(media.name);
+        findViewById(R.id.btnDelete).setContentDescription(media.video?"删除视频":"删除图片");
+        findViewById(R.id.btnInfo).setContentDescription(media.video?"视频详情":"图片详情");
+        findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":"上一张");
+        findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":"下一张");
         counter.setText((index + 1) + " / " + ids.length);
         if(getIntent().getBooleanExtra("slideshow",false)&&!autoSlideshowStarted){autoSlideshowStarted=true;toggleSlideshow();}
         fav.setText(media.favorite ? "♥" : "♡");
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
         rating.setText(media.rating == 0 ? "☆" : "★" + media.rating);
-        before=index>0?viewerItem(ids[index-1]):null;after=index+1<ids.length?viewerItem(ids[index+1]):null;previews.retain(java.util.Arrays.asList(media,before,after));updatePreviews();
-        String version=ViewerPreviews.key(media);if(version.equals(displayedVersion)&&fullLoaded&&!media.offline)return;displayedVersion=version;fullLoaded=false;progress.setVisibility(View.GONE);
+        if(media.video){
+            before=after=null;
+            previews.retain(List.of());
+        }else{
+            before=index>0?viewerItem(ids[index-1]):null;
+            after=index+1<ids.length?viewerItem(ids[index+1]):null;
+            previews.retain(java.util.Arrays.asList(media,before,after));
+            updatePreviews();
+        }
+        String version=ViewerPreviews.key(media);
+        if(version.equals(displayedVersion)&&fullLoaded&&!media.offline)return;
+        displayedVersion=version;
+        fullLoaded=false;
+        progress.setVisibility(View.GONE);
 
-        final int token=++loadGeneration;final String uri=media.uri;
+        final int token=++loadGeneration;
+        final String uri=media.uri;
         clearPendingFull();
         if(imageTask!=null){imageTask.cancel(true);io.getQueue().clear();}
-        videoPlayer.hide();
-        if(media.offline){releaseImage();progress.setVisibility(View.GONE);Ui.toast(this,"文件暂不可访问，请重新授权并扫描");return;}
         if(media.video){
+            int position=restoredVideoId==media.id?restoredVideoPosition:0;
+            restoredVideoId=0;
+            restoredVideoPosition=0;
+            if(previous!=null&&previous.video&&previous.id==media.id){
+                position=videoPlayer.position();
+                continuePlayback=videoPlayer.wantsPlayback();
+            }
             releaseImage();
-            pager.setVisibility(View.GONE);image.setVisibility(View.GONE);video.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);
-            videoPlayer.bind(media,restoredVideoPosition);restoredVideoPosition=0;fullLoaded=true;
+            pager.setVisibility(View.GONE);
+            pager.neighbors(false,false,null,null);
+            videoPlayer.bind(media,position,continuePlayback);
+            fullLoaded=!media.offline;
+            if(media.offline)Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
         }else{
-            video.setVisibility(View.GONE);pager.setVisibility(View.VISIBLE);image.setVisibility(View.VISIBLE);image.setMemoryKey(uri+"@"+media.dateModified);
+            videoPlayer.hide();
+            pager.setVisibility(View.VISIBLE);
+            if(media.offline){
+                releaseImage();
+                Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
+                return;
+            }
+            image.setMemoryKey(uri+"@"+media.dateModified);
             android.graphics.drawable.Drawable initial=pager.arrivingPreview();
             if(initial==null){Bitmap preview=previews.get(media);if(preview==null)preview=ThumbnailLoader.get(this).peek(media,320);if(preview!=null)initial=new android.graphics.drawable.BitmapDrawable(getResources(),preview);}
             replaceImage(initial,false);
@@ -201,7 +255,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         for(int id:new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnFav,R.id.btnRating,R.id.btnTag,R.id.btnMoreViewer,R.id.btnPrev,R.id.btnNext,R.id.btnViewerPanel})findViewById(id).setEnabled(enabled);
     }
     void updatePreviews(){
-        if(media==null||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
+        if(media==null||media.video||pager==null||previews==null)return;Bitmap left=previews.get(before),right=previews.get(after);if(left==null&&before!=null)left=ThumbnailLoader.get(this).peek(before,320);if(right==null&&after!=null)right=ThumbnailLoader.get(this).peek(after,320);pager.neighbors(index>0,index+1<ids.length,left==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),left),right==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),right));
         if(!media.video&&image.getDrawable()==null){Bitmap current=previews.get(media);if(current!=null)image.setImageBitmap(current);}
     }
 
@@ -260,10 +314,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(media==null)return;
         try {
             Intent it = new Intent(Intent.ACTION_SEND);
-            it.setType(media.mime == null || media.mime.isEmpty() ? "image/*" : media.mime);
+            String mime=media.mime;
+            it.setType(media.video?(mime!=null&&mime.startsWith("video/")?mime:"video/*")
+                    :mime==null||mime.isEmpty()?"image/*":mime);
             Uri uri=ShareProvider.shareUri(media);
             it.putExtra(Intent.EXTRA_STREAM, uri);
-            it.setClipData(android.content.ClipData.newRawUri("图片",uri));
+            it.setClipData(android.content.ClipData.newRawUri(media.video?"视频":"图片",uri));
             it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(it, "分享"));
         } catch (Exception e) {
@@ -298,7 +354,20 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     void more(){
         if(readOnly())return;
-        if(media==null)return;android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据","还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};for(int n=0;n<titles.length;n++)if(n!=8)menu.getMenu().add(0,n,n,titles[n]);menu.getMenu().add(0,10,10,"分享");menu.getMenu().add(0,12,12,"幻灯片放映");if(!media.video&&!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        if(media==null)return;
+        android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));
+        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据",
+                "还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};
+        for(int n=0;n<titles.length;n++){
+            if(n!=8&&(!media.video||n!=3&&n!=7))menu.getMenu().add(0,n,n,titles[n]);
+        }
+        menu.getMenu().add(0,10,10,"分享");
+        menu.getMenu().add(0,12,12,"幻灯片放映");
+        if(!media.video){
+            if(!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");
+            menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
+        }
         if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)menu.getMenu().add(0,14,14,"查找相似图片");
         if(!media.offline)menu.getMenu().add(0,15,3,"修改时间");
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
@@ -312,7 +381,17 @@ public class ViewerActivity extends BaseGalleryActivity {
             case 9:LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath",q.folder).putExtra("query",q.json()).putExtra("title",media.relativePath));break;
         }return true;});menu.show();
     }
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("emptyViewer",ids!=null&&ids.length==0);out.putBoolean("controlsVisible",controlsVisible);out.putBoolean("informationVisible",informationVisible);out.putInt("index",index);if(videoPlayer!=null&&media!=null&&media.video)out.putInt("videoPosition",videoPlayer.position());super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putBoolean("emptyViewer",ids!=null&&ids.length==0);
+        out.putBoolean("controlsVisible",controlsVisible);
+        out.putBoolean("informationVisible",informationVisible);
+        out.putInt("index",index);
+        if(videoPlayer!=null&&media!=null&&media.video){
+            out.putLong("videoId",media.id);
+            out.putInt("videoPosition",videoPlayer.position());
+        }
+        super.onSaveInstanceState(out);
+    }
     void advanceAfterDelete(){
         java.util.ArrayList<Long> remaining=new java.util.ArrayList<>();int next=0;
         LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
@@ -334,6 +413,10 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     private boolean tracksLibraryScope(LibraryQuery query){return "smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter);}
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
-    @Override protected void onPause(){if(videoPlayer!=null)videoPlayer.pause();super.onPause();}
-    @Override protected void onStop(){stopped=true;slideshow=false;slideHandler.removeCallbacks(advance);slideHandler.removeCallbacks(upgrade);if(decodeRequest!=null)slideHandler.removeCallbacks(decodeRequest);if(videoPlayer!=null)videoPlayer.pause();super.onStop();}
+    @Override protected void onResume(){
+        super.onResume();
+        if(videoPlayer!=null&&!isFinishing())videoPlayer.onResume();
+    }
+    @Override protected void onPause(){if(videoPlayer!=null)videoPlayer.onPause();super.onPause();}
+    @Override protected void onStop(){stopped=true;slideshow=false;slideHandler.removeCallbacks(advance);slideHandler.removeCallbacks(upgrade);if(decodeRequest!=null)slideHandler.removeCallbacks(decodeRequest);if(videoPlayer!=null)videoPlayer.onStop();super.onStop();}
 }

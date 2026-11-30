@@ -1,47 +1,399 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
-import android.os.*;
-import android.view.*;
-import android.widget.*;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.VideoView;
 import java.util.Locale;
+import java.util.function.IntConsumer;
 
-/** In-window controls avoid MediaController's separately positioned floating window. */
+/** Owns the in-window player, audio focus, and the current clip's foreground lifetime. */
 final class VideoPlayer {
-    final Activity owner;final FrameLayout stage;final VideoView video;final ViewerButton center,toggle;
-    final LinearLayout controls;final SeekBar seek;final TextView elapsed,duration;
-    final android.media.AudioManager.OnAudioFocusChangeListener focusListener=change->{if(change<0)pause();};
-    final android.media.AudioManager audio;final android.media.AudioFocusRequest focus;boolean focusHeld,noisyRegistered;
-    final android.content.BroadcastReceiver noisy=new android.content.BroadcastReceiver(){public void onReceive(android.content.Context c,android.content.Intent i){pause();}};
-    final Handler handler=new Handler(Looper.getMainLooper());boolean prepared,started,requested,dragging,active;int resumePosition;
-    final Runnable tick=new Runnable(){public void run(){if(!active)return;update();if(video.isPlaying())handler.postDelayed(this,500);}};
-    VideoPlayer(Activity a){owner=a;audio=a.getSystemService(android.media.AudioManager.class);a.setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);android.media.AudioAttributes attributes=new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build();focus=new android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes).setWillPauseWhenDucked(true).setOnAudioFocusChangeListener(focusListener,handler).build();stage=a.findViewById(R.id.videoStage);video=a.findViewById(R.id.video);video.setAudioAttributes(attributes);video.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE);
-        android.content.IntentFilter noise=new android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY);if(Build.VERSION.SDK_INT>=33)a.registerReceiver(noisy,noise,android.content.Context.RECEIVER_NOT_EXPORTED);else a.registerReceiver(noisy,noise);noisyRegistered=true;
-        center=new ViewerButton(a);center.glyph("videoPlay",false);center.setContentDescription("播放视频");stage.addView(center,new FrameLayout.LayoutParams(Ui.dp(a,72),Ui.dp(a,72),Gravity.CENTER));center.setBackground(Ui.roundRect(0xaa000000,Ui.dp(a,36)));center.setOnClickListener(v->toggle());
-        controls=new LinearLayout(a);controls.setOrientation(LinearLayout.VERTICAL);controls.setGravity(Gravity.CENTER_HORIZONTAL);controls.setBackgroundColor(0xb3000000);
-        toggle=new ViewerButton(a);controls.addView(toggle,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));toggle.setOnClickListener(v->toggle());
-        LinearLayout timeline=new LinearLayout(a);timeline.setGravity(Gravity.CENTER_VERTICAL);timeline.setPadding(Ui.dp(a,12),0,Ui.dp(a,12),0);elapsed=time(a);duration=time(a);seek=new SeekBar(a);seek.setMax(1000);seek.setContentDescription("视频进度");timeline.addView(elapsed);timeline.addView(seek,new LinearLayout.LayoutParams(0,Ui.dp(a,40),1));timeline.addView(duration);controls.addView(timeline,new LinearLayout.LayoutParams(-1,Ui.dp(a,40)));stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){if(prepared)video.seekTo((int)((long)Math.max(0,video.getDuration())*s.getProgress()/1000));dragging=false;update();}public void onProgressChanged(SeekBar s,int n,boolean user){if(user&&prepared)elapsed.setText(format((int)((long)Math.max(0,video.getDuration())*n/1000)));}});
-        video.setOnClickListener(v->{controls.setVisibility(controls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);if(!started)center.setVisibility(View.VISIBLE);});
-        video.setOnPreparedListener(mp->{prepared=true;mp.setLooping(false);mp.setOnSeekCompleteListener(player->{if(active&&prepared)update();});video.seekTo(Math.max(1,resumePosition));if(requested)play();else update();});
-        video.setOnCompletionListener(mp->{requested=false;releaseFocus();controls.setVisibility(View.VISIBLE);update();});
-        video.setOnErrorListener((mp,what,extra)->{requested=false;releaseFocus();prepared=false;center.setEnabled(false);toggle.setEnabled(false);Ui.toast(owner,"系统无法播放此视频");return true;});
+    private static final int TIMELINE_STEPS=1000;
+    private static final long CONTROLS_TIMEOUT_MS=3500;
+
+    private final Activity owner;
+    final VideoStage stage;
+    final VideoView video;
+    final ViewerButton center,toggle;
+    final LinearLayout controls;
+    private final SeekBar seek;
+    private final TextView elapsed,duration;
+    private final ProgressBar loading;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final AudioManager audio;
+    private final AudioFocusRequest focus;
+    final BroadcastReceiver noisy=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){pause();}
+    };
+
+    private Uri source;
+    private boolean foreground,opened,prepared,wantsPlayback,dragging,buffering,failed,ended,hasStarted;
+    boolean focusHeld;
+    private boolean noisyRegistered;
+    final AudioManager.OnAudioFocusChangeListener focusListener=change->{if(focusHeld&&change<0)pause();};
+    private int generation,resumePosition,seekTarget=-1,length;
+
+    private final Runnable hideControls=()->setControls(false);
+    private final Runnable showLoading=()->setLoadingVisible(true);
+    private final Runnable tick=new Runnable(){
+        @Override public void run(){
+            if(!wantsPlayback||!controlsVisible()||!prepared)return;
+            updateTimeline();
+            handler.postDelayed(this,500);
+        }
+    };
+
+    VideoPlayer(Activity activity,IntConsumer page,Runnable tap){
+        owner=activity;
+        stage=activity.findViewById(R.id.videoStage);
+        video=activity.findViewById(R.id.video);
+        audio=activity.getSystemService(AudioManager.class);
+        activity.setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build();
+        focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(focusListener,handler).build();
+        video.setAudioAttributes(attributes);
+        video.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
+        video.setFocusable(false);
+        video.setFocusableInTouchMode(false);
+        stage.setOnClickListener(view->tap.run());
+        video.setContentDescription("视频，左右滑动切换媒体");
+        video.setOnClickListener(view->tap.run());
+
+        center=new ViewerButton(activity);
+        stage.addView(center,new FrameLayout.LayoutParams(Ui.dp(activity,72),Ui.dp(activity,72),Gravity.CENTER));
+        center.setBackground(Ui.roundRect(0xaa000000,Ui.dp(activity,36)));
+        center.setOnClickListener(view->toggle());
+
+        loading=new ProgressBar(activity);
+        loading.setVisibility(View.GONE);
+        loading.setContentDescription("正在加载视频");
+        stage.addView(loading,new FrameLayout.LayoutParams(Ui.dp(activity,38),Ui.dp(activity,38),Gravity.CENTER));
+
+        controls=new LinearLayout(activity);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPaddingRelative(0,0,Ui.dp(activity,12),0);
+        controls.setBackgroundColor(0xb3000000);
+        toggle=new ViewerButton(activity);
+        controls.addView(toggle,new LinearLayout.LayoutParams(Ui.dp(activity,48),Ui.dp(activity,48)));
+        toggle.setOnClickListener(view->toggle());
+        elapsed=time(activity);
+        duration=time(activity);
+        seek=new SeekBar(activity);
+        seek.setMax(TIMELINE_STEPS);
+        seek.setContentDescription("视频进度");
+        controls.addView(elapsed);
+        controls.addView(seek,new LinearLayout.LayoutParams(0,Ui.dp(activity,48),1));
+        controls.addView(duration);
+        stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        stage.pageWith(page,controls);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            @Override public void onStartTrackingTouch(SeekBar bar){
+                dragging=true;
+                handler.removeCallbacks(hideControls);
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar){
+                dragging=false;
+                if(prepared)seekTo(timelinePosition(bar.getProgress()));
+                refreshTimers();
+            }
+            @Override public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
+                if(!fromUser||!prepared)return;
+                int position=timelinePosition(progress);
+                if(dragging)setTime(elapsed,position);
+                else{
+                    seekTo(position);
+                    refreshTimers();
+                }
+            }
+        });
+
         stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->insets());
-        a.findViewById(R.id.viewerBottom).addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->insets());
-        a.findViewById(R.id.viewerToolbar).addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->insets());
+        activity.findViewById(R.id.viewerBottom).addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->insets());
+        activity.findViewById(R.id.viewerToolbar).addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->insets());
     }
-    static TextView time(Activity a){TextView t=new TextView(a);t.setTextColor(Color.WHITE);t.setTextSize(12);t.setText("0:00");return t;}
-    static String format(int millis){int s=Math.max(0,millis)/1000;return s>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",s/3600,s/60%60,s%60):String.format(Locale.ROOT,"%d:%02d",s/60,s%60);}
-    void insets(){if(stage.getVisibility()!=View.VISIBLE)return;View top=owner.findViewById(R.id.viewerToolbar),bottom=owner.findViewById(R.id.viewerBottom);FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)stage.getLayoutParams();int t=SlideChrome.visible(top)?top.getHeight():0,b=SlideChrome.visible(bottom)?bottom.getHeight():0;if(p.topMargin!=t||p.bottomMargin!=b){p.topMargin=t;p.bottomMargin=b;stage.setLayoutParams(p);}}
-    void bind(Models.MediaItem item,int position){releaseFocus();handler.removeCallbacks(tick);video.stopPlayback();prepared=started=requested=dragging=false;active=true;resumePosition=Math.max(0,position);stage.setVisibility(View.VISIBLE);video.setVisibility(View.VISIBLE);center.setEnabled(true);toggle.setEnabled(true);center.setVisibility(View.VISIBLE);controls.setVisibility(View.GONE);seek.setProgress(0);elapsed.setText(format(position));duration.setText("0:00");video.setVideoURI(Uri.parse(item.uri));insets();update();}
-    void toggle(){if(!active)return;if(video.isPlaying()){pause();}else{requested=true;if(prepared)play();}}
-    void play(){if(!active||!prepared)return;if(!focusHeld){focusHeld=audio.requestAudioFocus(focus)==android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED;if(!focusHeld){requested=false;Ui.toast(owner,"暂时无法播放声音，请稍后重试");return;}}started=true;requested=false;video.start();controls.setVisibility(View.VISIBLE);center.setVisibility(View.GONE);update();handler.removeCallbacks(tick);handler.postDelayed(tick,500);}
-    void update(){boolean playing=prepared&&video.isPlaying();toggle.glyph(playing?"pause":"videoPlay",false);toggle.setContentDescription(playing?"暂停视频":"继续播放视频");center.setVisibility(started?View.GONE:View.VISIBLE);seek.setEnabled(prepared);if(prepared&&!dragging){int d=Math.max(0,video.getDuration()),p=Math.max(0,video.getCurrentPosition());seek.setProgress(d>0?(int)Math.min(1000,(long)p*1000/d):0);elapsed.setText(format(p));duration.setText(format(d));}}
-    int position(){return prepared?Math.max(0,video.getCurrentPosition()):resumePosition;}
-    void releaseFocus(){if(focusHeld){focusHeld=false;audio.abandonAudioFocusRequest(focus);}}
-    void pause(){resumePosition=position();requested=false;if(prepared)video.pause();releaseFocus();handler.removeCallbacks(tick);if(started)controls.setVisibility(View.VISIBLE);update();}
-    void hide(){pause();active=false;prepared=false;video.stopPlayback();stage.setVisibility(View.GONE);video.setVisibility(View.GONE);}
-    void close(){hide();if(noisyRegistered){owner.unregisterReceiver(noisy);noisyRegistered=false;}handler.removeCallbacksAndMessages(null);}
+
+    private static TextView time(Activity activity){
+        TextView label=new TextView(activity);
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(12);
+        setTime(label,0);
+        return label;
+    }
+
+    static String format(int millis){
+        int seconds=Math.max(0,millis)/1000;
+        return seconds>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60)
+                :String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60);
+    }
+
+    private static void setTime(TextView label,int position){
+        int second=Math.max(0,position)/1000;
+        if(label.getTag() instanceof Integer shown&&shown==second)return;
+        label.setTag(second);
+        label.setText(format(position));
+    }
+
+    void insets(){
+        if(stage.getVisibility()!=View.VISIBLE)return;
+        View top=owner.findViewById(R.id.viewerToolbar),bottom=owner.findViewById(R.id.viewerBottom);
+        FrameLayout.LayoutParams size=(FrameLayout.LayoutParams)stage.getLayoutParams();
+        int topMargin=SlideChrome.visible(top)?top.getHeight():0;
+        int bottomMargin=SlideChrome.visible(bottom)?bottom.getHeight():0;
+        if(size.topMargin!=topMargin||size.bottomMargin!=bottomMargin){
+            size.topMargin=topMargin;
+            size.bottomMargin=bottomMargin;
+            stage.setLayoutParams(size);
+        }
+    }
+
+    void bind(Models.MediaItem item,int position,boolean play){
+        releaseDecoder();
+        source=item.offline?null:Uri.parse(item.uri);
+        stage.setVisibility(View.VISIBLE);
+        video.setVisibility(source==null?View.GONE:View.VISIBLE);
+        wantsPlayback=source!=null&&play;
+        dragging=failed=ended=false;
+        length=0;
+        resumePosition=Math.max(0,position);
+        hasStarted=resumePosition>1;
+        setControls(source!=null);
+        if(source!=null&&foreground)openSource();
+        insets();
+        updateButtons();
+    }
+
+    private boolean current(int token){return opened&&generation==token;}
+
+    private void openSource(){
+        opened=true;
+        int token=++generation;
+        setLoading(true);
+        video.setOnPreparedListener(player->{
+            if(!current(token))return;
+            prepared=true;
+            length=Math.max(0,video.getDuration());
+            player.setOnSeekCompleteListener(mp->{
+                if(current(token)){
+                    seekTarget=-1;
+                    updateTimeline();
+                }
+            });
+            setLoading(false);
+            int start=resumePosition;
+            if(start>0||!wantsPlayback&&length>1)seekTo(Math.max(1,start));
+            if(wantsPlayback)startPlayback();
+            else updateButtons();
+        });
+        video.setOnCompletionListener(player->{
+            if(!current(token))return;
+            ended=true;
+            seekTarget=-1;
+            resumePosition=length;
+            wantsPlayback=false;
+            releaseFocus();
+            setLoading(false);
+            setControls(true);
+        });
+        video.setOnInfoListener((player,what,extra)->{
+            if(!current(token))return false;
+            if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START)setLoading(wantsPlayback);
+            else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END||what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)setLoading(false);
+            else return false;
+            return true;
+        });
+        video.setOnErrorListener((player,what,extra)->{
+            if(!current(token))return true;
+            resumePosition=position();
+            wantsPlayback=false;
+            failed=true;
+            releaseDecoder();
+            setControls(true);
+            Ui.toast(owner,"无法播放此视频，可点击播放按钮重试");
+            return true;
+        });
+        video.setVideoURI(source);
+    }
+
+    boolean wantsPlayback(){return wantsPlayback;}
+    boolean controlsVisible(){return controls.getVisibility()==View.VISIBLE;}
+
+    void setControls(boolean show){
+        controls.setVisibility(show&&source!=null?View.VISIBLE:View.GONE);
+        updateButtons();
+        refreshTimers();
+    }
+
+    private void refreshTimers(){
+        handler.removeCallbacks(tick);
+        handler.removeCallbacks(hideControls);
+        if(wantsPlayback&&prepared&&controlsVisible()){
+            handler.postDelayed(tick,500);
+            if(!dragging)handler.postDelayed(hideControls,CONTROLS_TIMEOUT_MS);
+        }
+    }
+
+    private void setLoading(boolean on){
+        buffering=on;
+        handler.removeCallbacks(showLoading);
+        if(on)handler.postDelayed(showLoading,160);
+        else setLoadingVisible(false);
+        updateButtons();
+    }
+
+    private void setLoadingVisible(boolean show){
+        loading.setVisibility(show?View.VISIBLE:View.GONE);
+        updateButtons();
+    }
+
+    private void toggle(){
+        if(source==null||!foreground)return;
+        if(wantsPlayback){pause();return;}
+        wantsPlayback=true;
+        if(failed){
+            failed=false;
+            openSource();
+        }else if(prepared)startPlayback();
+        else updateButtons();
+    }
+
+    private void startPlayback(){
+        if(!foreground||!prepared){wantsPlayback=false;updateButtons();return;}
+        if(!focusHeld){
+            focusHeld=audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            if(!focusHeld){
+                wantsPlayback=false;
+                updateButtons();
+                Ui.toast(owner,"暂时无法播放声音，请稍后重试");
+                return;
+            }
+            IntentFilter filter=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if(Build.VERSION.SDK_INT>=33)owner.registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);
+            else owner.registerReceiver(noisy,filter);
+            noisyRegistered=true;
+        }
+        if(ended||length>0&&position()>=length)seekTo(0);
+        video.start();
+        hasStarted=true;
+        owner.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setControls(true);
+    }
+
+    private int timelinePosition(int progress){return (int)((long)length*progress/TIMELINE_STEPS);}
+
+    private void seekTo(int position){
+        seekTarget=Math.min(Math.max(position,0),length);
+        ended=ended&&seekTarget==length;
+        video.seekTo(seekTarget);
+        updateTimeline();
+    }
+
+    private void updateButtons(){
+        String icon=wantsPlayback?"pause":"videoPlay";
+        if(!icon.equals(toggle.kind))toggle.glyph(icon,false);
+        String description=failed?"重试播放":wantsPlayback?"暂停视频":ended?"重播视频"
+                :hasStarted?"继续播放视频":"播放视频";
+        toggle.setContentDescription(description);
+        if(!"videoPlay".equals(center.kind))center.glyph("videoPlay",false);
+        center.setContentDescription(description);
+        center.setVisibility(source!=null&&!wantsPlayback&&loading.getVisibility()!=View.VISIBLE?View.VISIBLE:View.GONE);
+        seek.setEnabled(prepared&&length>0);
+        updateTimeline();
+    }
+
+    private void updateTimeline(){
+        if(dragging||!controlsVisible())return;
+        int at=position();
+        seek.setProgress(length>0?(int)Math.min(TIMELINE_STEPS,(long)at*TIMELINE_STEPS/length):0);
+        seek.setSecondaryProgress(prepared?video.getBufferPercentage()*TIMELINE_STEPS/100:0);
+        setTime(elapsed,at);
+        setTime(duration,length);
+    }
+
+    int position(){
+        if(ended)return length;
+        if(seekTarget>=0)return seekTarget;
+        return prepared&&foreground?Math.max(0,video.getCurrentPosition()):resumePosition;
+    }
+
+    private void releaseFocus(){
+        if(focusHeld)owner.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(noisyRegistered){owner.unregisterReceiver(noisy);noisyRegistered=false;}
+        if(focusHeld){focusHeld=false;audio.abandonAudioFocusRequest(focus);}
+    }
+
+    private void pause(){
+        resumePosition=position();
+        wantsPlayback=false;
+        if(prepared)video.pause();
+        releaseFocus();
+        if(buffering&&prepared)setLoading(false);
+        setControls(true);
+    }
+
+    void onResume(){
+        foreground=true;
+        if(source!=null&&!opened&&!failed)openSource();
+    }
+
+    void onPause(){
+        if(source!=null)pause();
+        foreground=false;
+    }
+
+    void onStop(){
+        if(source!=null)releaseDecoder();
+    }
+
+    private void releaseDecoder(){
+        releaseFocus();
+        handler.removeCallbacks(tick);
+        handler.removeCallbacks(hideControls);
+        prepared=false;
+        seekTarget=-1;
+        if(opened){
+            opened=false;
+            generation++;
+            video.pause();
+            video.suspend();
+            video.setVideoURI(null);
+        }
+        setLoading(false);
+    }
+
+    void hide(){
+        if(stage.getVisibility()==View.GONE)return;
+        source=null;
+        wantsPlayback=false;
+        releaseDecoder();
+        stage.setVisibility(View.GONE);
+        video.setVisibility(View.GONE);
+    }
+
+    void close(){
+        hide();
+        handler.removeCallbacksAndMessages(null);
+    }
 }

@@ -37,7 +37,7 @@ public class Feedback45RenderTest {
   MediaBrowseTest f=new MediaBrowseTest();f.setup();Models.MediaItem item=f.db.getMedia(f.first);item.uri="content://test/video-preview";item.video=true;item.mime="video/mp4";item.name="横屏视频示例.mp4";item.width=1920;item.height=1080;long id=f.db.upsertMedia(item);
   try(ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){
    ViewerActivity a=h.get();VideoPlayer p=(VideoPlayer)f.field(a,"videoPlayer");ReflectionHelpers.setField(p.video,"mVideoWidth",1920);ReflectionHelpers.setField(p.video,"mVideoHeight",1080);p.video.requestLayout();draw(a,"video-ready");
-   org.robolectric.shadows.ShadowVideoView shadow=Shadows.shadowOf(p.video);shadow.setDuration(125000);MediaPlayer mp=new MediaPlayer();shadow.getOnPreparedListener().onPrepared(mp);p.center.performClick();p.video.seekTo(24000);p.update();draw(a,"video-playing");p.toggle.performClick();draw(a,"video-paused");draw(a,"video-landscape",800,360);mp.release();
+   org.robolectric.shadows.ShadowVideoView shadow=Shadows.shadowOf(p.video);shadow.setDuration(125000);MediaPlayer mp=new MediaPlayer();shadow.getOnPreparedListener().onPrepared(mp);p.center.performClick();p.video.seekTo(24000);p.setControls(true);draw(a,"video-playing");p.toggle.performClick();draw(a,"video-paused");draw(a,"video-landscape",800,360);mp.release();
   }
  }
 }
