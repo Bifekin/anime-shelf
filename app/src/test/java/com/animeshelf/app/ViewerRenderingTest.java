@@ -191,6 +191,15 @@ public class ViewerRenderingTest {
             long down=android.os.SystemClock.uptimeMillis();
             sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,bar.getWidth()*.2f,y,down,down);
             assertEquals(android.view.View.VISIBLE,preview.bubble.getVisibility());
+            preview.setFrameSize(16,9);
+            int landscapeWidth=preview.bubble.getLayoutParams().width;
+            int landscapeHeight=preview.image.getLayoutParams().height;
+            preview.setFrameSize(9,16);
+            int portraitWidth=preview.bubble.getLayoutParams().width;
+            int portraitHeight=preview.image.getLayoutParams().height;
+            assertTrue(portraitWidth<landscapeWidth);
+            assertTrue(portraitHeight>landscapeHeight);
+            assertEquals(9f/16, (float)portraitWidth/portraitHeight, .02f);
             float left=preview.bubble.getTranslationX();
             sendTouch(bar,android.view.MotionEvent.ACTION_MOVE,bar.getWidth()*.7f,y,down,down+90);
             assertTrue(preview.bubble.getTranslationX()>left);
@@ -200,8 +209,8 @@ public class ViewerRenderingTest {
             sendTouch(bar,android.view.MotionEvent.ACTION_UP,bar.getWidth()*.7f,y,down,down+120);
             assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
             assertEquals(target,player.position());
-            assertEquals(java.util.List.of((long)target),mediaPlayer.targets);
-            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
+            assertTrue(mediaPlayer.targets.isEmpty());
+            assertFalse(player.wantsPlayback());
 
             down+=200;
             sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,bar.getWidth()*.1f,y,down,down);
@@ -215,11 +224,13 @@ public class ViewerRenderingTest {
             sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,betweenKeyframes,y,down,down);
             sendTouch(bar,android.view.MotionEvent.ACTION_UP,betweenKeyframes,y,down,down+100);
             assertEquals(47000,player.position());
-            assertEquals(java.util.List.of((long)target),mediaPlayer.targets);
-            mediaPlayer.completeSeek();
-            assertEquals(java.util.List.of((long)target,47000L),mediaPlayer.targets);
-            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
+            assertTrue(mediaPlayer.targets.isEmpty());
+            player.video.seekTo(100000);
             assertEquals(47000,player.position());
+            player.center.performClick();
+            assertTrue(player.wantsPlayback());
+            assertEquals(java.util.List.of(47000L),mediaPlayer.targets);
+            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
             player.video.seekTo(47000);
             mediaPlayer.completeSeek();
             assertEquals(47000,player.position());

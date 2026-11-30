@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -193,7 +194,7 @@ final class VideoPlayer {
     }
 
     void bind(Models.MediaItem item,int position,boolean play,Drawable poster){
-        seekPreview.reset();
+        seekPreview.reset(item.width,item.height);
         stage.bindPoster(poster);
         releaseDecoder();
         source=item.offline?null:Uri.parse(item.uri);
@@ -226,10 +227,11 @@ final class VideoPlayer {
                 if(current(token)&&mp==preparedPlayer)completeSeek(token);
             });
             setLoading(false);
-            int start=resumePosition;
-            if(start>0)seekTo(start);
             if(wantsPlayback)startPlayback();
-            else updateButtons();
+            else{
+                if(resumePosition>0)requestSeekFrame(resumePosition);
+                updateButtons();
+            }
         });
         video.setOnCompletionListener(player->{
             if(!current(token))return;
@@ -322,7 +324,9 @@ final class VideoPlayer {
             else owner.registerReceiver(noisy,filter);
             noisyRegistered=true;
         }
-        if(ended||length>0&&position()>=length)seekTo(0);
+        int start=!frameRendered&&seekTarget<0?resumePosition:position();
+        if(ended||length>0&&start>=length)seekTo(0);
+        else if(!frameRendered&&start>0&&seekTarget<0)seekTo(start);
         video.start();
         hasStarted=true;
         if(frameRendered)revealVideo(generation);
@@ -346,7 +350,23 @@ final class VideoPlayer {
 
     private void seekFromControls(int position){
         previewSeek=true;
-        seekTo(position);
+        if(frameRendered||wantsPlayback)seekTo(position);
+        else{
+            // A prepared decoder can report completion on a sparse, unplayed video.
+            resumePosition=position;
+            ended=false;
+            updateTimeline();
+        }
+        requestSeekFrame(position);
+    }
+
+    private void requestSeekFrame(int position){
+        if(frameRendered||source==null||length<=0)return;
+        int token=generation;
+        seekPreview.still(source,position,length,frame->{
+            if(current(token)&&!frameRendered)
+                stage.showPoster(new BitmapDrawable(owner.getResources(),frame));
+        });
     }
 
     private void seekTo(int position){
@@ -399,7 +419,8 @@ final class VideoPlayer {
     int position(){
         if(ended)return length;
         if(seekTarget>=0)return seekTarget;
-        return prepared&&foreground?Math.max(0,video.getCurrentPosition()):resumePosition;
+        return prepared&&foreground&&(frameRendered||wantsPlayback&&hasStarted)
+                ?Math.max(0,video.getCurrentPosition()):resumePosition;
     }
 
     private void releaseFocus(){
@@ -435,6 +456,7 @@ final class VideoPlayer {
 
     private void releaseDecoder(){
         finishScrub();
+        seekPreview.cancelStill();
         releaseFocus();
         handler.removeCallbacks(tick);
         handler.removeCallbacks(hideControls);

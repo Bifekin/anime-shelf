@@ -19,11 +19,12 @@ import android.widget.TextView;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /** Shows a small frame above the scrubber while the main player stays at its current position. */
 final class VideoSeekPreview implements AutoCloseable {
     private static final int SAMPLE_MS=400;
-    private static final int FRAME_WIDTH=224, FRAME_HEIGHT=144;
+    private static final int PREVIEW_EDGE=224, STILL_EDGE=960;
     private final Context context;
     private final VideoStage stage;
     private final View controls;
@@ -35,7 +36,11 @@ final class VideoSeekPreview implements AutoCloseable {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final LruCache<Integer,Bitmap> frames=new LruCache<>(24);
     private Session active;
+    private Still pendingStill;
+    private int frameWidth=16,frameHeight=9;
     private boolean decoding;
+
+    private record Still(Uri source,int position,Consumer<Bitmap> ready) {}
 
     VideoSeekPreview(VideoStage stage,View controls,SeekBar seek){
         this.stage=stage;
@@ -79,7 +84,7 @@ final class VideoSeekPreview implements AutoCloseable {
         session.wanted=sampleAt(position,duration);
         Bitmap cached=frames.get(session.wanted);
         if(cached!=null){
-            if(session.shown!=session.wanted)image.setImageBitmap(cached);
+            if(session.shown!=session.wanted)showFrame(cached);
             session.shown=session.wanted;
         }else schedule();
     }
@@ -89,10 +94,29 @@ final class VideoSeekPreview implements AutoCloseable {
         return valid/SAMPLE_MS*SAMPLE_MS;
     }
 
+    private void showFrame(Bitmap bitmap){
+        image.setImageBitmap(bitmap);
+        setFrameSize(bitmap.getWidth(),bitmap.getHeight());
+    }
+
+    void setFrameSize(int width,int height){
+        frameWidth=width>0&&height>0?width:16;
+        frameHeight=width>0&&height>0?height:9;
+        if(active!=null)place();
+    }
+
     private void place(){
-        if(stage.getWidth()<=0||seek.getWidth()<=0)return;
+        if(stage.getWidth()<=0||seek.getWidth()<=0||controls.getTop()<=0)return;
         FrameLayout.LayoutParams layout=(FrameLayout.LayoutParams)bubble.getLayoutParams();
-        int width=Math.min(Ui.dp(context,148),stage.getWidth());
+        int maxWidth=Math.min(Ui.dp(context,148),stage.getWidth());
+        int availableHeight=Math.max(1,controls.getTop()-Ui.dp(context,8)-time.getLayoutParams().height);
+        int maxHeight=Math.min(Ui.dp(context,frameHeight>frameWidth?146:86),availableHeight);
+        float scale=Math.min((float)maxWidth/frameWidth,(float)maxHeight/frameHeight);
+        int width=Math.max(1,Math.round(frameWidth*scale)),height=Math.max(1,Math.round(frameHeight*scale));
+        if(image.getLayoutParams().height!=height){
+            image.getLayoutParams().height=height;
+            image.requestLayout();
+        }
         int margin=Math.max(0,stage.getHeight()-controls.getTop())+Ui.dp(context,8);
         if(layout.width!=width||layout.bottomMargin!=margin){
             layout.width=width;
@@ -106,19 +130,24 @@ final class VideoSeekPreview implements AutoCloseable {
     }
 
     private void schedule(){
+        if(decoding)return;
         Session session=active;
-        if(session==null||decoding||session.wanted==session.dispatched||frames.get(session.wanted)!=null)return;
+        if(session==null){
+            if(pendingStill!=null)decodeStill(pendingStill);
+            return;
+        }
+        if(session.wanted==session.dispatched||frames.get(session.wanted)!=null)return;
         int sample=session.dispatched=session.wanted;
         session.used=true;
         decoding=true;
         worker.execute(()->{
-            Bitmap frame=session.read(context,sample);
+            Bitmap frame=session.read(context,sample,PREVIEW_EDGE);
             main.post(()->{
                 decoding=false;
                 if(active==session&&frame!=null){
                     frames.put(sample,frame);
                     if(session.shown<0||Math.abs(sample-session.wanted)<Math.abs(session.shown-session.wanted)){
-                        image.setImageBitmap(frame);
+                        showFrame(frame);
                         session.shown=sample;
                     }
                 }
@@ -135,13 +164,40 @@ final class VideoSeekPreview implements AutoCloseable {
         if(session!=null&&session.used)worker.execute(session::close);
     }
 
-    void reset(){
+    void still(Uri source,int position,int duration,Consumer<Bitmap> ready){
+        pendingStill=new Still(source,Math.max(0,Math.min(position,duration-1)),ready);
+        schedule();
+    }
+
+    private void decodeStill(Still request){
+        decoding=true;
+        worker.execute(()->{
+            Session reader=new Session(request.source());
+            Bitmap frame;
+            try{frame=reader.read(context,request.position(),STILL_EDGE);}
+            finally{reader.close();}
+            main.post(()->{
+                decoding=false;
+                if(pendingStill==request){
+                    pendingStill=null;
+                    if(frame!=null)request.ready().accept(frame);
+                }
+                schedule();
+            });
+        });
+    }
+
+    void cancelStill(){pendingStill=null;}
+
+    void reset(int width,int height){
         end();
+        cancelStill();
         frames.evictAll();
+        setFrameSize(width,height);
     }
 
     @Override public void close(){
-        reset();
+        reset(0,0);
         worker.shutdown();
         main.removeCallbacksAndMessages(null);
     }
@@ -155,7 +211,7 @@ final class VideoSeekPreview implements AutoCloseable {
 
         Session(Uri source){this.source=source;}
 
-        Bitmap read(Context context,int position){
+        Bitmap read(Context context,int position,int edge){
             if(unreadable)return null;
             try{
                 if(reader==null){
@@ -168,7 +224,7 @@ final class VideoSeekPreview implements AutoCloseable {
                     }
                 }
                 return reader.getScaledFrameAtTime(position*1000L,MediaMetadataRetriever.OPTION_CLOSEST,
-                        FRAME_WIDTH,FRAME_HEIGHT);
+                        edge,edge);
             }catch(RuntimeException|OutOfMemoryError unavailable){return null;}
         }
 

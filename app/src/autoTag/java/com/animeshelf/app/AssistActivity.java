@@ -11,7 +11,10 @@ import java.util.function.*;
 
 /** Review each proposed relationship before applying any tags. */
 public final class AssistActivity extends BaseGalleryActivity {
-    private static final int IMPORT=195;
+    private static final int IMPORT=195, REVIEW_VIEWER=196;
+    private final Bundle reviewDrafts=new Bundle();
+    private String reviewingKey;
+    private AssistImageSheet reviewingSheet;
     private static final String ROW_FORMAT="格式：标签名 · 推荐张数/总张数。右侧可显示译名和平均置信度。";
     private String selection,spec;
     private List<Long> ids;
@@ -70,7 +73,12 @@ public final class AssistActivity extends BaseGalleryActivity {
         showArtists=state!=null&&state.getBoolean("artists");
         showRatings=state!=null&&state.getBoolean("ratings");
         if(state!=null)pendingImport=state.getString("import");
-        if(state!=null)sessionTaskToken=state.getString("sessionTaskToken");
+        if(state!=null){
+            sessionTaskToken=state.getString("sessionTaskToken");
+            reviewingKey=state.getString("reviewingKey");
+            Bundle drafts=state.getBundle("reviewDrafts");
+            if(drafts!=null)reviewDrafts.putAll(drafts);
+        }
         if(state!=null){reviewSession=state.getString("reviewSession",reviewSession);showRejected=state.getBoolean("rejected");showLocalIgnored=state.getBoolean("localIgnored");showGlobalIgnored=state.getBoolean("globalIgnored");long[] created=state.getLongArray("createdTags");if(created!=null)for(long id:created)createdTags.add(id);}
         Object retained=getLastNonConfigurationInstance();
         if(retained instanceof ReviewState){
@@ -137,7 +145,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         ReviewState(Map<String,AssistStore.Confirmation> staged,Map<String,AssistRank.Row> ignored){this.staged=new LinkedHashMap<>(staged);this.ignored=new LinkedHashMap<>(ignored);}
     }
     @Override public Object onRetainNonConfigurationInstance(){return new ReviewState(staged,ignored);}
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("recommendations",showRecommendations);out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);out.putString("reviewSession",reviewSession);out.putBoolean("rejected",showRejected);out.putBoolean("localIgnored",showLocalIgnored);out.putBoolean("globalIgnored",showGlobalIgnored);out.putLongArray("createdTags",createdTags.stream().mapToLong(Long::longValue).toArray());super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("recommendations",showRecommendations);out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);out.putString("reviewSession",reviewSession);out.putString("reviewingKey",reviewingKey);out.putBundle("reviewDrafts",reviewDrafts);out.putBoolean("rejected",showRejected);out.putBoolean("localIgnored",showLocalIgnored);out.putBoolean("globalIgnored",showGlobalIgnored);out.putLongArray("createdTags",createdTags.stream().mapToLong(Long::longValue).toArray());super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
         if(readFailed){
@@ -238,7 +246,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code==IMPORT){String request=pendingImport==null?spec:pendingImport;pendingImport=null;
+        if(code==REVIEW_VIEWER){
+            applyViewerSelection(result,data);
+        }else if(code==IMPORT){String request=pendingImport==null?spec:pendingImport;pendingImport=null;
             if(result==RESULT_OK&&data!=null&&data.getData()!=null)AssistScanService.launch(this,request,data.getData(),false);}
     }
     private void render(){render(-1);}
@@ -626,6 +636,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         if(!rating&&AssistRank.reservedRating(name)||!artist&&AssistRank.artistPrefix(name)){Ui.toast(this,"请使用对应的候选类型确认标签");return;}
         String stageKey=row.feature!=null&&(artist||rating)?row.feature.key():(row.feature!=null&&AssistRank.role(row.feature)?"c":"")+(tag>0?"t"+tag:"f"+row.feature.key);
         AssistStore.Confirmation prior=staged.get(stageKey);
+        String draftKey=engine.id+"|"+stageKey+"|"+name;
         work(()->{
             List<Models.MediaItem> eligible=new ArrayList<>();Set<Long> have=new HashSet<>();
             for(Models.MediaItem image:images)if((!artist&&!rating||row.scores.containsKey(image.id))
@@ -639,7 +650,17 @@ public final class AssistActivity extends BaseGalleryActivity {
             boolean sameTarget=prior!=null&&prior.tag==tag&&prior.name.equals(name);
             if(sameTarget)for(Models.MediaItem image:prior.images)checked.add(image.id);
             if(!sameTarget||row.tag!=tag)checked.addAll(row.scores.keySet());
-            AssistImageSheet review=candidateSheet(row,name+" · 核对标签",eligible,checked);review.existing=found.getValue();
+            String draft=reviewDrafts.getString(draftKey);
+            if(draft!=null)try{
+                List<Long> restored=SelectionStore.read(this,draft);
+                checked.clear();
+                checked.addAll(restored);
+            }catch(java.io.IOException unavailable){
+                Ui.toast(this,"暂存的核对选择已失效");
+            }finally{reviewDrafts.remove(draftKey);}
+            AssistImageSheet review=candidateSheet(row,name+" · 核对标签",eligible,checked);
+            review.existing=found.getValue();
+            review.editInViewer(id->openReviewViewer(review,draftKey,name,id));
             review.action("加入本批",()->{
                 List<Models.MediaItem> selected=review.picked();
                 work(()->{List<Models.MediaItem> additions=new ArrayList<>();for(Models.MediaItem image:selected)if(tag==0||!store.tagsFor(image.id,false).contains(tag))additions.add(image);return additions;},additions->{
@@ -653,6 +674,34 @@ public final class AssistActivity extends BaseGalleryActivity {
     private static List<Long> mediaIds(List<Models.MediaItem> items){
         List<Long> out=new ArrayList<>();for(Models.MediaItem m:items)out.add(m.id);return out;
     }
+    private void openReviewViewer(AssistImageSheet sheet,String key,String label,long id){
+        try{
+            String selectionToken=SelectionStore.save(this,mediaIds(sheet.images));
+            String picks=SelectionStore.save(this,new ArrayList<>(sheet.checked));
+            reviewingSheet=sheet;
+            reviewingKey=key;
+            startActivityForResult(new Intent(this,ViewerActivity.class).putExtra("selectedId",id)
+                    .putExtra("readOnlyReview",true).putExtra("selection",selectionToken)
+                    .putExtra(ViewerActivity.REVIEW_SELECTION,picks).putExtra(ViewerActivity.REVIEW_LABEL,label),REVIEW_VIEWER);
+        }catch(IllegalStateException error){Ui.toast(this,SidecarManager.message(error));}
+    }
+
+    private void applyViewerSelection(int result,Intent data){
+        String key=reviewingKey;
+        AssistImageSheet sheet=reviewingSheet;
+        reviewingKey=null;
+        reviewingSheet=null;
+        if(result!=RESULT_OK||data==null||key==null)return;
+        String picks=data.getStringExtra(ViewerActivity.REVIEW_SELECTION);
+        if(picks==null)return;
+        if(sheet==null||!sheet.dialog.isShowing()){
+            reviewDrafts.putString(key,picks);
+            return;
+        }
+        try{sheet.select(SelectionStore.read(this,picks));}
+        catch(java.io.IOException unavailable){Ui.toast(this,"无法恢复大图核对选择");}
+    }
+
     private void preview(List<Models.MediaItem> items,long id){
         startActivity(new Intent(this,ViewerActivity.class).putExtra("selectedId",id).putExtra("readOnlyReview",true)
                 .putExtra("selection",SelectionStore.save(this,mediaIds(items))));

@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ViewerActivity extends BaseGalleryActivity {
+    static final String REVIEW_SELECTION="viewerReviewSelection", REVIEW_LABEL="viewerReviewLabel";
 
     private AppDatabase db;
     private SidecarManager sidecar;
@@ -34,6 +35,10 @@ public class ViewerActivity extends BaseGalleryActivity {
     private ProgressBar progress;
     private TextView title;
     private TextView counter;
+    private android.widget.CheckBox reviewCheck;
+    private String reviewSelection;
+    private java.util.Set<Long> reviewPicks;
+    private boolean reviewDirty;
     private Button fav;
     private Button rating;
     private final java.util.concurrent.ThreadPoolExecutor io = new java.util.concurrent.ThreadPoolExecutor(1,1,0,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
@@ -86,6 +91,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         progress = findViewById(R.id.progress);
         title = findViewById(R.id.title);
         counter = findViewById(R.id.counter);
+        reviewSelection=savedInstanceState==null?getIntent().getStringExtra(REVIEW_SELECTION)
+                :savedInstanceState.getString(REVIEW_SELECTION,getIntent().getStringExtra(REVIEW_SELECTION));
+        if(reviewSelection!=null){
+            if(savedInstanceState==null)controlsVisible=true;
+            attachReviewCheck();
+        }
         fav = findViewById(R.id.btnFav);
         rating = findViewById(R.id.btnRating);
         actionsEnabled(false);
@@ -109,9 +120,18 @@ public class ViewerActivity extends BaseGalleryActivity {
             io.execute(()->{
                 try{java.util.List<Long> found;
                     try{found=SelectionStore.read(this,getIntent().getStringExtra("selection"));}
-                    catch(Exception missing){found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);}
+                    catch(Exception missing){
+                        if(reviewSelection!=null)throw missing;
+                        found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);
+                    }
                     final java.util.List<Long> selected=found;
-                    runOnUiThread(()->{if(isFinishing()||isDestroyed())return;ids=new long[selected.size()];for(int i=0;i<ids.length;i++)ids[i]=selected.get(i);
+                    final java.util.Set<Long> marks=reviewSelection==null?null:
+                            new java.util.HashSet<>(SelectionStore.read(this,reviewSelection));
+                    runOnUiThread(()->{
+                        if(isFinishing()||isDestroyed())return;
+                        reviewPicks=marks;
+                        ids=new long[selected.size()];
+                        for(int i=0;i<ids.length;i++)ids[i]=selected.get(i);
                         if(savedInstanceState==null){
                             long clicked=getIntent().getLongExtra("selectedId",0);
                             int chosen=selected.indexOf(clicked);
@@ -126,6 +146,42 @@ public class ViewerActivity extends BaseGalleryActivity {
         }else if(ids!=null&&ids.length>0){index=Math.max(0,Math.min(index,ids.length-1));load();}else finish();
     }
 
+    private void attachReviewCheck(){
+        reviewCheck=new android.widget.CheckBox(this);
+        reviewCheck.setSaveEnabled(false);
+        reviewCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE));
+        reviewCheck.setPaddingRelative(Ui.dp(this,12),0,0,0);
+        reviewCheck.setVisibility(View.GONE);
+        String label=getIntent().getStringExtra(REVIEW_LABEL);
+        reviewCheck.setContentDescription(label==null?"符合当前推荐标签":"符合推荐标签「"+label+"」");
+        reviewCheck.setOnClickListener(view->{
+            if(media==null||reviewPicks==null)return;
+            if(reviewCheck.isChecked())reviewPicks.add(media.id);
+            else reviewPicks.remove(media.id);
+            reviewDirty=true;
+        });
+        android.widget.LinearLayout toolbar=findViewById(R.id.viewerToolbar);
+        toolbar.addView(reviewCheck,new android.widget.LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
+    }
+
+    private String saveReviewPicks(){
+        if(reviewDirty){
+            reviewSelection=SelectionStore.save(this,new java.util.ArrayList<>(reviewPicks));
+            reviewDirty=false;
+        }
+        return reviewSelection;
+    }
+
+    @Override public void finish(){
+        if(reviewPicks!=null)try{
+            setResult(RESULT_OK,new Intent().putExtra(REVIEW_SELECTION,saveReviewPicks()));
+        }catch(IllegalStateException error){
+            Ui.toast(this,"无法保存核对选择，请重试");
+            return;
+        }
+        super.finish();
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -134,7 +190,14 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(image!=null)releaseImage();if(previews!=null)previews.close();io.shutdownNow();
     }
 
-    @Override public void onBackPressed(){if(slideshow){slideshow=false;slideHandler.removeCallbacks(advance);showControls(true);}else super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(slideshow){
+            slideshow=false;
+            slideHandler.removeCallbacks(advance);
+            showControls(true);
+        }else if(reviewSelection!=null)finish();
+        else super.onBackPressed();
+    }
     Models.MediaItem viewerItem(long id){return db.getMedia(id);}
     java.util.List<String> viewerTags(long id){
         java.util.List<String> names=new java.util.ArrayList<>();
@@ -193,6 +256,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":"上一张");
         findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":"下一张");
         counter.setText((index + 1) + " / " + ids.length);
+        if(reviewCheck!=null&&reviewPicks!=null){
+            reviewCheck.setChecked(reviewPicks.contains(media.id));
+            reviewCheck.setVisibility(View.VISIBLE);
+        }
         if(getIntent().getBooleanExtra("slideshow",false)&&!autoSlideshowStarted){autoSlideshowStarted=true;toggleSlideshow();}
         fav.setText(media.favorite ? "♥" : "♡");
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
@@ -413,6 +480,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         out.putBoolean("controlsVisible",controlsVisible);
         out.putBoolean("informationVisible",informationVisible);
         out.putInt("index",index);
+        if(reviewSelection!=null)try{out.putString(REVIEW_SELECTION,saveReviewPicks());}
+        catch(IllegalStateException error){out.putString(REVIEW_SELECTION,reviewSelection);}
         if(videoPlayer!=null&&media!=null&&media.video){
             out.putLong("videoId",media.id);
             out.putInt("videoPosition",videoPlayer.position());
@@ -430,6 +499,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         ids=remaining.stream().mapToLong(Long::longValue).toArray();index=Math.min(next,ids.length-1);
         if(ids.length>0){load();return;}
         ++loadGeneration;clearPendingFull();if(imageTask!=null)imageTask.cancel(true);videoPlayer.hide();releaseImage();pager.neighbors(false,false,null,null);previews.retain(java.util.Collections.emptyList());media=null;before=null;after=null;displayedVersion="";fullLoaded=false;slideshow=false;slideHandler.removeCallbacksAndMessages(null);actionsEnabled(false);
+        if(reviewCheck!=null)reviewCheck.setVisibility(View.GONE);
         title.setText("");counter.setText("0 / 0");SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);progress.setVisibility(View.GONE);
     }
     @Override protected void onFilesChanged(){

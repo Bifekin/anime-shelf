@@ -18,6 +18,7 @@ final class AssistImageSheet {
     AssistDialogs.Navigator navigation=new AssistDialogs.Navigator();
     Set<Long> existing=Collections.emptySet();
     private Map<Long,Integer> scores=Collections.emptyMap();
+    private LongConsumer editablePreview;
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
@@ -56,14 +57,64 @@ final class AssistImageSheet {
                 FrameLayout.LayoutParams tickSize=(FrameLayout.LayoutParams)tick.getLayoutParams();
                 int gravity=(raw==null?Gravity.TOP:Gravity.BOTTOM)|Gravity.END;
                 if(tickSize.gravity!=gravity){tickSize.gravity=gravity;tick.setLayoutParams(tickSize);}
-                tick.setVisibility(selected?View.VISIBLE:View.GONE);tile.getChildAt(2).setVisibility(have?View.VISIBLE:View.GONE);
+                tick.setVisibility(editablePreview==null&&selected?View.VISIBLE:View.GONE);
+                tile.getChildAt(2).setVisibility(have?View.VISIBLE:View.GONE);
+                if(editablePreview!=null)bindCheck(tile,image,selected,gravity);
                 ThumbnailLoader.get(activity).load(image,(ImageView)tile.getChildAt(0),Math.min(edge,256));return tile;
             }
         };
         grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,position,id)->{
-            if(checked==null)preview.accept(id);else{if(!checked.remove(id))checked.add(id);adapter.notifyDataSetChanged();sync();}
+            if(editablePreview!=null)editablePreview.accept(id);
+            else if(checked==null)preview.accept(id);
+            else toggle(id);
         });
-        if(checked!=null)grid.setOnItemLongClickListener((p,v,position,id)->{preview.accept(id);return true;});sync();
+        if(checked!=null)grid.setOnItemLongClickListener((p,v,position,id)->{
+            (editablePreview==null?preview:editablePreview).accept(id);
+            return true;
+        });
+        sync();
+    }
+
+    private void bindCheck(FrameLayout tile,Models.MediaItem image,boolean selected,int gravity){
+        CheckBox check;
+        int edge=Ui.dp(activity,44);
+        if(tile.getChildCount()==4){
+            check=new CheckBox(activity);
+            check.setFocusable(false);
+            check.setPaddingRelative(Ui.dp(activity,10),0,0,0);
+            check.setButtonTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE));
+            check.setBackground(Ui.roundRect(0xaa222222,Ui.dp(activity,4)));
+            tile.addView(check,new FrameLayout.LayoutParams(edge,edge,gravity));
+        }else{
+            check=(CheckBox)tile.getChildAt(4);
+            FrameLayout.LayoutParams size=(FrameLayout.LayoutParams)check.getLayoutParams();
+            if(size.gravity!=gravity){size.gravity=gravity;check.setLayoutParams(size);}
+        }
+        check.setChecked(selected);
+        check.setContentDescription("勾选 "+image.name);
+        check.setOnClickListener(v->toggle(image.id));
+    }
+
+    private void toggle(long id){
+        if(!checked.remove(id))checked.add(id);
+        updateChecks();
+    }
+
+    void select(Collection<Long> selected){
+        checked.clear();
+        Set<Long> ids=new HashSet<>(selected);
+        for(Models.MediaItem item:images)if(ids.contains(item.id))checked.add(item.id);
+        updateChecks();
+    }
+
+    private void updateChecks(){
+        ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
+        sync();
+    }
+
+    AssistImageSheet editInViewer(LongConsumer open){
+        editablePreview=open;
+        return this;
     }
     AssistImageSheet scores(Map<Long,Integer> scores){this.scores=scores;return this;}
     AssistImageSheet action(String label,Runnable callback){labels.add(label);callbacks.add(v->callback.run());return this;}
@@ -74,7 +125,9 @@ final class AssistImageSheet {
         int height=Math.min(110,Math.max(44,text.split("\n").length*18));body.addView(scroll,2,new LinearLayout.LayoutParams(-1,Ui.dp(activity,height)));return this;
     }
     List<Models.MediaItem> picked(){List<Models.MediaItem> selected=new ArrayList<>();for(Models.MediaItem image:images)if(checked==null||checked.contains(image.id))selected.add(image);return selected;}
-    void sync(){count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张 · 点选调整，长按预览"+(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));}
+    void sync(){count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
+            +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，点勾选框调整")
+            +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));}
     AlertDialog show(){return show(navigation);}
     AlertDialog show(AssistDialogs.Navigator parent){
         navigation=parent;

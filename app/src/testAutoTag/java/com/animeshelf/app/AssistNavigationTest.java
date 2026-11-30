@@ -183,12 +183,12 @@ public class AssistNavigationTest {
             assertEquals("蓝天 · 1/2",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"初音未来 · ");settle();
             images=child(dialog().getWindow().getDecorView(),GridView.class);
-            assertTrue(images.performItemClick(null,1,images.getItemIdAtPosition(1)));
+            assertTrue(child(images.getAdapter().getView(1,null,images),CheckBox.class).performClick());
             action("加入本批");
             assertEquals("初音未来 · 2/2 · 已核对 1 张",rows.getItemAtPosition(role));
             row(rows,"初音未来 · ");settle();
             images=child(dialog().getWindow().getDecorView(),GridView.class);
-            assertTrue(images.performItemClick(null,0,images.getItemIdAtPosition(0)));
+            assertTrue(child(images.getAdapter().getView(0,null,images),CheckBox.class).performClick());
             action("加入本批");
             assertEquals("初音未来 · 2/2",rows.getItemAtPosition(role));
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
@@ -200,6 +200,54 @@ public class AssistNavigationTest {
             assertNotNull(ActivitySmokeTest.text(images.getAdapter().getView(1,null,images),"63%"));
         }
     }
+    @Test public void reviewViewerShowsAndUpdatesTheCurrentImageCheck()throws Exception{
+        f.db.createTag("蓝天");
+        f.image("a","blue_sky=240");
+        f.image("b","blue_sky=200");
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            row(child(root,ListView.class),"蓝天 · ");
+            settle();
+            View sheet=dialog().getWindow().getDecorView();
+            GridView grid=child(sheet,GridView.class);
+            assertTrue(grid.performItemClick(null,0,grid.getItemIdAtPosition(0)));
+            var started=Shadows.shadowOf(host.get()).getNextStartedActivityForResult();
+            try(var viewerHost=Robolectric.buildActivity(ViewerActivity.class,started.intent).setup()){
+                ViewerActivity viewer=viewerHost.get();
+                java.util.concurrent.ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(viewer,"io");
+                io.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+                settle();
+                LinearLayout toolbar=viewer.findViewById(R.id.viewerToolbar);
+                CheckBox choice=child(toolbar,CheckBox.class);
+                TextView counter=viewer.findViewById(R.id.counter);
+                assertSame(choice,toolbar.getChildAt(toolbar.getChildCount()-1));
+                assertEquals(View.VISIBLE,choice.getVisibility());
+                assertTrue(choice.isChecked());
+                assertEquals("1 / 2",counter.getText().toString());
+                assertTrue(choice.performClick());
+                PhotoPager pager=viewer.findViewById(R.id.photoPager);
+                pager.go(1);
+                pager.animator.end();
+                assertEquals("2 / 2",counter.getText().toString());
+                assertTrue(choice.isChecked());
+                pager.go(-1);
+                pager.animator.end();
+                assertFalse(choice.isChecked());
+
+                viewer.findViewById(R.id.btnBack).performClick();
+                var result=Shadows.shadowOf(viewer);
+                assertEquals(Activity.RESULT_OK,result.getResultCode());
+                host.get().onActivityResult(started.requestCode,result.getResultCode(),result.getResultIntent());
+                settle();
+                assertNotNull(containing(sheet,"已选 1 / 2 张"));
+                assertFalse(child(grid.getAdapter().getView(0,null,grid),CheckBox.class).isChecked());
+                assertTrue(child(grid.getAdapter().getView(1,null,grid),CheckBox.class).isChecked());
+                action("加入本批");
+                assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));
+            }
+        }
+    }
+
     @Test public void reviewUsesThreeEqualTextActionsAndAnchoredIgnoreKeepsSelection()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240");
         try(var host=f.open()){

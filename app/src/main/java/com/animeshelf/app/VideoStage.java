@@ -101,6 +101,10 @@ public final class VideoStage extends FrameLayout {
 
     void bindPoster(Drawable drawable){
         cancelPaging();
+        showPoster(drawable);
+    }
+
+    void showPoster(Drawable drawable){
         poster=drawable;
         coverVideo();
     }
