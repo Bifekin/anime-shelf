@@ -30,6 +30,7 @@ import java.util.function.IntConsumer;
 
 /** Owns the in-window player, audio focus, and the current clip's foreground lifetime. */
 final class VideoPlayer {
+    private static final float[] SPEEDS={.5f,.75f,1f,1.25f,1.5f,2f,2.5f,3f};
     private static final int TIMELINE_STEPS=1000;
     private static final long CONTROLS_TIMEOUT_MS=3500;
 
@@ -38,6 +39,8 @@ final class VideoPlayer {
     final VideoView video;
     final ViewerButton center,toggle;
     final LinearLayout controls;
+    final TextView speedControl;
+    private float speed=1f,appliedSpeed=1f;
     private final SeekBar seek;
     private final TextView elapsed,duration;
     private final ProgressBar loading;
@@ -120,6 +123,16 @@ final class VideoPlayer {
         controls.addView(elapsed);
         controls.addView(seek,new LinearLayout.LayoutParams(0,Ui.dp(activity,48),1));
         controls.addView(duration);
+        speedControl=new TextView(activity);
+        speedControl.setGravity(Gravity.CENTER);
+        speedControl.setTextSize(13);
+        speedControl.setTextColor(Color.WHITE);
+        speedControl.setFocusable(true);
+        speedControl.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x40ffffff),null,new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+        speedControl.setOnClickListener(v->showSpeeds());
+        updateSpeedControl();
+        controls.addView(speedControl,new LinearLayout.LayoutParams(Ui.dp(activity,52),Ui.dp(activity,48)));
         stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         stage.pageWith(page,controls);
         seekPreview=new VideoSeekPreview(stage,controls,seek);
@@ -329,9 +342,53 @@ final class VideoPlayer {
         else if(!frameRendered&&start>0&&seekTarget<0)seekTo(start);
         video.start();
         hasStarted=true;
+        applySpeed();
         if(frameRendered)revealVideo(generation);
         owner.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setControls(true);
+    }
+
+    private static String speedText(float speed){
+        return (speed==(int)speed?Integer.toString((int)speed):Float.toString(speed))+"×";
+    }
+
+    private void updateSpeedControl(){
+        speedControl.setText(speedText(speed));
+        speedControl.setContentDescription("播放倍速 "+speedText(speed));
+    }
+
+    private void showSpeeds(){
+        android.widget.PopupMenu menu=new android.widget.PopupMenu(owner,speedControl);
+        for(int i=0;i<SPEEDS.length;i++)
+            menu.getMenu().add(0,i,i,speedText(SPEEDS[i])).setCheckable(true).setChecked(SPEEDS[i]==speed);
+        menu.getMenu().setGroupCheckable(0,true,true);
+        menu.setOnMenuItemClickListener(item->{setSpeed(SPEEDS[item.getItemId()]);return true;});
+        handler.removeCallbacks(hideControls);
+        menu.setOnDismissListener(popup->refreshTimers());
+        menu.show();
+    }
+
+    float speed(){return speed;}
+
+    void setSpeed(float requested){
+        for(float option:SPEEDS)if(requested==option){
+            speed=option;
+            if(wantsPlayback&&hasStarted)applySpeed();
+            updateSpeedControl();
+            return;
+        }
+    }
+
+    private void applySpeed(){
+        if(preparedPlayer==null||speed==appliedSpeed)return;
+        try{
+            preparedPlayer.setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(speed).setPitch(1f));
+            appliedSpeed=speed;
+        }catch(IllegalStateException|IllegalArgumentException unsupported){
+            speed=appliedSpeed;
+            updateSpeedControl();
+            Ui.toast(owner,"当前视频无法使用该倍速");
+        }
     }
 
     private int timelinePosition(int progress){return (int)((long)length*progress/TIMELINE_STEPS);}
@@ -462,6 +519,7 @@ final class VideoPlayer {
         handler.removeCallbacks(hideControls);
         prepared=frameRendered=previewSeek=false;
         preparedPlayer=null;
+        appliedSpeed=1f;
         stage.coverVideo();
         seekTarget=seekInFlight=-1;
         if(opened){

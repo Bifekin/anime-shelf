@@ -33,10 +33,10 @@ public final class ThumbnailLoader {
     public void load(Models.MediaItem m,ImageView view,int size){
         enqueue(m.uri,m.video,view,size,m.dateModified+":"+m.size);
     }
-    public Bitmap peek(Models.MediaItem m,int size){return memory.get(m.uri+"@"+size+"@"+m.dateModified+":"+m.size);}
+    public Bitmap peek(Models.MediaItem m,int size){return memory.get(key(m.uri,size,m.dateModified+":"+m.size,m.video));}
     public void loadUri(String uri,boolean video,ImageView view,int size){enqueue(uri,video,view,size,"");}
     private void enqueue(String uri,boolean video,ImageView view,int size,String version){
-        if(uri==null||view==null)return;String key=uri+"@"+size+"@"+version;
+        if(uri==null||view==null)return;String key=key(uri,size,version,video);
         synchronized(requests){
             Object previous=view.getTag();
             if(previous instanceof String&&!key.equals(previous)){
@@ -76,28 +76,35 @@ public final class ThumbnailLoader {
             }if(requests.get(key)==this)requests.remove(key);}});
         }
     }
+    static String key(String uri,int size,String version,boolean video){
+        return uri+"@"+size+"@"+version+(video?"@first-frame":"");
+    }
     static String cacheName(String uri,String key)throws Exception{
         return StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"
                 +StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".webp";
     }
+    private Bitmap firstVideoFrame(Uri uri,int size,CancellationSignal cancel)throws Exception{
+        cancel.throwIfCanceled();
+        try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
+            reader.setDataSource(context,uri);
+            Bitmap first=reader.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST,size,size);
+            return first!=null?first:reader.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
+        }
+    }
     Bitmap decode(String value,int size,CancellationSignal cancel,boolean video)throws Exception{
         Uri uri=Uri.parse(value);
+        if(video)return firstVideoFrame(uri,size,cancel);
         try{
             Bitmap bitmap=context.getContentResolver().loadThumbnail(uri,new Size(size,size),cancel);
             if(bitmap!=null)return bitmap;
         }catch(Exception ignored){}
         cancel.throwIfCanceled();
-        if(!video)try{
+        try{
             String mime="file".equals(uri.getScheme())?android.webkit.MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(NaturalNames.extension(uri.getLastPathSegment())):context.getContentResolver().getType(uri);
-            video=mime!=null&&mime.startsWith("video/");
+            if(mime!=null&&mime.startsWith("video/"))video=true;
         }catch(RuntimeException ignored){}
-        if(video){
-            try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
-                reader.setDataSource(context,uri);
-                return reader.getScaledFrameAtTime(-1,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
-            }
-        }
+        if(video)return firstVideoFrame(uri,size,cancel);
         ImageDecoder.Source source="file".equals(uri.getScheme())
                 ?ImageDecoder.createSource(new File(uri.getPath())):ImageDecoder.createSource(context.getContentResolver(),uri);
         return ImageDecoder.decodeBitmap(source,(decoder,info,ignored)->{

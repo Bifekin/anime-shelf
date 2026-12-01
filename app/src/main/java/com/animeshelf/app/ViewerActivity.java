@@ -85,6 +85,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
         videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation);
         if(savedInstanceState!=null){
+            videoPlayer.setSpeed(savedInstanceState.getFloat("videoSpeed",1f));
             restoredVideoId=savedInstanceState.getLong("videoId",0);
             restoredVideoPosition=savedInstanceState.getInt("videoPosition",0);
         }
@@ -482,6 +483,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         out.putInt("index",index);
         if(reviewSelection!=null)try{out.putString(REVIEW_SELECTION,saveReviewPicks());}
         catch(IllegalStateException error){out.putString(REVIEW_SELECTION,reviewSelection);}
+        if(videoPlayer!=null)out.putFloat("videoSpeed",videoPlayer.speed());
         if(videoPlayer!=null&&media!=null&&media.video){
             out.putLong("videoId",media.id);
             out.putInt("videoPosition",videoPlayer.position());

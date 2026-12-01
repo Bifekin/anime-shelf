@@ -25,9 +25,17 @@ final class TagGroupEditor {
         recent=slider(body,"最近标签数量",data.group==null?0:data.group.recentCount);
         frequent=slider(body,"最常使用标签数量",data.group==null?0:data.group.frequentCount);
         count=Ui.muted(a,"");count.setPadding(0,Ui.dp(a,6),0,Ui.dp(a,4));body.addView(count);
-        list=new ListView(a);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(a,key->{if(saving)return;if(!selected.remove(key))selected.add(key);render();});list.setAdapter(adapter);
+        list=new ListView(a){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                int heightDp=getResources().getConfiguration().screenHeightDp;
+                int limit=Ui.dp(a,Math.max(88,Math.min(420,heightDp-390)));
+                if(MeasureSpec.getMode(heightSpec)!=MeasureSpec.UNSPECIFIED)
+                    limit=Math.min(limit,MeasureSpec.getSize(heightSpec));
+                super.onMeasure(widthSpec,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+            }
+        };list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(a,key->{if(saving)return;if(!selected.remove(key))selected.add(key);render();});list.setAdapter(adapter);
         adapter.compactFlow=true;
-        body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,Math.max(140,Math.min(420,a.getResources().getConfiguration().screenHeightDp-390)))));
+        body.addView(list,new LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT));
         list.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)render();});
         dialog=new AlertDialog.Builder(a).setTitle(id==0?"创建新组":"编辑此组").setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();
         render();

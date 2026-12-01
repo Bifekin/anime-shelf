@@ -36,9 +36,10 @@ final class ThumbnailArchive {
             while(restored.moveToNext()){
                 FolderMigration.check(progress);
                 String uri=restored.getString(0);
-                String name=ThumbnailLoader.cacheName(uri,uri+"@320@"+restored.getLong(1)+":"+restored.getLong(2));
+                boolean video=restored.getInt(3)!=0;
+                String name=ThumbnailLoader.cacheName(uri,ThumbnailLoader.key(uri,320,restored.getLong(1)+":"+restored.getLong(2),video));
                 if(written.contains(name))continue;
-                byte[] bytes=generate(loader,uri,restored.getInt(3)!=0);
+                byte[] bytes=generate(loader,uri,video);
                 if(bytes==null)continue;
                 total=checkSize(total,bytes.length);
                 zip.putNextEntry(new ZipEntry("thumbnails/"+name));
@@ -128,7 +129,7 @@ final class ThumbnailArchive {
         }
         int count=0;
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READONLY);
-            Cursor rows=db.rawQuery("SELECT s.uri,s.date_modified,s.size,m.uri,m.date_modified,m.size,m.scan_token"
+            Cursor rows=db.rawQuery("SELECT s.uri,s.date_modified,s.size,m.uri,m.date_modified,m.size,m.scan_token,m.is_video"
                     +" FROM archive_thumbnail_sources s JOIN media m ON m.id=s.id",null)){
             while(rows.moveToNext()){
                 String old=rows.getString(0),current=rows.getString(3);
@@ -141,10 +142,12 @@ final class ThumbnailArchive {
                 }else if(verified){
                     Map<String,String> keys=new HashMap<>();
                     for(int size:new int[]{160,240,320,480,512,640,720}){
-                        keys.put(ThumbnailLoader.cacheName(old,old+"@"+size+"@"+rows.getLong(1)+":"+rows.getLong(2)),
-                                ThumbnailLoader.cacheName(current,current+"@"+size+"@"+rows.getLong(4)+":"+rows.getLong(5)));
-                        keys.put(ThumbnailLoader.cacheName(old,old+"@"+size+"@"),
-                                ThumbnailLoader.cacheName(current,current+"@"+size+"@"));
+                        for(boolean firstFrame:rows.getInt(7)!=0?new boolean[]{false,true}:new boolean[]{false}){
+                            keys.put(ThumbnailLoader.cacheName(old,ThumbnailLoader.key(old,size,rows.getLong(1)+":"+rows.getLong(2),firstFrame)),
+                                    ThumbnailLoader.cacheName(current,ThumbnailLoader.key(current,size,rows.getLong(4)+":"+rows.getLong(5),firstFrame)));
+                            keys.put(ThumbnailLoader.cacheName(old,ThumbnailLoader.key(old,size,"",firstFrame)),
+                                    ThumbnailLoader.cacheName(current,ThumbnailLoader.key(current,size,"",firstFrame)));
+                        }
                     }
                     for(File file:candidates){
                         String name=keys.get(file.getName());

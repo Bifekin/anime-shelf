@@ -164,8 +164,7 @@ public class AssistNavigationTest {
             GalleryInteractionTest.layout(root,393,480);
             assertNotNull(ActivitySmokeTest.text(root,"推荐标签"));
             assertNull(ActivitySmokeTest.text(root,"推荐标签 · 2"));
-            String description=containing(root,"格式：").getText().toString();
-            assertTrue(description.endsWith("\n格式：标签名 · 推荐张数/总张数。右侧可显示译名和平均置信度。"));
+            assertNull(containing(root,"格式：标签名"));
             ListView rows=child(root,ListView.class);
             assertEquals("蓝天 · 1/2",rows.getItemAtPosition(indexOf(rows,"蓝天")));
             row(rows,"角色候选");int role=indexOf(rows,"初音未来");

@@ -173,6 +173,94 @@ public class ViewerRenderingTest {
         }
     }
 
+    @Test public void ratingDragPreviewsStarsAndAdvancesOnlyAfterRelease(){
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(context);
+        long[] ids=new long[2];
+        for(int i=0;i<ids.length;i++){
+            Models.MediaItem item=new Models.MediaItem();
+            item.name="rating-"+i+".jpg";
+            item.uri="content://viewer-rating/"+i;
+            ids[i]=db.upsertMedia(item);
+        }
+        db.setRating(ids[0],2);
+        context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",true).commit();
+        var intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",ids);
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            ViewerActivity viewer=host.get();
+            GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),720,960);
+            ViewerChrome chrome=org.robolectric.util.ReflectionHelpers.getField(viewer,"chrome");
+            PhotoPager pager=viewer.findViewById(R.id.photoPager);
+            ViewerButton second=chrome.stars.get(1),fifth=chrome.stars.get(4);
+            float y=second.getHeight()/2f,x=second.getWidth()/2f;
+            float end=fifth.getLeft()-second.getLeft()+fifth.getWidth()/2f;
+            long down=android.os.SystemClock.uptimeMillis();
+            sendTouch(second,android.view.MotionEvent.ACTION_DOWN,x,y,down,down);
+            sendTouch(second,android.view.MotionEvent.ACTION_MOVE,end,y,down,down+800);
+            assertTrue(((ViewerButton.Glyph)fifth.icon).selected);
+            assertEquals(2,db.getMedia(ids[0]).rating);
+            assertNull(pager.animator);
+            sendTouch(second,android.view.MotionEvent.ACTION_CANCEL,end,y,down,down+850);
+            assertFalse(((ViewerButton.Glyph)fifth.icon).selected);
+            assertEquals(2,db.getMedia(ids[0]).rating);
+            sendTouch(second,android.view.MotionEvent.ACTION_DOWN,x,y,down+900,down+900);
+            sendTouch(second,android.view.MotionEvent.ACTION_MOVE,end,y,down+900,down+1700);
+            assertEquals("rating-0.jpg",videoTitle(viewer));
+            sendTouch(second,android.view.MotionEvent.ACTION_UP,end,y,down+900,down+1750);
+            assertEquals(5,db.getMedia(ids[0]).rating);
+            assertNotNull(pager.animator);
+            pager.animator.end();
+            assertEquals("rating-1.jpg",videoTitle(viewer));
+        }
+    }
+
+    @Test public void speedMenuWaitsForPlaybackAndCanChangeSpeedWhilePlaying(){
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        long id=testVideo(AppDatabase.get(context),"speed.mp4");
+        var intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{id});
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(host.get(),"videoPlayer");
+            var shadow=Shadows.shadowOf(player.video);
+            shadow.setDuration(100000);
+            SpeedPlayer device=new SpeedPlayer();
+            shadow.getOnPreparedListener().onPrepared(device);
+            player.speedControl.performClick();
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertTrue(menu.performIdentifierAction(5,0));
+            assertEquals("2×",player.speedControl.getText().toString());
+            assertFalse(player.video.isPlaying());
+            assertTrue(device.speeds.isEmpty());
+            player.center.performClick();
+            assertEquals(java.util.List.of(2f),device.speeds);
+            player.setSpeed(.5f);
+            assertEquals(java.util.List.of(2f,.5f),device.speeds);
+            player.toggle.performClick();
+            player.setSpeed(1f);
+            assertFalse(player.video.isPlaying());
+            assertEquals(2,device.speeds.size());
+            player.toggle.performClick();
+            assertEquals(java.util.List.of(2f,.5f,1f),device.speeds);
+            device.release();
+        }
+    }
+
+    private static final class SpeedPlayer extends android.media.MediaPlayer {
+        final java.util.List<Float> speeds=new java.util.ArrayList<>();
+        @Override public void setPlaybackParams(android.media.PlaybackParams params){speeds.add(params.getSpeed());}
+    }
+
+    @Test public void videoThumbnailUsesFrameZeroAndASeparateCacheKey()throws Exception{
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        android.net.Uri uri=android.net.Uri.parse("content://first-frame/video.mp4");
+        var source=org.robolectric.shadows.util.DataSource.toDataSource(context,uri);
+        Bitmap first=Bitmap.createBitmap(160,90,Bitmap.Config.ARGB_8888);
+        Bitmap representative=Bitmap.createBitmap(90,160,Bitmap.Config.ARGB_8888);
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(source,0,160,160,first);
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(source,-1,160,160,representative);
+        assertSame(first,ThumbnailLoader.get(context).decode(uri.toString(),160,new android.os.CancellationSignal(),true));
+        assertNotEquals(ThumbnailLoader.key(uri.toString(),160,"1:200",false),ThumbnailLoader.key(uri.toString(),160,"1:200",true));
+    }
+
     @Test public void videoSeekPreviewFollowsTheThumbAndCommitsOnlyOnRelease(){
         android.content.Context context=RuntimeEnvironment.getApplication();
         long id=testVideo(AppDatabase.get(context),"seek-preview.mp4");

@@ -15,7 +15,6 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final Bundle reviewDrafts=new Bundle();
     private String reviewingKey;
     private AssistImageSheet reviewingSheet;
-    private static final String ROW_FORMAT="格式：标签名 · 推荐张数/总张数。右侧可显示译名和平均置信度。";
     private String selection,spec;
     private List<Long> ids;
     private List<Models.MediaItem> images=Collections.emptyList();
@@ -266,7 +265,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 +(ids.size()>images.size()?"\n已跳过视频或无法访问的图片":"")+(note.isEmpty()?"":"\n"+note));
     }
     private void showStatus(String message){
-        status.setText(message+"\n"+ROW_FORMAT);
+        status.setText(message);
     }
     private static String withoutTiming(String message){
         List<String> kept=new ArrayList<>();

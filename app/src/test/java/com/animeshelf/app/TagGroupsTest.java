@@ -23,6 +23,28 @@ public class TagGroupsTest {
     }
     long media(String name){Models.MediaItem m=new Models.MediaItem();m.name=name;m.uri="content://test/"+name;return db.upsertMedia(m);}
     int scalar(String sql){try(Cursor q=db.getReadableDatabase().rawQuery(sql,null)){q.moveToFirst();return q.getInt(0);}}
+    @Test @Config(qualifiers="w393dp-h852dp")
+    public void editorWrapsAFewTagsAndCapsTheHeightForALargeGroup(){
+        long id=groups.create("标签组");
+        db.createTag("短标签");
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            android.app.Activity activity=host.get();
+            Ui.prepare(activity);
+            TagGroupEditor compact=new TagGroupEditor(activity,id,new TagGroupEditor.Data(db,id),result->{});
+            int width=android.view.View.MeasureSpec.makeMeasureSpec(Ui.dp(activity,330),android.view.View.MeasureSpec.EXACTLY);
+            int height=android.view.View.MeasureSpec.makeMeasureSpec(Ui.dp(activity,900),android.view.View.MeasureSpec.AT_MOST);
+            compact.list.measure(width,height);
+            int small=compact.list.getMeasuredHeight();
+            assertTrue(small>0&&small<Ui.dp(activity,140));
+            for(int n=0;n<80;n++)db.createTag("较长的图库标签 "+n);
+            TagGroupEditor large=new TagGroupEditor(activity,id,new TagGroupEditor.Data(db,id),result->{});
+            large.list.measure(width,height);
+            assertTrue(large.list.getMeasuredHeight()>small);
+            int limit=Math.max(88,Math.min(420,activity.getResources().getConfiguration().screenHeightDp-390));
+            assertEquals(Ui.dp(activity,limit),large.list.getMeasuredHeight());
+        }
+    }
+
     @Test public void aTagCanBelongToMultipleGroupsAndDeletingGroupKeepsAnnotations()throws Exception{
         long character=db.createTag("初音未来"),plain=db.createTag("未分类"),a=groups.create("角色"),b=groups.create("歌姬"),photo=media("one.png");
         db.addTagToMedia(photo,character,"MANUAL",1);db.setRating(photo,4);groups.setForTag(character,Arrays.asList(a,b));
