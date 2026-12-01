@@ -96,6 +96,53 @@ public class GalleryInteractionTest {
             }
         }
     }
+    @Test public void seekingRebuildsTheIndexWhenMediaLeaveTheAlbum()throws Exception{
+        new ActivitySmokeTest().setup();
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            AppDatabase db=AppDatabase.get(activity);
+            android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+            long album=db.createAlbum("分页相册",null,false,null);
+            sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1200) "
+                    +"INSERT INTO media(uri,name,sort_name,date_modified) SELECT 'content://album-page/'||n,'frame'||n,printf('%05d',n),n FROM seq");
+            sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT ?,id FROM media WHERE uri LIKE 'content://album-page/%'",new Object[]{album});
+            MediaGridView grid=new MediaGridView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,count->{})){
+                LibraryQuery query=new LibraryQuery();
+                query.mode="album";query.id=album;query.sort="name";query.grouping="none";
+                pager.load(query);
+                MediaBrowseTest fixture=new MediaBrowseTest();
+                fixture.drain(pager);
+                layout(grid,360,720);
+                java.util.List<Long> original=SelectionStore.read(activity,pager.selectionToken);
+                assertEquals(1200,original.size());
+                long removed=original.get(900),trashed=original.get(901),neighbor=original.get(899);
+                pager.selectAll();
+                sql.execSQL("DELETE FROM album_items WHERE album_id=? AND media_id=?",new Object[]{album,removed});
+                sql.execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{trashed});
+                pager.seek(900);
+                fixture.drain(pager);
+                layout(grid,360,720);
+
+                assertEquals(1198,pager.total);
+                java.util.List<Long> snapshot=SelectionStore.read(activity,pager.selectionToken);
+                assertEquals(query.ids(db),snapshot);
+                assertFalse(snapshot.contains(removed));
+                assertFalse(snapshot.contains(trashed));
+                assertFalse(adapter.isSelected(removed));
+                assertFalse(adapter.isSelected(trashed));
+                assertTrue(adapter.isSelected(neighbor));
+                assertEquals(snapshot.get(pager.absolutePosition(grid.firstMediaPosition())),
+                        Long.valueOf(adapter.getItem(grid.firstMediaPosition()).id));
+                assertEquals(snapshot.indexOf(neighbor),pager.firstVisibleIndex(),3);
+            }
+        }
+    }
+
     @Test public void headersAndBlankCellsNeverOpenPicturesAndClicksUseMediaIndices(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
             MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);final int[] clicked={-1};grid.setOnMediaClickListener(n->clicked[0]=n);data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1200);

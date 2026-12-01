@@ -16,6 +16,45 @@ public class AlbumScopeTest {
     SmartRule rule(String field,String op,String value,boolean scoped){SmartRule r=new SmartRule();r.parentOnly=scoped;r.conditions.add(new SmartRule.Condition(field,op,value));return r;}
     LibraryQuery query(long id){LibraryQuery q=new LibraryQuery();q.mode="smart";q.id=id;return q;}
     Set<Long> ids(long id){return new HashSet<>(query(id).ids(f.db));}
+    @Test public void batchesPreserveMembershipOrderAndRollBackAnInvalidLastBatch(){
+        android.database.sqlite.SQLiteDatabase sql=f.db.getWritableDatabase();
+        sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<725) "
+                +"INSERT INTO media(uri,name,date_modified) SELECT 'content://large-album/'||n,'photo'||n,n FROM seq");
+        List<Long> ordered=new LibraryQuery().ids(f.db);
+        long target=f.db.createAlbum("大批次",null,false,null);
+        LibraryQuery members=queryForAlbum(target);members.sort="manual";
+        List<Long> invalid=new ArrayList<>(ordered);
+        invalid.add(Long.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class,()->f.db.addToAlbum(target,invalid));
+        assertTrue(members.ids(f.db).isEmpty());
+
+        List<Long> withDuplicates=new ArrayList<>(ordered);
+        withDuplicates.add(ordered.get(0));
+        f.db.addToAlbum(target,withDuplicates);
+        f.db.addToAlbum(target,ordered.subList(0,2));
+        assertEquals(ordered,members.ids(f.db));
+        f.db.removeFromAlbum(target,ordered.subList(0,401));
+        assertEquals(ordered.subList(401,ordered.size()),members.ids(f.db));
+    }
+
+    @Test public void deepAlbumTreesKeepDepthAndIncludeOrphans(){
+        List<Models.Album> input=new ArrayList<>();
+        for(int id=3000;id>0;id--){
+            Models.Album album=new Models.Album();
+            album.id=id;album.parentId=id==1?null:(long)id-1;
+            input.add(album);
+        }
+        Models.Album orphan=new Models.Album();orphan.id=4000;orphan.parentId=3999L;
+        input.add(0,orphan);
+        List<Models.Album> rows=Models.flattenAlbums(input);
+        assertEquals(3001,rows.size());
+        assertEquals(1,rows.get(0).id);
+        assertEquals(3000,rows.get(2999).id);
+        assertEquals(2999,rows.get(2999).depth);
+        assertSame(orphan,rows.get(3000));
+        assertEquals(0,orphan.depth);
+    }
+
     @Test public void parentScopeTracksOrdinaryMembersAndCountsExcludeHiddenFiles(){
         long parent=f.db.createAlbum("范围",null,false,null);f.db.addToAlbum(parent,Collections.singletonList(f.first));long child=f.db.createAlbum("子条件",parent,true,rule("rating","gte","0",true).toJson());assertEquals(Collections.singleton(f.first),ids(child));assertEquals(1,f.db.getAlbum(child).count);f.db.addToAlbum(parent,Collections.singletonList(f.second));assertEquals(new HashSet<>(Arrays.asList(f.first,f.second)),ids(child));f.db.removeFromAlbum(parent,Collections.singletonList(f.first));assertEquals(Collections.singleton(f.second),ids(child));f.db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id=?",new Object[]{f.second});assertTrue(ids(child).isEmpty());assertEquals(0,f.db.getAlbum(child).count);assertEquals(0,f.db.countSmartPublic(AlbumRules.resolve(f.db,child,new LinkedHashSet<>())));assertTrue(MediaSections.counts(f.db,query(child)).isEmpty());
     }

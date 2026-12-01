@@ -522,29 +522,52 @@ public class AppDatabase extends SQLiteOpenHelper {
     public void deleteAlbum(long id) {AlbumOps.delete(this,id);}
 
     public void addToAlbum(long albumId,List<Long> mediaIds) {
-        SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
-        try{
+        SQLiteDatabase sql=getWritableDatabase();
+        sql.beginTransaction();
+        try {
             if(AlbumOps.require(this,albumId).smart)throw new IllegalArgumentException("智能相册按条件自动收集，不能手动添加图片");
             List<Long> ids=new ArrayList<>(new java.util.LinkedHashSet<>(mediaIds));
-            for(int start=0;start<ids.size();start+=400){List<String> args=new ArrayList<>(),marks=new ArrayList<>();for(int n=start;n<Math.min(start+400,ids.size());n++){args.add(""+ids.get(n));marks.add("?");}try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media WHERE id IN("+String.join(",",marks)+")",args.toArray(new String[0]))){c.moveToFirst();if(c.getInt(0)!=args.size())throw new IllegalArgumentException("部分图片已删除，请刷新后重试");}}
-            long position=0;try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",new String[]{""+albumId})){if(c.moveToFirst())position=c.getLong(0);}
-            for(long mediaId:ids){ContentValues v=new ContentValues();v.put("album_id",albumId);v.put("media_id",mediaId);v.put("position",++position);v.put("added_at",System.currentTimeMillis());sql.insertWithOnConflict("album_items",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
+            long position;
+            try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(position),0) FROM album_items WHERE album_id=?",new String[]{Long.toString(albumId)})){
+                c.moveToFirst();
+                position=c.getLong(0);
+            }
+            for(int start=0;start<ids.size();start+=200){
+                List<Long> batch=ids.subList(start,Math.min(start+200,ids.size()));
+                String[] mediaArgs=new String[batch.size()];
+                for(int i=0;i<batch.size();i++)mediaArgs[i]=String.valueOf(batch.get(i));
+                try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media WHERE id IN("+BulkMetadataEdit.marks(batch.size())+")",mediaArgs)){
+                    c.moveToFirst();
+                    if(c.getInt(0)!=batch.size())throw new IllegalArgumentException("部分图片已删除，请刷新后重试");
+                }
+                String values=String.join(",",java.util.Collections.nCopies(batch.size(),"(?,?,?,?)"));
+                Object[] args=new Object[batch.size()*4];
+                long addedAt=System.currentTimeMillis();
+                for(int i=0;i<batch.size();i++){
+                    args[4*i]=albumId;
+                    args[4*i+1]=batch.get(i);
+                    args[4*i+2]=++position;
+                    args[4*i+3]=addedAt;
+                }
+                sql.execSQL("INSERT OR IGNORE INTO album_items(album_id,media_id,position,added_at) VALUES "+values,args);
+            }
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }
 
-    public void removeFromAlbum(long albumId, List<Long> mediaIds) {
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            for (long mediaId : mediaIds) {
-                db.delete("album_items", "album_id=? AND media_id=?",
-                        new String[]{String.valueOf(albumId), String.valueOf(mediaId)});
+    public void removeFromAlbum(long albumId,List<Long> mediaIds) {
+        SQLiteDatabase sql=getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(int start=0;start<mediaIds.size();start+=400){
+                List<Long> batch=mediaIds.subList(start,Math.min(start+400,mediaIds.size()));
+                String[] args=new String[batch.size()+1];
+                args[0]=Long.toString(albumId);
+                for(int i=0;i<batch.size();i++)args[i+1]=String.valueOf(batch.get(i));
+                sql.delete("album_items","album_id=? AND media_id IN("+BulkMetadataEdit.marks(batch.size())+")",args);
             }
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
 
     String firstCover(LibraryQuery query){return CategoryCovers.first(context,this,query);}

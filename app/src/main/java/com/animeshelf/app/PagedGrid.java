@@ -108,15 +108,18 @@ public final class PagedGrid implements AutoCloseable {
         if(anchor==null)return null;
         if(anchor[0]==Long.MIN_VALUE)return new Position(new long[0],0,(int)anchor[1],(int)anchor[2]);
         int at=index.position(anchor[0]);
-        if(at<0)return null;
+        return at<0?null:positionAt(at,(int)anchor[1]);
+    }
+
+    private Position positionAt(int at,int offset){
         long[] ids=new long[Math.min(17,index.ids.size())];
         int used=0;
-        ids[used++]=anchor[0];
+        ids[used++]=index.ids.get(at);
         for(int distance=1;used<ids.length;distance++){
             if(at+distance<index.ids.size())ids[used++]=index.ids.get(at+distance);
             if(used<ids.length&&at-distance>=0)ids[used++]=index.ids.get(at-distance);
         }
-        return new Position(ids,at,-1,(int)anchor[1]);
+        return new Position(ids,at,-1,offset);
     }
 
     private void reload(LibraryQuery source,Position position){
@@ -131,38 +134,43 @@ public final class PagedGrid implements AutoCloseable {
         int previousStart=windowStart;
         worker.execute(()->{
             try{
-                ScrollIndex loaded=readIndex(spec,token);
-                if(loaded==null||token!=generation)return;
-                int count=loaded.ids.size();
-                int location=position==null?0:position.locate(loaded.positions,count);
-                int start=location<PAGE&&(position==null||previousStart==0||position.prefix()>=0)?0:seekStart(location,count);
-                int end=Math.min(count,start+(position==null?PAGE:PAGE*2));
-                List<Models.MediaItem> page=readPage(spec,loaded,start,end);
-                if(token!=generation)return;
-                Map<String,Integer> sections=MediaSections.counts(db,spec);
-                if(token!=generation)return;
-                String saved=SelectionStore.save(activity,loaded.ids);
-                final int limit=end;
-                final int fallback=location;
-                activity.runOnUiThread(()->{
-                    if(!current(token))return;
-                    pendingQuery=null;pendingPosition=null;
-                    query=spec;index=loaded;selectionToken=saved;total=count;
-                    windowStart=start;windowEnd=limit;
-                    dateLabel=dateFormat(spec);
-                    grid.setFirstWindow(start==0);
-                    grid.configure(spec);grid.setSectionCounts(sections);
-                    adapter.getSelected().retainAll(loaded.positions.keySet());
-                    if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
-                    adapter.replaceWindow(page);
-                    if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
-                        grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
-                    else if(position!=null&&position.ids().length>0&&!page.isEmpty())
-                        grid.restoreAnchor(new long[]{loaded.ids.get(fallback),position.offset()});
-                    else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
-                    busy=false;initialized=true;
-                    changed.accept(total);
-                });
+                for(int attempt=0;attempt<2;attempt++){
+                    ScrollIndex loaded=readIndex(spec,token);
+                    if(loaded==null||token!=generation)return;
+                    int count=loaded.ids.size();
+                    int location=position==null?0:position.locate(loaded.positions,count);
+                    int start=location<PAGE&&(position==null||previousStart==0||position.prefix()>=0)?0:seekStart(location,count);
+                    int end=Math.min(count,start+(position==null?PAGE:PAGE*2));
+                    List<Models.MediaItem> page=readPage(spec,loaded,start,end);
+                    if(token!=generation)return;
+                    if(page.size()!=end-start)continue;
+                    Map<String,Integer> sections=MediaSections.counts(db,spec);
+                    if(token!=generation)return;
+                    String saved=SelectionStore.save(activity,loaded.ids);
+                    final int limit=end;
+                    final int fallback=location;
+                    activity.runOnUiThread(()->{
+                        if(!current(token))return;
+                        pendingQuery=null;pendingPosition=null;
+                        query=spec;index=loaded;selectionToken=saved;total=count;
+                        windowStart=start;windowEnd=limit;
+                        dateLabel=dateFormat(spec);
+                        grid.setFirstWindow(start==0);
+                        grid.configure(spec);grid.setSectionCounts(sections);
+                        adapter.getSelected().retainAll(loaded.positions.keySet());
+                        if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
+                        adapter.replaceWindow(page);
+                        if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
+                            grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
+                        else if(position!=null&&position.ids().length>0&&!page.isEmpty())
+                            grid.restoreAnchor(new long[]{loaded.ids.get(fallback),position.offset()});
+                        else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
+                        busy=false;initialized=true;
+                        changed.accept(total);
+                    });
+                    return;
+                }
+                throw new IllegalStateException("图库正在更新，请稍后刷新");
             }catch(Exception error){failed(token,error);}
         });
     }
@@ -196,14 +204,18 @@ public final class PagedGrid implements AutoCloseable {
 
     private List<Models.MediaItem> readPage(LibraryQuery spec,ScrollIndex source,int start,int end){
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
-        for(int offset=start;offset<end;offset+=PAGE){
-            int stop=Math.min(end,offset+PAGE);
-            List<String> ids=new ArrayList<>(stop-offset);
-            for(int i=offset;i<stop;i++)ids.add(Long.toString(source.ids.get(i)));
-            String marks=String.join(",",Collections.nCopies(ids.size(),"?"));
+        if(start==end)return ordered;
+        SmartRule.Sql scope=spec.where(db);
+        int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
+        String select="SELECT "+spec.mediaColumns()+" FROM "+spec.from()+" WHERE ("+scope.where+") AND m.id IN(";
+        for(int offset=start;offset<end;offset+=batchSize){
+            int stop=Math.min(end,offset+batchSize);
+            List<String> args=new ArrayList<>(scope.args);
+            for(int i=offset;i<stop;i++)args.add(Long.toString(source.ids.get(i)));
+            String marks=String.join(",",Collections.nCopies(stop-offset,"?"));
             Map<Long,Models.MediaItem> found=new HashMap<>();
-            for(Models.MediaItem item:db.rawMedia("SELECT "+spec.mediaColumns()+" FROM "+spec.from()
-                    +" WHERE m.id IN("+marks+")",ids.toArray(new String[0])))found.put(item.id,item);
+            for(Models.MediaItem item:db.rawMedia(select+marks+")",args.toArray(new String[0])))
+                found.put(item.id,item);
             for(int i=offset;i<stop;i++){
                 Models.MediaItem item=found.get(source.ids.get(i));
                 if(item!=null)ordered.add(item);
@@ -239,6 +251,11 @@ public final class PagedGrid implements AutoCloseable {
                 List<Models.MediaItem> page=readPage(spec,source,start,end);
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
+                    if(page.size()!=end-start){
+                        Position anchor=pendingSeek>=0?positionAt(pendingSeek,0):position();
+                        reload(spec,anchor);
+                        return;
+                    }
                     busy=false;
                     if(seeking){
                         if(pendingSeek>=start&&pendingSeek<end){

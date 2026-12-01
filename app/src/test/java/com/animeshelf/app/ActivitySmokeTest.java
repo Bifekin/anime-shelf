@@ -22,6 +22,36 @@ public class ActivitySmokeTest {
     static void resetFileJobs(Context c)throws Exception{
         java.lang.reflect.Field tasks=FileJobs.class.getDeclaredField("instance");tasks.setAccessible(true);FileJobs previous=(FileJobs)tasks.get(null);if(previous!=null)previous.close();tasks.set(null,null);c.deleteDatabase("file_tasks.db");
     }
+    public static class FileUpdateProbe extends BaseGalleryActivity {
+        int updates;
+        String publisherPermission;
+        int registrationFlags;
+        @Override public Intent registerReceiver(BroadcastReceiver receiver,IntentFilter filter,String permission,android.os.Handler scheduler){
+            publisherPermission=permission;
+            return super.registerReceiver(receiver,filter,permission,scheduler);
+        }
+        @Override public Intent registerReceiver(BroadcastReceiver receiver,IntentFilter filter,String permission,android.os.Handler scheduler,int flags){
+            publisherPermission=permission;
+            registrationFlags=flags;
+            return super.registerReceiver(receiver,filter,permission,scheduler,flags);
+        }
+        @Override protected void onFilesChanged(){updates++;}
+    }
+
+    @Test public void libraryUpdatesUseAnAppSignedPublisherOnEverySupportedVersion()throws Exception{
+        try(ActivityController<FileUpdateProbe> host=Robolectric.buildActivity(FileUpdateProbe.class).setup()){
+            FileUpdateProbe activity=host.get();
+            String permission=activity.getPackageName()+".permission.LIBRARY_EVENTS";
+            android.content.pm.PermissionInfo info=activity.getPackageManager().getPermissionInfo(permission,0);
+            assertEquals(android.content.pm.PermissionInfo.PROTECTION_SIGNATURE,info.getProtection());
+            assertEquals(permission,activity.publisherPermission);
+            if(android.os.Build.VERSION.SDK_INT>=33)
+                assertTrue((activity.registrationFlags&Context.RECEIVER_NOT_EXPORTED)!=0);
+            activity.sendBroadcast(new Intent(activity.getPackageName()+".FILES_CHANGED").setPackage(activity.getPackageName()));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(1,activity.updates);
+        }
+    }
     @Test public void mainToolsAndNestedEditorCanOpen(){
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationAll);assertEquals(0,main.get().getResources().getIdentifier("bottomNav","id",main.get().getPackageName()));

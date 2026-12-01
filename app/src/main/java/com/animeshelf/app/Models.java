@@ -1,7 +1,13 @@
 package com.animeshelf.app;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class Models {
 
@@ -79,28 +85,32 @@ public final class Models {
     }
 
     public static List<Album> flattenAlbums(List<Album> all) {
-        List<Album> out = new ArrayList<>();
-        for (Album a : all) {
-            if (a.parentId == null) {
-                addTree(a, all, out, 0);
-            }
+        List<Album> result=new ArrayList<>(all.size());
+        Map<Long,List<Album>> children=new HashMap<>();
+        for(Album album:all){
+            if(album.parentId!=null)children.computeIfAbsent(album.parentId,ignored->new ArrayList<>()).add(album);
         }
-        // orphans (should not happen) as roots
-        for (Album a : all) {
-            if (!out.contains(a)) {
-                addTree(a, all, out, 0);
-            }
-        }
-        return out;
+        Set<Album> visited=Collections.newSetFromMap(new IdentityHashMap<>());
+        for(Album album:all)if(album.parentId==null)appendAlbumTree(album,children,visited,result);
+        // Keep disconnected records visible when their original parent is unavailable.
+        for(Album album:all)if(!visited.contains(album))appendAlbumTree(album,children,visited,result);
+        return result;
     }
 
-    private static void addTree(Album root, List<Album> all, List<Album> out, int depth) {
-        if (out.contains(root)) return;
-        root.depth = depth;
-        out.add(root);
-        for (Album a : all) {
-            if (a.parentId != null && a.parentId == root.id) {
-                addTree(a, all, out, depth + 1);
+    private record AlbumLevel(Album album,int depth){}
+
+    private static void appendAlbumTree(Album root,Map<Long,List<Album>> children,Set<Album> visited,List<Album> result){
+        ArrayDeque<AlbumLevel> pending=new ArrayDeque<>();
+        pending.push(new AlbumLevel(root,0));
+        while(!pending.isEmpty()){
+            AlbumLevel next=pending.pop();
+            Album album=next.album();
+            if(!visited.add(album))continue;
+            album.depth=next.depth();
+            result.add(album);
+            List<Album> nested=children.get(album.id);
+            if(nested!=null){
+                for(int n=nested.size()-1;n>=0;n--)pending.push(new AlbumLevel(nested.get(n),album.depth+1));
             }
         }
     }

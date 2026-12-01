@@ -401,10 +401,47 @@ public class ViewerRenderingTest {
     @Test public void returningAfterAFileMoveRefreshesTheViewerLocation()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();Models.MediaItem item=new Models.MediaItem();item.name="before.png";item.uri="content://viewer-idle/before";item.id=AppDatabase.get(context).upsertMedia(item);
         try(org.robolectric.android.controller.ActivityController<ViewerActivity> controller=Robolectric.buildActivity(ViewerActivity.class,new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{item.id})).setup()){
-            controller.pause().stop();AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE media SET uri='content://viewer-idle/after',name='after.png' WHERE id=?",new Object[]{item.id});controller.start().resume();assertEquals("after.png",((android.widget.TextView)controller.get().findViewById(R.id.title)).getText().toString());
-            controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));Shadows.shadowOf(Looper.getMainLooper()).idle();assertFalse(controller.get().isFinishing());AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{item.id});controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));Shadows.shadowOf(Looper.getMainLooper()).idle();assertFalse(controller.get().isFinishing());assertEquals("0 / 0",((android.widget.TextView)controller.get().findViewById(R.id.counter)).getText().toString());
+            controller.pause().stop();AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE media SET uri='content://viewer-idle/after',name='after.png' WHERE id=?",new Object[]{item.id});controller.start().resume();settleFileUpdates(controller.get());assertEquals("after.png",((android.widget.TextView)controller.get().findViewById(R.id.title)).getText().toString());
+            controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));settleFileUpdates(controller.get());assertFalse(controller.get().isFinishing());AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{item.id});controller.get().sendBroadcast(new android.content.Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));settleFileUpdates(controller.get());assertFalse(controller.get().isFinishing());assertEquals("0 / 0",((android.widget.TextView)controller.get().findViewById(R.id.counter)).getText().toString());
         }
     }
+    private static java.util.concurrent.ExecutorService fileUpdates(ViewerActivity activity){
+        return org.robolectric.util.ReflectionHelpers.getField(activity,"filesWorker");
+    }
+    private static void settleFileUpdates(ViewerActivity activity)throws Exception{
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        fileUpdates(activity).submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void aLargeSelectionKeepsTheNewCurrentPhotoWhenAnEarlierItemIsRemoved()throws Exception{
+        new ActivitySmokeTest().setup();
+        android.content.Context context=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(context);
+        android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+        sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<12000) "
+                +"INSERT INTO media(uri,name,sort_name) SELECT 'content://viewer-batch/'||n,'frame'||n||'.png',printf('%05d',n) FROM seq");
+        LibraryQuery query=new LibraryQuery();query.sort="name";query.grouping="none";
+        long[] ids=query.ids(db).stream().mapToLong(Long::longValue).toArray();
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,new android.content.Intent(context,ViewerActivity.class)
+                .putExtra("ids",ids)).setup()){
+            ViewerActivity viewer=host.get();
+            java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+            fileUpdates(viewer).submit(()->{
+                try{release.await();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+            });
+            try{
+                sql.execSQL("UPDATE media SET deleted=1 WHERE id IN(?,?)",new Object[]{ids[0],ids[1]});
+                viewer.onFilesChanged();
+                viewer.jumpTo(2);
+                assertEquals("3 / 12000",((android.widget.TextView)viewer.findViewById(R.id.counter)).getText().toString());
+            }finally{release.countDown();}
+            settleFileUpdates(viewer);
+            assertEquals("frame3.png",((android.widget.TextView)viewer.findViewById(R.id.title)).getText().toString());
+            assertEquals("1 / 11998",((android.widget.TextView)viewer.findViewById(R.id.counter)).getText().toString());
+        }
+    }
+
     @Test public void viewerEditsTheCurrentFilesModificationTimeAfterValidatingTheInput()throws Exception{
         LibraryDatabaseTest fixture=new LibraryDatabaseTest();
         fixture.setup();

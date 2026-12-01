@@ -15,7 +15,24 @@ import static org.junit.Assert.*;
 public class Feedback45Test {
  MediaBrowseTest f;
  @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();}
- @Test public void ratingsHaveStarsAndTextForUnrated()throws Exception{assertEquals("未评级",RatingBrowser.label(0));assertEquals("★",RatingBrowser.label(1));assertEquals("★★★★★",RatingBrowser.label(5));try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",5)).setup()){SettingsLayoutTest.settle();RatingBrowser b=(RatingBrowser)f.field(h.get(),"ratingBrowser");assertEquals(6,b.rows.size());View first=b.adapter.getView(0,null,b);CoverCards.Holder holder=(CoverCards.Holder)first.getTag();assertEquals("★★★★★",holder.name.getText().toString());assertTrue(first.getContentDescription().toString().contains("0 张"));}}
+ @Test public void ratingCardsShowTheRatingAndMediaCountOnOneLine()throws Exception{
+  assertEquals("未评级",RatingBrowser.label(0));
+  assertEquals("1 星",RatingBrowser.label(1));
+  assertEquals("5 星",RatingBrowser.label(5));
+  f.db.setRating(f.first,5);
+  try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",5)).setup()){
+   SettingsLayoutTest.settle();
+   RatingBrowser browser=(RatingBrowser)f.field(h.get(),"ratingBrowser");
+   assertEquals(6,browser.rows.size());
+   for(int n=0;n<browser.rows.size();n++){
+    Models.Album row=browser.rows.get(n);
+    View card=browser.adapter.getView(n,null,browser);
+    CoverCards.Holder holder=(CoverCards.Holder)card.getTag();
+    assertEquals(RatingBrowser.label((int)row.id)+" "+row.count,holder.name.getText().toString());
+    if(row.id==5)assertEquals("5 星 1",holder.name.getText().toString());
+   }
+  }
+ }
  @Test public void folderExclusionIsRecursiveVolumeScopedAndPersistsForNewFiles()throws Exception{
   Models.MediaItem child=new Models.MediaItem();child.uri="content://folder/sub";child.volume="primary";child.relativePath="Pictures/Test/sub/";child.name="a.jpg";long nested=f.db.upsertMedia(child);child.uri="content://folder/prefix";child.relativePath="Pictures/Test2/";long prefix=f.db.upsertMedia(child);child.uri="content://folder/card";child.volume="CARD";child.relativePath="Pictures/Test/";long other=f.db.upsertMedia(child);
   FolderOps.exclude(f.c,Arrays.asList("primary|Pictures/Test"),true);LibraryQuery q=new LibraryQuery();assertFalse(q.ids(f.db).contains(f.first));assertFalse(q.ids(f.db).contains(nested));assertTrue(q.ids(f.db).contains(prefix));assertTrue(q.ids(f.db).contains(other));assertTrue(q.ids(f.db).contains(f.second));

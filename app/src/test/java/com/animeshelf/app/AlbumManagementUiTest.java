@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 import android.content.*;
+import android.view.View;
 import android.widget.*;
 import java.util.*;
 import org.junit.*;
@@ -26,7 +27,9 @@ public class AlbumManagementUiTest {
             assertFalse(adapter.isEnabled(0));
             int source=position(adapter,f.album),subalbum=position(adapter,child),destination=position(adapter,target);
             assertFalse(adapter.isEnabled(source));assertFalse(adapter.isEnabled(subalbum));assertTrue(adapter.isEnabled(destination));
-            assertNotNull(ActivitySmokeTest.text(adapter.getView(destination,null,list),"    ↳ 第三层"));
+            View targetRow=adapter.getView(destination,null,list);
+            assertNotNull(ActivitySmokeTest.text(targetRow,"↳ 第三层"));
+            assertTrue(targetRow.getPaddingStart()>adapter.getView(position(adapter,branch),null,list).getPaddingStart());
             Button move=(Button)ActivitySmokeTest.text(a.findViewById(android.R.id.content),"移动到所选位置");
             assertFalse(move.isEnabled());
             list.performItemClick(adapter.getView(destination,null,list),destination,target);

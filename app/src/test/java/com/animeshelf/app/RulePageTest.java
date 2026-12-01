@@ -41,7 +41,14 @@ public class RulePageTest {
    settle();assertEquals("选择嵌套文件夹",form.choose.getText().toString());
    form.choose.performClick();settle();
    folders=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
-   assertNull(find(folders.root,CheckBox.class));
+   ListView tree=folders.root.findViewById(android.R.id.list);
+   int expanded=tree.getAdapter().getCount();assertTrue(expanded>1);
+   LinearLayout storage=(LinearLayout)tree.getAdapter().getView(0,null,tree);
+   assertNotNull(find(storage,CheckBox.class));
+   ImageButton arrow=(ImageButton)storage.getChildAt(0);
+   assertEquals(View.VISIBLE,arrow.getVisibility());
+   arrow.performClick();assertTrue(tree.getAdapter().getCount()<expanded);
+   arrow.performClick();assertEquals(expanded,tree.getAdapter().getCount());
    path=find(folders.root,EditText.class);path.setCursorVisible(false);path.setText("/sdcard/Pictures/旅行*");
    folders.confirm.performClick();settle();
    SmartValues.FolderScope scope=SmartValues.folderScope(form.value());

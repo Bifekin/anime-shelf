@@ -15,7 +15,16 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
-    @Override protected void onStart(){super.onStart();android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(filesReceiver,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(filesReceiver,filter);filesRegistered=true;}
+    @Override protected void onStart(){
+        super.onStart();
+        android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");
+        String publisherPermission=getPackageName()+".permission.LIBRARY_EVENTS";
+        if(android.os.Build.VERSION.SDK_INT>=33)
+            registerReceiver(filesReceiver,filter,publisherPermission,null,Context.RECEIVER_NOT_EXPORTED);
+        else
+            registerReceiver(filesReceiver,filter,publisherPermission,null);
+        filesRegistered=true;
+    }
     @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}super.onStop();}
     @Override protected void onPause(){AutoScan.pause(this);super.onPause();}
     private static final int PULL_SCAN_PERMISSION=7311;
