@@ -304,6 +304,18 @@ public class AssistReviewTest {
         assertSame(cold.ratings.get(0).feature,warm.ratings.get(0).feature);
 
         String stamp=AssistRecommendationCache.revision(sql);
+        List<Models.MediaItem> reordered=new ArrayList<>(images);
+        Collections.reverse(reordered);
+        Models.MediaItem outside=image("unrelated","blue_sky=230");
+        images.remove(outside);
+        assertEquals(stamp,AssistRecommendationCache.revision(sql));
+        checks.set(0);
+        AssistRank.Result same=AssistRecommendationCache.recommend(context,store,features,reordered,()->{
+            checks.incrementAndGet();return false;
+        });
+        assertTrue("Reordering or caching an unrelated image should preserve the summary",checks.get()<=2);
+        assertEquals(warm.known.get(0).scores,same.known.get(0).scores);
+
         db.addTagToMedia(a.id,sky,"MANUAL",1);
         assertNotEquals(stamp,AssistRecommendationCache.revision(sql));
         AssistRank.Result changed=AssistRecommendationCache.recommend(context,store,features,images,()->false);

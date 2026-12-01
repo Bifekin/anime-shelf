@@ -158,14 +158,20 @@ public final class AssistActivity extends BaseGalleryActivity {
         TaskUi.worker.execute(()->{
             if(request!=generation)return;
             try{
+                long started=android.os.SystemClock.elapsedRealtime();
                 List<AssistRank.Feature> currentFeatures=AssistRank.load(this,currentStore.engine);
                 List<Models.MediaItem> current=currentStore.index.media(ids);
+                long loaded=android.os.SystemClock.elapsedRealtime();
                 AssistRank.Result found=AssistRecommendationCache.recommend(this,currentStore,currentFeatures,current,()->request!=generation);
+                long ranked=android.os.SystemClock.elapsedRealtime();
                 if(request!=generation)return;
                 AssistRank.order(found,sorting);
                 List<AssistStore.Rejection> exclusions=currentStore.rejections(current,currentFeatures);
                 List<AssistStore.Ignore> global=currentStore.ignores();
                 AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
+                if(current.size()>=512)android.util.Log.i("AssistRecommendations","Open "+current.size()+" images"
+                        +" (media "+(loaded-started)+" ms, rankings "+(ranked-loaded)+" ms, details "
+                        +(android.os.SystemClock.elapsedRealtime()-ranked)+" ms)");
                 runOnUiThread(()->{if(alive()&&request==generation){
                     readFailed=false;
                     retry.setVisibility(View.GONE);

@@ -196,6 +196,27 @@ final class AssistRank {
         }
         return (engine.haruka()?high>=64:high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP)?first:null;
     }
+    private static int artistIndex(AssistEngine engine,byte[] raw,int[] ids){
+        int first=-1,high=0,runnerUp=0;
+        if(engine.haruka()){
+            high=63;
+            for(int id:ids){
+                int score=raw[id]&255;
+                if(score>high){
+                    first=id;high=score;
+                    if(high==255)break;
+                }
+            }
+            return first;
+        }
+        for(int id:ids){
+            int score=raw[id]&255;
+            if(score>high){runnerUp=high;high=score;first=id;}
+            else if(score>runnerUp)runnerUp=score;
+        }
+        return high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP?first:-1;
+    }
+
     record Prediction(Feature feature,int score) {}
 
     /** The cached model's candidates, independent of edits to the library's formal tags. */
@@ -259,7 +280,16 @@ final class AssistRank {
             if(!s.positive.isEmpty()||!s.negative.isEmpty())samples.put(id,s);
         }
         Map<String,Row> rows=new LinkedHashMap<>();Result result=new Result();result.links=links;
+        Feature[] byId=new Feature[features.size()];
+        for(Feature feature:features)byId[feature.id]=feature;
+        int[] generalIds=generalFeatures.stream().mapToInt(feature->feature.id).toArray();
+        int[] characterIds=characterFeatures.stream().mapToInt(feature->feature.id).toArray();
+        int[] artistIds=artistFeatures.stream().mapToInt(feature->feature.id).toArray();
         byte[] raw=new byte[features.size()];
+        Comparator<Feature> scores=Comparator.comparingInt(f->value(raw,f.id));
+        PriorityQueue<Feature> top=new PriorityQueue<>(scores);
+        PriorityQueue<Feature> characters=new PriorityQueue<>(scores.thenComparingInt(f->f.id));
+        int generalThreshold=store.engine.general,roleThreshold=store.engine.role;
         java.util.zip.Inflater inflater=new java.util.zip.Inflater();
         try{
             for(int offset=0;offset<images.size();offset+=BulkMetadataEdit.PAGE){
@@ -274,9 +304,10 @@ final class AssistRank {
                     Set<Long> excluded=batch.excluded().getOrDefault(image.id,Collections.emptySet());
                     Set<String> rejected=batch.rejected().getOrDefault(image.id,Collections.emptySet());
                     Profile profile=samples.isEmpty()?null:new Profile(raw,generalFeatures);
-                    PriorityQueue<Feature> top=new PriorityQueue<>(Comparator.comparingInt(f->value(raw,f.id)));
-                    int generalThreshold=store.engine.general;
-                    for(Feature f:generalFeatures)if(value(raw,f.id)>=generalThreshold&&!ignoredFeatures.contains(f.key)&&!rejected.contains(f.key)){
+                    top.clear();
+                    for(int featureId:generalIds)if((raw[featureId]&255)>=generalThreshold){
+                        Feature f=byId[featureId];
+                        if(ignoredFeatures.contains(f.key)||rejected.contains(f.key))continue;
                         Long id=links.get(f.key);
                         if(id!=null&&(ignoredTags.contains(id)||have.contains(id)||excluded.contains(id)||manual.contains(id)||roles.contains(id)))continue;
                         top.add(f);if(top.size()>LIMIT_PER_IMAGE)top.poll();
@@ -290,8 +321,10 @@ final class AssistRank {
                         if(score<generalThreshold)continue;
                         Row row=new Row(id,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,score);
                     }
-                    PriorityQueue<Feature> characters=new PriorityQueue<>(Comparator.comparingInt((Feature f)->value(raw,f.id)).thenComparingInt(f->f.id));
-                    for(Feature f:characterFeatures)if(value(raw,f.id)>=store.engine.role&&!ignoredFeatures.contains(f.key())&&!rejected.contains(f.key())){
+                    characters.clear();
+                    for(int featureId:characterIds)if((raw[featureId]&255)>=roleThreshold){
+                        Feature f=byId[featureId];
+                        if(ignoredFeatures.contains(f.key())||rejected.contains(f.key()))continue;
                         long tag=links.getOrDefault(f.key(),0L);
                         if(tag>0&&(ignoredTags.contains(tag)||have.contains(tag)||excluded.contains(tag)||manual.contains(tag)))continue;
                         characters.add(f);if(characters.size()>3)characters.poll();
@@ -301,7 +334,8 @@ final class AssistRank {
                         if(name==null)continue;
                         Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
                     }
-                    Feature author=Collections.disjoint(have,authors)?topArtist(store.engine,raw,artistFeatures):null;
+                    int authorId=Collections.disjoint(have,authors)?artistIndex(store.engine,raw,artistIds):-1;
+                    Feature author=authorId<0?null:byId[authorId];
                     if(author!=null&&!ignoredFeatures.contains(author.key())&&!rejected.contains(author.key())){
                         long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
                         if(name!=null&&!reservedRating(name)&&(tag==0||!ignoredTags.contains(tag)&&!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){

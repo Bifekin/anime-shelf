@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=1, MIN_MEDIA=512, MAX_ENTRIES=500_000, MAX_BYTES=12*1024*1024;
+    private static final int FORMAT=2, MIN_MEDIA=512, MAX_ENTRIES=500_000, MAX_BYTES=12*1024*1024;
 
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");
@@ -23,16 +23,39 @@ final class AssistRecommendationCache {
             watch(db,table,"UPDATE","");
             watch(db,table,"DELETE","");
         }
+        db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_media_stamp(media_id INTEGER PRIMARY KEY"
+                +" REFERENCES media(id) ON DELETE CASCADE, stamp TEXT NOT NULL)");
         for(AssistEngine engine:AssistEngine.values()){
-            watch(db,engine.table,"INSERT","");
-            watch(db,engine.table,"UPDATE","");
-            watch(db,engine.table,"DELETE","");
+            watchScore(db,engine.table,"INSERT","NEW");
+            watchScore(db,engine.table,"UPDATE","NEW");
+            watchScore(db,engine.table,"DELETE","OLD");
         }
-        watch(db,"media","INSERT","");
-        watch(db,"media","DELETE","");
-        List<String> columns=List.of("id","uri","size","date_modified","width","height","deleted","excluded","offline","is_video");
+        for(String op:List.of("INSERT","UPDATE","DELETE"))removeOldWatch(db,"media",op);
+        List<String> columns=List.of("uri","size","date_modified","width","height","deleted","excluded","offline","is_video");
         String changed=String.join(" OR ",columns.stream().map(c->"OLD."+c+" IS NOT NEW."+c).toArray(String[]::new));
-        watch(db,"media","UPDATE"," OF "+String.join(",",columns)," WHEN "+changed);
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_media_update AFTER UPDATE OF "
+                +String.join(",",columns)+" ON media WHEN "+changed+" BEGIN "+touchMedia("NEW.id","")+" END");
+    }
+
+    private static void removeOldWatch(SQLiteDatabase db,String table,String op){
+        db.execSQL("DROP TRIGGER IF EXISTS assist_rank_"+table+"_"+op);
+    }
+
+    private static void watchScore(SQLiteDatabase db,String table,String op,String row){
+        removeOldWatch(db,table,op);
+        String old=op.equals("UPDATE")?touchMedia("OLD.media_id"," AND OLD.media_id<>NEW.media_id"):"";
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_"+table+"_"+op+" AFTER "+op+" ON "+table
+                +" BEGIN "+old+touchMedia(row+".media_id","")+" END");
+    }
+
+    private static String touchMedia(String id,String condition){
+        return "UPDATE assist_rank_media_stamp SET stamp=lower(hex(randomblob(16))) WHERE media_id="+id+condition+";"
+                +" INSERT INTO assist_rank_media_stamp(media_id,stamp)"
+                +" SELECT id,lower(hex(randomblob(16))) FROM media WHERE id="+id+condition
+                +" AND NOT EXISTS(SELECT 1 FROM assist_rank_media_stamp WHERE media_id="+id+");"
+                +" UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1"+condition
+                +" AND (EXISTS(SELECT 1 FROM media_tags WHERE media_id="+id+" AND confirmed=1)"
+                +" OR EXISTS(SELECT 1 FROM autotag_excluded WHERE media_id="+id+"));";
     }
 
     private static void watch(SQLiteDatabase db,String table,String operation,String columns){
@@ -55,23 +78,49 @@ final class AssistRecommendationCache {
     static AssistRank.Result recommend(Context context,AssistStore store,List<AssistRank.Feature> features,
                                        List<Models.MediaItem> media,BooleanSupplier stopped){
         if(media.size()<MIN_MEDIA)return AssistRank.recommend(store,features,media,stopped);
-        String stamp=revision(store.db()), ids=selectionKey(media);
+        if(stopped.getAsBoolean())return new AssistRank.Result();
+        List<Models.MediaItem> ordered=new java.util.ArrayList<>(media);
+        ordered.sort(java.util.Comparator.comparingLong(image->image.id));
+        String stamp=revision(store.db()), ids=selectionKey(store.db(),ordered);
         AtomicFile file=new AtomicFile(new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin"));
-        AssistRank.Result cached=read(file,store.engine,stamp,ids,features,media.size());
-        if(cached!=null&&stamp.equals(revision(store.db())))return cached;
-        AssistRank.Result result=AssistRank.recommend(store,features,media,stopped);
-        if(!stopped.getAsBoolean()&&stamp.equals(revision(store.db())))write(file,store.engine,stamp,ids,result);
+        AssistRank.Result cached=read(file,store.engine,stamp,ids,features,ordered.size());
+        if(cached!=null&&unchanged(store,ordered,stamp,ids)){
+            android.util.Log.i("AssistRecommendations","Summary hit for "+ordered.size()+" images");
+            return cached;
+        }
+        long start=android.os.SystemClock.elapsedRealtime();
+        AssistRank.Result result=AssistRank.recommend(store,features,ordered,stopped);
+        if(!stopped.getAsBoolean()){
+            boolean stable=unchanged(store,ordered,stamp,ids);
+            boolean stored=stable&&write(file,store.engine,stamp,ids,result);
+            android.util.Log.i("AssistRecommendations","Summary rebuilt for "+ordered.size()+" images in "
+                    +(android.os.SystemClock.elapsedRealtime()-start)+" ms (stable="+stable+", stored="+stored+")");
+        }
         return result;
     }
 
-    private static String selectionKey(List<Models.MediaItem> media){
+    private static boolean unchanged(AssistStore store,List<Models.MediaItem> media,String stamp,String ids){
+        SQLiteDatabase db=store.db();
+        return stamp.equals(revision(db))&&ids.equals(selectionKey(db,media))&&stamp.equals(revision(db));
+    }
+
+    private static String selectionKey(SQLiteDatabase db,List<Models.MediaItem> media){
         try{
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             byte[] word=new byte[Long.BYTES];
-            for(Models.MediaItem image:media){
-                long id=image.id;
-                for(int i=0;i<word.length;i++){word[i]=(byte)id;id>>>=8;}
-                digest.update(word);
+            for(int start=0;start<media.size();start+=BulkMetadataEdit.PAGE){
+                List<Models.MediaItem> part=media.subList(start,Math.min(start+BulkMetadataEdit.PAGE,media.size()));
+                String[] args=new String[part.size()];
+                for(int n=0;n<part.size();n++){
+                    long id=part.get(n).id;
+                    args[n]=Long.toString(id);
+                    for(int i=0;i<word.length;i++){word[i]=(byte)id;id>>>=8;}
+                    digest.update(word);
+                }
+                try(Cursor rows=db.rawQuery("SELECT stamp FROM assist_rank_media_stamp WHERE media_id IN("
+                        +BulkMetadataEdit.marks(args.length)+") ORDER BY media_id",args)){
+                    while(rows.moveToNext())digest.update(rows.getString(0).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                }
             }
             return android.util.Base64.encodeToString(digest.digest(),android.util.Base64.NO_WRAP);
         }catch(NoSuchAlgorithmException error){throw new AssertionError(error);}
@@ -130,13 +179,13 @@ final class AssistRecommendationCache {
         }catch(IOException error){return null;}
     }
 
-    private static void write(AtomicFile file,AssistEngine engine,String stamp,String ids,AssistRank.Result result){
+    private static boolean write(AtomicFile file,AssistEngine engine,String stamp,String ids,AssistRank.Result result){
         long entries=result.links.size();
         for(List<AssistRank.Row> group:groups(result)){
             entries+=group.size();
             for(AssistRank.Row row:group)entries+=row.scores.size();
         }
-        if(entries>MAX_ENTRIES)return;
+        if(entries>MAX_ENTRIES)return false;
         FileOutputStream raw=null;
         try{
             raw=file.startWrite();
@@ -168,6 +217,10 @@ final class AssistRecommendationCache {
             out.flush();
             if(raw.getChannel().position()>MAX_BYTES)throw new IOException("Recommendation summary is too large");
             file.finishWrite(raw);
-        }catch(IOException error){if(raw!=null)file.failWrite(raw);}
+            return true;
+        }catch(IOException error){
+            if(raw!=null)file.failWrite(raw);
+            return false;
+        }
     }
 }
