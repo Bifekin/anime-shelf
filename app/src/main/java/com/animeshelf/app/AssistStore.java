@@ -8,6 +8,7 @@ import java.util.zip.*;
 
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
 final class AssistStore {
+    static final int READ_PAGE=512;
     final AppDatabase library;
     final AutoTagStore index;
     final AssistEngine engine;
@@ -259,8 +260,8 @@ final class AssistStore {
         List<Models.MediaItem> eligible=new ArrayList<>();
         Set<Long> tagged=new HashSet<>();
         String reject=feature==null?"":" AND NOT EXISTS(SELECT 1 FROM assist_rejected r WHERE r.media_id=m.id AND r.feature=?)";
-        for(int offset=0;offset<candidates.size();offset+=BulkMetadataEdit.PAGE){
-            List<Models.MediaItem> page=candidates.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,candidates.size()));
+        for(int offset=0;offset<candidates.size();offset+=READ_PAGE){
+            List<Models.MediaItem> page=candidates.subList(offset,Math.min(offset+READ_PAGE,candidates.size()));
             List<String> args=new ArrayList<>();
             args.add(Long.toString(tag));
             args.add(Long.toString(tag));
@@ -286,14 +287,21 @@ final class AssistStore {
     record Rejection(long tag,String feature,String title,List<Models.MediaItem> images) {}
     List<Rejection> rejections(List<Models.MediaItem> media,List<AssistRank.Feature> vocabulary){
         Map<Long,Models.MediaItem> images=new LinkedHashMap<>();for(Models.MediaItem image:media)images.put(image.id,image);
-        Map<String,String> labels=new HashMap<>();for(AssistRank.Feature feature:vocabulary)labels.put(feature.key(),feature.label);
-        labels.put("rating:R16","R16");labels.put("rating:R18","R18");
+        Map<String,String> labels=new HashMap<>();
         Map<String,Rejection> grouped=new LinkedHashMap<>();List<Long> ids=new ArrayList<>(images.keySet());
-        for(int offset=0;offset<ids.size();offset+=BulkMetadataEdit.PAGE){
-            List<Long> part=ids.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,ids.size()));String marks=BulkMetadataEdit.marks(part.size());
+        for(int offset=0;offset<ids.size();offset+=READ_PAGE){
+            List<Long> part=ids.subList(offset,Math.min(offset+READ_PAGE,ids.size()));String marks=BulkMetadataEdit.marks(part.size());
             String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
             try(Cursor rows=db().rawQuery("SELECT feature,media_id FROM assist_rejected WHERE media_id IN("+marks+")",args)){
-                while(rows.moveToNext()){String feature=rows.getString(0);grouped.computeIfAbsent("f"+feature,k->new Rejection(0,feature,labels.getOrDefault(feature,feature),new ArrayList<>())).images().add(images.get(rows.getLong(1)));}
+                while(rows.moveToNext()){
+                    if(labels.isEmpty()){
+                        for(AssistRank.Feature feature:vocabulary)labels.put(feature.key(),feature.label);
+                        labels.put("rating:R16","R16");labels.put("rating:R18","R18");
+                    }
+                    String feature=rows.getString(0);
+                    grouped.computeIfAbsent("f"+feature,k->new Rejection(0,feature,labels.getOrDefault(feature,feature),new ArrayList<>()))
+                            .images().add(images.get(rows.getLong(1)));
+                }
             }
             try(Cursor rows=db().rawQuery("SELECT e.tag_id,e.media_id,t.name FROM autotag_excluded e JOIN tags t ON t.id=e.tag_id WHERE e.media_id IN("+marks+")",args)){
                 while(rows.moveToNext()){long tag=rows.getLong(0);grouped.computeIfAbsent("t"+tag,k->new Rejection(tag,null,rows.getString(2),new ArrayList<>())).images().add(images.get(rows.getLong(1)));}
@@ -364,11 +372,14 @@ final class AssistStore {
         return apply(decisions,null);
     }
     int apply(List<Confirmation> decisions,String session)throws Exception{
+        return apply(decisions,session,null);
+    }
+    int apply(List<Confirmation> decisions,String session,TaskUi.Progress progress)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
-                Map<Long,Set<Long>> additions=new LinkedHashMap<>();Map<Long,Boolean> current=new HashMap<>();
-                Map<Long,Set<Long>> existing=new HashMap<>(),excluded=new HashMap<>();
-                Map<Long,Set<String>> rejected=new HashMap<>();Map<String,Long> mappings=mappings();
+                Map<Long,Set<Long>> additions=new LinkedHashMap<>();
+                AnnotationInputs inputs=annotationInputs(decisions);
+                Map<String,Long> mappings=mappings();
                 TagDraft draft=TagDraft.load(library,Collections.emptyList());
                 Set<Long> authors=AssistRank.artistTags(this,draft),characters=AssistRank.characterTags(this),artistPicked=new HashSet<>();
                 for(Confirmation c:decisions){
@@ -385,11 +396,7 @@ final class AssistStore {
                         throw new IllegalArgumentException("请使用对应的候选类型确认标签");
                     List<Models.MediaItem> eligible=new ArrayList<>();
                     for(Models.MediaItem m:c.images){
-                        if(!current.computeIfAbsent(m.id,k->index.current(m)))continue;
-                        if(c.feature!=null&&rejected.computeIfAbsent(m.id,this::featureRejections).contains(c.feature))continue;
-                        Set<Long> have=existing.computeIfAbsent(m.id,k->tagsFor(k,false));
-                        if(have.contains(tag)||excluded.computeIfAbsent(m.id,k->tagsFor(k,true)).contains(tag))continue;
-                        if(artist&&(artistPicked.contains(m.id)||!Collections.disjoint(have,authors)))continue;
+                        if(!inputs.eligible(m,c.feature,tag,artist,authors,artistPicked))continue;
                         eligible.add(m);
                     }
                     if(eligible.isEmpty())continue;
@@ -411,8 +418,15 @@ final class AssistStore {
                 for(Map.Entry<Long,Set<Long>> e:additions.entrySet())if(!e.getValue().isEmpty()){
                     if(batch==0){ContentValues value=new ContentValues();value.putNull("id");batch=sql.insertOrThrow("assist_batch",null,value);}
                     List<Long> ids=new ArrayList<>(e.getValue());
-                    BulkMetadataEdit.tags(library,ids,Collections.singletonList(e.getKey()),Collections.emptyList(),null);
-                    for(long id:ids)sql.execSQL("INSERT INTO assist_added(batch_id,media_id,tag_id) VALUES(?,?,?)",new Object[]{batch,id,e.getKey()});
+                    BulkMetadataEdit.tags(library,ids,Collections.singletonList(e.getKey()),Collections.emptyList(),progress);
+                    for(int start=0;start<ids.size();start+=BulkMetadataEdit.PAGE){
+                        List<Long> part=ids.subList(start,Math.min(ids.size(),start+BulkMetadataEdit.PAGE));
+                        List<Object> args=new ArrayList<>();
+                        args.add(batch);args.add(e.getKey());args.addAll(part);
+                        sql.execSQL("INSERT INTO assist_added(batch_id,media_id,tag_id)"
+                                +" SELECT ?,media_id,tag_id FROM media_tags WHERE tag_id=? AND media_id IN("
+                                +BulkMetadataEdit.marks(part.size())+")",args.toArray());
+                    }
                     count+=ids.size();
                 }
                 if(batch>0&&session!=null)sql.execSQL("INSERT INTO assist_review_batches(batch_id,session,ordinal) SELECT ?,?,COALESCE(MAX(ordinal),0)+1 FROM assist_review_batches WHERE session=?",new Object[]{batch,session,session});
@@ -420,6 +434,49 @@ final class AssistStore {
             }finally{sql.endTransaction();}
         }
     }
+    private record MediaRevision(String uri,long size,long modified,int width,int height) {
+        boolean matches(Models.MediaItem image){
+            return Objects.equals(image.uri,uri)&&image.size==size&&image.dateModified==modified
+                    &&image.width==width&&image.height==height;
+        }
+    }
+
+    private record AnnotationInputs(Map<Long,MediaRevision> revisions,Map<Long,Set<Long>> tags,
+                                    Map<Long,Set<Long>> excluded,Map<Long,Set<String>> rejected) {
+        boolean eligible(Models.MediaItem image,String feature,long tag,boolean artist,Set<Long> authors,Set<Long> artistPicked){
+            MediaRevision revision=revisions.get(image.id);
+            if(revision==null||!revision.matches(image))return false;
+            if(feature!=null&&rejected.getOrDefault(image.id,Set.of()).contains(feature))return false;
+            Set<Long> existing=tags.getOrDefault(image.id,Set.of());
+            if(existing.contains(tag)||excluded.getOrDefault(image.id,Set.of()).contains(tag))return false;
+            return !artist||!artistPicked.contains(image.id)&&Collections.disjoint(existing,authors);
+        }
+    }
+
+    private AnnotationInputs annotationInputs(List<Confirmation> decisions){
+        Set<Long> selected=new LinkedHashSet<>();
+        for(Confirmation decision:decisions)for(Models.MediaItem image:decision.images)selected.add(image.id);
+        List<Long> ids=new ArrayList<>(selected);
+        Map<Long,MediaRevision> revisions=new HashMap<>();
+        Map<Long,Set<Long>> tags=new HashMap<>(),excluded=new HashMap<>();
+        Map<Long,Set<String>> rejected=new HashMap<>();
+        for(int start=0;start<ids.size();start+=READ_PAGE){
+            List<Long> part=ids.subList(start,Math.min(ids.size(),start+READ_PAGE));
+            String marks=BulkMetadataEdit.marks(part.size());
+            String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
+            try(Cursor rows=db().rawQuery("SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height FROM media m WHERE "
+                    +AutoTagStore.LIVE+" AND m.id IN("+marks+")",args)){
+                while(rows.moveToNext())revisions.put(rows.getLong(0),new MediaRevision(rows.getString(1),
+                        rows.getLong(2),rows.getLong(3),rows.getInt(4),rows.getInt(5)));
+            }
+            String in=" WHERE media_id IN("+marks+")";
+            tags.putAll(relations("media_tags","tag_id",in,args,rows->rows.getLong(1)));
+            excluded.putAll(relations("autotag_excluded","tag_id",in,args,rows->rows.getLong(1)));
+            rejected.putAll(relations("assist_rejected","feature",in,args,rows->rows.getString(1)));
+        }
+        return new AnnotationInputs(revisions,tags,excluded,rejected);
+    }
+
     record BatchTag(String name,int count,boolean added) {}
     record BatchSummary(long id,List<BatchTag> tags) {}
     List<BatchTag> summarize(List<Confirmation> decisions){
@@ -429,8 +486,7 @@ final class AssistStore {
         TagDraft draft=TagDraft.load(library,Collections.emptyList());Map<String,Long> links=mappings();
         Map<String,Set<Long>> grouped=new LinkedHashMap<>();Map<String,String> names=new LinkedHashMap<>();
         Map<String,Boolean> added=new HashMap<>();
-        Map<Long,Boolean> current=new HashMap<>();
-        Map<Long,Set<Long>> existing=new HashMap<>(),excluded=new HashMap<>();Map<Long,Set<String>> rejected=new HashMap<>();
+        AnnotationInputs inputs=annotationInputs(decisions);
         Set<Long> authors=AssistRank.artistTags(this,draft),artistPicked=new HashSet<>();
         for(Confirmation choice:decisions){
             AssistRank.Feature level=AssistRank.ratingFeature(choice.feature);
@@ -441,10 +497,7 @@ final class AssistStore {
             boolean artist=choice.feature!=null&&choice.feature.startsWith("artist:");
             Set<Long> selected=grouped.computeIfAbsent(key,k->new LinkedHashSet<>());names.put(key,name);added.put(key,id==0||created.contains(id));
             for(Models.MediaItem image:choice.images){
-                if(!current.computeIfAbsent(image.id,k->index.current(image))||choice.feature!=null&&rejected.computeIfAbsent(image.id,this::featureRejections).contains(choice.feature))continue;
-                Set<Long> have=existing.computeIfAbsent(image.id,k->tagsFor(k,false));
-                if(have.contains(id)||excluded.computeIfAbsent(image.id,k->tagsFor(k,true)).contains(id))continue;
-                if(artist&&(artistPicked.contains(image.id)||!Collections.disjoint(have,authors)))continue;
+                if(!inputs.eligible(image,choice.feature,id,artist,authors,artistPicked))continue;
                 selected.add(image.id);if(artist)artistPicked.add(image.id);
             }
         }

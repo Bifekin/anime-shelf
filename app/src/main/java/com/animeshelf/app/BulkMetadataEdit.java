@@ -33,7 +33,8 @@ final class BulkMetadataEdit {
                     sql.execSQL("INSERT INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT id,?,'MANUAL',1,1 FROM media WHERE id IN("+in+") AND NOT EXISTS(SELECT 1 FROM media_tags WHERE media_id=media.id AND tag_id=?)",insert.toArray());
                     long added;try(Cursor q=sql.rawQuery("SELECT changes()",null)){q.moveToFirst();added=q.getLong(0);}
                     if(added>0){sql.execSQL("INSERT OR IGNORE INTO tag_usage(tag_id) VALUES(?)",new Object[]{tag});sql.execSQL("UPDATE tag_usage SET last_used=?,use_count=use_count+? WHERE tag_id=?",new Object[]{System.currentTimeMillis(),added,tag});}
-                    List<Object> update=new ArrayList<>();update.add(tag);update.addAll(media);sql.execSQL("UPDATE media_tags SET source='MANUAL',confidence=1,confirmed=1 WHERE tag_id=? AND media_id IN("+in+")",update.toArray());
+                    List<Object> update=new ArrayList<>();update.add(tag);update.addAll(media);sql.execSQL("UPDATE media_tags SET source='MANUAL',confidence=1,confirmed=1 WHERE tag_id=? AND media_id IN("+in+")"
+                             +" AND (source IS NOT 'MANUAL' OR confidence IS NOT 1 OR confirmed IS NOT 1)",update.toArray());
                 }
                 sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT id FROM bulk_metadata_changed");
                 sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id IN(SELECT id FROM bulk_metadata_changed)");

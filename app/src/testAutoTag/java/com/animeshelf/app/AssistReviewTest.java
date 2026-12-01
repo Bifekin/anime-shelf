@@ -78,7 +78,20 @@ public class AssistReviewTest {
             assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
             assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · 和服 · 2 张"));
             assertNotNull(TagDraft.load(db,List.of()).names.get("和服"));
-            dialog().getButton(-1).performClick();settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
+            var release=new java.util.concurrent.CountDownLatch(1);
+            TaskUi.annotationWorker.execute(()->{
+                try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            });
+            try{
+                dialog().getButton(-1).performClick();
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertNotNull(containing(root,"正在应用标签"));
+                assertFalse(apply.isEnabled());
+                row(rows,"角色候选");
+                assertTrue(AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选")>=0);
+            }finally{release.countDown();}
+            settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
             assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
             call(activity,"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"撤销上一批标签标注"));
@@ -248,6 +261,33 @@ public class AssistReviewTest {
         }
         throw new AssertionError("找不到推荐标签 "+label);
     }
+    @Test public void appliesAcrossPagesAndUndoKeepsExistingAndExcludedAnnotations()throws Exception{
+        long tag=db.createTag("批量测试");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1030)"
+                +" INSERT INTO media(uri,name) SELECT 'content://annotations/'||n,'photo-'||n FROM seq");
+        List<Models.MediaItem> items=db.rawMedia("SELECT * FROM media ORDER BY id",null);
+        assertEquals(1030,items.size());
+        Models.MediaItem existing=items.get(0),excluded=items.get(511),rejected=items.get(512),changed=items.get(1029);
+        db.addTagToMedia(existing.id,tag,"MANUAL",1);
+        store.index.exclude(tag,List.of(excluded),false);
+        store.reject("cloud",0,List.of(rejected),false);
+        sql.execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{changed.id});
+        var all=new AssistStore.Confirmation(tag,"cloud","批量测试",items,false);
+        var duplicate=new AssistStore.Confirmation(tag,"cloud","批量测试",items.subList(60,640),false);
+
+        assertEquals(List.of(new AssistStore.BatchTag("批量测试",1026,false)),store.summarize(List.of(all,duplicate)));
+        assertEquals(1026,store.apply(List.of(all,duplicate),"bulk-review"));
+        assertEquals(List.of(new AssistStore.BatchTag("批量测试",1026,false)),store.lastBatch("bulk-review").tags());
+        assertEquals(Set.of(tag),store.tagsFor(existing.id,false));
+        assertTrue(store.tagsFor(excluded.id,false).isEmpty());
+        assertTrue(store.tagsFor(rejected.id,false).isEmpty());
+        assertTrue(store.tagsFor(changed.id,false).isEmpty());
+        assertEquals(1026,store.undo(store.lastBatch("bulk-review").id(),"bulk-review"));
+        assertEquals(Set.of(tag),store.tagsFor(existing.id,false));
+        assertTrue(store.tagsFor(items.get(1).id,false).isEmpty());
+    }
+
     @Test public void batchesReadOnlyLiveScoresAndKeepTagExclusions()throws Exception{
         Models.MediaItem a=image("cached","blue_sky=240"),b=image("changed","blue_sky=240");
         long tag=db.createTag("蓝天");
@@ -325,6 +365,15 @@ public class AssistReviewTest {
         AssistRank.Result stale=AssistRecommendationCache.recommend(context,store,features,images,()->false);
         assertEquals(1,stale.indexed);
         assertTrue(stale.known.isEmpty());
+        try(var host=open()){
+            AssistActivity activity=host.get();
+            AssistRank.Result displayed=org.robolectric.util.ReflectionHelpers.getField(activity,"result");
+            call(activity,"refresh");
+            assertSame(displayed,org.robolectric.util.ReflectionHelpers.getField(activity,"result"));
+            store.ignore(new AssistStore.Ignore(sky,null,"蓝天"),true);
+            call(activity,"refresh");
+            assertNotSame(displayed,org.robolectric.util.ReflectionHelpers.getField(activity,"result"));
+        }
     }
 
     @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{

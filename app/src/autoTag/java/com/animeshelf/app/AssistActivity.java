@@ -32,7 +32,9 @@ public final class AssistActivity extends BaseGalleryActivity {
     private AutoTagStore.Scan scanJob;
     private boolean readFailed;
     private ImageButton apply;
-    private TextView confirmed;
+    private TextView confirmed,batchStatus;
+    private boolean applying;
+    private String displayedRecommendationKey;
     private String sessionTaskToken;
     private String reviewSession=UUID.randomUUID().toString();
     private final Set<Long> createdTags=new HashSet<>();
@@ -137,11 +139,17 @@ public final class AssistActivity extends BaseGalleryActivity {
         associationBar.addView(associationReview,new LinearLayout.LayoutParams(-2,Ui.dp(this,48)));
         associationBar.setVisibility(View.GONE);
         root.addView(associationBar);
+        batchStatus=Ui.muted(this,"");
+        batchStatus.setPadding(Ui.dp(this,16),Ui.dp(this,8),Ui.dp(this,16),Ui.dp(this,8));
+        batchStatus.setVisibility(View.GONE);
+        batchStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(batchStatus);
         confirmed=Ui.muted(this,"");confirmed.setGravity(Gravity.CENTER);confirmed.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));root.addView(confirmed);
         render();
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
     private void loadEngine(AssistEngine selected){
+        displayedRecommendationKey=null;
         engine=selected;store=new AssistStore(AppDatabase.get(this),engine);
         spec=engine.request(AssistScanService.selection(selection));
     }
@@ -165,21 +173,32 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("recommendations",showRecommendations);out.putBoolean("discovery",discovery);out.putBoolean("characters",showCharacters);out.putBoolean("artists",showArtists);out.putBoolean("ratings",showRatings);out.putBoolean("libraryChanged",libraryChanged);out.putString("import",pendingImport);out.putString("sessionTaskToken",sessionTaskToken);out.putString("reviewSession",reviewSession);out.putString("reviewingKey",reviewingKey);out.putBundle("reviewDrafts",reviewDrafts);out.putBoolean("rejected",showRejected);out.putBoolean("localIgnored",showLocalIgnored);out.putBoolean("globalIgnored",showGlobalIgnored);out.putLongArray("createdTags",createdTags.stream().mapToLong(Long::longValue).toArray());super.onSaveInstanceState(out);}
     private void refresh(){
         if(!alive())return;
-        if(readFailed){
+        boolean retrying=readFailed;
+        if(retrying){
             showStatus("正在重新读取推荐…");
             retry.setEnabled(false);
         }
         updateScanAction();
         int request=++generation, sorting=recommendationSort;
         AssistStore currentStore=store;
+        String displayed=displayedRecommendationKey;
         TaskUi.recommendationWorker.execute(()->{
             if(request!=generation)return;
             try{
                 long started=android.os.SystemClock.elapsedRealtime();
                 List<AssistRank.Feature> currentFeatures=AssistRank.load(this,currentStore.engine);
-                List<Models.MediaItem> current=currentStore.index.media(ids);
+                List<Models.MediaItem> current=currentStore.index.reviewMedia(ids);
+                if(request!=generation)return;
                 long loaded=android.os.SystemClock.elapsedRealtime();
-                AssistRank.Result found=AssistRecommendationCache.recommend(this,currentStore,currentFeatures,current,()->request!=generation);
+                AssistRecommendationCache.Snapshot snapshot=AssistRecommendationCache.snapshot(currentStore,current);
+                if(!retrying&&snapshot!=null&&snapshot.key().equals(displayed)&&snapshot.current(currentStore)){
+                    AutoTagStore.Scan job=currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
+                    runOnUiThread(()->{if(alive()&&request==generation){images=current;showProgress(job);}});
+                    return;
+                }
+                AssistRecommendationCache.Loaded recommendations=AssistRecommendationCache.load(this,currentStore,currentFeatures,
+                        current,snapshot,()->request!=generation);
+                AssistRank.Result found=recommendations.result();
                 long ranked=android.os.SystemClock.elapsedRealtime();
                 if(request!=generation)return;
                 AssistRank.order(found,sorting);
@@ -194,10 +213,12 @@ public final class AssistActivity extends BaseGalleryActivity {
                     retry.setVisibility(View.GONE);
                     if(sorting!=recommendationSort)AssistRank.order(found,recommendationSort);
                     syncGlobalIgnores(global,found.links);images=current;result=found;rejected=exclusions;
+                    displayedRecommendationKey=recommendations.key();
                     render();showProgress(job);
                 }});
             }catch(Exception e){runOnUiThread(()->{if(alive()&&request==generation){
                 readFailed=true;
+                displayedRecommendationKey=null;
                 showStatus("读取推荐失败 · "+SidecarManager.message(e));
                 retry.setEnabled(true);
                 retry.setVisibility(View.VISIBLE);
@@ -350,8 +371,13 @@ public final class AssistActivity extends BaseGalleryActivity {
         rows.setOnItemLongClickListener((parent,view,position,id)->{
             AssistRank.Row row=knownRows.get(position-headerCount);if(busy||row==null)return false;discover(row);return true;
         });
+        updateBatchActions();
+    }
+    private void updateBatchActions(){
         long n=staged.values().stream().filter(c->!c.images.isEmpty()).map(c->c.name).distinct().count();
-        confirmed.setText("已确认标签 · "+n+" 项");apply.setEnabled(!busy&&n>0);apply.setAlpha(apply.isEnabled()?1f:.4f);
+        confirmed.setText("已确认标签 · "+n+" 项");
+        apply.setEnabled(!busy&&!applying&&n>0);
+        apply.setAlpha(apply.isEnabled()?1f:.4f);
     }
     private void addGroup(Map<Integer,String> headers,List<String> labels,List<Runnable> actions,
                           String title,boolean expanded,Runnable toggle){
@@ -696,16 +722,12 @@ public final class AssistActivity extends BaseGalleryActivity {
         review.existing=found.tagged();
         review.editInViewer(id->openReviewViewer(review,draftKey,name,id));
         review.action("加入本批",()->{
-            List<Models.MediaItem> selected=review.picked();
-            work(()->{
-                if(tag==0)return selected;
-                AssistStore.ReviewImages current=store.reviewImages(selected,tag,row.tag>0?null:feature,ignored->{});
-                return current.eligible().stream().filter(image->!current.tagged().contains(image.id)).toList();
-            },additions->{
-                if(additions.isEmpty()){staged.remove(stageKey);Ui.toast(this,"所选图片已有此标签或已不再符合条件");}
-                else staged.put(stageKey,new AssistStore.Confirmation(tag,artist||rating?feature:null,name,additions,false));
-                render();
-            });
+            List<Models.MediaItem> additions=review.pickedNew();
+            if(additions.isEmpty()){
+                staged.remove(stageKey);
+                Ui.toast(this,"所选图片已有此标签，没有新增标注");
+            }else staged.put(stageKey,new AssistStore.Confirmation(tag,artist||rating?feature:null,name,additions,false));
+            render();
         }).open("不符合",()->reject(row,review.picked(),review))
                 .popup("忽略标签",anchor->ignoreMenu(row,rating,anchor,review.dialog::dismiss)).show(navigation);
     }
@@ -854,7 +876,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void manageIgnores(){AssistIgnoreManager.open(this,store,this::refresh);}
     private String pendingImport;
     private void chooseEngine(){
-        if(AssistScanService.running||associationRunning||busy||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
+        if(AssistScanService.running||associationRunning||busy||applying||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
         new AlertDialog.Builder(this).setTitle("识别模型")
                 .setSingleChoiceItems(Arrays.stream(AssistEngine.values()).map(model->model.title).toArray(String[]::new),engine.ordinal(),(d,i)->{
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
@@ -866,25 +888,59 @@ public final class AssistActivity extends BaseGalleryActivity {
                 }).setNegativeButton("取消",null).show();
     }
     private void apply(){
-        if(staged.isEmpty()||busy)return;
-        List<AssistStore.Confirmation> pending=new ArrayList<>(staged.values());
-        work(()->store.summarize(pending,createdTags),summary->{
-        if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注");refresh();return;}
-        TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),()->work(()->{
-            int n=store.apply(pending,reviewSession);if(n>0)changed();return n;
-        },n->{
-            staged.clear();
-            render();
-            if(n>0){
-                for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);
-                reportChange();
-            }
-            Ui.toast(this,n>0?"元数据已保存":"没有可新增的标注");
-            refresh();
-        }));
+        if(staged.isEmpty()||busy||applying)return;
+        Map<String,AssistStore.Confirmation> selected=new LinkedHashMap<>(staged);
+        List<AssistStore.Confirmation> pending=new ArrayList<>(selected.values());
+        Set<Long> created=new HashSet<>(createdTags);
+        AssistStore current=store;
+        batchWork("正在核对本批标签…",()->current.summarize(pending,created),summary->{
+            if(summary.isEmpty()){Ui.toast(this,"没有可新增的标注");refresh();return;}
+            TagUi.confirm(this,"应用 "+summary.size()+" 项标签","将已确认标签保存到图库数据库，元数据未写入磁盘\n\n"+batchText(summary),
+                    ()->batchWork("正在应用标签…",()->{
+                        long[] last={-150};
+                        TaskUi.Progress progress=new TaskUi.Progress(message->{
+                            long now=android.os.SystemClock.elapsedRealtime();
+                            if(now-last[0]<150)return;
+                            last[0]=now;
+                            runOnUiThread(()->{if(alive()&&applying)batchStatus.setText(message);});
+                        });
+                        int n=current.apply(pending,reviewSession,progress);
+                        if(n>0)changed();
+                        return n;
+                    },n->{
+                        selected.forEach(staged::remove);
+                        if(n>0){
+                            for(AssistStore.Confirmation choice:pending)createdTags.remove(choice.tag);
+                            reportChange();
+                        }
+                        render();
+                        Ui.toast(this,n>0?"元数据已保存":"没有可新增的标注");
+                        refresh();
+                    }));
         });
     }
+
+    private <T> void batchWork(String status,Callable<T> action,Consumer<T> done){
+        if(applying)return;
+        setApplying(status);
+        TaskUi.annotationWorker.execute(()->{
+            try{
+                T value=action.call();
+                runOnUiThread(()->{if(alive()){setApplying(null);done.accept(value);}});
+            }catch(Exception error){
+                runOnUiThread(()->{if(alive()){setApplying(null);Ui.toast(this,SidecarManager.message(error));}});
+            }
+        });
+    }
+
+    private void setApplying(String message){
+        applying=message!=null;
+        batchStatus.setText(message);
+        batchStatus.setVisibility(applying?View.VISIBLE:View.GONE);
+        updateBatchActions();
+    }
     private void undoBatch(){
+        if(applying){Ui.toast(this,"正在应用标签，请稍候");return;}
         work(()->store.lastBatch(reviewSession),summary->{
             if(summary.tags().isEmpty()){Ui.toast(this,"本次进入推荐页后没有可撤销的标注");return;}
             AssistImageSheet review=sheet("撤销上一批标签标注",summary.images(),null);

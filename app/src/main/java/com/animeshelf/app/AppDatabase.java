@@ -740,11 +740,15 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.MediaItem> rawMedia(String sql, String[] args) {
-        List<Models.MediaItem> out = new ArrayList<>();
-        Cursor c = getReadableDatabase().rawQuery(sql, args);
-        while (c.moveToNext()) out.add(readMedia(c));
-        c.close();
-        thumbnailStates(out);
+        return rawMedia(sql,args,true);
+    }
+
+    List<Models.MediaItem> rawMedia(String sql,String[] args,boolean withThumbnailStates){
+        List<Models.MediaItem> out=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
+            while(c.moveToNext())out.add(readMedia(c));
+        }
+        if(withThumbnailStates)thumbnailStates(out);
         return out;
     }
 

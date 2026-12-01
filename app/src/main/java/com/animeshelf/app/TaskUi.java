@@ -16,6 +16,7 @@ public final class TaskUi {
     static final ExecutorService worker=Executors.newSingleThreadExecutor();
     static final ExecutorService recommendationWorker=Executors.newSingleThreadExecutor();
     static final ExecutorService associationWorker=Executors.newSingleThreadExecutor();
+    static final ExecutorService annotationWorker=Executors.newSingleThreadExecutor();
     static void notice(Activity a,String title,Work work,Runnable refresh){worker.execute(()->{try{
         String result=work.run(new Progress(null,null));a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();Ui.toast(a.getApplicationContext(),result);});
     }catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed())android.widget.Toast.makeText(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG).show();});}});}
@@ -28,9 +29,11 @@ public final class TaskUi {
     public static final class Progress {
         public volatile boolean cancelled;
         final Activity activity;final ProgressDialog dialog;
-        Progress(Activity a,ProgressDialog d){activity=a;dialog=d;}
+        private final java.util.function.Consumer<String> listener;
+        Progress(Activity a,ProgressDialog d){activity=a;dialog=d;listener=null;}
+        Progress(java.util.function.Consumer<String> listener){this.listener=listener;activity=null;dialog=null;}
         public void check()throws Exception{if(cancelled)throw new Exception("操作已取消，已完成的部分已保留");}
-        public void set(String text){if(activity!=null)activity.runOnUiThread(()->{if(!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
+        public void set(String text){if(listener!=null)listener.accept(text);else if(activity!=null)activity.runOnUiThread(()->{if(!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
     }
     public static void run(Activity a,String title,Work work,Runnable refresh){
         run(a,title,work,refresh,null);

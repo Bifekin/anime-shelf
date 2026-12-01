@@ -96,12 +96,17 @@ final class AutoTagStore {
                 " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1) ORDER BY m.id",args(scope,tag));
         return db().rawQuery(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+") ORDER BY m.id",args(scope,examples.toArray()));
     }
-    List<Models.MediaItem> media(List<Long> ids){
+    List<Models.MediaItem> media(List<Long> ids){return media(ids,true);}
+
+    List<Models.MediaItem> reviewMedia(List<Long> ids){return media(ids,false);}
+
+    private List<Models.MediaItem> media(List<Long> ids,boolean withThumbnailStates){
         List<Models.MediaItem> result=new ArrayList<>();
-        for(int i=0;i<ids.size();i+=BulkMetadataEdit.PAGE){
-            List<Long> part=ids.subList(i,Math.min(i+BulkMetadataEdit.PAGE,ids.size()));
+        int page=withThumbnailStates?BulkMetadataEdit.PAGE:AssistStore.READ_PAGE;
+        for(int i=0;i<ids.size();i+=page){
+            List<Long> part=ids.subList(i,Math.min(i+page,ids.size()));
             result.addAll(library.rawMedia("SELECT m.* FROM media m WHERE "+LIVE+" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",
-                    part.stream().map(String::valueOf).toArray(String[]::new)));
+                    part.stream().map(String::valueOf).toArray(String[]::new),withThumbnailStates));
         }
         return result;
     }

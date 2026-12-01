@@ -104,7 +104,14 @@ final class AssistImageSheet {
         ScrollView scroll=new ScrollView(activity);TextView description=Ui.muted(activity,text);scroll.addView(description);
         int height=Math.min(110,Math.max(44,text.split("\n").length*18));body.addView(scroll,2,new LinearLayout.LayoutParams(-1,Ui.dp(activity,height)));return this;
     }
-    List<Models.MediaItem> picked(){List<Models.MediaItem> selected=new ArrayList<>();for(Models.MediaItem image:images)if(checked==null||checked.contains(image.id))selected.add(image);return selected;}
+    List<Models.MediaItem> picked(){return picked(false);}
+    List<Models.MediaItem> pickedNew(){return picked(true);}
+    private List<Models.MediaItem> picked(boolean onlyNew){
+        List<Models.MediaItem> selected=new ArrayList<>();
+        for(Models.MediaItem image:images)
+            if((checked==null||checked.contains(image.id))&&(!onlyNew||!existing.contains(image.id)))selected.add(image);
+        return selected;
+    }
     void sync(){count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
             +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
             +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));}

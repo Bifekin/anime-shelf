@@ -95,7 +95,7 @@ public class ActivitySmokeTest {
     }
     static void drain(){
         try{
-            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.recommendationWorker,TagBrowser.catalogWorker))
+            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TagBrowser.catalogWorker))
                 executor.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         }catch(Exception e){throw new AssertionError(e);}

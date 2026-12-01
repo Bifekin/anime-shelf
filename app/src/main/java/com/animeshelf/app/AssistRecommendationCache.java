@@ -75,28 +75,43 @@ final class AssistRecommendationCache {
         }
     }
 
-    static AssistRank.Result recommend(Context context,AssistStore store,List<AssistRank.Feature> features,
-                                       List<Models.MediaItem> media,BooleanSupplier stopped){
-        if(media.size()<MIN_MEDIA)return AssistRank.recommend(store,features,media,stopped);
-        if(stopped.getAsBoolean())return new AssistRank.Result();
+    record Snapshot(List<Models.MediaItem> ordered,String stamp,String ids) {
+        String key(){return stamp+"|"+ids;}
+        boolean current(AssistStore store){return unchanged(store,ordered,stamp,ids);}
+    }
+    record Loaded(AssistRank.Result result,String key) {}
+
+    static Snapshot snapshot(AssistStore store,List<Models.MediaItem> media){
+        if(media.size()<MIN_MEDIA)return null;
         List<Models.MediaItem> ordered=new java.util.ArrayList<>(media);
         ordered.sort(java.util.Comparator.comparingLong(image->image.id));
-        String stamp=revision(store.db()), ids=selectionKey(store.db(),ordered);
+        return new Snapshot(ordered,revision(store.db()),selectionKey(store.db(),ordered));
+    }
+
+    static AssistRank.Result recommend(Context context,AssistStore store,List<AssistRank.Feature> features,
+                                       List<Models.MediaItem> media,BooleanSupplier stopped){
+        return load(context,store,features,media,snapshot(store,media),stopped).result();
+    }
+
+    static Loaded load(Context context,AssistStore store,List<AssistRank.Feature> features,
+                       List<Models.MediaItem> media,Snapshot scope,BooleanSupplier stopped){
+        if(stopped.getAsBoolean())return new Loaded(new AssistRank.Result(),null);
+        if(scope==null)return new Loaded(AssistRank.recommend(store,features,media,stopped),null);
         AtomicFile file=new AtomicFile(new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin"));
-        AssistRank.Result cached=read(file,store.engine,stamp,ids,features,ordered.size());
-        if(cached!=null&&unchanged(store,ordered,stamp,ids)){
-            android.util.Log.i("AssistRecommendations","Summary hit for "+ordered.size()+" images");
-            return cached;
+        AssistRank.Result cached=read(file,store.engine,scope.stamp(),scope.ids(),features,scope.ordered().size());
+        if(cached!=null&&scope.current(store)){
+            android.util.Log.i("AssistRecommendations","Summary hit for "+scope.ordered().size()+" images");
+            return new Loaded(cached,scope.key());
         }
         long start=android.os.SystemClock.elapsedRealtime();
-        AssistRank.Result result=AssistRank.recommend(store,features,ordered,stopped);
+        AssistRank.Result result=AssistRank.recommend(store,features,scope.ordered(),stopped);
+        boolean stable=!stopped.getAsBoolean()&&scope.current(store);
         if(!stopped.getAsBoolean()){
-            boolean stable=unchanged(store,ordered,stamp,ids);
-            boolean stored=stable&&write(file,store.engine,stamp,ids,result);
-            android.util.Log.i("AssistRecommendations","Summary rebuilt for "+ordered.size()+" images in "
+            boolean stored=stable&&write(file,store.engine,scope.stamp(),scope.ids(),result);
+            android.util.Log.i("AssistRecommendations","Summary rebuilt for "+scope.ordered().size()+" images in "
                     +(android.os.SystemClock.elapsedRealtime()-start)+" ms (stable="+stable+", stored="+stored+")");
         }
-        return result;
+        return new Loaded(result,stable?scope.key():null);
     }
 
     private static boolean unchanged(AssistStore store,List<Models.MediaItem> media,String stamp,String ids){
@@ -108,8 +123,8 @@ final class AssistRecommendationCache {
         try{
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             byte[] word=new byte[Long.BYTES];
-            for(int start=0;start<media.size();start+=BulkMetadataEdit.PAGE){
-                List<Models.MediaItem> part=media.subList(start,Math.min(start+BulkMetadataEdit.PAGE,media.size()));
+            for(int start=0;start<media.size();start+=AssistStore.READ_PAGE){
+                List<Models.MediaItem> part=media.subList(start,Math.min(start+AssistStore.READ_PAGE,media.size()));
                 String[] args=new String[part.size()];
                 for(int n=0;n<part.size();n++){
                     long id=part.get(n).id;
