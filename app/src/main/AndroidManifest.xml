@@ -76,7 +76,9 @@
         <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".MetadataWriteService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".FileJobService" android:exported="false" android:foregroundServiceType="dataSync" />
-        <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="false">
+            <grant-uri-permission android:pathPrefix="/media/" />
+        </provider>
     </application>
 
 </manifest>

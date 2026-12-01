@@ -14,6 +14,7 @@ public final class TagAdapter extends BaseAdapter {
     final List<Models.Tag> items=new ArrayList<>();
     final Set<Long> selected=new LinkedHashSet<>();
     int mode;
+    java.util.function.Consumer<Models.Tag> requestCover;
     boolean selecting;
 
     public TagAdapter(Context context){this.context=context;}
@@ -31,8 +32,17 @@ public final class TagAdapter extends BaseAdapter {
         for(int i=0;i<grid.getChildCount();i++)selection(grid.getChildAt(i));
     }
 
+    void showCover(GridView grid,Models.Tag tag){
+        for(int index=0;index<grid.getChildCount();index++){
+            View card=grid.getChildAt(index);
+            CoverCards.Holder holder=(CoverCards.Holder)card.getTag();
+            if(holder.itemId==tag.id)CoverCards.showCover(context,card,tag.coverUri);
+        }
+    }
+
     @Override public View getView(int position,View recycled,ViewGroup parent){
         Models.Tag tag=getItem(position);
+        if(requestCover!=null)requestCover.accept(tag);
         View card=CoverCards.collection(context,recycled,parent,mode,tag.name,tag.count,"",tag.coverUri);
         CoverCards.Holder holder=(CoverCards.Holder)card.getTag();
         holder.itemId=tag.id;

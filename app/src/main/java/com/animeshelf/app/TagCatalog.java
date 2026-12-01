@@ -5,7 +5,7 @@ import java.text.CollationKey;
 import java.text.Collator;
 import java.util.*;
 
-/** Cover and counts are read once per refresh, never in recycled view binding. */
+/** Shared tag counts, ordering and cover selection. */
 public final class TagCatalog {
     private static final String VISIBLE=LibraryQuery.visibleMedia("all");
     private static final String TAG_MEDIA=" FROM media_tags mt CROSS JOIN media m"
@@ -18,6 +18,14 @@ public final class TagCatalog {
     }
 
     static List<Models.Tag> read(AppDatabase db,long group,String search,boolean untagged){
+        return read(db,group,search,untagged,true);
+    }
+
+    static List<Models.Tag> readCatalog(AppDatabase db,long group,boolean untagged){
+        return read(db,group,"",untagged,false);
+    }
+
+    private static List<Models.Tag> read(AppDatabase db,long group,String search,boolean untagged,boolean includeCovers){
         List<String> args=new ArrayList<>();
         String where=groupFilter(group,args);
         if(search!=null&&!search.trim().isEmpty()){
@@ -26,14 +34,9 @@ public final class TagCatalog {
             String term="%"+LibraryQuery.escape(search.trim())+"%";
             args.add(term);args.add(term);
         }
-        LibraryQuery mediaOrder=new LibraryQuery();
-        DisplayOptions.readOrder(db.displayPreferences(),mediaOrder);
-        // The tag index limits each cover lookup to that tag's own media.
+        String cover=includeCovers?coverProjection(db):"NULL";
         String sql="SELECT t.id,t.name,t.color,t.created_at,"
-                +"(SELECT COUNT(*)"+TAG_MEDIA+"),"
-                +"COALESCE((SELECT m.uri FROM media m WHERE m.id=t.cover_media_id AND "+VISIBLE
-                +" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
-                +"(SELECT m.uri"+TAG_MEDIA+" ORDER BY "+defaultCoverOrder(mediaOrder)+" LIMIT 1)),"
+                +"(SELECT COUNT(*)"+TAG_MEDIA+"),"+cover+","
                 +"(SELECT GROUP_CONCAT(g.name,' · ') FROM tag_group_items gi JOIN tag_groups g ON g.id=gi.group_id"
                 +" WHERE gi.tag_id=t.id) FROM tags t WHERE "+where;
         List<Models.Tag> rows=new ArrayList<>();
@@ -60,11 +63,44 @@ public final class TagCatalog {
                 Models.Tag tag=new Models.Tag();
                 tag.name="无标签";
                 tag.count=count;
-                tag.coverUri=db.firstCover(query);
+                if(includeCovers)tag.coverUri=db.firstCover(query);
                 rows.add(tag);
             }
         }
         return rows;
+    }
+
+    static String coverProjection(AppDatabase db){
+        LibraryQuery order=new LibraryQuery();
+        DisplayOptions.readOrder(db.displayPreferences(),order);
+        return "COALESCE((SELECT m.uri FROM media m WHERE m.id=t.cover_media_id AND "+VISIBLE
+                +" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
+                +"(SELECT m.uri"+TAG_MEDIA+" ORDER BY "+defaultCoverOrder(order)+" LIMIT 1))";
+    }
+
+    static String coverUri(AppDatabase db,long tag,String coverProjection){
+        if(tag==0){
+            LibraryQuery query=new LibraryQuery();
+            query.filter="untagged";
+            return db.firstCover(query);
+        }
+        try(Cursor row=db.getReadableDatabase().rawQuery("SELECT "+coverProjection+" FROM tags t WHERE t.id=?",
+                new String[]{Long.toString(tag)})){
+            return row.moveToFirst()?row.getString(0):null;
+        }
+    }
+
+    static void resetCovers(AppDatabase db,List<Long> ids){
+        android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(int start=0;start<ids.size();start+=400){
+                List<Long> batch=ids.subList(start,Math.min(start+400,ids.size()));
+                sql.execSQL("UPDATE tags SET cover_media_id=0 WHERE id IN ("+BulkMetadataEdit.marks(batch.size())+")",
+                        batch.toArray());
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
 
     private static String defaultCoverOrder(LibraryQuery order){

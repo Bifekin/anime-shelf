@@ -20,7 +20,17 @@ public final class CoverCards {
         }
         int columns=parent instanceof GridView?Math.max(1,((GridView)parent).getNumColumns()):2;int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
         int height=mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(columns+1)))/columns;root.setLayoutParams(new AbsListView.LayoutParams(-1,Math.max(Ui.dp(c,64),height)));
-        ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));root.setForeground(null);root.setActivated(false);h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);if(h.extra!=null)h.extra.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setTextSize(12);h.detail.setVisibility(View.VISIBLE);((Caption)h.name).bind(name,"");h.detail.setText(detail);h.detail.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(uri==null?Color.BLACK:c.getColor(R.color.surface2));if(uri!=null)ThumbnailLoader.get(c).loadUri(uri,false,h.image,Math.min(720,Math.max(160,height)));else{h.image.setTag(null);h.image.setImageDrawable(null);}return root;
+        ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));root.setForeground(null);root.setActivated(false);h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);if(h.extra!=null)h.extra.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setTextSize(12);h.detail.setVisibility(View.VISIBLE);((Caption)h.name).bind(name,"");h.detail.setText(detail);h.detail.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(uri==null?Color.BLACK:c.getColor(R.color.surface2));showCover(c,root,uri);return root;
+    }
+    static void showCover(Context context,View card,String uri){
+        ImageView image=((Holder)card.getTag()).image;
+        if(uri==null){
+            image.setTag(null);
+            image.setImageDrawable(null);
+            return;
+        }
+        int height=card.getLayoutParams().height;
+        ThumbnailLoader.get(context).loadUri(uri,false,image,Math.min(720,Math.max(160,height)));
     }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
         View card=bind(c,recycled,parent,mode,name,detail,uri);

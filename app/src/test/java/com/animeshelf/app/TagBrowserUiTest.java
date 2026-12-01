@@ -101,7 +101,7 @@ public class TagBrowserUiTest {
             sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000)"
                     +" INSERT INTO tags(id,name,created_at) SELECT i,printf('tag-%05d',i),i FROM seq");
             sql.execSQL("INSERT INTO media_tags(tag_id,media_id) SELECT id,3001-id FROM tags");
-            sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('Rare Album %',42)");
+            sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('Rare Album %',1842)");
             sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
@@ -110,11 +110,34 @@ public class TagBrowserUiTest {
             drain();
             TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
             assertEquals(3001,browser.adapter.getCount());
+            Models.Tag rare=browser.catalog.stream().filter(tag->tag.id==1842).findFirst().orElseThrow();
+            assertNull(rare.coverUri);
+            View first=browser.adapter.getView(0,null,browser.grid);
+            await(TagBrowser.coverWorker);
             assertEquals("content://large-tags/3000",browser.adapter.getItem(0).coverUri);
-            browser.search.setText("rare album %");
-            assertOrder(browser,42);
-            assertEquals("content://large-tags/2959",browser.adapter.getItem(0).coverUri);
+
+            var release=new java.util.concurrent.CountDownLatch(1);
+            TagBrowser.filterWorker.execute(()->{
+                try{release.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            });
+            try{
+                browser.search.setText("tag-02999");
+                browser.search.setText("rare album %");
+                assertTrue(browser.filtering());
+                browser.grid.getOnItemClickListener().onItemClick(browser.grid,first,0,browser.adapter.getItemId(0));
+                assertNull(Shadows.shadowOf(host.get()).getNextStartedActivity());
+            }finally{release.countDown();}
+            await(TagBrowser.filterWorker);
+            assertOrder(browser,1842);
+            browser.adapter.getView(0,null,browser.grid);
+            await(TagBrowser.coverWorker);
+            assertEquals("content://large-tags/1159",rare.coverUri);
         }
+    }
+
+    private void await(java.util.concurrent.ExecutorService worker)throws Exception{
+        worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
     private void assertOrder(TagBrowser browser,long... expected){

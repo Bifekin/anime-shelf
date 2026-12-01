@@ -6,20 +6,35 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.*;
 
-/** Grants read access to a selected indexed image; never accepts a caller-supplied path. */
+/** Grants read access to local media indexed in the current library. */
 public final class ShareProvider extends ContentProvider {
-    public static Uri shareUri(Models.MediaItem m){
-        Uri uri=Uri.parse(m.uri);
-        return "file".equals(uri.getScheme())?Uri.parse("content://"+BuildConfig.APPLICATION_ID+".share/media/"+m.id):uri;
+    public static Uri shareUri(Context context,Models.MediaItem media){
+        Uri uri=Uri.parse(media.uri);
+        if(!"file".equals(uri.getScheme()))return uri;
+        return new Uri.Builder().scheme("content").authority(BuildConfig.APPLICATION_ID+".share")
+                .appendPath("media").appendPath(Long.toString(FileJobs.epoch(context)))
+                .appendPath(Long.toString(media.id)).build();
     }
     @Override public boolean onCreate(){return true;}
     Models.MediaItem item(Uri uri)throws FileNotFoundException{
-        try{
-            if(uri.getPathSegments().size()!=2||!"media".equals(uri.getPathSegments().get(0)))throw new Exception();
-            long id=Long.parseLong(uri.getLastPathSegment());Models.MediaItem m=AppDatabase.get(getContext()).getMedia(id);
-            if(id<=0||m==null||AppDatabase.get(getContext()).mediaState(id)!=0||m.path==null||!"file".equals(Uri.parse(m.uri).getScheme()))throw new Exception();
-            return m;
-        }catch(Exception error){throw new FileNotFoundException("图片不可读取");}
+        synchronized(SidecarManager.LOCK){
+            try{
+                java.util.List<String> segments=uri.getPathSegments();
+                if(segments.size()==3&&"media".equals(segments.get(0))
+                        &&Long.parseLong(segments.get(1))==FileJobs.epoch(getContext())){
+                    long id=Long.parseLong(segments.get(2));
+                    AppDatabase db=AppDatabase.get(getContext());
+                    Models.MediaItem item=id>0?db.getMedia(id):null;
+                    if(item!=null&&item.path!=null&&db.mediaState(id)==0){
+                        Uri source=Uri.parse(item.uri);
+                        File file=new File(item.path);
+                        if("file".equals(source.getScheme())&&source.getPath()!=null&&file.isFile()
+                                &&file.getCanonicalFile().equals(new File(source.getPath()).getCanonicalFile()))return item;
+                    }
+                }
+            }catch(Exception ignored){}
+            throw new FileNotFoundException("媒体不可读取，请从图库重新分享");
+        }
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
         if(!"r".equals(mode))throw new FileNotFoundException("分享仅允许读取");

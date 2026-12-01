@@ -135,11 +135,18 @@ public class LibraryDatabaseTest {
     }
     @Test public void fileSharingOnlyExposesIndexedReadOnlyMedia()throws Exception{
         Models.MediaItem m=media("share.png");ShareProvider provider=new ShareProvider();android.content.pm.ProviderInfo info=new android.content.pm.ProviderInfo();info.authority="com.animeshelf.app.share";info.grantUriPermissions=true;provider.attachInfo(context,info);
-        Uri uri=ShareProvider.shareUri(m);assertEquals("content",uri.getScheme());
+        Uri uri=ShareProvider.shareUri(context,m);assertEquals("content",uri.getScheme());
         try(android.os.ParcelFileDescriptor fd=provider.openFile(uri,"r")){assertTrue(fd.getFileDescriptor().valid());}
         try{provider.openFile(uri,"rw");fail("write must be rejected");}catch(FileNotFoundException expected){}
         try{provider.openFile(Uri.parse("content://com.animeshelf.app.share/../../private"),"r");fail("paths must be rejected");}catch(FileNotFoundException expected){}
         try(Cursor cursor=provider.query(uri,null,null,null,null)){assertTrue(cursor.moveToFirst());assertEquals(m.name,cursor.getString(0));}
+        FileJobs.invalidateLibrary(context);
+        assertNull(provider.query(uri,null,null,null,null));
+        assertNull(provider.getType(uri));
+        try{provider.openFile(uri,"r");fail("stale library share must expire");}catch(FileNotFoundException expected){}
+        Uri refreshed=ShareProvider.shareUri(context,m);
+        assertNotEquals(uri,refreshed);
+        try(android.os.ParcelFileDescriptor fd=provider.openFile(refreshed,"r")){assertTrue(fd.getFileDescriptor().valid());}
     }
     @Test public void nestedOrAndNotMatchesExpectedMedia()throws Exception{
         Models.MediaItem a=media("a.png"),b=media("b.png"),c=media("c.png");db.setRating(a.id,5);db.setFavorite(b.id,true);db.setRating(c.id,5);

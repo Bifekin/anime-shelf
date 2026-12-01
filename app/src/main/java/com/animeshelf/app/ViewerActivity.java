@@ -416,7 +416,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             String mime=media.mime;
             it.setType(media.video?(mime!=null&&mime.startsWith("video/")?mime:"video/*")
                     :mime==null||mime.isEmpty()?"image/*":mime);
-            Uri uri=ShareProvider.shareUri(media);
+            Uri uri=ShareProvider.shareUri(this,media);
             it.putExtra(Intent.EXTRA_STREAM, uri);
             it.setClipData(android.content.ClipData.newRawUri(media.video?"视频":"图片",uri));
             it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

@@ -22,6 +22,7 @@ final class TagHeader {
         title.setVisibility(selecting?View.VISIBLE:View.GONE);
         title.setTextColor(Color.WHITE);
         title.setOnClickListener(selecting?v->{
+            if(browser.filtering())return;
             if(browser.adapter.selected.size()==browser.selectionTotal()){browser.adapter.selected.clear();browser.updateSelection();}
             else browser.selectVisible();
         }:null);
