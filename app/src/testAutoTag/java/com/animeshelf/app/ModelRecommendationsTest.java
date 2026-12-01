@@ -165,6 +165,25 @@ public class ModelRecommendationsTest {
         assertEquals(0,countScores());assertNull(db.getMedia(image.id));
     }
 
+    @Test public void fastRestoreKeepsCurrentScoresAtTheRestoredAddress()throws Exception{
+        Models.MediaItem original=picture("fast-restore",1);
+        score(original,AssistEngine.HARUKA,"blue_sky",240);
+        score(original,AssistEngine.PIXAI,"short_hair",210);
+        Models.MediaItem trashed=db.getMedia(original.id);
+        trashed.uri="file:///trash/fast-restore.jpg";
+        android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            AssistStore.relocateTrashScores(sql,original,trashed,original.dateModified,null,null);
+            assertTrue(AssistStore.hasScoresAt(sql,original.id,trashed.uri));
+            AssistStore.relocateTrashScores(sql,trashed,original,trashed.dateModified,null,original.uri);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+
+        for(AssistEngine engine:AssistEngine.values())
+            assertNotNull(new AssistStore(db,engine).cachedScore(original.id));
+    }
+
     @Test public void restoresTrialNineScoresOnlyWhenTheTrashFileStillMatches()throws Exception{
         Models.MediaItem same=picture("same-old",1),changed=picture("changed-old",2);
         FileOperations files=new FileOperations(context){

@@ -381,10 +381,14 @@ public class AppDatabase extends SQLiteOpenHelper {
         return getFolderTree(covers,false);
     }
     List<Models.FolderNode> getFolderTree(boolean covers,boolean imagesOnly) {
+        return readFolderTree(covers,imagesOnly,"",null);
+    }
+
+    private List<Models.FolderNode> readFolderTree(boolean covers,boolean imagesOnly,String scope,String[] args) {
         List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
         String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
-                +(imagesOnly?" AND is_video=0":"")+" GROUP BY volume,folder ORDER BY volume,folder";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
+                +(imagesOnly?" AND is_video=0":"")+scope+" GROUP BY volume,folder ORDER BY volume,folder";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
                 String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";
                 int count=c.getInt(2);String key=volume+"|";
@@ -413,17 +417,26 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.FolderNode> getChildFolders(String folderPath) {
-        if (folderPath == null || folderPath.isEmpty()) return getFolderTree();
-        for (Models.FolderNode root : getFolderTree(false)) {
-            Models.FolderNode found = findFolder(root, folderPath);
-            if (found != null) {
-                Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-                for(Models.FolderNode child:found.children)nodes.put(child.path,child);
-                if(!nodes.isEmpty())resolveFolderCovers(nodes);
-                return found.children;
-            }
+        if(folderPath==null||folderPath.isEmpty())return getFolderTree();
+        int separator=folderPath.indexOf('|');
+        if(separator<1)return new ArrayList<>();
+        String volume=folderPath.substring(0,separator),path=folderPath.substring(separator+1);
+        // Use the NOCASE index while retaining the exact volume identity used by the tree.
+        String scope=" AND volume=? COLLATE NOCASE AND volume=? COLLATE BINARY";
+        String[] args={volume,volume};
+        if(!path.isEmpty()){
+            // In binary order the character after '/' is '0', so this range contains only descendants.
+            scope+=" AND folder_key>=? AND folder_key<?";
+            args=new String[]{volume,volume,path+"/",path+"0"};
         }
-        return new ArrayList<>();
+        List<Models.FolderNode> roots=readFolderTree(false,false,scope,args);
+        if(roots.isEmpty())return new ArrayList<>();
+        Models.FolderNode found=findFolder(roots.get(0),folderPath);
+        if(found==null)return new ArrayList<>();
+        Map<String,Models.FolderNode> children=new java.util.LinkedHashMap<>();
+        for(Models.FolderNode child:found.children)children.put(child.path,child);
+        if(!children.isEmpty())resolveFolderCovers(children);
+        return found.children;
     }
 
     private Models.FolderNode findFolder(Models.FolderNode node, String path) {
