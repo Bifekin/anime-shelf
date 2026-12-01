@@ -32,6 +32,29 @@ public class AlbumBrowserUiTest {
             MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertTrue(b.header.expanded());assertEquals("不存在",b.header.input.getText().toString());a.onBackPressed();settle(a);assertEquals(2,b.adapter.getCount());assertFalse(a.isFinishing());EditText old=b.header.input;a.showSection(3);assertNull(old.getParent());assertEquals("排序",a.findViewById(R.id.btnSort).getContentDescription());
         }
     }
+    @Test public void aNestedAlbumLoadsItsCoverAfterItsCardIsShown()throws Exception{
+        Models.MediaItem item=new Models.MediaItem();
+        item.name="封面.jpg";item.uri="content://album-cover/child";
+        long mediaId=db.upsertMedia(item);
+        db.addToAlbum(child,java.util.List.of(mediaId));
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
+                new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
+            MainActivity activity=host.get();
+            settle(activity);
+            AlbumBrowser browser=browser(activity);
+            java.util.List<Models.Album> catalog=org.robolectric.util.ReflectionHelpers.getField(browser,"catalog");
+            Models.Album nested=catalog.stream().filter(album->album.id==child).findFirst().orElseThrow();
+            assertNull(nested.coverUri);
+
+            browser.header.input.setText("角色");
+            assertEquals(1,browser.adapter.getCount());
+            browser.adapter.getView(0,null,browser.grid);
+            AlbumBrowser.coverWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(item.uri,nested.coverUri);
+        }
+    }
+
     @Test public void dedicatedCreationAndViewMenusDoNotChangeFiles()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
             MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertEquals("新建相册",a.findViewById(R.id.btnAlbumAdd).getContentDescription());a.findViewById(R.id.btnAlbumAdd).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(2,menu.getMenu().size());menu.getMenu().performIdentifierAction(1,0);assertEquals(SmartAlbumActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());assertEquals(3,db.getAlbums().size());PopupWindow views=b.presentation();ActivitySmokeTest.text(views.getContentView(),"列表视图").performClick();settle(a);assertEquals(1,b.grid.getNumColumns());assertEquals(3,db.getAlbums().size());menu=b.more();menu.getMenu().performIdentifierAction(2,0);Intent archive=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(AlbumArchiveActivity.class.getName(),archive.getComponent().getClassName());assertEquals("export",archive.getStringExtra("action"));menu=b.more();menu.getMenu().performIdentifierAction(4,0);assertEquals("restore",Shadows.shadowOf(a).getNextStartedActivity().getStringExtra("action"));menu.dismiss();

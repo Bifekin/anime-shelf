@@ -98,6 +98,7 @@ public class SmartSourceTest {
             assertTrue(viewer.readOnly());assertEquals(first,((Models.MediaItem)f.field(viewer,"media")).id);
             f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?",new Object[]{first});
             viewer.onFilesChanged();
+            ViewerRenderingTest.settleFileUpdates(viewer);
             assertEquals(second,((Models.MediaItem)f.field(viewer,"media")).id);
             assertTrue(viewer.readOnly());
         }

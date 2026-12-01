@@ -15,6 +15,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
+    boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){
         super.onStart();
         android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");
@@ -59,7 +60,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
-        if(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity)AutoScan.resume(this);
+        if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
         if(!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode)&&!isFinishing()){appliedTheme=mode;recreate();}
     }

@@ -47,5 +47,12 @@ public class AlbumAdapter extends BaseAdapter {
 
     int mode;AlbumSelection selection;
     public void presentation(int value){mode=value;}
-    @Override public View getView(int position,View recycled,ViewGroup parent){View v=CoverCards.album(context,recycled,parent,mode,getItem(position));AlbumSelection.mark(v,selection!=null&&selection.selected.contains(getItem(position).id));return v;}
+    java.util.function.Consumer<Models.Album> requestCover;
+    @Override public View getView(int position,View recycled,ViewGroup parent){
+        Models.Album album=getItem(position);
+        if(requestCover!=null)requestCover.accept(album);
+        View card=CoverCards.album(context,recycled,parent,mode,album);
+        AlbumSelection.mark(card,selection!=null&&selection.selected.contains(album.id));
+        return card;
+    }
 }

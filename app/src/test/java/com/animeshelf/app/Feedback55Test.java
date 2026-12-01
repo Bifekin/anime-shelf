@@ -42,8 +42,8 @@ public class Feedback55Test {
  @Test public void deletionAdvancesAndLastDeletionStaysOnBlackViewer()throws Exception{
   MediaBrowseTest f=new MediaBrowseTest();f.setup();long[] ids={f.first,f.second};
   try(ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",ids)).setup()){
-   ViewerActivity a=h.get();f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{f.first});a.onFilesChanged();assertFalse(a.isFinishing());assertEquals(f.second,((Models.MediaItem)f.field(a,"media")).id);
-   f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{f.second});a.onFilesChanged();assertFalse(a.isFinishing());assertNull(f.field(a,"media"));assertEquals(0,((long[])f.field(a,"ids")).length);h.recreate();assertFalse(h.get().isFinishing());
+   ViewerActivity a=h.get();f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{f.first});a.onFilesChanged();ViewerRenderingTest.settleFileUpdates(a);assertFalse(a.isFinishing());assertEquals(f.second,((Models.MediaItem)f.field(a,"media")).id);
+   f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{f.second});a.onFilesChanged();ViewerRenderingTest.settleFileUpdates(a);assertFalse(a.isFinishing());assertNull(f.field(a,"media"));assertEquals(0,((long[])f.field(a,"ids")).length);h.recreate();assertFalse(h.get().isFinishing());
   }
  }
 }

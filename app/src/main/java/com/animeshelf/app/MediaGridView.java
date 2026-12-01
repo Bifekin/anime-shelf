@@ -21,6 +21,7 @@ public final class MediaGridView extends GridView {
     interface Prefix {int count();View view(int position,View recycled,ViewGroup parent);}
     private Prefix prefix;private boolean prefixVisible=true,firstWindow=true;
     MediaFastScroll fastScroll;
+    PagedGrid pagedGrid;
     private int touchRow=INVALID_POSITION,touchOffset;
     private boolean touchAtEnd;
     void setPrefix(Prefix value){prefix=value;adapter.notifyDataSetChanged();}
@@ -61,6 +62,10 @@ public final class MediaGridView extends GridView {
     void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
     void refreshSelection(){
         if(media==null)return;for(int row=0;row<getChildCount();row++){View view=getChildAt(row);if(!(view instanceof LinearLayout))continue;LinearLayout line=(LinearLayout)view;for(int col=0;col<line.getChildCount();col++){View cell=line.getChildAt(col);if(!(cell.getTag() instanceof Long))continue;View overlay=cell.findViewById(R.id.selectionOverlay);boolean selected=media.isSelectionMode()&&media.isSelected((Long)cell.getTag());cell.setSelected(selected);cell.setActivated(selected);if(overlay!=null)overlay.setVisibility(selected?VISIBLE:GONE);}}
+    }
+    int firstMediaRowStartAtOrAfter(int minimum){
+        for(MediaSections.Row row:rows)if(!row.header&&row.start>=minimum)return row.start;
+        return minimum;
     }
     public int firstMediaPosition(){for(int row=Math.max(0,getFirstVisiblePosition()-prefixCount());row<rows.size();row++)if(!rows.get(row).header)return rows.get(row).start;return 0;}
     public int lastMediaPosition(){for(int row=Math.min(getLastVisiblePosition()-prefixCount(),rows.size()-1);row>=0;row--)if(!rows.get(row).header)return rows.get(row).end-1;return -1;}

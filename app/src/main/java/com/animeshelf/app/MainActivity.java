@@ -74,6 +74,9 @@ public class MainActivity extends BaseGalleryActivity {
     private String query = "";
     private int loadSeq;
     private boolean checkingInterruptedTasks,foreground;
+    private boolean recoveringStartup;
+    private Bundle deferredStartupState;
+    private Intent startupGallery;
     private PagedGrid photosPager;
     private final Map<String, TextView> filterChips = new LinkedHashMap<>();
 
@@ -82,7 +85,7 @@ public class MainActivity extends BaseGalleryActivity {
         Ui.prepare(this);
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
-        try{FolderOps.recover(this);}catch(Exception error){Ui.toast(this,SidecarManager.message(error));}
+
         sidecar = new SidecarManager(this, db);
         setContentView(R.layout.activity_main);
         Ui.blueChrome(this,((ViewGroup)findViewById(android.R.id.content)).getChildAt(0));
@@ -104,26 +107,78 @@ public class MainActivity extends BaseGalleryActivity {
         if(savedInstanceState!=null)folderSearchExpanded=savedInstanceState.getBoolean("folderSearchExpanded",!folderSearch.isEmpty());
         if(savedInstanceState!=null)mediaFilterExpanded=savedInstanceState.getBoolean("mediaFilterExpanded",!query.isEmpty());
         if(savedInstanceState!=null){savedTagSelection=savedInstanceState.getLongArray("tagSelection");savedTagSelecting=savedInstanceState.getBoolean("tagSelecting");}
-        if(savedInstanceState!=null)showSection(savedInstanceState.getInt("tab",3));
+        try{
+            if(FolderOps.needsRecovery(this)){
+                recoverStartup(savedInstanceState);
+                return;
+            }
+        }catch(Exception error){Ui.toast(this,SidecarManager.message(error));}
+        openStartupView(savedInstanceState);
+    }
+
+    private void recoverStartup(Bundle savedInstanceState){
+        recoveringStartup=true;
+        deferredStartupState=savedInstanceState;
+        startupControls(false);
+        TextView message=Ui.muted(this,"正在恢复文件夹位置…");
+        message.setGravity(android.view.Gravity.CENTER);
+        content.addView(message,new FrameLayout.LayoutParams(-1,-1));
+        TaskUi.worker.execute(()->{
+            String warning=null;
+            try{FolderOps.recover(getApplicationContext());}
+            catch(Exception error){warning=SidecarManager.message(error);}
+            String result=warning;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                recoveringStartup=false;
+                startupControls(true);
+                openStartupView(deferredStartupState);
+                deferredStartupState=null;
+                if(result!=null)Ui.toast(this,result);
+                if(foreground){
+                    AutoScan.resume(this);
+                    resumeLibrary();
+                }
+            });
+        });
+    }
+
+    private void startupControls(boolean enabled){
+        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd})
+            findViewById(id).setEnabled(enabled);
+    }
+
+    private void openStartupView(Bundle savedInstanceState){
+        if(savedInstanceState!=null&&savedInstanceState.containsKey("tab"))showSection(savedInstanceState.getInt("tab",3));
         else if(getIntent().hasExtra("section"))showSection(getIntent().getIntExtra("section",3));
         else{
             int startup=StartupView.destination(this);
-            Intent last=startup==StartupView.LAST?StartupView.lastGallery(this):null;
+            startupGallery=startup==StartupView.LAST?StartupView.lastGallery(this):null;
             if(startup==StartupView.LAST)tagGroup=StartupView.lastTagGroup(this);
             navigate(startup==StartupView.LAST?StartupView.lastHome(this):startup);
-            if(last!=null)startActivity(last);
         }
     }
+
+    @Override boolean allowsAutoScan(){return !recoveringStartup;}
 
     @Override
     protected void onResume() {
         super.onResume();
         foreground=true;
+        if(!recoveringStartup)resumeLibrary();
+    }
+
+    private void resumeLibrary(){
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
         MetadataQueue.changed(this);
-        if (!firstResume)onFilesChanged();
-        firstResume = false;
+        if(!firstResume)onFilesChanged();
+        firstResume=false;
+        if(startupGallery!=null){
+            Intent last=startupGallery;
+            startupGallery=null;
+            startActivity(last);
+        }
     }
     @Override protected void onPause(){foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
@@ -154,9 +209,10 @@ public class MainActivity extends BaseGalleryActivity {
         if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
-    @Override protected void onFilesChanged(){if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
+    @Override protected void onFilesChanged(){if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
 
     @Override public void onBackPressed(){
+        if(recoveringStartup){super.onBackPressed();return;}
         if(folderBrowser!=null&&folderBrowser.selection!=null&&folderBrowser.selection.active())folderBrowser.selection.cancel();
         else if(albumBrowser!=null&&albumBrowser.selection.active())albumBrowser.selection.cancel();
         else if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();
@@ -169,7 +225,16 @@ public class MainActivity extends BaseGalleryActivity {
         else if(tab==0&&browseUi!=null&&browseUi.expanded())browseUi.toggle();
         else navigation(true);
     }
-    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.hasExtra("section"))showSection(intent.getIntExtra("section",3));}
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if(!intent.hasExtra("section"))return;
+        int section=intent.getIntExtra("section",3);
+        if(recoveringStartup){
+            if(deferredStartupState==null)deferredStartupState=new Bundle();
+            deferredStartupState.putInt("tab",section);
+        }else showSection(section);
+    }
     private void toolbarIcon(int id,String icon,String label,Runnable action){android.widget.ImageButton b=findViewById(id);b.setImageDrawable(new ToolbarIcons.Icon(icon,android.graphics.Color.WHITE));b.setContentDescription(label);b.setTooltipText(label);b.setOnClickListener(v->action.run());}
     private void searchCurrent(){
         if(tab==0&&browseUi!=null){browseUi.toggle();return;}
@@ -460,6 +525,6 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void deleteMedia(List<Long> ids) {TrashUi.confirm(this,ids);}
 
-    @Override protected void onSaveInstanceState(Bundle out){if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
     @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);if(photosPager!=null)photosPager.close();io.shutdownNow();super.onDestroy();}
 }

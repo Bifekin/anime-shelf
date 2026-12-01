@@ -15,6 +15,49 @@ public class ThumbnailStatesTest {
     Context c;AppDatabase db;long a,b;
     @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);Models.MediaItem m=new Models.MediaItem();m.name="tagged.jpg";m.uri="content://states/1";a=db.upsertMedia(m);m=new Models.MediaItem();m.name="plain.jpg";m.uri="content://states/2";b=db.upsertMedia(m);}
     Models.MediaItem read(long id){return db.rawMedia("SELECT * FROM media WHERE id=?",new String[]{""+id}).get(0);}
+    @Test public void aTileBoundBeforeDeliveryReceivesTheDecodedThumbnail()throws Exception{
+        ThumbnailLoader loader=ThumbnailLoader.get(c);
+        Models.MediaItem item=read(a);
+        int size=160;
+        String key=ThumbnailLoader.key(item.uri,size,item.dateModified+":"+item.size,false);
+        java.io.File cached=new java.io.File(loader.disk,ThumbnailLoader.cacheName(item.uri,key));
+        android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(4,4,android.graphics.Bitmap.Config.ARGB_8888);
+        try(java.io.OutputStream bytes=new java.io.FileOutputStream(cached)){
+            assertTrue(sample.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes));
+        }
+        ImageView initial=new ImageView(c),late=new ImageView(c);
+        initial.setTag(key);
+        ThumbnailLoader.Request request=loader.new Request(key,item.uri,size);
+        request.views.add(new java.lang.ref.WeakReference<>(initial));
+        loader.requests.put(key,request);
+        request.run();
+        assertNotNull(loader.peek(item,size));
+        loader.clearMemory();
+        loader.load(item,late,size);
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue(initial.getDrawable() instanceof android.graphics.drawable.BitmapDrawable);
+        assertTrue(late.getDrawable() instanceof android.graphics.drawable.BitmapDrawable);
+    }
+
+    @Test public void invalidatingAnEditedVideoDropsOnlyItsCachedFirstFrames()throws Exception{
+        ThumbnailLoader loader=ThumbnailLoader.get(c);
+        loader.clearMemory();
+        Models.MediaItem edited=new Models.MediaItem();
+        edited.uri="content://states/video@draft";edited.video=true;edited.dateModified=456;edited.size=1000;
+        Models.MediaItem other=new Models.MediaItem();
+        other.uri="content://states/unrelated";other.video=true;
+        android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(4,4,android.graphics.Bitmap.Config.ARGB_8888);
+        loader.memory.put(ThumbnailLoader.key(edited.uri,160,edited.dateModified+":"+edited.size,true),bitmap);
+        loader.memory.put(ThumbnailLoader.key(other.uri,160,other.dateModified+":"+other.size,true),bitmap);
+        String cover=ThumbnailLoader.key(edited.uri,320,"",true);
+        loader.memory.put(cover,bitmap);
+        assertSame(bitmap,loader.peek(edited,160));
+
+        ThumbnailLoader.invalidate(c,Collections.singleton(edited.uri));
+        assertNull(loader.peek(edited,160));
+        assertNull(loader.memory.get(cover));
+        assertSame(bitmap,loader.peek(other,160));
+    }
     @Test public void tagsAndUnsavedChangesAreIndependentAndClearOnSave(){
         assertFalse(read(a).hasTags);assertFalse(read(a).metadataPending);long tag=db.createTag("角色");db.addTagToMedia(a,tag,"MANUAL",1);assertTrue(read(a).hasTags);assertTrue(read(a).metadataPending);db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED'");assertTrue(read(a).hasTags);assertFalse(read(a).metadataPending);db.setRating(b,4);assertFalse(read(b).hasTags);assertTrue(read(b).metadataPending);db.getWritableDatabase().delete("media_tags","media_id=?",new String[]{""+a});assertFalse(read(a).hasTags);assertTrue(read(a).metadataPending);
     }

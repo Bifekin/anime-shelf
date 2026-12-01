@@ -8,13 +8,21 @@ import java.util.function.*;
 
 /** Album collection browsing keeps filtering in the toolbar and the hierarchy intact. */
 final class AlbumBrowser extends LinearLayout {
-    final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;MediaBrowseUi header;int generation;boolean disposed;AlbumSelection selection;
+    final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;MediaBrowseUi header;volatile int generation;boolean disposed;AlbumSelection selection;
+    static final java.util.concurrent.ExecutorService coverWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private List<Models.Album> catalog=Collections.emptyList();
-    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
+    private int catalogGeneration;
+    private final Set<Long> requestedCovers=new HashSet<>();
+    private boolean coverUpdateQueued;
+    private final Runnable drawCovers=this::drawCovers;
+    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));adapter.requestCover=this::requestCover;grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
     void attachHeader(TextView title,boolean expanded){header=new MediaBrowseUi(activity,title,activity.findViewById(R.id.btnSearch),text,expanded,"相册","按相册名称实时搜索",value->{text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);});selection=new AlbumSelection(activity,title,adapter::notifyDataSetChanged,this::reload);adapter.selection=selection;}
     void search(){header.toggle();}
     void reload(){
         int token=++generation;
+        removeCallbacks(drawCovers);
+        coverUpdateQueued=false;
+        requestedCovers.clear();
         adapter.presentation(CategoryView.ALBUMS.configure(grid));
         TaskUi.worker.execute(()->{
             try{
@@ -24,18 +32,40 @@ final class AlbumBrowser extends LinearLayout {
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
                     catalog=rows;
+                    catalogGeneration=token;
                     filterRows();
-                });
-                Map<Long,String> covers=new HashMap<>();
-                for(Models.Album album:rows)covers.put(album.id,db.getAlbumCoverUri(album));
-                activity.runOnUiThread(()->{
-                    if(!current(token))return;
-                    for(Models.Album album:rows)album.coverUri=covers.get(album.id);
-                    adapter.notifyDataSetChanged();
                 });
             }catch(Exception error){activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,SidecarManager.message(error));});}
         });
     }
+
+    private void requestCover(Models.Album album){
+        int token=catalogGeneration;
+        if(disposed||generation!=token||album.count==0&&album.coverMediaId==0||!requestedCovers.add(album.id))return;
+        coverWorker.execute(()->{
+            if(token!=generation)return;
+            try{
+                String cover=AppDatabase.get(activity).getAlbumCoverUri(album);
+                if(cover==null)return;
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    album.coverUri=cover;
+                    if(!coverUpdateQueued){
+                        coverUpdateQueued=true;
+                        postOnAnimation(drawCovers);
+                    }
+                });
+            }catch(Exception error){
+                android.util.Log.w("AlbumBrowser","Cannot read album cover",error);
+            }
+        });
+    }
+
+    private void drawCovers(){
+        coverUpdateQueued=false;
+        if(current(catalogGeneration))adapter.notifyDataSetChanged();
+    }
+
     private boolean current(int token){return !disposed&&token==generation&&!activity.isFinishing();}
     private void filterRows(){
         String query=text.trim().toLowerCase(Locale.ROOT);
@@ -65,5 +95,5 @@ final class AlbumBrowser extends LinearLayout {
     private void archive(String action){
         activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",action));
     }
-    @Override protected void onDetachedFromWindow(){disposed=true;generation++;super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){disposed=true;generation++;removeCallbacks(drawCovers);super.onDetachedFromWindow();}
 }

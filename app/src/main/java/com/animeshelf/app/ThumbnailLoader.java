@@ -13,6 +13,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class ThumbnailLoader {
+    private static final String FIRST_FRAME_SUFFIX="@first-frame";
     static ThumbnailLoader INSTANCE;
     final Context context;final LruCache<String,Bitmap> memory;
     final ThreadPoolExecutor workers;final Handler main=new Handler(Looper.getMainLooper());
@@ -69,15 +70,22 @@ public final class ThumbnailLoader {
                 }
                 synchronized(requests){if(bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this)memory.put(key,bitmap);}
             }catch(Exception|OutOfMemoryError ignored){}
-            final Bitmap result=bitmap;final List<WeakReference<ImageView>> targets;
-            synchronized(requests){targets=new ArrayList<>(views);}
-            main.post(()->{synchronized(requests){for(WeakReference<ImageView> ref:targets){
-                ImageView view=ref.get();if(view!=null&&key.equals(view.getTag())&&result!=null&&!result.isRecycled()&&!cancel.isCanceled())view.setImageBitmap(result);
-            }if(requests.get(key)==this)requests.remove(key);}});
+            final Bitmap result=bitmap;
+            main.post(()->{
+                synchronized(requests){
+                    if(requests.get(key)!=this)return;
+                    requests.remove(key);
+                    if(result==null||result.isRecycled()||cancel.isCanceled())return;
+                    for(WeakReference<ImageView> ref:views){
+                        ImageView view=ref.get();
+                        if(view!=null&&key.equals(view.getTag()))view.setImageBitmap(result);
+                    }
+                }
+            });
         }
     }
     static String key(String uri,int size,String version,boolean video){
-        return uri+"@"+size+"@"+version+(video?"@first-frame":"");
+        return uri+"@"+size+"@"+version+(video?FIRST_FRAME_SUFFIX:"");
     }
     static String cacheName(String uri,String key)throws Exception{
         return StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"
@@ -140,7 +148,8 @@ public final class ThumbnailLoader {
             Iterator<Request> pending=loader.requests.values().iterator();
             while(pending.hasNext()){Request request=pending.next();if(targets.contains(request.uri)){request.cancel.cancel();loader.workers.remove(request);pending.remove();}}
             for(String key:loader.memory.snapshot().keySet()){
-                int last=key.lastIndexOf('@');
+                int end=key.endsWith(FIRST_FRAME_SUFFIX)?key.length()-FIRST_FRAME_SUFFIX.length():key.length();
+                int last=key.lastIndexOf('@',end-1);
                 int separator=last>0?key.lastIndexOf('@',last-1):-1;
                 if(separator>=0&&targets.contains(key.substring(0,separator)))loader.memory.remove(key);
             }

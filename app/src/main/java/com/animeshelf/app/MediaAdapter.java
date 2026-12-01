@@ -22,6 +22,7 @@ public class MediaAdapter extends BaseAdapter {
     private boolean showShortPaths;
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
+    java.util.function.Function<Set<Long>,List<Long>> selectionOrder;
     private boolean selectionMode;
     long dataVersion;
 
@@ -100,6 +101,7 @@ public class MediaAdapter extends BaseAdapter {
     }
 
     public List<Long> getSelectedList() {
+        if(selectionOrder!=null)return selectionOrder.apply(selected);
         List<Long> ordered=new ArrayList<>();Set<Long> seen=new HashSet<>();for(Models.MediaItem item:items)if(selected.contains(item.id)){ordered.add(item.id);seen.add(item.id);}for(long id:selected)if(!seen.contains(id))ordered.add(id);return ordered;
     }
 

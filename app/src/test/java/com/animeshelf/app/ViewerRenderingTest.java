@@ -408,7 +408,7 @@ public class ViewerRenderingTest {
     private static java.util.concurrent.ExecutorService fileUpdates(ViewerActivity activity){
         return org.robolectric.util.ReflectionHelpers.getField(activity,"filesWorker");
     }
-    private static void settleFileUpdates(ViewerActivity activity)throws Exception{
+    static void settleFileUpdates(ViewerActivity activity)throws Exception{
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         fileUpdates(activity).submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();

@@ -52,6 +52,50 @@ public class ActivitySmokeTest {
             assertEquals(1,activity.updates);
         }
     }
+    @Test public void startupOpensTheRequestedSectionAfterPendingFolderRecovery()throws Exception{
+        Context context=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(context);
+        java.io.File root=android.os.Environment.getExternalStorageDirectory();
+        java.io.File oldDirectory=new java.io.File(root,"恢复前");
+        java.io.File newDirectory=new java.io.File(root,"恢复后");
+        assertTrue(newDirectory.mkdirs()||newDirectory.isDirectory());
+        java.io.File oldFile=new java.io.File(oldDirectory,"example.jpg");
+        java.io.File newFile=new java.io.File(newDirectory,"example.jpg");
+        java.nio.file.Files.write(newFile.toPath(),new byte[]{1,2,3});
+        Models.MediaItem item=new Models.MediaItem();
+        item.name=oldFile.getName();
+        item.path=oldFile.getAbsolutePath();
+        item.uri=android.net.Uri.fromFile(oldFile).toString();
+        item.relativePath=oldDirectory.getName()+"/";
+        long mediaId=db.upsertMedia(item);
+        org.json.JSONObject journal=new org.json.JSONObject()
+                .put("oldKey","primary|"+oldDirectory.getName()).put("newKey","primary|"+newDirectory.getName())
+                .put("oldPath",oldDirectory.getAbsolutePath()).put("newPath",newDirectory.getAbsolutePath());
+        db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('folderRename',?)",
+                new Object[]{journal.toString()});
+
+        java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+        TaskUi.worker.execute(()->{
+            try{release.await();}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+        });
+        try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
+                new Intent(context,MainActivity.class).putExtra("section",0)).setup()){
+            MainActivity activity=host.get();
+            try{
+                assertFalse(activity.allowsAutoScan());
+                assertFalse(activity.findViewById(R.id.btnNavigation).isEnabled());
+                assertNotNull(text(activity.findViewById(R.id.content),"正在恢复文件夹位置…"));
+                assertEquals(oldFile.getAbsolutePath(),db.getMedia(mediaId).path);
+            }finally{release.countDown();}
+            drain();
+            assertTrue(activity.allowsAutoScan());
+            assertTrue(activity.findViewById(R.id.btnNavigation).isEnabled());
+            assertEquals("全部媒体",((TextView)activity.findViewById(R.id.title)).getText().toString().split(" ")[0]);
+            assertEquals(newFile.getAbsolutePath(),db.getMedia(mediaId).path);
+            assertFalse(FolderOps.needsRecovery(context));
+        }finally{release.countDown();}
+    }
+
     @Test public void mainToolsAndNestedEditorCanOpen(){
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationAll);assertEquals(0,main.get().getResources().getIdentifier("bottomNav","id",main.get().getPackageName()));

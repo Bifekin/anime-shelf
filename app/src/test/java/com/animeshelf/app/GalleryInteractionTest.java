@@ -96,6 +96,69 @@ public class GalleryInteractionTest {
             }
         }
     }
+    @Test public void sequentialPagingBoundsLoadedRowsAndKeepsTheRangeAnchorAcrossEvictions()throws Exception{
+        new ActivitySmokeTest().setup();
+        try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            AppDatabase db=AppDatabase.get(activity);
+            db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<3600) "
+                    +"INSERT INTO media(uri,name,sort_name) SELECT 'content://bounded/'||n,'frame'||n,printf('%05d',n) FROM seq");
+            MediaGridView grid=new MediaGridView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            SelectionDrag drag=new SelectionDrag(grid,adapter,()->{});
+            activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            Object attachInfo=org.robolectric.util.ReflectionHelpers.getField(grid,"mAttachInfo");
+            org.robolectric.util.ReflectionHelpers.setField(attachInfo,"mInTouchMode",true);
+
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,count->{})){
+                LibraryQuery query=new LibraryQuery();query.sort="name";query.grouping="none";
+                MediaBrowseTest fixture=new MediaBrowseTest();
+                pager.load(query);
+                fixture.drain(pager);
+                layout(grid,360,720);
+                List<Long> full=SelectionStore.read(activity,pager.selectionToken);
+                assertEquals(3600,full.size());
+
+                drag.begin(0);
+                drag.handler.removeCallbacks(drag.scroll);
+                for(int page=0;page<7;page++){
+                    int start=pager.absolutePosition(0);
+                    int last=pager.absolutePosition(adapter.getCount()-1);
+                    grid.setSelectionFromTop(grid.getAdapter().getCount()-2,0);
+                    layout(grid,360,720);
+                    layout(grid,360,720);
+                    long[] anchor=grid.scrollAnchor();
+                    pager.onMediaScroll(grid.getFirstVisiblePosition(),grid.getChildCount(),grid.getAdapter().getCount());
+                    fixture.drain(pager);
+                    layout(grid,360,720);
+                    assertTrue("page="+page+", prior end="+last+", first="+pager.firstVisibleIndex()
+                            +", visible rows="+grid.getChildCount()+", loaded="+adapter.getCount(),
+                            pager.absolutePosition(adapter.getCount()-1)>last);
+                    assertTrue(adapter.getCount()<=960);
+                    if(pager.absolutePosition(0)>start)assertEquals(anchor[0],grid.scrollAnchor()[0]);
+                }
+                int first=pager.absolutePosition(0),last=pager.absolutePosition(adapter.getCount()-1);
+                assertTrue(first>0);
+                assertFalse(adapter.getItems().stream().anyMatch(item->item.id==full.get(0)));
+                drag.move(adapter.getCount()-1);
+                assertEquals(full.subList(0,last+1),adapter.getSelectedList());
+                drag.move(2);
+                assertEquals(full.subList(0,first+3),adapter.getSelectedList());
+
+                grid.setSelectionFromTop(1,0);
+                layout(grid,360,720);
+                layout(grid,360,720);
+                pager.onMediaScroll(grid.getFirstVisiblePosition(),grid.getChildCount(),grid.getAdapter().getCount());
+                fixture.drain(pager);
+                layout(grid,360,720);
+                assertTrue(pager.absolutePosition(0)<first);
+                assertTrue(adapter.getCount()<=960);
+            }
+        }
+    }
+
     @Test public void seekingRebuildsTheIndexWhenMediaLeaveTheAlbum()throws Exception{
         new ActivitySmokeTest().setup();
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
