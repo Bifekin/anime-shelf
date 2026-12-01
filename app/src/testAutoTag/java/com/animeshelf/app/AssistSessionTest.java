@@ -35,7 +35,31 @@ public class AssistSessionTest {
             AssistActivity activity=host.get();ListView rows=child(activity.findViewById(android.R.id.content),ListView.class);
             row(rows,"发现新特征");row(rows,"蓝天 · ");action("新建标签");child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");dialog().getButton(-1).performClick();settle();action("加入本批");apply(activity);
             long tag=TagDraft.load(f.db,List.of()).names.get("天空类");assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));
-            row(rows,"云 · ");action("关联标签");row(child(dialog().getWindow().getDecorView(),ListView.class),"天空类");settle();
+            row(rows,"云 · ");action("关联标签");
+            AlertDialog picker=dialog();
+            var release=new java.util.concurrent.CountDownLatch(1);
+            TaskUi.associationWorker.execute(()->{
+                try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            });
+            View root=activity.findViewById(android.R.id.content);
+            try{
+                row(child(picker.getWindow().getDecorView(),ListView.class),"天空类");
+                assertFalse(picker.isShowing());
+                assertNotNull(containing(root,"正在关联"));
+                assertNull(f.store.mappings().get("cloud"));
+                row(rows,"角色候选");
+                int hidden=AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选");
+                assertTrue(hidden>=0);
+                row(rows,"云 · ");
+                assertTrue(dialog().isShowing());
+                assertNotNull(containing(dialog().getWindow().getDecorView(),"推荐图片"));
+                dialog().dismiss();
+            }finally{release.countDown();}
+            settle();
+            assertEquals(Long.valueOf(tag),f.store.mappings().get("cloud"));
+            assertNotNull(containing(root,"1 项关联待核对"));
+            assertTrue(ActivitySmokeTest.text(root,"核对关联").performClick());
             assertEquals(2,grid().getCount());assertNotNull(containing(dialog().getWindow().getDecorView(),"已有标签"));
             GridView grid=grid();View tile=grid.getAdapter().getView(0,null,grid);assertTrue(tile.getContentDescription().toString().contains("已有此标签"));
             action("加入本批");assertNotNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"已确认标签 · 0 项"));

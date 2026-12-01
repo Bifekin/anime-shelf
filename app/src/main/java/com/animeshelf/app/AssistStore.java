@@ -253,6 +253,36 @@ final class AssistStore {
             sql.setTransactionSuccessful();return new CreatedTag(library.getTag(tag),existing==null);
         }finally{sql.endTransaction();}
     }
+    record ReviewImages(List<Models.MediaItem> eligible,Set<Long> tagged) {}
+
+    ReviewImages reviewImages(List<Models.MediaItem> candidates,long tag,String feature,java.util.function.IntConsumer progress){
+        List<Models.MediaItem> eligible=new ArrayList<>();
+        Set<Long> tagged=new HashSet<>();
+        String reject=feature==null?"":" AND NOT EXISTS(SELECT 1 FROM assist_rejected r WHERE r.media_id=m.id AND r.feature=?)";
+        for(int offset=0;offset<candidates.size();offset+=BulkMetadataEdit.PAGE){
+            List<Models.MediaItem> page=candidates.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,candidates.size()));
+            List<String> args=new ArrayList<>();
+            args.add(Long.toString(tag));
+            args.add(Long.toString(tag));
+            if(feature!=null)args.add(feature);
+            for(Models.MediaItem image:page)args.add(Long.toString(image.id));
+            Set<Long> accepted=new HashSet<>();
+            try(Cursor rows=db().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)"
+                    +" FROM media m WHERE "+AutoTagStore.LIVE
+                    +" AND NOT EXISTS(SELECT 1 FROM autotag_excluded e WHERE e.media_id=m.id AND e.tag_id=?)"
+                    +reject+" AND m.id IN("+BulkMetadataEdit.marks(page.size())+")",args.toArray(new String[0]))){
+                while(rows.moveToNext()){
+                    long id=rows.getLong(0);
+                    accepted.add(id);
+                    if(rows.getInt(1)!=0)tagged.add(id);
+                }
+            }
+            for(Models.MediaItem image:page)if(accepted.contains(image.id))eligible.add(image);
+            progress.accept(offset+page.size());
+        }
+        return new ReviewImages(eligible,tagged);
+    }
+
     record Rejection(long tag,String feature,String title,List<Models.MediaItem> images) {}
     List<Rejection> rejections(List<Models.MediaItem> media,List<AssistRank.Feature> vocabulary){
         Map<Long,Models.MediaItem> images=new LinkedHashMap<>();for(Models.MediaItem image:media)images.put(image.id,image);

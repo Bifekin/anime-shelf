@@ -45,6 +45,12 @@ final class AssistDialogs {
         private boolean active=true;
         boolean active(){return active;}
         void back(){if(!pages.isEmpty())pages.get(pages.size()-1).dismiss();}
+        void close(){
+            active=false;
+            List<AlertDialog> old=new ArrayList<>(pages);
+            pages.clear();
+            for(AlertDialog page:old)page.dismiss();
+        }
         void push(AlertDialog dialog){
             if(!active)return;
             if(!pages.isEmpty())pages.get(pages.size()-1).hide();

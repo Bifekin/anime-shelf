@@ -14,6 +14,8 @@ public final class TaskUi {
         });
     }
     static final ExecutorService worker=Executors.newSingleThreadExecutor();
+    static final ExecutorService recommendationWorker=Executors.newSingleThreadExecutor();
+    static final ExecutorService associationWorker=Executors.newSingleThreadExecutor();
     static void notice(Activity a,String title,Work work,Runnable refresh){worker.execute(()->{try{
         String result=work.run(new Progress(null,null));a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();Ui.toast(a.getApplicationContext(),result);});
     }catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed())android.widget.Toast.makeText(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG).show();});}});}

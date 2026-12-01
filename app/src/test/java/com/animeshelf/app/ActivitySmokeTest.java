@@ -93,7 +93,13 @@ public class ActivitySmokeTest {
             MediaAdapter adapter=((MediaGridView)gallery.get().findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);adapter.toggle(123);gallery.get().findViewById(R.id.btnDelete).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(dialog).getTitle());assertNull(dialog.getListView());dialog.dismiss();
         }
     }
-    static void drain(){try{TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);TagBrowser.catalogWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}catch(Exception e){throw new AssertionError(e);}}
+    static void drain(){
+        try{
+            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.recommendationWorker,TagBrowser.catalogWorker))
+                executor.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        }catch(Exception e){throw new AssertionError(e);}
+    }
     @Test public void trashRecordsWithoutOpeningAnyScreenAndReportsOnlyRealCompletion()throws Exception{
         Context c=RuntimeEnvironment.getApplication();java.io.File image=new java.io.File(c.getFilesDir(),"trash-screen.png");byte[] bytes={1,2,3};java.nio.file.Files.write(image.toPath(),bytes);AppDatabase db=AppDatabase.get(c);Models.MediaItem media=new Models.MediaItem();media.name=image.getName();media.path=image.getAbsolutePath();media.uri=android.net.Uri.fromFile(image).toString();media.mime="image/png";media.relativePath="Test/";long id=db.upsertMedia(media);
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){

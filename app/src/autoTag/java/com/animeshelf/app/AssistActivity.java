@@ -50,6 +50,12 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final Map<Integer,String> confidenceScores=new HashMap<>();
     private boolean translateModelTags,showConfidence,loadingTranslations;
     private String[] translations;
+    private record LinkedReview(AssistRank.Row row,Models.Tag tag,AssistStore.ReviewImages images) {}
+    private final Map<String,LinkedReview> readyAssociations=new LinkedHashMap<>();
+    private boolean associationRunning;
+    private LinearLayout associationBar;
+    private TextView associationStatus;
+    private Button associationReview;
     private boolean discovery,showCharacters,showArtists,showRatings,busy,registered;
     private volatile int generation;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
@@ -120,6 +126,17 @@ public final class AssistActivity extends BaseGalleryActivity {
             public void onScroll(AbsListView view,int first,int visible,int count){updatePinnedGroup();}
         });
         root.addView(listBody,new LinearLayout.LayoutParams(-1,0,1));
+        associationBar=new LinearLayout(this);
+        associationBar.setGravity(Gravity.CENTER_VERTICAL);
+        associationBar.setPadding(Ui.dp(this,16),0,Ui.dp(this,8),0);
+        associationStatus=Ui.muted(this,"");
+        associationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        associationBar.addView(associationStatus,new LinearLayout.LayoutParams(0,-2,1));
+        associationReview=Ui.button(this,"核对关联");
+        associationReview.setOnClickListener(this::openAssociation);
+        associationBar.addView(associationReview,new LinearLayout.LayoutParams(-2,Ui.dp(this,48)));
+        associationBar.setVisibility(View.GONE);
+        root.addView(associationBar);
         confirmed=Ui.muted(this,"");confirmed.setGravity(Gravity.CENTER);confirmed.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));root.addView(confirmed);
         render();
     }
@@ -155,7 +172,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         updateScanAction();
         int request=++generation, sorting=recommendationSort;
         AssistStore currentStore=store;
-        TaskUi.worker.execute(()->{
+        TaskUi.recommendationWorker.execute(()->{
             if(request!=generation)return;
             try{
                 long started=android.os.SystemClock.elapsedRealtime();
@@ -535,7 +552,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 if(form.isShowing()){form.dismiss();choose(row,tag.id,row.feature.key(),tag.name,sheet.navigation);}
             });
         }));
-        sheet.open("关联标签",()->chooseExisting(artist,sheet.navigation,(form,tag)->work(()->{store.link(row.feature.key(),tag.id);return tag;},linked->{definitionChanged();if(form.isShowing()){form.dismiss();choose(row,linked.id,row.feature.key(),linked.name,sheet.navigation);}})))
+        sheet.open("关联标签",()->chooseExisting(artist,sheet.navigation,(form,tag)->associate(row,tag,sheet.navigation)))
                 .popup("忽略标签",anchor->ignoreMenu(row,false,anchor,sheet.dialog::dismiss))
                 .open("不符合",()->rejectCandidate(row,matches,sheet.navigation));
         sheet.show();
@@ -642,45 +659,119 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
     private void choose(AssistRank.Row row,long tag,String feature,String name,AssistDialogs.Navigator navigation){
         if(name.isEmpty()){Ui.toast(this,"请输入标签名称");return;}
+        AssistStore current=store;
+        List<Models.MediaItem> scope=images;
+        work(()->prepareReview(current,scope,row,tag,feature,ignored->{}),
+                found->showReview(row,tag,feature,name,found,navigation));
+    }
+
+    private static AssistStore.ReviewImages prepareReview(AssistStore current,List<Models.MediaItem> scope,
+            AssistRank.Row row,long tag,String feature,java.util.function.IntConsumer progress){
+        boolean matchesOnly=AssistRank.ratingCandidate(row.feature)||row.feature!=null&&AssistRank.artist(row.feature);
+        List<Models.MediaItem> candidates=matchesOnly?scope.stream().filter(image->row.scores.containsKey(image.id)).toList():scope;
+        AssistStore.ReviewImages found=current.reviewImages(candidates,tag,row.tag>0?null:feature,progress);
+        found.eligible().sort(Comparator.<Models.MediaItem>comparingInt(image->row.scores.getOrDefault(image.id,0)).reversed());
+        return found;
+    }
+
+    private void showReview(AssistRank.Row row,long tag,String feature,String name,AssistStore.ReviewImages found,AssistDialogs.Navigator navigation){
         boolean artist=row.feature!=null&&AssistRank.artist(row.feature),rating=AssistRank.ratingCandidate(row.feature);
         if(!rating&&AssistRank.reservedRating(name)||!artist&&AssistRank.artistPrefix(name)){Ui.toast(this,"请使用对应的候选类型确认标签");return;}
         String stageKey=row.feature!=null&&(artist||rating)?row.feature.key():(row.feature!=null&&AssistRank.role(row.feature)?"c":"")+(tag>0?"t"+tag:"f"+row.feature.key);
         AssistStore.Confirmation prior=staged.get(stageKey);
         String draftKey=engine.id+"|"+stageKey+"|"+name;
-        work(()->{
-            List<Models.MediaItem> eligible=new ArrayList<>();Set<Long> have=new HashSet<>();
-            for(Models.MediaItem image:images)if((!artist&&!rating||row.scores.containsKey(image.id))
-                    &&(row.tag>0||feature==null||!store.rejected(feature,image.id))&&!store.tagsFor(image.id,true).contains(tag)){
-                eligible.add(image);if(tag>0&&store.tagsFor(image.id,false).contains(tag))have.add(image.id);
-            }
-            eligible.sort(Comparator.<Models.MediaItem>comparingInt(image->row.scores.getOrDefault(image.id,0)).reversed());
-            return new AbstractMap.SimpleImmutableEntry<>(eligible,have);
-        },found->{
-            List<Models.MediaItem> eligible=found.getKey();Set<Long> checked=new LinkedHashSet<>();
-            boolean sameTarget=prior!=null&&prior.tag==tag&&prior.name.equals(name);
-            if(sameTarget)for(Models.MediaItem image:prior.images)checked.add(image.id);
-            if(!sameTarget||row.tag!=tag)checked.addAll(row.scores.keySet());
-            String draft=reviewDrafts.getString(draftKey);
-            if(draft!=null)try{
-                List<Long> restored=SelectionStore.read(this,draft);
-                checked.clear();
-                checked.addAll(restored);
-            }catch(java.io.IOException unavailable){
-                Ui.toast(this,"暂存的核对选择已失效");
-            }finally{reviewDrafts.remove(draftKey);}
-            AssistImageSheet review=candidateSheet(row,name+" · 核对标签",eligible,checked);
-            review.existing=found.getValue();
-            review.editInViewer(id->openReviewViewer(review,draftKey,name,id));
-            review.action("加入本批",()->{
-                List<Models.MediaItem> selected=review.picked();
-                work(()->{List<Models.MediaItem> additions=new ArrayList<>();for(Models.MediaItem image:selected)if(tag==0||!store.tagsFor(image.id,false).contains(tag))additions.add(image);return additions;},additions->{
-                    if(additions.isEmpty()){staged.remove(stageKey);Ui.toast(this,"所选图片已有此标签，没有新增标注");}
-                    else staged.put(stageKey,new AssistStore.Confirmation(tag,artist||rating?feature:null,name,additions,false));render();
+        Set<Long> checked=new LinkedHashSet<>();
+        boolean sameTarget=prior!=null&&prior.tag==tag&&prior.name.equals(name);
+        if(sameTarget)for(Models.MediaItem image:prior.images)checked.add(image.id);
+        if(!sameTarget||row.tag!=tag)checked.addAll(row.scores.keySet());
+        String draft=reviewDrafts.getString(draftKey);
+        if(draft!=null)try{
+            List<Long> restored=SelectionStore.read(this,draft);
+            checked.clear();
+            checked.addAll(restored);
+        }catch(java.io.IOException unavailable){
+            Ui.toast(this,"暂存的核对选择已失效");
+        }finally{reviewDrafts.remove(draftKey);}
+        AssistImageSheet review=candidateSheet(row,name+" · 核对标签",found.eligible(),checked);
+        review.existing=found.tagged();
+        review.editInViewer(id->openReviewViewer(review,draftKey,name,id));
+        review.action("加入本批",()->{
+            List<Models.MediaItem> selected=review.picked();
+            work(()->{
+                if(tag==0)return selected;
+                AssistStore.ReviewImages current=store.reviewImages(selected,tag,row.tag>0?null:feature,ignored->{});
+                return current.eligible().stream().filter(image->!current.tagged().contains(image.id)).toList();
+            },additions->{
+                if(additions.isEmpty()){staged.remove(stageKey);Ui.toast(this,"所选图片已有此标签或已不再符合条件");}
+                else staged.put(stageKey,new AssistStore.Confirmation(tag,artist||rating?feature:null,name,additions,false));
+                render();
+            });
+        }).open("不符合",()->reject(row,review.picked(),review))
+                .popup("忽略标签",anchor->ignoreMenu(row,rating,anchor,review.dialog::dismiss)).show(navigation);
+    }
+
+    private void associate(AssistRank.Row row,Models.Tag tag,AssistDialogs.Navigator navigation){
+        if(associationRunning){Ui.toast(this,"另一个标签正在关联");return;}
+        AssistStore current=store;
+        List<Models.MediaItem> scope=images;
+        boolean matchesOnly=AssistRank.artist(row.feature);
+        int total=matchesOnly?row.scores.size():scope.size();
+        navigation.close();
+        associationRunning=true;
+        updateAssociation("正在关联「"+tag.name+"」…");
+        TaskUi.associationWorker.execute(()->{
+            boolean saved=false;
+            try{
+                current.link(row.feature.key(),tag.id);
+                saved=true;
+                sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+                runOnUiThread(()->{if(alive())updateAssociation("正在准备「"+tag.name+"」 · 0 / "+total+" 张");});
+                long[] lastUpdate={0};
+                AssistStore.ReviewImages found=prepareReview(current,scope,row,tag.id,row.feature.key(),done->{
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(done!=total&&now-lastUpdate[0]<150)return;
+                    lastUpdate[0]=now;
+                    runOnUiThread(()->{if(alive())updateAssociation("正在准备「"+tag.name+"」 · "+done+" / "+total+" 张");});
                 });
-            }).open("不符合",()->reject(row,review.picked(),review))
-                    .popup("忽略标签",anchor->ignoreMenu(row,rating,anchor,review.dialog::dismiss)).show(navigation);
+                runOnUiThread(()->finishAssociation(true,new LinkedReview(row,tag,found),null));
+            }catch(Exception error){
+                boolean linked=saved;
+                runOnUiThread(()->finishAssociation(linked,null,SidecarManager.message(error)));
+            }
         });
     }
+
+    private void finishAssociation(boolean saved,LinkedReview ready,String error){
+        if(!alive())return;
+        associationRunning=false;
+        if(saved){reportChange();refresh();}
+        if(ready!=null)readyAssociations.put(ready.row().feature.key(),ready);
+        updateAssociation(error==null?null:(saved?"标签已关联，读取核对图片失败 · ":"关联失败 · ")+error);
+    }
+
+    private void updateAssociation(String status){
+        boolean ready=!readyAssociations.isEmpty();
+        associationStatus.setText(status!=null?status:readyAssociations.size()+" 项关联待核对");
+        associationBar.setVisibility(status!=null||ready?View.VISIBLE:View.GONE);
+        associationReview.setVisibility(ready?View.VISIBLE:View.GONE);
+    }
+
+    private void openAssociation(View anchor){
+        if(readyAssociations.isEmpty())return;
+        if(readyAssociations.size()==1){openAssociation(readyAssociations.keySet().iterator().next());return;}
+        PopupMenu menu=new PopupMenu(this,anchor);
+        readyAssociations.forEach((key,value)->menu.getMenu().add(value.tag().name+" · "+value.row().title)
+                .setOnMenuItemClickListener(item->{openAssociation(key);return true;}));
+        menu.show();
+    }
+
+    private void openAssociation(String key){
+        LinkedReview ready=readyAssociations.remove(key);
+        if(ready==null)return;
+        if(!associationRunning)updateAssociation(null);
+        showReview(ready.row(),ready.tag().id,key,ready.tag().name,ready.images(),new AssistDialogs.Navigator());
+    }
+
     private static List<Long> mediaIds(List<Models.MediaItem> items){
         List<Long> out=new ArrayList<>();for(Models.MediaItem m:items)out.add(m.id);return out;
     }
@@ -763,12 +854,13 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void manageIgnores(){AssistIgnoreManager.open(this,store,this::refresh);}
     private String pendingImport;
     private void chooseEngine(){
-        if(AssistScanService.running||busy||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
+        if(AssistScanService.running||associationRunning||busy||!staged.isEmpty()){Ui.toast(this,"请先暂停识别或处理已加入本批的标签");return;}
         new AlertDialog.Builder(this).setTitle("识别模型")
                 .setSingleChoiceItems(Arrays.stream(AssistEngine.values()).map(model->model.title).toArray(String[]::new),engine.ordinal(),(d,i)->{
                     d.dismiss();AssistEngine next=AssistEngine.values()[i];if(next==engine)return;
                     try{
                         loadEngine(next);next.select(this);getIntent().removeExtra("taskModel");getIntent().removeExtra("autoStarted");
+                        readyAssociations.clear();updateAssociation(null);
                         result=new AssistRank.Result();ignored.clear();sessionTaskToken=null;render();showProgress(null);refresh();loadTranslations();
                     }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
                 }).setNegativeButton("取消",null).show();
