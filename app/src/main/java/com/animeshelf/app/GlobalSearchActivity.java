@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -10,7 +12,7 @@ import android.widget.*;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+
 
 public final class GlobalSearchActivity extends BaseGalleryActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -20,9 +22,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private LinearLayout results;
     private Button open;
     private String term="";
-    private Future<?> searchTask;
     private int generation;
-    private boolean opening;
+    private CancellationSignal summaryCancellation,opening;
 
     @Override protected void onCreate(Bundle state){
         Ui.prepare(this);
@@ -69,7 +70,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         input.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void afterTextChanged(Editable text){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){updateOpen();}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                if(!s.toString().trim().equals(term))cancelOpening();
+                updateOpen();
+            }
         });
         if(term.isEmpty())message("输入关键词后搜索，可勾选要查看的结果分类。");
         else search();
@@ -86,7 +90,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
 
     private void search(){
-        if(searchTask!=null)searchTask.cancel(true);
+        cancelOpening();
+        if(summaryCancellation!=null)summaryCancellation.cancel();
         int token=++generation;
         matches=Collections.emptyMap();
         if(term.isEmpty()){
@@ -95,12 +100,15 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }
         message("正在查找…");
         String keyword=term;
-        searchTask=worker.submit(()->{
+        CancellationSignal signal=new CancellationSignal();
+        summaryCancellation=signal;
+        worker.execute(()->{
             try{
-                Map<GlobalSearch.Category,Integer> found=GlobalSearch.summaries(AppDatabase.get(this),keyword);
-                runOnUiThread(()->{if(current(token))render(found);});
+                Map<GlobalSearch.Category,Integer> found=GlobalSearch.summaries(AppDatabase.get(this),keyword,signal);
+                runOnUiThread(()->{if(current(token)&&!signal.isCanceled())render(found);});
+            }catch(OperationCanceledException ignored){
             }catch(Exception error){runOnUiThread(()->{
-                if(current(token))message("搜索失败："+SidecarManager.message(error));
+                if(current(token)&&!signal.isCanceled())message("搜索失败："+SidecarManager.message(error));
             });}
         });
     }
@@ -125,6 +133,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             box.setOnCheckedChangeListener((view,checked)->{
                 if(checked)selected.add(category);
                 else selected.remove(category);
+                cancelOpening();
                 persist();
                 updateOpen();
             });
@@ -146,33 +155,47 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
 
     private boolean current(int token){return token==generation&&!isFinishing()&&!isDestroyed();}
 
+    private void cancelOpening(){
+        if(opening==null)return;
+        CancellationSignal obsolete=opening;
+        opening=null;
+        obsolete.cancel();
+    }
+
     private void updateOpen(){
-        open.setText(opening?"正在准备结果…":"查看所选结果");
-        open.setEnabled(!opening&&!matches.isEmpty()&&!selected.isEmpty()&&input.getText().toString().trim().equals(term));
+        open.setText(opening!=null?"正在准备结果…":"查看所选结果");
+        open.setEnabled(opening==null&&!matches.isEmpty()&&!selected.isEmpty()&&input.getText().toString().trim().equals(term));
     }
 
     private void openResults(){
-        if(opening||selected.isEmpty())return;
+        if(!open.isEnabled())return;
         String keyword=term;
         EnumSet<GlobalSearch.Category> categories=EnumSet.copyOf(selected);
-        opening=true;
+        CancellationSignal signal=new CancellationSignal();
+        opening=signal;
         updateOpen();
         worker.execute(()->{
+            AppDatabase db=AppDatabase.get(getApplicationContext());
             try{
-                LibraryQuery query=GlobalSearch.snapshot(AppDatabase.get(this),keyword,categories);
+                LibraryQuery query=GlobalSearch.snapshot(db,keyword,categories,signal);
                 runOnUiThread(()->{
-                    if(isFinishing()||isDestroyed())return;
-                    opening=false;
+                    if(opening!=signal||isFinishing()||isDestroyed()){
+                        TaskUi.worker.execute(()->{
+                            try{GlobalSearch.discardSnapshot(db,query.rule);}
+                            catch(Exception error){android.util.Log.w("GlobalSearch","Cannot discard unused snapshot",error);}
+                        });
+                        return;
+                    }
+                    opening=null;
                     updateOpen();
-                    if(!keyword.equals(term)||!keyword.equals(input.getText().toString().trim())||!categories.equals(selected))return;
                     startActivity(new Intent(this,GalleryActivity.class).putExtra("query",query.json())
                             .putExtra("title","全局搜索结果"));
                 });
             }catch(Exception error){runOnUiThread(()->{
-                if(isFinishing()||isDestroyed())return;
-                opening=false;
+                if(opening!=signal||isFinishing()||isDestroyed())return;
+                opening=null;
                 updateOpen();
-                Ui.toast(this,SidecarManager.message(error));
+                if(!(error instanceof OperationCanceledException))Ui.toast(this,SidecarManager.message(error));
             });}
         });
     }
@@ -197,6 +220,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
 
     @Override protected void onDestroy(){
         generation++;
+        if(summaryCancellation!=null)summaryCancellation.cancel();
+        cancelOpening();
         worker.shutdownNow();
         super.onDestroy();
     }

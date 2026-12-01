@@ -2,7 +2,8 @@ package com.animeshelf.app;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteStatement;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import java.util.*;
 
 final class GlobalSearch {
@@ -65,54 +66,60 @@ final class GlobalSearch {
     }
 
     static Map<Category,Integer> summaries(AppDatabase db,String term){
+        return summaries(db,term,new CancellationSignal());
+    }
+
+    static Map<Category,Integer> summaries(AppDatabase db,String term,CancellationSignal cancellation){
+        checkCanceled(cancellation);
         Map<Category,Integer> results=new LinkedHashMap<>();
         String pattern=pattern(term);
         SQLiteDatabase sql=db.getReadableDatabase();
         for(Category category:Category.values()){
-            if(Thread.currentThread().isInterrupted())break;
+            checkCanceled(cancellation);
             int count;
             if(category==Category.SMART_ALBUMS){
                 Set<Long> ids=new HashSet<>();
-                for(long id:smartAlbums(sql,pattern)){
-                    SmartRule.Sql rule=AlbumRules.sql(db,id);
-                    try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE "+LIVE+" AND ("+rule.where+")",
-                            rule.args.toArray(new String[0]))){
-                        while(c.moveToNext())ids.add(c.getLong(0));
-                    }
-                }
+                collectSmartMatches(db,sql,pattern,cancellation,ids);
                 count=ids.size();
             }else{
-                String filter=category==Category.MODELS?models(term):category.predicate;
+                SmartRule.Sql filter=predicate(category,term,pattern);
                 if(filter==null)continue;
-                String[] args=category==Category.MODELS?new String[0]:category.args(pattern);
-                try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND "+filter,args)){
+                try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
+                        filter.args.toArray(new String[0]),cancellation)){
                     count=c.moveToFirst()?c.getInt(0):0;
                 }
             }
             if(count>0)results.put(category,count);
         }
+        checkCanceled(cancellation);
         return results;
     }
 
     static LibraryQuery snapshot(AppDatabase db,String term,Collection<Category> selected){
+        return snapshot(db,term,selected,new CancellationSignal());
+    }
+
+    static LibraryQuery snapshot(AppDatabase db,String term,Collection<Category> selected,CancellationSignal cancellation){
+        checkCanceled(cancellation);
         SQLiteDatabase sql=db.getWritableDatabase();
         String token=UUID.randomUUID().toString(),pattern=pattern(term);
         long now=System.currentTimeMillis();
-        sql.beginTransaction();
+        sql.beginTransactionNonExclusive();
         try{
-            sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
+            Set<Long> ids=new HashSet<>();
             for(Category category:selected){
-                if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                checkCanceled(cancellation);
                 if(category==Category.SMART_ALBUMS){
-                    for(long id:smartAlbums(sql,pattern)){
-                        SmartRule.Sql rule=AlbumRules.sql(db,id);
-                        insert(sql,token,now,"("+rule.where+")",rule.args.toArray(new String[0]));
-                    }
-                }else if(category==Category.MODELS){
-                    String filter=models(term);
-                    if(filter!=null)insert(sql,token,now,filter,new String[0]);
-                }else insert(sql,token,now,category.predicate,category.args(pattern));
+                    collectSmartMatches(db,sql,pattern,cancellation,ids);
+                }else{
+                    SmartRule.Sql filter=predicate(category,term,pattern);
+                    if(filter!=null)collectMatches(sql,filter,cancellation,ids);
+                }
             }
+            checkCanceled(cancellation);
+            sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
+            saveMatches(sql,token,now,ids,cancellation);
+            checkCanceled(cancellation);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         LibraryQuery query=new LibraryQuery();
@@ -122,23 +129,61 @@ final class GlobalSearch {
         return query;
     }
 
-    private static void insert(SQLiteDatabase sql,String token,long now,String where,String[] args){
-        try(SQLiteStatement statement=sql.compileStatement(
-                "INSERT OR IGNORE INTO global_search_media(token,media_id,created) SELECT ?,m.id,? FROM media m WHERE "
-                        +LIVE+" AND "+where)){
-            statement.bindString(1,token);
-            statement.bindLong(2,now);
-            for(int i=0;i<args.length;i++)statement.bindString(i+3,args[i]);
-            statement.executeInsert();
+    static void discardSnapshot(AppDatabase db,String token){
+        db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
+    }
+
+    private static SmartRule.Sql predicate(Category category,String term,String pattern){
+        if(category==Category.MODELS){
+            String filter=models(term);
+            return filter==null?null:new SmartRule.Sql(filter,Collections.emptyList());
+        }
+        return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+    }
+
+    private static void collectSmartMatches(AppDatabase db,SQLiteDatabase sql,String pattern,CancellationSignal cancellation,Set<Long> ids){
+        List<Long> albums=new ArrayList<>();
+        try(Cursor c=sql.rawQuery("SELECT id FROM albums WHERE is_smart=1 AND name"+LIKE,new String[]{pattern},cancellation)){
+            while(c.moveToNext()){
+                checkCanceled(cancellation);
+                albums.add(c.getLong(0));
+            }
+        }
+        for(long id:albums){
+            checkCanceled(cancellation);
+            // Execute rules with their own bind indexes. A scoped rule may reuse slots such as ?1.
+            collectMatches(sql,AlbumRules.sql(db,id),cancellation,ids);
         }
     }
 
-    private static List<Long> smartAlbums(SQLiteDatabase sql,String pattern){
-        List<Long> ids=new ArrayList<>();
-        try(Cursor c=sql.rawQuery("SELECT id FROM albums WHERE is_smart=1 AND name"+LIKE,new String[]{pattern})){
-            while(c.moveToNext())ids.add(c.getLong(0));
+    private static void collectMatches(SQLiteDatabase sql,SmartRule.Sql filter,CancellationSignal cancellation,Set<Long> ids){
+        try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
+                filter.args.toArray(new String[0]),cancellation)){
+            int visited=0;
+            while(c.moveToNext()){
+                if((visited++&127)==0)checkCanceled(cancellation);
+                ids.add(c.getLong(0));
+            }
         }
-        return ids;
+    }
+
+    private static void saveMatches(SQLiteDatabase sql,String token,long created,Set<Long> ids,CancellationSignal cancellation){
+        Iterator<Long> matches=ids.iterator();
+        for(int remaining=ids.size();remaining>0;remaining-=400){
+            checkCanceled(cancellation);
+            int count=Math.min(400,remaining);
+            Object[] args=new Object[count+2];
+            args[0]=token;
+            args[1]=created;
+            for(int i=2;i<args.length;i++)args[i]=matches.next();
+            sql.execSQL("INSERT INTO global_search_media(token,media_id,created) SELECT ?,id,? FROM media WHERE id IN("
+                    +BulkMetadataEdit.marks(count)+")",args);
+        }
+    }
+
+    private static void checkCanceled(CancellationSignal cancellation){
+        if(Thread.currentThread().isInterrupted())throw new OperationCanceledException();
+        cancellation.throwIfCanceled();
     }
 
     private static String models(String term){

@@ -12,8 +12,12 @@ import java.util.*;
 /** Small crop/rotate editor. Originals are never overwritten. */
 public class EditorActivity extends BaseGalleryActivity {
     Models.MediaItem media;ImageView preview;CropOverlay crop;Bitmap overview;int sourceWidth,sourceHeight,angle;
+    private record EditorSource(Bitmap bitmap,int width,int height,String proof){}
+    private String sourceProof;
+    private long libraryEpoch;
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);media=AppDatabase.get(this).getMedia(getIntent().getLongExtra("id",0));if(media==null||media.video){finish();return;}
+        libraryEpoch=FileJobs.epoch(this);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);
         root.addView(Ui.toolbar(this,"裁剪与旋转","预览",this::render));Ui.blueChrome(this,root);TextView hint=Ui.muted(this,"拖动边角调整裁剪范围，保存时另存副本");hint.setPadding(Ui.dp(this,16),Ui.dp(this,12),Ui.dp(this,16),Ui.dp(this,12));root.addView(hint);
         FrameLayout frame=new FrameLayout(this);preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);crop=new CropOverlay(this);
@@ -23,15 +27,35 @@ public class EditorActivity extends BaseGalleryActivity {
         add(buttons,"正方形",()->{if(sourceWidth==0)return;float aspect=(float)sourceWidth/sourceHeight;if(aspect>1)crop.selection.set((1-1/aspect)/2,0,(1+1/aspect)/2,1);else crop.selection.set(0,(1-aspect)/2,1,(1+aspect)/2);crop.invalidate();});
         add(buttons,"旋转",()->{angle=(angle+90)%360;Ui.toast(this,"输出将旋转 "+angle+"°");});
         add(buttons,"预览",this::render);add(buttons,"返回",this::finish);root.addView(buttons);setContentView(root);
-        TaskUi.load(this,"读取图片",()->ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),Uri.parse(media.uri)),(decoder,info,source)->{
-            sourceWidth=info.getSize().getWidth();sourceHeight=info.getSize().getHeight();float scale=Math.min(1,1600f/Math.max(sourceWidth,sourceHeight));
-            decoder.setTargetSize(Math.max(1,Math.round(sourceWidth*scale)),Math.max(1,Math.round(sourceHeight*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-        }),bitmap->{overview=bitmap;preview.setImageBitmap(bitmap);crop.invalidate();});
+        TaskUi.load(this,"读取图片",()->{
+            FileOperations files=new FileOperations(getApplicationContext());
+            String proof=files.sourceSnapshot(media).toString();
+            int[] dimensions=new int[2];
+            Bitmap decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),Uri.parse(media.uri)),(decoder,info,source)->{
+                dimensions[0]=info.getSize().getWidth();
+                dimensions[1]=info.getSize().getHeight();
+                float scale=Math.min(1,1600f/Math.max(dimensions[0],dimensions[1]));
+                decoder.setTargetSize(Math.max(1,Math.round(dimensions[0]*scale)),Math.max(1,Math.round(dimensions[1]*scale)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            try{
+                files.requireSourceSnapshot(media,proof);
+                return new EditorSource(decoded,dimensions[0],dimensions[1],proof);
+            }catch(Exception error){decoded.recycle();throw error;}
+        },result->{
+            overview=result.bitmap();
+            sourceWidth=result.width();
+            sourceHeight=result.height();
+            sourceProof=result.proof();
+            preview.setImageBitmap(overview);
+            crop.invalidate();
+        });
     }
     void add(LinearLayout bar,String text,Runnable action){Button b=Ui.button(this,text);bar.addView(b,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));b.setOnClickListener(v->action.run());}
     void render(){
         if(overview==null)return;RectF selected=new RectF(crop.selection);int rotate=angle;
         TaskUi.load(this,"生成副本预览",()->{
+            new FileOperations(getApplicationContext()).requireSourceSnapshot(media,sourceProof);
             int x=Math.round(selected.left*sourceWidth),y=Math.round(selected.top*sourceHeight);
             int w=Math.max(1,Math.round(selected.width()*sourceWidth)),h=Math.max(1,Math.round(selected.height()*sourceHeight));
             float scale=Math.min(1,(float)Math.sqrt(8_000_000.0/((long)w*h)));
@@ -45,33 +69,104 @@ public class EditorActivity extends BaseGalleryActivity {
             return bitmap;
         },bitmap->{
             ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setMaxHeight(Ui.dp(this,360));image.setImageBitmap(bitmap);
-            new AlertDialog.Builder(this).setTitle("输出 "+bitmap.getWidth()+" × "+bitmap.getHeight()).setView(image)
+            boolean[] saving={false};
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("输出 "+bitmap.getWidth()+" × "+bitmap.getHeight()).setView(image)
                 .setMessage("原图保持不变。此轻量编辑器输出最多 800 万像素；标签、评分和收藏复制到新 XMP。")
-                .setPositiveButton("保存副本",(d,n)->save(bitmap)).setNegativeButton("返回修改",(d,n)->bitmap.recycle()).show();
+                .setPositiveButton("保存副本",(d,n)->{saving[0]=true;save(bitmap);}).setNegativeButton("返回修改",null).create();
+            dialog.setOnDismissListener(d->{image.setImageDrawable(null);if(!saving[0])bitmap.recycle();});
+            dialog.show();
         });
     }
     void save(Bitmap bitmap){
-        TaskUi.run(this,"保存副本",p->{
-            StorageAccess storage=new StorageAccess(this);StorageAccess.Ref dir=storage.directory(media);
-            String name=SidecarManager.baseName(media.name)+".edited-"+System.currentTimeMillis()+".png";new FileOperations(this).requireUnique(storage.list(dir),name);
-            StorageAccess.Ref image=storage.create(dir,name,"image/png"),sidecar=null;boolean recorded=false;
+        Context app=getApplicationContext();
+        TaskUi.run(this,"保存副本",progress->{
             try{
-                try(OutputStream out=image.file==null?getContentResolver().openOutputStream(image.uri,"rwt"):new FileOutputStream(image.file)){
-                    if(out==null||!bitmap.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("图片编码失败");
-                }
-                byte[] old=null;StorageAccess.Ref original=StorageAccess.named(storage.list(dir),SidecarManager.baseName(media.name)+".xmp");
-                if(original!=null)old=storage.read(original,16*1024*1024);
-                List<String> tags=new ArrayList<>();for(Models.Tag t:AppDatabase.get(this).getTagsForMedia(media.id))tags.add(t.name);
-                byte[] data=XmpCodec.write(old,tags,media.rating,media.favorite);
-                sidecar=storage.save(dir,SidecarManager.baseName(name)+".xmp",null,data);
-                Models.MediaItem next=new FileOperations(this).location(media,dir,image,name);next.width=bitmap.getWidth();next.height=bitmap.getHeight();
-                next.dateAdded=System.currentTimeMillis();next.dateModified=next.dateAdded;
-                try(InputStream in=image.file==null?getContentResolver().openInputStream(image.uri):new FileInputStream(image.file)){long size=0;byte[] bytes=new byte[65536];int n;while((n=in.read(bytes))!=-1)size+=n;next.size=size;}
-                next.id=AppDatabase.get(this).upsertMedia(next);recorded=true;new SidecarManager(this,AppDatabase.get(this)).importSidecar(next,true);
-                return "已保存 "+name;
-            }catch(Exception e){if(!recorded){storage.delete(image);if(sidecar!=null)storage.delete(sidecar);}throw e;}
-            finally{bitmap.recycle();}
+                Models.MediaItem copy=saveCopy(app,media,libraryEpoch,sourceProof,bitmap,progress);
+                app.sendBroadcast(new Intent(app.getPackageName()+".FILES_CHANGED").setPackage(app.getPackageName()));
+                return "已保存 "+copy.name;
+            }finally{bitmap.recycle();}
         },null);
+    }
+
+    static Models.MediaItem saveCopy(Context context,Models.MediaItem original,long epoch,String proof,Bitmap bitmap,
+                                     TaskUi.Progress progress)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            progress.check();
+            AppDatabase db=AppDatabase.get(context);
+            Models.MediaItem current=db.getMedia(original.id);
+            if(epoch!=FileJobs.epoch(context)||current==null||db.mediaState(original.id)!=0||current.offline
+                    ||!Objects.equals(current.uri,original.uri)||!Objects.equals(current.path,original.path))
+                throw new IOException("源图片位置或图库已变化，请重新打开图片");
+            FileOperations files=new FileOperations(context);
+            files.requireSourceSnapshot(current,proof);
+
+            StorageAccess storage=new StorageAccess(context);
+            StorageAccess.Ref dir=storage.writableDirectory(current);
+            Map<String,StorageAccess.Ref> members=storage.list(dir);
+            String stem=SidecarManager.baseName(current.name);
+            StorageAccess.Ref existing=SidecarManager.paired(StorageAccess.named(members,stem+".xmp"),
+                    StorageAccess.named(members,current.name+".xmp"));
+            byte[] previous=existing==null?null:storage.read(existing,16*1024*1024);
+            List<String> tags=new ArrayList<>();
+            for(Models.Tag tag:db.getTagsForMedia(current.id))tags.add(tag.name);
+            byte[] metadata=XmpCodec.write(previous,tags,current.rating,current.favorite);
+
+            long now=System.currentTimeMillis();
+            String name=stem+".edited-"+now+".png",sidecarName=SidecarManager.baseName(name)+".xmp";
+            files.requireUnique(members,name);
+            files.requireUnique(members,sidecarName);
+            progress.check();
+            StorageAccess.Ref image=storage.create(dir,name,"image/png"),sidecar=null;
+            try{
+                OutputStream output=image.file==null?context.getContentResolver().openOutputStream(image.uri,"rwt"):new FileOutputStream(image.file);
+                if(output==null)throw new IOException("无法写入图片");
+                CountedOutput counted=new CountedOutput(output);
+                try(counted){
+                    if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,counted)||counted.bytes==0)
+                        throw new IOException("图片编码失败");
+                }
+                progress.check();
+                sidecar=storage.save(dir,sidecarName,null,metadata);
+                progress.check();
+                files.requireSourceSnapshot(current,proof);
+
+                Models.MediaItem next=files.location(current,dir,image,name);
+                next.mime="image/png";
+                next.width=bitmap.getWidth();
+                next.height=bitmap.getHeight();
+                next.dateAdded=now;
+                next.dateModified=image.modified()>0?image.modified():now;
+                next.size=counted.bytes;
+                android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+                sql.beginTransaction();
+                try{
+                    next.id=db.upsertMedia(next);
+                    if(!new SidecarManager(context,db).importSidecar(next,true))
+                        throw new IOException("无法写入副本标注");
+                    sql.setTransactionSuccessful();
+                }finally{sql.endTransaction();}
+                return next;
+            }catch(Exception error){
+                if(sidecar!=null)removeCopyMember(storage,sidecar,error);
+                removeCopyMember(storage,image,error);
+                throw error;
+            }
+        }
+    }
+
+    private static void removeCopyMember(StorageAccess storage,StorageAccess.Ref ref,Exception failure){
+        try{storage.delete(ref);}
+        catch(Exception cleanup){failure.addSuppressed(cleanup);}
+    }
+
+    private static final class CountedOutput extends FilterOutputStream {
+        long bytes;
+        CountedOutput(OutputStream out){super(out);}
+        @Override public void write(int value)throws IOException{out.write(value);bytes++;}
+        @Override public void write(byte[] buffer,int offset,int count)throws IOException{
+            out.write(buffer,offset,count);
+            bytes+=count;
+        }
     }
     class CropOverlay extends View {
         final RectF selection=new RectF(0,0,1,1);final Paint paint=new Paint(3);RectF imageRect=new RectF();

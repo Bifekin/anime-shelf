@@ -13,12 +13,14 @@ import org.json.JSONObject;
 /** Durable user requests live separately from library backups and physical transfer journals. */
 final class FileJobs extends SQLiteOpenHelper {
     static final int BULK_THRESHOLD=32;
+    private static final int CREATE_PAGE=240;
     private static final int WORK_PAGE=64;
     private static final int VAULT_PAGE=24;
     private static final String OPERATIONS="('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','VAULT_MOVE')";
     private static FileJobs instance;
     boolean interruptionNoticeShown;
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
+    private final Map<String,Boolean> scheduled=new java.util.concurrent.ConcurrentHashMap<>();
     static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
     FileJobs(Context c){super(c,"file_tasks.db",null,3);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
@@ -55,11 +57,11 @@ final class FileJobs extends SQLiteOpenHelper {
             List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
             List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
             String targetDirectory=destination==null?"":destination.token();
-            for(int offset=0;offset<unique.size();offset+=WORK_PAGE){
-                List<Long> page=unique.subList(offset,Math.min(offset+WORK_PAGE,unique.size()));
+            for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){
+                List<Long> page=unique.subList(offset,Math.min(offset+CREATE_PAGE,unique.size()));
                 Map<Long,Models.MediaItem> indexed=new HashMap<>();
                 String[] args=page.stream().map(String::valueOf).toArray(String[]::new);
-                for(Models.MediaItem media:files.db.rawMedia("SELECT * FROM media WHERE deleted IN(0,1) AND id IN("+BulkMetadataEdit.marks(page.size())+")",args))
+                for(Models.MediaItem media:files.db.rawMedia("SELECT * FROM media WHERE deleted IN(0,1) AND id IN("+BulkMetadataEdit.marks(page.size())+")",args,false))
                     indexed.put(media.id,media);
                 for(long id:page){
                     Models.MediaItem m=indexed.get(id);
@@ -135,7 +137,7 @@ final class FileJobs extends SQLiteOpenHelper {
         try(Cursor rows=getReadableDatabase().rawQuery(
                 "SELECT id FROM tasks WHERE epoch=? AND status IN('PENDING','RUNNING')",
                 new String[]{Long.toString(epoch(context))})){
-            while(rows.moveToNext())if(!active.containsKey(rows.getString(0)))count++;
+            while(rows.moveToNext())if(!running(rows.getString(0)))count++;
         }
         return count;
     }
@@ -154,8 +156,10 @@ final class FileJobs extends SQLiteOpenHelper {
     }
     private List<Summary> summaries(String filter,String[] args){
         List<Summary> result=new ArrayList<>();
-        String sql="SELECT t.id,t.operation,t.status,COUNT(i.id),COALESCE(SUM(i.status='DONE'),0),COALESCE(SUM(i.status='FAILED'),0),t.updated,t.epoch "
-                +"FROM tasks t LEFT JOIN items i ON i.task_id=t.id "+filter+" GROUP BY t.id ORDER BY t.updated DESC,t.created DESC,t.id DESC LIMIT ? OFFSET ?";
+        String order=" ORDER BY t.updated DESC,t.created DESC,t.id DESC";
+        String sql="WITH visible_tasks AS (SELECT t.* FROM tasks t "+filter+order+" LIMIT ? OFFSET ?) "
+                +"SELECT t.id,t.operation,t.status,COUNT(i.id),COALESCE(SUM(i.status='DONE'),0),COALESCE(SUM(i.status='FAILED'),0),t.updated,t.epoch "
+                +"FROM visible_tasks t LEFT JOIN items i ON i.task_id=t.id GROUP BY t.id"+order;
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
                 Summary summary=new Summary();
@@ -167,12 +171,14 @@ final class FileJobs extends SQLiteOpenHelper {
         return result;
     }
     synchronized boolean deleteTask(String task){
-        if(active.containsKey(task))return false;
+        if(running(task))return false;
         return getWritableDatabase().delete("tasks","id=?",new String[]{task})==1;
     }
     synchronized int deleteCompleted(){
         String where="status='COMPLETE' AND operation IN"+OPERATIONS;
-        String[] running=active.keySet().toArray(new String[0]);
+        Set<String> protectedTasks=new HashSet<>(active.keySet());
+        protectedTasks.addAll(scheduled.keySet());
+        String[] running=protectedTasks.toArray(new String[0]);
         if(running.length>0)where+=" AND id NOT IN ("+BulkMetadataEdit.marks(running.length)+")";
         return getWritableDatabase().delete("tasks",where,running);
     }
@@ -221,8 +227,12 @@ final class FileJobs extends SQLiteOpenHelper {
             return new File(StoragePaths.root(volume),relative).getPath();
         }catch(IllegalArgumentException ignored){return null;}
     }
-    synchronized boolean running(String id){return active.containsKey(id);}
-    synchronized boolean isWorking(){return !active.isEmpty();}
+    boolean schedule(String id){return scheduled.putIfAbsent(id,false)==null;}
+    void unschedule(String id){scheduled.remove(id);}
+    boolean requestStop(String id){return scheduled.computeIfPresent(id,(key,stopping)->true)!=null;}
+    boolean stopRequested(String id){return Boolean.TRUE.equals(scheduled.get(id));}
+    synchronized boolean running(String id){return scheduled.containsKey(id)||active.containsKey(id);}
+    synchronized boolean isWorking(){return !scheduled.isEmpty()||!active.isEmpty();}
     synchronized void prepareStart(String id){getWritableDatabase().execSQL("UPDATE tasks SET cancelled=0 WHERE id=?",new Object[]{id});}
     synchronized void cancel(String id){
         getWritableDatabase().execSQL("UPDATE tasks SET cancelled=1 WHERE id=?",new Object[]{id});
@@ -259,6 +269,7 @@ final class FileJobs extends SQLiteOpenHelper {
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
             if(active.containsKey(task))return;
+            if(stopRequested(task)){cancel(task);return;}
             try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
                 if(!c.moveToFirst()||c.getInt(2)!=0)return;
                 operation=c.getString(0);taskEpoch=c.getLong(1);
@@ -278,7 +289,7 @@ final class FileJobs extends SQLiteOpenHelper {
             boolean bulk=total>=BULK_THRESHOLD,failed=false;
             files.bulk=bulk;
             TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
-            for(int after=-1;!p.cancelled&&taskEpoch==epoch(context);){
+            for(int after=-1;!p.cancelled&&!stopRequested(task)&&taskEpoch==epoch(context);){
                 List<Item> page=readItems(task,true,0,WORK_PAGE,after);
                 if(page.isEmpty())break;
                 after=page.get(page.size()-1).position;
@@ -290,7 +301,7 @@ final class FileJobs extends SQLiteOpenHelper {
                     synchronized(SidecarManager.LOCK){if(taskEpoch==epoch(context))historyChecked=purger.validateBatchHistory(media);}
                 }
                 for(Item item:page){
-                    if(p.cancelled||taskEpoch!=epoch(context))break;
+                    if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
                     if("DONE".equals(item.status))continue;
                     changed.accept((item.position+1)+" / "+total+" · "+item.name);
                     // PURGE needs a durable running marker because success removes its media and journal.
@@ -309,7 +320,7 @@ final class FileJobs extends SQLiteOpenHelper {
                     for(Item item:outcomes)failed|="FAILED".equals(item.status);
                 }
             }
-            state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":p.cancelled?"PAUSED":failed?"PARTIAL":"COMPLETE");
+            state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":(p.cancelled||stopRequested(task))?"PAUSED":failed?"PARTIAL":"COMPLETE");
             AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
         }finally{files.flushMediaChanges();synchronized(this){active.remove(task);}}
     }

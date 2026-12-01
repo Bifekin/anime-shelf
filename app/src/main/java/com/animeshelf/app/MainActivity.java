@@ -171,7 +171,11 @@ public class MainActivity extends BaseGalleryActivity {
     private void resumeLibrary(){
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
-        MetadataQueue.changed(this);
+        android.content.Context app=getApplicationContext();
+        TaskUi.worker.execute(()->{
+            try{MetadataQueue.changed(app);}
+            catch(Exception error){android.util.Log.w("AnimeShelf","Cannot refresh pending metadata",error);}
+        });
         if(!firstResume)onFilesChanged();
         firstResume=false;
         if(startupGallery!=null){

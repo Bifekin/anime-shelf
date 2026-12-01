@@ -48,6 +48,44 @@ public class TaskFeedbackTest {
         assertEquals("重命名成功",ShadowToast.getTextOfLatestToast());
     }
 
+    @Test public void stoppingAQueuedFileJobCannotBeUndoneByItsPendingStart()throws Exception{
+        new ActivitySmokeTest().setup();
+        AppDatabase library=AppDatabase.get(app);
+        Models.MediaItem image=new Models.MediaItem();
+        image.name="queued.png";image.uri="content://file-job/queued";
+        long id=library.upsertMedia(image);
+        FileJobs jobs=FileJobs.get(app);
+        String task=jobs.create("TRASH",java.util.List.of(id),null);
+        jobs.cancel(task);
+        java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+        FileJobService.controlWorker.submit(()->{
+            try{release.await();}catch(InterruptedException error){Thread.currentThread().interrupt();}
+        });
+        var controller=org.robolectric.Robolectric.buildService(FileJobService.class).create();
+        try{
+            FileJobService service=controller.get();
+            service.onStartCommand(new android.content.Intent(app,FileJobService.class).putExtra("task",task),0,1);
+            assertTrue(jobs.running(task));
+            assertTrue(jobs.isWorking());
+            assertFalse(jobs.deleteTask(task));
+            FileJobService.cancelAsync(app,task,error->assertNull(error));
+            assertTrue(jobs.stopRequested(task));
+            var workerFinished=service.worker.submit(()->{});
+            release.countDown();
+            workerFinished.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            FileJobService.controlWorker.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertFalse(jobs.running(task));
+            assertEquals("PAUSED",jobs.summary(task).status);
+            assertEquals("PENDING",jobs.items(task).get(0).status);
+            assertEquals(0,library.mediaState(id));
+        }finally{
+            release.countDown();
+            controller.destroy();
+        }
+    }
+
     private void advance(long millis){
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
     }

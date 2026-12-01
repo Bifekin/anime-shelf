@@ -110,6 +110,39 @@ public class LibraryNavigationRegressionTest {
                 EnumSet.of(GlobalSearch.Category.FILES)).ids(db));
     }
 
+    @Test public void globalSearchKeepsSmartScopeBindingsWhenMaterializingMatches(){
+        long wanted=media("needle-offline.png","Pictures/");
+        long wrongVolume=media("needle-other.png","Pictures/");
+        long wrongName=media("other-offline.png","Pictures/");
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1,volume='CARD' WHERE id IN(?,?)",
+                new Object[]{wanted,wrongName});
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{wrongVolume});
+        LibraryQuery scoped=new LibraryQuery();
+        scoped.filter="offline";scoped.volume="CARD";scoped.filename="needle";
+        db.createAlbum("Archive match",null,true,SmartSource.convert(scoped).toJson());
+
+        assertEquals(Integer.valueOf(1),GlobalSearch.summaries(db,"Archive match").get(GlobalSearch.Category.SMART_ALBUMS));
+        LibraryQuery results=GlobalSearch.snapshot(db,"Archive match",EnumSet.of(GlobalSearch.Category.SMART_ALBUMS));
+        assertEquals(Collections.singletonList(wanted),results.ids(db));
+    }
+
+    @Test public void globalSearchWritesDistinctMatchesAcrossBatchesAndRejectsAnAbortedRequest(){
+        int size=32000;
+        db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) "
+                +"INSERT INTO media(uri,name,relative_path) SELECT 'content://global-batch/'||n,'bulk'||n,'Pictures/bulk/' FROM seq",new Object[]{size});
+        EnumSet<GlobalSearch.Category> categories=EnumSet.of(GlobalSearch.Category.FILES,GlobalSearch.Category.PATHS);
+        android.os.CancellationSignal signal=new android.os.CancellationSignal();
+        signal.cancel();
+        assertThrows(android.os.OperationCanceledException.class,()->GlobalSearch.summaries(db,"bulk",signal));
+        assertThrows(android.os.OperationCanceledException.class,()->GlobalSearch.snapshot(db,"bulk",categories,signal));
+        assertEquals(0,db.getReadableDatabase().compileStatement("SELECT COUNT(*) FROM global_search_media").simpleQueryForLong());
+
+        LibraryQuery matches=GlobalSearch.snapshot(db,"bulk",categories);
+        assertEquals(size,matches.count(db));
+        GlobalSearch.discardSnapshot(db,matches.rule);
+        assertEquals(0,matches.count(db));
+    }
+
     @Test public void localSortFollowsItsCollectionAndDisablingRestoresGlobalSort(){
         LibraryQuery folder=FolderSelection.query("primary|Pictures",false);
         MediaSort sort=new MediaSort(context,folder);

@@ -60,6 +60,49 @@ public class FileTransfer99Test {
         return db.getMedia(db.upsertMedia(m));
     }
 
+    @Test public void croppedCopyUsesItsActualPngFormatAndCurrentAnnotations()throws Exception {
+        Models.MediaItem original=media("source.jpg");
+        String proof=new FileOperations(context).sourceSnapshot(original).toString();
+        db.setRating(original.id,5);
+        db.setFavorite(original.id,true);
+        db.addTagToMedia(original.id,"原有标签","MANUAL",1);
+        android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(8,12,android.graphics.Bitmap.Config.ARGB_8888);
+        try{
+            Models.MediaItem copy=EditorActivity.saveCopy(context,original,FileJobs.epoch(context),proof,bitmap,
+                    new TaskUi.Progress(null,null));
+            Models.MediaItem indexed=db.getMedia(copy.id);
+            assertNotEquals(original.id,copy.id);
+            assertTrue(indexed.name.endsWith(".png"));
+            assertEquals("image/png",indexed.mime);
+            assertEquals(8,indexed.width);
+            assertEquals(12,indexed.height);
+            assertEquals(new File(indexed.path).length(),indexed.size);
+            assertTrue(indexed.size>0);
+            assertEquals(5,indexed.rating);
+            assertTrue(indexed.favorite);
+            assertEquals("原有标签",db.getTagsForMedia(indexed.id).get(0).name);
+            assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(original.path).toPath()));
+        }finally{bitmap.recycle();}
+    }
+
+    @Test public void croppedCopyDoesNotPublishWhenThePreviewSourceChangesOrSavingIsCancelled()throws Exception {
+        Models.MediaItem original=media("unchanged.jpg");
+        String proof=new FileOperations(context).sourceSnapshot(original).toString();
+        long epoch=FileJobs.epoch(context);
+        android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(2,2,android.graphics.Bitmap.Config.ARGB_8888);
+        try{
+            TaskUi.Progress stopped=new TaskUi.Progress(null,null);
+            stopped.cancelled=true;
+            Exception canceled=assertThrows(Exception.class,()->EditorActivity.saveCopy(context,original,epoch,proof,bitmap,stopped));
+            assertTrue(canceled.getMessage().contains("已取消"));
+            Files.write(new File(original.path).toPath(),REPLACEMENT);
+            assertThrows(IOException.class,()->EditorActivity.saveCopy(context,original,epoch,proof,bitmap,new TaskUi.Progress(null,null)));
+            assertEquals(1,source.list().length);
+            assertEquals(1,new LibraryQuery().count(db));
+            assertArrayEquals(REPLACEMENT,Files.readAllBytes(new File(original.path).toPath()));
+        }finally{bitmap.recycle();}
+    }
+
     private StorageAccess.Ref target() { return new StorageAccess.Ref(null, destination); }
     private File target(Models.MediaItem media) { return new File(destination, media.name); }
 

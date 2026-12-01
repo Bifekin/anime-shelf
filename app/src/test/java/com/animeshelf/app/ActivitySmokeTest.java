@@ -38,6 +38,46 @@ public class ActivitySmokeTest {
         @Override protected void onFilesChanged(){updates++;}
     }
 
+    @Test public void editingAGlobalSearchCancelsThePendingResultScreen()throws Exception{
+        Context context=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(context);
+        Models.MediaItem item=new Models.MediaItem();
+        item.name="previous-query.png";item.uri="content://search/previous";
+        db.upsertMedia(item);
+        try(ActivityController<GlobalSearchActivity> host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            GlobalSearchActivity activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            EditText input=org.robolectric.util.ReflectionHelpers.getField(activity,"input");
+            Button open=org.robolectric.util.ReflectionHelpers.getField(activity,"open");
+            java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getField(activity,"worker");
+            input.setText("previous-query");
+            text(root,"搜索").performClick();
+            worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            View names=text(root,"文件名  1");
+            assertNotNull(names);
+            names.performClick();
+            assertTrue(open.isEnabled());
+
+            java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+            worker.execute(()->{
+                try{release.await();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+            });
+            try{
+                open.performClick();
+                android.os.CancellationSignal pending=org.robolectric.util.ReflectionHelpers.getField(activity,"opening");
+                assertNotNull(pending);
+                input.setText("another-query");
+                assertTrue(pending.isCanceled());
+                assertFalse(open.isEnabled());
+            }finally{release.countDown();}
+            worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+            assertEquals(0,db.getReadableDatabase().compileStatement("SELECT COUNT(*) FROM global_search_media").simpleQueryForLong());
+        }
+    }
+
     @Test public void libraryUpdatesUseAnAppSignedPublisherOnEverySupportedVersion()throws Exception{
         try(ActivityController<FileUpdateProbe> host=Robolectric.buildActivity(FileUpdateProbe.class).setup()){
             FileUpdateProbe activity=host.get();

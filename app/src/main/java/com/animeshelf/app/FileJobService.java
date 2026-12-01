@@ -11,7 +11,9 @@ public final class FileJobService extends Service {
     private static final String CHANNEL="files";
     private static final int PROGRESS_NOTIFICATION=29,RESULT_NOTIFICATION=30;
     final ExecutorService worker=Executors.newSingleThreadExecutor();final Set<String> queued=new HashSet<>();
+    static final ExecutorService controlWorker=Executors.newSingleThreadExecutor();
     private boolean stopping;
+    private Future<?> stopCommands;
     private int latestStart;
     static void start(Context c,String task,boolean numberConflicts,String feedback){
         c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task)
@@ -19,31 +21,53 @@ public final class FileJobService extends Service {
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
-        String task=intent==null?null:intent.getStringExtra("task");if(task==null){stopSelf(startId);return START_NOT_STICKY;}
+        String task=intent==null?null:intent.getStringExtra("task");
+        if(task==null){stopSelf(startId);return START_NOT_STICKY;}
         boolean numberConflicts=intent.getBooleanExtra("numberConflicts",false);
         String feedback=intent.getStringExtra("feedback");
+        boolean vault=VaultMoveJobs.session(task)!=null;
+        FileJobs jobs=FileJobs.get(this);
+        Future<?> prepared;
         synchronized(queued){
             latestStart=startId;
-            if(stopping||!queued.add(task))return START_NOT_STICKY;
-            if(queued.size()==1){
-                createChannel(getSystemService(NotificationManager.class));
-                startForeground(PROGRESS_NOTIFICATION,notification(task,"正在准备文件任务"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            if(stopping||queued.contains(task))return START_NOT_STICKY;
+            if(!vault&&!jobs.schedule(task)){
+                if(queued.isEmpty())stopSelf(startId);
+                return START_NOT_STICKY;
             }
-            if(VaultMoveJobs.session(task)==null)FileJobs.get(this).prepareStart(task);
+            queued.add(task);
+            try{
+                if(queued.size()==1){
+                    createChannel(getSystemService(NotificationManager.class));
+                    Notification initial=vault?notification(task,"正在准备文件任务"):ordinaryNotification(task,"正在准备文件任务");
+                    startForeground(PROGRESS_NOTIFICATION,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                }
+                prepared=vault?null:controlWorker.submit(()->jobs.prepareStart(task));
+            }catch(RuntimeException error){
+                if(!vault)jobs.unschedule(task);
+                queued.remove(task);
+                throw error;
+            }
         }
         worker.execute(()->{
             final long[] lastNotification={-1000};
-            FileJobs jobs=FileJobs.get(this);
             try{
+                if(prepared!=null)prepared.get();
+                Future<?> pendingStop;
+                synchronized(queued){pendingStop=stopCommands;}
+                if(pendingStop!=null){
+                    pendingStop.get();
+                    return;
+                }
                 FileJobs.Summary queuedTask=jobs.summary(task);
                 if(queuedTask==null)return;
                 String action=FileJobs.action(queuedTask.operation);
-                progressNotice(task,"正在"+action);
+                progressNotice(task,"正在"+action,vault);
                 jobs.runQueued(task,text->{
                     long now=SystemClock.elapsedRealtime();
                     if(now-lastNotification[0]<750)return;
                     lastNotification[0]=now;
-                    progressNotice(task,action+" · "+text);
+                    progressNotice(task,action+" · "+text,vault);
                 },numberConflicts);
                 MetadataQueue.changed(this);
             }catch(Exception error){
@@ -54,18 +78,38 @@ public final class FileJobService extends Service {
                 try{
                     VaultMoveJobs.release(task);
                     resultNotice(this,task,feedback,null);
-                    sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()).putExtra("finishedFileTask",task));
                 }finally{
-                    synchronized(queued){queued.remove(task);if(queued.isEmpty()){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf(latestStart);}}
+                    synchronized(queued){
+                        if(!vault)jobs.unschedule(task);
+                        queued.remove(task);
+                        if(queued.isEmpty()){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf(latestStart);}
+                    }
+                    sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()).putExtra("finishedFileTask",task));
                 }
             }
-        });return START_NOT_STICKY;
+        });
+        return START_NOT_STICKY;
+    }
+
+    static void cancelAsync(Context context,String task,java.util.function.Consumer<Exception> complete){
+        FileJobs jobs=FileJobs.get(context);
+        jobs.requestStop(task);
+        controlWorker.execute(()->{
+            Exception failure=null;
+            try{jobs.cancel(task);}
+            catch(Exception error){failure=error;}
+            Exception result=failure;
+            new Handler(Looper.getMainLooper()).post(()->complete.accept(result));
+        });
     }
     private static void createChannel(NotificationManager manager){
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"文件任务",NotificationManager.IMPORTANCE_LOW));
     }
-    private void progressNotice(String task,String text){
-        TaskFeedback.post(this,null,PROGRESS_NOTIFICATION,notification(task,text));
+    private void progressNotice(String task,String text,boolean vault){
+        TaskFeedback.post(this,null,PROGRESS_NOTIFICATION,vault?notification(task,text):ordinaryNotification(task,text));
+    }
+    private Notification ordinaryNotification(String task,String text){
+        return taskNotice(this,task,PROGRESS_NOTIFICATION,text).setOngoing(true).build();
     }
     private static Notification.Builder taskNotice(Context context,String task,int request,String text){
         Intent detail=new Intent(context,FileJobsActivity.class).setIdentifier(task).putExtra("task",task);
@@ -104,7 +148,21 @@ public final class FileJobService extends Service {
         TaskFeedback.post(context,null,31,notice.build());
     }
     private void stopWork(){
-        synchronized(queued){stopping=true;for(String id:queued)FileJobs.get(this).cancel(id);}
+        synchronized(queued){
+            if(stopping)return;
+            stopping=true;
+            if(!queued.isEmpty()){
+                FileJobs jobs=FileJobs.get(this);
+                List<String> ordinary=new ArrayList<>();
+                for(String task:queued){
+                    if(jobs.requestStop(task))ordinary.add(task);
+                    else jobs.cancel(task);
+                }
+                if(!ordinary.isEmpty())stopCommands=controlWorker.submit(()->{
+                    for(String task:ordinary)jobs.cancel(task);
+                });
+            }
+        }
         worker.shutdown();
     }
     @Override public void onDestroy(){stopWork();super.onDestroy();}

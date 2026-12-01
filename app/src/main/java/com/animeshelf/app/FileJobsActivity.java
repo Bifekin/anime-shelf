@@ -51,7 +51,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         }catch(Exception e){runOnUiThread(()->{if(token==generation){loading=false;Ui.toast(this,"无法读取文件任务："+SidecarManager.message(e));}});}});
     }
     void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,boolean running,int totalPages,int recoverable){
-        StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(listPage).append(pageSize).append(unfinished).append(totalPages).append('/').append(recoverable);
+        boolean stopPending=task!=null&&FileJobs.get(this).stopRequested(task.id);
+        StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(stopPending).append(listPage).append(pageSize).append(unfinished).append(totalPages).append('/').append(recoverable);
         if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append(task.failed).append(task.updated);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target);
@@ -63,7 +64,17 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean vaultMove=VaultMoveJobs.OPERATION.equals(task.operation);
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
         if(!running)row("删除任务",unfinishedTask?"放弃剩余操作并移出列表":"从文件任务列表移除",()->confirmDeleteTask(id,unfinishedTask));
-        if(running)row("安全停止",vaultMove?"停止清理后续原文件，解锁保险箱后可继续":"完成当前文件后停止，可稍后继续",()->{FileJobs.get(this).cancel(id);render();});
+        if(running&&stopPending)
+            body.addView(SettingsUi.note(this,"正在安全停止…"));
+        else if(running)row("安全停止",vaultMove?"停止清理后续原文件，解锁保险箱后可继续":"完成当前文件后停止，可稍后继续",()->{
+            if(vaultMove){FileJobs.get(this).cancel(id);render();return;}
+            FileJobService.cancelAsync(this,id,error->{
+                if(isFinishing()||isDestroyed())return;
+                if(error!=null)Ui.toast(this,"无法停止任务："+SidecarManager.message(error));
+                render();
+            });
+            render();
+        });
         else if(unfinishedTask){
             row("继续未完成项目",vaultMove?"解锁原保险箱后继续移入":"保留已完成的结果，按任务中的名称重试其余文件",()->{
                 if(vaultMove)startActivity(new Intent(this,VaultActivity.class).putExtra(VaultMoveJobs.EXTRA,id));
