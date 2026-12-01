@@ -38,6 +38,36 @@ final class CategoryCovers {
             if(key.substring(0,split).equalsIgnoreCase(c.getString(2))&&(path.isEmpty()?(c.isNull(4)||c.getString(4).isEmpty()):path.equals(actual)&&c.getString(4)!=null&&!c.getString(4).isEmpty()))node.coverUri=c.getString(1);
         }}
     }
+    static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
+        if(nodes==null||nodes.isEmpty())return;
+        Map<String,List<Models.FolderNode>> pending=new HashMap<>();
+        for(Models.FolderNode node:nodes.values()){
+            if(node.coverUri==null&&node.directCount>0&&node.path!=null&&node.path.contains("|")){
+                int split=node.path.indexOf('|');
+                String key=node.path.substring(0,split).toLowerCase(Locale.ROOT)+"|"+node.path.substring(split+1);
+                pending.computeIfAbsent(key,k->new ArrayList<>()).add(node);
+            }
+        }
+        if(pending.size()<2)return;
+        LibraryQuery sample=new LibraryQuery();
+        DisplayOptions.apply(context,sample);
+        if("custom".equals(sample.sort)||"manual".equals(sample.sort))return;
+        String order=sample.order();
+        String sql="SELECT LOWER(volume),CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END,uri FROM ("
+                +"SELECT m.volume,m.relative_path,m.folder_key,m.uri,"
+                +"ROW_NUMBER() OVER (PARTITION BY LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END ORDER BY "+order+") AS rn "
+                +"FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0) WHERE rn=1";
+        try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){
+            while(c.moveToNext()){
+                String key=c.getString(0)+"|"+(c.isNull(1)?"":c.getString(1));
+                List<Models.FolderNode> targets=pending.get(key);
+                if(targets!=null){
+                    String uri=c.getString(2);
+                    for(Models.FolderNode node:targets)if(node.coverUri==null)node.coverUri=uri;
+                }
+            }
+        }catch(Exception ignored){}
+    }
     static void folderMenu(Activity a,String key,String name,Runnable done){
         menu(a,name,folderQuery(key),id->folder(AppDatabase.get(a),key,id),done);
     }

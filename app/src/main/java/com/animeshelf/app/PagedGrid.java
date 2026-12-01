@@ -20,10 +20,12 @@ public final class PagedGrid implements AutoCloseable {
     public LibraryQuery query=new LibraryQuery();
     public int total;
     public String selectionToken;
+    private long selectionHash;
+    private int selectionCount=-1;
     private volatile int generation;
     private int windowStart,windowEnd,pendingSeek=-1;
     private boolean busy,closed,initialized;
-    private ScrollIndex index=new ScrollIndex();
+    private ScrollIndex index=ScrollIndex.EMPTY;
     private LibraryQuery pendingQuery;
     private Position pendingPosition;
     private java.text.SimpleDateFormat dateLabel;
@@ -38,13 +40,126 @@ public final class PagedGrid implements AutoCloseable {
             }
             return Math.max(0,Math.min(index,count-1));
         }
+        int locate(ScrollIndex positions,int count){
+            for(long id:ids){
+                int found=positions.position(id);
+                if(found>=0)return found;
+            }
+            return Math.max(0,Math.min(index,count-1));
+        }
+    }
+
+    /** Primitive open-addressing long->int map avoiding boxed Long/Integer HashMap.Node overhead at 100k+ scale. */
+    private static final class LongIntMap {
+        private long[] keys;
+        private int[] values;
+        private int mask;
+        private int size;
+        private int threshold;
+        private boolean hasZero;
+        private int zeroValue;
+
+        LongIntMap(int expected){
+            int cap=16;
+            int minCap=Math.max(16,(int)(expected/0.65f)+1);
+            while(cap<minCap&&cap<(1<<30))cap<<=1;
+            keys=new long[cap];
+            values=new int[cap];
+            mask=cap-1;
+            threshold=(int)(cap*0.65f);
+        }
+
+        void put(long key,int value){
+            if(key==0L){
+                hasZero=true;
+                zeroValue=value;
+                return;
+            }
+            if(size>=threshold)rehash();
+            int slot=mix(key)&mask;
+            while(true){
+                long k=keys[slot];
+                if(k==0L){
+                    keys[slot]=key;
+                    values[slot]=value;
+                    size++;
+                    return;
+                }
+                if(k==key){
+                    values[slot]=value;
+                    return;
+                }
+                slot=(slot+1)&mask;
+            }
+        }
+
+        int get(long key){
+            if(key==0L)return hasZero?zeroValue:-1;
+            int slot=mix(key)&mask;
+            while(true){
+                long k=keys[slot];
+                if(k==0L)return -1;
+                if(k==key)return values[slot];
+                slot=(slot+1)&mask;
+            }
+        }
+
+        private void rehash(){
+            long[] oldKeys=keys;
+            int[] oldValues=values;
+            int newCap=oldKeys.length<<1;
+            keys=new long[newCap];
+            values=new int[newCap];
+            mask=newCap-1;
+            threshold=(int)(newCap*0.65f);
+            for(int i=0;i<oldKeys.length;i++){
+                long k=oldKeys[i];
+                if(k!=0L){
+                    int slot=mix(k)&mask;
+                    while(keys[slot]!=0L)slot=(slot+1)&mask;
+                    keys[slot]=k;
+                    values[slot]=oldValues[i];
+                }
+            }
+        }
+
+        private static int mix(long x){
+            x^=(x>>>33);
+            x*=0xff51afd7ed558ccdL;
+            x^=(x>>>33);
+            return (int)x;
+        }
     }
 
     static final class ScrollIndex {
-        final List<Long> ids=new ArrayList<>();
-        final Map<Long,Integer> positions=new HashMap<>();
-        final List<String> labels=new ArrayList<>();
-        int position(long id){return positions.getOrDefault(id,-1);}
+        static final ScrollIndex EMPTY=new ScrollIndex(new long[0],0,new LongIntMap(16),null,null,0L);
+        final long[] ids;
+        final int size;
+        private final LongIntMap positions;
+        final long[] numericLabels;
+        final String[] textLabels;
+        final long idsHash;
+
+        ScrollIndex(long[] ids,int size,LongIntMap positions,long[] numericLabels,String[] textLabels,long idsHash){
+            this.ids=ids;
+            this.size=size;
+            this.positions=positions;
+            this.numericLabels=numericLabels;
+            this.textLabels=textLabels;
+            this.idsHash=idsHash;
+        }
+
+        int size(){return size;}
+        boolean isEmpty(){return size==0;}
+        long idAt(int index){return ids[index];}
+        int position(long id){return positions.get(id);}
+
+        List<Long> idList(){
+            return new AbstractList<Long>(){
+                @Override public Long get(int i){return ids[i];}
+                @Override public int size(){return size;}
+            };
+        }
     }
 
     static final class IndexedRange {
@@ -79,7 +194,7 @@ public final class PagedGrid implements AutoCloseable {
 
         private void apply(Set<Long> selected,int from,int to){
             for(int at=from;at<=to;at++){
-                long id=order.ids.get(at);
+                long id=order.idAt(at);
                 if(select)selected.add(id);
                 else selected.remove(id);
             }
@@ -87,7 +202,7 @@ public final class PagedGrid implements AutoCloseable {
 
         private void restore(Set<Long> selected,int from,int to){
             for(int at=from;at<=to;at++){
-                long id=order.ids.get(at);
+                long id=order.idAt(at);
                 if(before.contains(id))selected.add(id);
                 else selected.remove(id);
             }
@@ -105,11 +220,17 @@ public final class PagedGrid implements AutoCloseable {
 
     private List<Long> orderedSelection(Set<Long> selection){
         List<Long> result=new ArrayList<>(selection.size());
-        if(selection.size()<index.ids.size()/8){
+        if(selection.size()<index.size()/8){
             result.addAll(selection);
-            result.sort(Comparator.comparingInt(id->index.positions.getOrDefault(id,Integer.MAX_VALUE)));
+            result.sort(Comparator.comparingInt(id->{
+                int pos=index.position(id);
+                return pos>=0?pos:Integer.MAX_VALUE;
+            }));
         }else{
-            for(long id:index.ids)if(selection.contains(id))result.add(id);
+            for(int i=0;i<index.size;i++){
+                long id=index.ids[i];
+                if(selection.contains(id))result.add(id);
+            }
             for(long id:selection)if(index.position(id)<0)result.add(id);
         }
         return result;
@@ -144,8 +265,8 @@ public final class PagedGrid implements AutoCloseable {
 
     void load(LibraryQuery source,Position position){
         if(closed)return;
-        initialized=false;total=0;selectionToken=null;
-        index=new ScrollIndex();windowStart=windowEnd=0;
+        initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
+        index=ScrollIndex.EMPTY;windowStart=windowEnd=0;
         query=LibraryQuery.parse(source.json());
         grid.setFirstWindow(true);
         grid.configure(query);
@@ -187,12 +308,12 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private Position positionAt(int at,int offset){
-        long[] ids=new long[Math.min(17,index.ids.size())];
+        long[] ids=new long[Math.min(17,index.size())];
         int used=0;
-        ids[used++]=index.ids.get(at);
+        ids[used++]=index.idAt(at);
         for(int distance=1;used<ids.length;distance++){
-            if(at+distance<index.ids.size())ids[used++]=index.ids.get(at+distance);
-            if(used<ids.length&&at-distance>=0)ids[used++]=index.ids.get(at-distance);
+            if(at+distance<index.size())ids[used++]=index.idAt(at+distance);
+            if(used<ids.length&&at-distance>=0)ids[used++]=index.idAt(at-distance);
         }
         return new Position(ids,at,-1,offset);
     }
@@ -207,13 +328,16 @@ public final class PagedGrid implements AutoCloseable {
         pendingQuery=spec;
         pendingPosition=position;
         int previousStart=windowStart;
+        String prevToken=selectionToken;
+        long prevHash=selectionHash;
+        int prevCount=selectionCount;
         worker.execute(()->{
             try{
                 for(int attempt=0;attempt<2;attempt++){
                     ScrollIndex loaded=readIndex(spec,token);
                     if(loaded==null||token!=generation)return;
-                    int count=loaded.ids.size();
-                    int location=position==null?0:position.locate(loaded.positions,count);
+                    int count=loaded.size();
+                    int location=position==null?0:position.locate(loaded,count);
                     int start=location<PAGE&&(position==null||previousStart==0||position.prefix()>=0)?0:seekStart(location,count);
                     int end=Math.min(count,start+(position==null?PAGE:PAGE*2));
                     List<Models.MediaItem> page=readPage(spec,loaded,start,end);
@@ -221,24 +345,25 @@ public final class PagedGrid implements AutoCloseable {
                     if(page.size()!=end-start)continue;
                     Map<String,Integer> sections=MediaSections.counts(db,spec);
                     if(token!=generation)return;
-                    String saved=SelectionStore.save(activity,loaded.ids);
+                    String saved=(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
+                            ?prevToken:SelectionStore.save(activity,loaded.idList());
                     final int limit=end;
                     final int fallback=location;
                     activity.runOnUiThread(()->{
                         if(!current(token))return;
                         pendingQuery=null;pendingPosition=null;
-                        query=spec;index=loaded;selectionToken=saved;total=count;
+                        query=spec;index=loaded;selectionToken=saved;selectionHash=loaded.idsHash;selectionCount=count;total=count;
                         windowStart=start;windowEnd=limit;
                         dateLabel=dateFormat(spec);
                         grid.setFirstWindow(start==0);
                         grid.configure(spec);grid.setSectionCounts(sections);
-                        adapter.getSelected().retainAll(loaded.positions.keySet());
+                        adapter.getSelected().removeIf(id->loaded.position(id)<0);
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                         adapter.replaceWindow(page);
                         if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
                         else if(position!=null&&position.ids().length>0&&!page.isEmpty())
-                            grid.restoreAnchor(new long[]{loaded.ids.get(fallback),position.offset()});
+                            grid.restoreAnchor(new long[]{loaded.idAt(fallback),position.offset()});
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         busy=false;initialized=true;
                         changed.accept(total);
@@ -251,30 +376,52 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private ScrollIndex readIndex(LibraryQuery spec,int token){
+        boolean numeric;
         String value;
-        if(MediaSections.chronological(spec.sort))value=MediaSections.expression(spec.sort);
-        else switch(spec.sort){
-            case "rating":value="m.rating";break;
-            case "size":value="m.size";break;
-            case "path":value="m.path,m.volume,m.relative_path,m.name";break;
-            default:value="m.name";break;
+        if(MediaSections.chronological(spec.sort)){
+            value=MediaSections.expression(spec.sort);
+            numeric=true;
+        }else switch(spec.sort){
+            case "rating":value="m.rating";numeric=true;break;
+            case "size":value="m.size";numeric=true;break;
+            case "path":value="m.path,m.volume,m.relative_path,m.name";numeric=false;break;
+            default:value="m.name";numeric=false;break;
         }
         SmartRule.Sql where=spec.where(db);
-        ScrollIndex result=new ScrollIndex();
         try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id,"+value+" FROM "+spec.from()
                 +" WHERE "+where.where+" ORDER BY "+spec.order(),where.args.toArray(new String[0]))){
+            int expected=Math.max(16,rows.getCount());
+            long[] ids=new long[expected];
+            long[] numLabels=numeric?new long[expected]:null;
+            String[] txtLabels=numeric?null:new String[expected];
+            LongIntMap positions=new LongIntMap(expected);
+            int n=0;
+            long hash=0xcbf29ce484222325L;
             while(rows.moveToNext()){
-                if((result.ids.size()&127)==0&&token!=generation)return null;
+                if((n&127)==0&&token!=generation)return null;
+                if(n==ids.length){
+                    int grow=ids.length+(ids.length>>1)+16;
+                    ids=Arrays.copyOf(ids,grow);
+                    if(numeric)numLabels=Arrays.copyOf(numLabels,grow);
+                    else txtLabels=Arrays.copyOf(txtLabels,grow);
+                }
                 long id=rows.getLong(0);
-                result.positions.put(id,result.ids.size());
-                result.ids.add(id);
-                String label=rows.getString(1);
-                if("path".equals(spec.sort)&&(label==null||label.isEmpty())&&!rows.isNull(2)&&!rows.isNull(4))
-                    label=StoragePaths.media(rows.getString(2),rows.getString(3),rows.getString(4));
-                result.labels.add(label);
+                ids[n]=id;
+                positions.put(id,n);
+                hash=(hash^id)*0x100000001b3L;
+                if(numeric){
+                    numLabels[n]=rows.isNull(1)?0L:rows.getLong(1);
+                }else{
+                    String label=rows.getString(1);
+                    if("path".equals(spec.sort)&&(label==null||label.isEmpty())&&!rows.isNull(2)&&!rows.isNull(4))
+                        label=StoragePaths.media(rows.getString(2),rows.getString(3),rows.getString(4));
+                    txtLabels[n]=label;
+                }
+                n++;
             }
+            if(n==0)return ScrollIndex.EMPTY;
+            return new ScrollIndex(ids,n,positions,numLabels,txtLabels,hash);
         }
-        return result;
     }
 
     private List<Models.MediaItem> readPage(LibraryQuery spec,ScrollIndex source,int start,int end){
@@ -286,13 +433,13 @@ public final class PagedGrid implements AutoCloseable {
         for(int offset=start;offset<end;offset+=batchSize){
             int stop=Math.min(end,offset+batchSize);
             List<String> args=new ArrayList<>(scope.args);
-            for(int i=offset;i<stop;i++)args.add(Long.toString(source.ids.get(i)));
+            for(int i=offset;i<stop;i++)args.add(Long.toString(source.idAt(i)));
             String marks=String.join(",",Collections.nCopies(stop-offset,"?"));
             Map<Long,Models.MediaItem> found=new HashMap<>();
             for(Models.MediaItem item:db.rawMedia(select+marks+")",args.toArray(new String[0])))
                 found.put(item.id,item);
             for(int i=offset;i<stop;i++){
-                Models.MediaItem item=found.get(source.ids.get(i));
+                Models.MediaItem item=found.get(source.idAt(i));
                 if(item!=null)ordered.add(item);
             }
         }
@@ -430,19 +577,25 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     String label(int position){
-        if(position<0||position>=index.labels.size())return "";
-        String value=index.labels.get(position);
+        if(position<0||position>=index.size())return "";
         if(MediaSections.chronological(query.sort)){
-            long date=value==null?0:Long.parseLong(value);
+            long date=index.numericLabels!=null?index.numericLabels[position]:0L;
             return date>0?dateLabel.format(new Date(date)):"日期未知";
         }
         switch(query.sort){
             case "rating":
-                int rating=value==null?0:Integer.parseInt(value);
+                int rating=index.numericLabels!=null?(int)index.numericLabels[position]:0;
                 return rating==0?"0 · 未评分":rating+" 星";
-            case "size":return Ui.size(value==null?0:Long.parseLong(value));
-            case "path":return value==null||value.isEmpty()?"文件路径未知":value;
-            default:return value==null||value.isEmpty()?"第 "+(position+1)+" 张":value;
+            case "size":
+                return Ui.size(index.numericLabels!=null?index.numericLabels[position]:0L);
+            case "path":{
+                String value=index.textLabels!=null?index.textLabels[position]:null;
+                return value==null||value.isEmpty()?"文件路径未知":value;
+            }
+            default:{
+                String value=index.textLabels!=null?index.textLabels[position]:null;
+                return value==null||value.isEmpty()?"第 "+(position+1)+" 张":value;
+            }
         }
     }
     boolean showsFullPath(){return "path".equals(query.sort);}
@@ -459,13 +612,23 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     public void toggleAll(){
-        if(!index.ids.isEmpty()&&adapter.getSelected().containsAll(index.ids)){
-            adapter.setSelectionMode(false);changed.accept(total);
-        }else selectAll();
+        if(!index.isEmpty()&&adapter.getSelected().size()>=index.size()){
+            boolean allSelected=true;
+            for(int i=0;i<index.size;i++){
+                if(!adapter.getSelected().contains(index.ids[i])){allSelected=false;break;}
+            }
+            if(allSelected){
+                adapter.setSelectionMode(false);changed.accept(total);
+                return;
+            }
+        }
+        selectAll();
     }
     public void selectAll(){
-        if(!initialized||closed||index.ids.isEmpty())return;
-        adapter.getSelected().clear();adapter.getSelected().addAll(index.ids);
+        if(!initialized||closed||index.isEmpty())return;
+        Set<Long> sel=adapter.getSelected();
+        sel.clear();
+        for(int i=0;i<index.size;i++)sel.add(index.ids[i]);
         adapter.setSelectionMode(true);
         changed.accept(total);
     }

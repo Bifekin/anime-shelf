@@ -24,6 +24,24 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            def storePath = System.getenv('ANIME_SHELF_KEYSTORE') ?: providers.gradleProperty('RELEASE_STORE_FILE').orNull
+            if (storePath != null && file(storePath).exists()) {
+                storeFile file(storePath)
+                storePassword System.getenv('ANIME_SHELF_STORE_PASSWORD') ?: providers.gradleProperty('RELEASE_STORE_PASSWORD').getOrElse('')
+                keyAlias System.getenv('ANIME_SHELF_KEY_ALIAS') ?: providers.gradleProperty('RELEASE_KEY_ALIAS').getOrElse('animeshelf')
+                keyPassword System.getenv('ANIME_SHELF_KEY_PASSWORD') ?: providers.gradleProperty('RELEASE_KEY_PASSWORD').getOrElse('')
+            }
+        }
+    }
+
+    bundle {
+        abi { enableSplit = true }
+        density { enableSplit = true }
+        language { enableSplit = true }
+    }
+
     buildTypes {
         review {
             initWith debug
@@ -58,8 +76,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Personal release keeps the prototype certificate so installed data survives upgrades.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release.storeFile != null ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -114,9 +131,11 @@ acceleratedBuildTypes.each { buildType ->
     androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
         variant.packaging.jniLibs.useLegacyPackaging.set(true)
         variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
-        // Snapdragon 8 Elite uses Hexagon v79.
-        ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
-         '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+        // Snapdragon 8 Elite uses Hexagon v79; pass -PincludeAllQnnSocs=true for commercial multi-SoC builds.
+        if (!providers.gradleProperty('includeAllQnnSocs').isPresent()) {
+            ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
+             '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+        }
     }
 }
 

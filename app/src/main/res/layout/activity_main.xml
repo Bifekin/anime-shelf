@@ -10,4 +10,12 @@
   <TextView android:id="@+id/topBadge" android:layout_width="40dp" android:layout_height="match_parent" android:gravity="center" android:text="⋮" android:textSize="26sp" android:textColor="#FFFFFF" android:contentDescription="更多操作"/>
  </LinearLayout>
  <FrameLayout android:id="@+id/content" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+ <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/line"/>
+ <LinearLayout android:id="@+id/bottomNav" android:layout_width="match_parent" android:layout_height="54dp" android:background="@color/surface" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="6dp">
+  <TextView android:id="@+id/navTabAll" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:gravity="center" android:text="全部" android:textSize="13sp" android:textColor="@color/muted" android:contentDescription="全部媒体"/>
+  <TextView android:id="@+id/navTabFolders" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:gravity="center" android:text="文件夹" android:textSize="13sp" android:textColor="@color/muted" android:contentDescription="文件夹"/>
+  <TextView android:id="@+id/navTabAlbums" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:gravity="center" android:text="相册" android:textSize="13sp" android:textColor="@color/muted" android:contentDescription="相册"/>
+  <TextView android:id="@+id/navTabTags" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:gravity="center" android:text="标签" android:textSize="13sp" android:textColor="@color/muted" android:contentDescription="标签组"/>
+  <TextView android:id="@+id/navTabSearch" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:gravity="center" android:text="搜索" android:textSize="13sp" android:textColor="@color/muted" android:contentDescription="全局搜索"/>
+ </LinearLayout>
 </LinearLayout>

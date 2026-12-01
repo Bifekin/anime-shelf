@@ -274,7 +274,10 @@ final class VideoPlayer {
             failed=true;
             releaseDecoder();
             setControls(true);
-            Ui.toast(owner,"无法播放此视频，可点击播放按钮重试");
+            String hint=(what==MediaPlayer.MEDIA_ERROR_UNSUPPORTED||extra==MediaPlayer.MEDIA_ERROR_UNSUPPORTED)
+                    ?"暂不支持此视频编码，可点击播放重试或用外部播放器打开"
+                    :"无法播放此视频，可点击播放按钮重试";
+            Ui.toast(owner,hint);
             return true;
         });
         video.setVideoURI(source);

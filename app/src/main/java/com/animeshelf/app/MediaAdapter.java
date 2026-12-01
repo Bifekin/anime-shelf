@@ -1,6 +1,8 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.drawable.ColorDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,11 +17,27 @@ import java.util.Set;
 
 public class MediaAdapter extends BaseAdapter {
     private static final java.util.regex.Pattern EMULATED_ROOT=java.util.regex.Pattern.compile("^/storage/emulated/[0-9]+/");
+    private static final ColorDrawable OFFLINE_PLACEHOLDER=new ColorDrawable(0xff252936);
+
+    static final class CellHolder {
+        final ImageView image;
+        final View overlay;
+        final TextView filename;
+        CellHolder(View v){
+            image=v.findViewById(R.id.image);
+            overlay=v.findViewById(R.id.selectionOverlay);
+            filename=v.findViewById(R.id.mediaFilename);
+        }
+    }
 
     private final Context context;
     private final ThumbnailLoader loader;
+    private final SharedPreferences displayPrefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener displayListener=(pref,k)->refreshDisplayPrefs();
     private final boolean animatePress;
     private boolean showShortPaths;
+    private boolean fitCenter;
+    private boolean showFilenames;
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
     java.util.function.Function<Set<Long>,List<Long>> selectionOrder;
@@ -33,7 +51,21 @@ public class MediaAdapter extends BaseAdapter {
     MediaAdapter(Context context,boolean animatePress) {
         this.context = context;
         this.loader = ThumbnailLoader.get(context);
+        this.displayPrefs = context.getSharedPreferences("display",0);
         this.animatePress = animatePress;
+        this.displayPrefs.registerOnSharedPreferenceChangeListener(displayListener);
+        refreshDisplayPrefs();
+    }
+
+    void refreshDisplayPrefs(){
+        fitCenter=displayPrefs.getBoolean("fit",false);
+        showFilenames=displayPrefs.getBoolean("showFilenames",false);
+    }
+
+    static int thumbBucket(int side){
+        if(side<=200)return 200;
+        if(side<=360)return 320;
+        return 512;
     }
 
     void showShortPaths(boolean enabled){
@@ -126,43 +158,69 @@ public class MediaAdapter extends BaseAdapter {
     }
 
     @Override
+    public void notifyDataSetChanged() {
+        refreshDisplayPrefs();
+        super.notifyDataSetChanged();
+    }
+
+    @Override
     public View getView(int position, View convertView, ViewGroup parent) {
         View v = convertView;
+        CellHolder holder;
         if (v == null) {
             v = LayoutInflater.from(context).inflate(R.layout.item_media, parent, false);
-            if (animatePress) ThumbnailPress.attach(v,v.findViewById(R.id.image));
+            holder = new CellHolder(v);
+            v.setTag(R.id.image, holder);
+            if (animatePress) ThumbnailPress.attach(v, holder.image);
             ThumbnailDecorations.initialize(v);
+        } else {
+            Object cached = v.getTag(R.id.image);
+            holder = cached instanceof CellHolder ? (CellHolder) cached : new CellHolder(v);
+            if (!(cached instanceof CellHolder)) v.setTag(R.id.image, holder);
         }
-        int side=context.getResources().getDisplayMetrics().widthPixels;
-        if(parent instanceof android.widget.GridView){
-            android.widget.GridView grid=(android.widget.GridView)parent;
-            int columns=grid instanceof MediaGridView?((MediaGridView)grid).mediaColumns():Math.max(1,grid.getNumColumns());
-            side=ThumbnailDecorations.side(grid,columns);
-            v.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,Math.max(Ui.dp(context,40),side)));
+        int side = context.getResources().getDisplayMetrics().widthPixels;
+        if (parent instanceof android.widget.GridView) {
+            android.widget.GridView grid = (android.widget.GridView) parent;
+            int columns = grid instanceof MediaGridView ? ((MediaGridView) grid).mediaColumns() : Math.max(1, grid.getNumColumns());
+            side = ThumbnailDecorations.side(grid, columns);
+            int targetH = Math.max(Ui.dp(context, 40), side);
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (!(lp instanceof android.widget.AbsListView.LayoutParams) || lp.height != targetH) {
+                v.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, targetH));
+            }
         }
-        Models.MediaItem item=getItem(position);
+        Models.MediaItem item = getItem(position);
         v.setTag(item.id);
         v.setContentDescription(item.name);
-        ImageView image=v.findViewById(R.id.image);
+        ImageView image = holder.image;
         ThumbnailPress.reset(image);
-        View overlay=v.findViewById(R.id.selectionOverlay);
-        image.setScaleType(context.getSharedPreferences("display",0).getBoolean("fit",false)?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
-        if(item.offline){image.setTag(null);image.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xff252936));}
-        else loader.load(item,image,320);
-        boolean showFilename=context.getSharedPreferences("display",0).getBoolean("showFilenames",false);
-        ThumbnailDecorations.bind(v,item,side,!showFilename&&!showShortPaths,true);
-        TextView filename=v.findViewById(R.id.mediaFilename);
-        String caption=item.name;
-        if(showShortPaths){
-            caption=shortPath(item);
-            int slash=caption.lastIndexOf('/');
-            if(showFilename&&slash>=0)caption=caption.substring(0,slash+1)+"\n"+item.name;
+        ImageView.ScaleType targetScale = fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
+        if (image.getScaleType() != targetScale) image.setScaleType(targetScale);
+        if (item.offline) {
+            image.setTag(null);
+            image.setImageDrawable(OFFLINE_PLACEHOLDER);
+        } else {
+            loader.load(item, image, thumbBucket(side));
         }
-        filename.setText(caption);
-        filename.setVisibility(showFilename||showShortPaths?View.VISIBLE:View.GONE);
+        ThumbnailDecorations.bind(v, item, side, !showFilenames && !showShortPaths, true);
+        TextView filename = holder.filename;
+        if (showFilenames || showShortPaths) {
+            String caption = item.name;
+            if (showShortPaths) {
+                caption = shortPath(item);
+                int slash = caption.lastIndexOf('/');
+                if (showFilenames && slash >= 0) caption = caption.substring(0, slash + 1) + "\n" + item.name;
+            }
+            filename.setText(caption);
+            filename.setVisibility(View.VISIBLE);
+        } else {
+            filename.setText(item.name);
+            if (filename.getVisibility() != View.GONE) filename.setVisibility(View.GONE);
+        }
         boolean sel = selectionMode && selected.contains(item.id);
-        overlay.setVisibility(sel ? View.VISIBLE : View.GONE);
-        v.setSelected(sel);v.setActivated(sel);
+        holder.overlay.setVisibility(sel ? View.VISIBLE : View.GONE);
+        v.setSelected(sel);
+        v.setActivated(sel);
         return v;
     }
 }

@@ -14,7 +14,8 @@ import java.util.Map;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 17;
+    static final int DB_VERSION = 18;
+    private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -35,17 +36,27 @@ public class AppDatabase extends SQLiteOpenHelper {
     public void onConfigure(SQLiteDatabase db) {
         super.onConfigure(db);
         db.setForeignKeyConstraintsEnabled(true);
+        pragma(db, "PRAGMA synchronous=NORMAL");
+        pragma(db, "PRAGMA temp_store=MEMORY");
+        pragma(db, "PRAGMA cache_size=-16000");
+        pragma(db, "PRAGMA mmap_size=67108864");
+        pragma(db, "PRAGMA busy_timeout=5000");
+    }
+
+    private static void pragma(SQLiteDatabase db, String sql) {
+        try (Cursor c = db.rawQuery(sql, null)) {
+            if (c != null) c.moveToFirst();
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
     public void onOpen(SQLiteDatabase db){
         super.onOpen(db);
-        if(!db.isReadOnly()){
+        if(!db.isReadOnly() && !openedOnce){
+            openedOnce=true;
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
             if(BuildConfig.AUTO_TAG){
                 AutoTagStore.install(db);
                 AssistRecommendationCache.install(db);
@@ -168,6 +179,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<15)LibrarySchema.install(db);
         if(oldVersion<16)TagColors.migrateGroups(db);
         if(oldVersion<17)TagColors.fillMissing(db);
+        if(oldVersion<18)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -410,6 +422,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     void resolveFolderCovers(Map<String,Models.FolderNode> nodes){
         CategoryCovers.applyFolders(this,nodes);
+        CategoryCovers.applyDefaultFolders(context,this,nodes);
         for(Models.FolderNode node:nodes.values()){
             if(node.coverUri==null&&(node.directCount>0||node.path.endsWith("|")))
                 node.coverUri=CategoryCovers.first(context,this,CategoryCovers.folderMedia(node.path));

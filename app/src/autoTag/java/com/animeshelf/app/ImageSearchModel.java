@@ -31,7 +31,15 @@ final class ImageSearchModel implements AutoCloseable {
     private static final String DINO_URL = "https://huggingface.co/Xenova/dinov2-small/resolve/"
             +"c2bb04a51fab207c420665f1946016107bffc701/onnx/model_quantized.onnx";
     private static final float[] MEAN = {.485f,.456f,.406f}, STD = {.229f,.224f,.225f};
+    private static final long IDLE_RELEASE_MS = 60_000L;
     private static final Object runtimeLock = new Object();
+    private static final java.util.concurrent.ScheduledExecutorService IDLE_REAPER =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "ImageSearchModel-Reaper");
+                t.setDaemon(true);
+                return t;
+            });
+    private static java.util.concurrent.ScheduledFuture<?> pendingRelease;
     private static OrtEnvironment environment;
     private static OrtSession dino, sscd;
     private static int users;
@@ -60,7 +68,13 @@ final class ImageSearchModel implements AutoCloseable {
 
     ImageSearchModel(Context context) {
         app=context.getApplicationContext();
-        synchronized (runtimeLock) { users++; }
+        synchronized (runtimeLock) {
+            users++;
+            if (pendingRelease != null) {
+                pendingRelease.cancel(false);
+                pendingRelease = null;
+            }
+        }
     }
 
     static Kind missing(Context context) {
@@ -198,15 +212,37 @@ final class ImageSearchModel implements AutoCloseable {
         return result;
     }
 
-    @Override public void close() throws OrtException {
+    static void releaseIdle() {
         synchronized (runtimeLock) {
-            if (--users!=0) return;
-            try { if (dino!=null) dino.close(); }
-            finally {
-                dino=null;
-                try { if (sscd!=null) sscd.close(); }
-                finally { sscd=null; }
+            if (pendingRelease != null) {
+                pendingRelease.cancel(false);
+                pendingRelease = null;
             }
+            if (users != 0) return;
+            closeSessionsLocked();
+        }
+    }
+
+    private static void closeSessionsLocked() {
+        try { if (dino != null) dino.close(); } catch (Exception ignored) {}
+        finally {
+            dino = null;
+            try { if (sscd != null) sscd.close(); } catch (Exception ignored) {}
+            finally { sscd = null; }
+        }
+    }
+
+    @Override public void close() {
+        synchronized (runtimeLock) {
+            if (--users > 0) return;
+            users = 0;
+            if (pendingRelease != null) pendingRelease.cancel(false);
+            pendingRelease = IDLE_REAPER.schedule(() -> {
+                synchronized (runtimeLock) {
+                    if (users == 0) closeSessionsLocked();
+                    pendingRelease = null;
+                }
+            }, IDLE_RELEASE_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
     }
 }

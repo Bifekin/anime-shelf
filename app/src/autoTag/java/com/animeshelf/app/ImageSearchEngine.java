@@ -17,12 +17,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
 final class ImageSearchEngine {
     private static final int LIMIT=60, ALIGN_LIMIT=24;
     static final float WHOLE_MIN_SEMANTIC=.61f, WHOLE_MIN_COPY=.38f;
     private static final VisualAlignment.Box WHOLE=new VisualAlignment.Box(0,0,1,1);
+    private static final int BATCH_SIZE=512;
+    private static final int SEARCH_THREADS=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()));
+    private static final ExecutorService SEARCH_POOL=Executors.newFixedThreadPool(SEARCH_THREADS,r->{
+        Thread t=new Thread(r,"ImageSearch-Score");
+        t.setDaemon(true);
+        return t;
+    });
+    private record RawRow(long id,String digest,byte[] summary,byte[] dino,byte[] sscd) {}
     private final Context context;
     final ImageSearchIndex index;
 
@@ -174,39 +186,166 @@ final class ImageSearchEngine {
 
     List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
                                        long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
-        VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+        if (!crop && ImageSearchVectorCache.isFullLibraryScope(scope)) {
+            java.nio.MappedByteBuffer mapped=ImageSearchVectorCache.openReady(context,index,stop);
+            if (mapped!=null) return shortlistMapped(mapped,query,fingerprint,sourceId,stop);
+        }
         List<Candidate> identical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
+        List<RawRow> batch=new ArrayList<>(BATCH_SIZE);
         try (Cursor rows=index.candidates(scope,sourceId,crop)) {
             while (rows.moveToNext()) {
                 check(stop);
                 long id=rows.getLong(0);
-                boolean exact=query.digest()!=null && query.digest().equals(rows.getString(1));
+                String rowDigest=rows.getString(1);
+                boolean exact=query.digest()!=null && query.digest().equals(rowDigest);
                 if (exact) {
                     if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,5));
                     continue;
                 }
-                VisualFingerprint.Similarity f=lookup.compare(rows.getBlob(2));
-                float visual=dino(query.dino(),rows.getBlob(3),crop), copy=copies(query.sscd(),rows.getBlob(4));
-                float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
-                float rank=Math.max(0,visual)*(crop?.45f:.65f)+Math.max(0,copy)*(crop?.60f:.32f)+Math.max(0,shape)*.18f
-                        +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
-                Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
-                semantic.add(candidate,visual);
-                local.add(candidate,f.corners());
-                copies.add(candidate,copy);
-                hash.add(candidate,shape);
+                batch.add(new RawRow(id,rowDigest,rows.getBlob(2),rows.getBlob(3),rows.getBlob(4)));
+                if (batch.size()==BATCH_SIZE) {
+                    scoreBatch(batch,query,fingerprint,crop,stop,semantic,local,copies,hash);
+                    batch.clear();
+                }
             }
+        }
+        if (!batch.isEmpty()) {
+            scoreBatch(batch,query,fingerprint,crop,stop,semantic,local,copies,hash);
+            batch.clear();
         }
         Set<Long> seen=new HashSet<>();
         List<Candidate> ranked=new ArrayList<>();
         for (Queue queue:new Queue[]{local,copies,hash,semantic}) for (Entry entry:queue.heap)
             if (seen.add(entry.candidate.id)) ranked.add(entry.candidate);
-        // Shared background can raise one channel. Prefer candidates supported by more than one.
         ranked.sort(Comparator.<Candidate>comparingDouble(c->Math.max(c.rank,
                 Math.min(1.4f,c.fingerprint.corners())*.45f+c.rank*.72f)).reversed().thenComparingLong(Candidate::id));
         identical.addAll(ranked);
         return identical;
+    }
+
+    private List<Candidate> shortlistMapped(java.nio.MappedByteBuffer mapped,ImageSearchIndex.Features query,
+                                            VisualFingerprint fingerprint,long sourceId,BooleanSupplier stop) throws InterruptedException {
+        int total=mapped.getInt(4);
+        long queryDigestHash=ImageSearchVectorCache.fnv64(query.digest());
+        List<Candidate> identical=new ArrayList<>();
+        Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
+        int workers=total<128?1:Math.min(SEARCH_THREADS,4);
+        int chunk=(total+workers-1)/workers;
+        Queue[] semP=new Queue[workers], locP=new Queue[workers], copP=new Queue[workers], hshP=new Queue[workers];
+        @SuppressWarnings("unchecked") List<Candidate>[] idP=new List[workers];
+        List<Future<?>> futures=new ArrayList<>(workers);
+        for (int w=0;w<workers;w++) {
+            final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
+            semP[wi]=new Queue(LIMIT); locP[wi]=new Queue(18); copP[wi]=new Queue(14); hshP[wi]=new Queue(12);
+            idP[wi]=new ArrayList<>();
+            if (from>=to) continue;
+            futures.add(SEARCH_POOL.submit(()->{
+                java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+                byte[] summary=new byte[ImageSearchVectorCache.SUMMARY_BYTES];
+                byte[] dino=new byte[ImageSearchVectorCache.DINO_BYTES];
+                byte[] sscd=new byte[ImageSearchVectorCache.SSCD_BYTES];
+                for (int idx=from;idx<to;idx++) {
+                    if ((idx&127)==0 && (stop.getAsBoolean()||Thread.currentThread().isInterrupted())) return;
+                    int base=16+idx*ImageSearchVectorCache.RECORD_BYTES;
+                    long id=slice.getLong(base);
+                    if (id==sourceId) continue;
+                    long dHash=slice.getLong(base+8);
+                    if (queryDigestHash!=0L && dHash==queryDigestHash) {
+                        if (idP[wi].size()<LIMIT) idP[wi].add(new Candidate(id,null,true,1,1,5));
+                        continue;
+                    }
+                    slice.position(base+16);
+                    slice.get(summary,0,summary.length);
+                    slice.get(dino,0,dino.length);
+                    slice.get(sscd,0,sscd.length);
+                    VisualFingerprint.Similarity f=lookup.compare(summary);
+                    float visual=dino(query.dino(),dino,false), copy=copies(query.sscd(),sscd);
+                    float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
+                    float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
+                            +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
+                    Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
+                    semP[wi].add(candidate,visual);
+                    locP[wi].add(candidate,f.corners());
+                    copP[wi].add(candidate,copy);
+                    hshP[wi].add(candidate,shape);
+                }
+            }));
+        }
+        for (Future<?> f:futures) {
+            try { f.get(); }
+            catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+        }
+        check(stop);
+        for (int w=0;w<workers;w++) {
+            for (Candidate c:idP[w]) if (identical.size()<LIMIT) identical.add(c);
+            for (Entry e:semP[w].heap) semantic.add(e.candidate,e.score);
+            for (Entry e:locP[w].heap) local.add(e.candidate,e.score);
+            for (Entry e:copP[w].heap) copies.add(e.candidate,e.score);
+            for (Entry e:hshP[w].heap) hash.add(e.candidate,e.score);
+        }
+        Set<Long> seen=new HashSet<>();
+        List<Candidate> ranked=new ArrayList<>();
+        for (Queue queue:new Queue[]{local,copies,hash,semantic}) for (Entry entry:queue.heap)
+            if (seen.add(entry.candidate.id)) ranked.add(entry.candidate);
+        ranked.sort(Comparator.<Candidate>comparingDouble(c->Math.max(c.rank,
+                Math.min(1.4f,c.fingerprint.corners())*.45f+c.rank*.72f)).reversed().thenComparingLong(Candidate::id));
+        identical.addAll(ranked);
+        return identical;
+    }
+
+    private static void scoreBatch(List<RawRow> batch,ImageSearchIndex.Features query,VisualFingerprint fingerprint,
+                                   boolean crop,BooleanSupplier stop,Queue semantic,Queue local,Queue copies,Queue hash)
+            throws InterruptedException {
+        int n=batch.size();
+        Candidate[] scored=new Candidate[n];
+        if (n<64) {
+            VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+            for (int i=0;i<n;i++) {
+                check(stop);
+                scored[i]=scoreRow(batch.get(i),query,lookup,crop);
+            }
+        } else {
+            int workers=Math.min(SEARCH_THREADS,Math.max(2,(n+63)/64));
+            int chunk=(n+workers-1)/workers;
+            List<Future<?>> futures=new ArrayList<>(workers);
+            for (int w=0;w<workers;w++) {
+                final int from=w*chunk;
+                final int to=Math.min(n,from+chunk);
+                if (from>=to) break;
+                futures.add(SEARCH_POOL.submit(()->{
+                    VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+                    for (int i=from;i<to;i++) {
+                        if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                        scored[i]=scoreRow(batch.get(i),query,lookup,crop);
+                    }
+                }));
+            }
+            for (Future<?> f:futures) {
+                try { f.get(); }
+                catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+            }
+            check(stop);
+        }
+        for (int i=0;i<n;i++) {
+            Candidate c=scored[i];
+            if (c==null) continue;
+            semantic.add(c,c.semantic);
+            local.add(c,c.fingerprint.corners());
+            copies.add(c,c.copy);
+            float shape=Math.max(1-c.fingerprint.wholeDistance()/32f,.85f-c.fingerprint.regionDistance()/32f);
+            hash.add(c,shape);
+        }
+    }
+
+    private static Candidate scoreRow(RawRow row,ImageSearchIndex.Features query,VisualFingerprint.Lookup lookup,boolean crop) {
+        VisualFingerprint.Similarity f=lookup.compare(row.summary);
+        float visual=dino(query.dino(),row.dino,crop), copy=copies(query.sscd(),row.sscd);
+        float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
+        float rank=Math.max(0,visual)*(crop?.45f:.65f)+Math.max(0,copy)*(crop?.60f:.32f)+Math.max(0,shape)*.18f
+                +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
+        return new Candidate(row.id,f,false,visual,copy,rank);
     }
 
     static float dino(byte[] query, byte[] target, boolean crop) {
@@ -228,14 +367,7 @@ final class ImageSearchEngine {
     }
 
     private static float dot(byte[] a,int aOffset,byte[] b,int bOffset,int count) {
-        int sum=0,normA=0,normB=0;
-        for (int i=0;i<count;i++) {
-            int x=a[aOffset+i],y=b[bOffset+i];
-            sum+=x*y;
-            normA+=x*x;
-            normB+=y*y;
-        }
-        return normA==0||normB==0?0:sum/(float)Math.sqrt((double)normA*normB);
+        return VectorSimd.cosine(a,aOffset,b,bOffset,count);
     }
 
     private static final class Queue {

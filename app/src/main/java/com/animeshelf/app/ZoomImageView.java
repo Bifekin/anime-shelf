@@ -25,6 +25,7 @@ public class ZoomImageView extends ImageView {
     private ScaleGestureDetector scaleDetector;
     private GestureDetector gestureDetector;
     private OnSwipeListener swipeListener;
+    private Runnable swipeUpListener;
     private String memoryKey;
     public void setMemoryKey(String key){memoryKey=key;}
     private void remember(){
@@ -99,13 +100,17 @@ public class ZoomImageView extends ImageView {
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                if (e1 == null || e2 == null || swipeListener == null) return false;
+                if (e1 == null || e2 == null) return false;
                 if (getScale() > baseScale * 1.15f) return false;
                 float dx = e2.getX() - e1.getX();
                 float dy = e2.getY() - e1.getY();
-                if (Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                if (swipeListener != null && Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy) * 1.4f) {
                     if (dx < 0) swipeListener.onSwipeLeft();
                     else swipeListener.onSwipeRight();
+                    return true;
+                }
+                if (swipeUpListener != null && dy < -110 && Math.abs(dy) > Math.abs(dx) * 1.4f) {
+                    swipeUpListener.run();
                     return true;
                 }
                 return false;
@@ -115,6 +120,9 @@ public class ZoomImageView extends ImageView {
 
     public void setOnSwipeListener(OnSwipeListener l) {
         swipeListener = l;
+    }
+    public void setOnSwipeUpListener(Runnable l) {
+        swipeUpListener = l;
     }
     public boolean canPage(){return ready&&getScale()<=baseScale*1.05f;}
 

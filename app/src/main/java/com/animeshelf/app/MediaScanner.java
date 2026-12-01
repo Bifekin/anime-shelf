@@ -146,6 +146,7 @@ public final class MediaScanner {
                 check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume});
                 if(rows.isEmpty())break;
                 sidecar.prepareScanBatch(rows);
+                preflightMetadata(rows);
                 for(Models.MediaItem m:rows){check();if(m.size<=0)m.size=MediaDetails.repairSize(context,db,m);SidecarManager.ScanImport result=sidecar.importForScan(m,verifyAllMetadata);metadata.merge(result,1,Integer::sum);readExif(m);if(readGps)GpsPresence.scanOne(context,db,m);after=m.id;lastVolume=m.volume;lastFolder=FolderUtils.normalize(m.relativePath);processed++;}
                 cb.onProgress(processed,Math.max(processed,total));
             }
@@ -165,6 +166,7 @@ public final class MediaScanner {
                         +folder.where()+" AND id>? ORDER BY id LIMIT 128",folder.args(after));
                 if(rows.isEmpty())break;
                 sidecar.prepareScanBatch(rows);
+                preflightMetadata(rows);
                 for(Models.MediaItem item:rows){
                     check();
                     if(item.size<=0)item.size=MediaDetails.repairSize(context,db,item);
@@ -223,22 +225,46 @@ public final class MediaScanner {
             if(c==null)throw new IOException("无法核对系统媒体索引");
             while(c.moveToNext()){check();accessible.add(ContentUris.withAppendedId(collection,c.getLong(0)).toString());}
         }
-        synchronized(SidecarManager.LOCK){
-            sql.beginTransaction();
-            try(Cursor previous=sql.rawQuery("SELECT id,uri,offline,relative_path FROM media WHERE volume=? AND is_video=? "
-                    +"AND deleted=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",collection+"/%"})){
-                while(previous.moveToNext()){
-                    check();
-                    if(transfers.protects(previous.getLong(0)))continue;
-                    boolean offline=!accessible.contains(previous.getString(1));
-                    if(offline==(previous.getInt(2)!=0))continue;
-                    if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
-                    sql.execSQL("UPDATE media SET offline=? WHERE id=?",new Object[]{offline?1:0,previous.getLong(0)});
-                }
-                sql.setTransactionSuccessful();
-            }finally{sql.endTransaction();}
+        List<Long> toOffline=new ArrayList<>();
+        List<Long> toOnline=new ArrayList<>();
+        try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,offline,relative_path FROM media WHERE volume=? AND is_video=? "
+                +"AND deleted=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",collection+"/%"})){
+            while(previous.moveToNext()){
+                check();
+                long id=previous.getLong(0);
+                boolean offline=!accessible.contains(previous.getString(1));
+                if(offline==(previous.getInt(2)!=0))continue;
+                if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
+                if(offline)toOffline.add(id);else toOnline.add(id);
+            }
+        }
+        if(!toOffline.isEmpty()||!toOnline.isEmpty()){
+            synchronized(SidecarManager.LOCK){
+                sql.beginTransactionNonExclusive();
+                try{
+                    batchUpdateOffline(sql,toOffline,1);
+                    batchUpdateOffline(sql,toOnline,0);
+                    sql.setTransactionSuccessful();
+                }finally{sql.endTransaction();}
+            }
         }
         return affected==null?accessible.size():found;
+    }
+    private void batchUpdateOffline(SQLiteDatabase sql,List<Long> ids,int offline)throws Exception{
+        for(int off=0;off<ids.size();off+=256){
+            check();
+            int end=Math.min(ids.size(),off+256);
+            List<Long> chunk=new ArrayList<>(end-off);
+            for(int i=off;i<end;i++){
+                long id=ids.get(i);
+                if(!transfers.protects(id))chunk.add(id);
+            }
+            if(chunk.isEmpty())continue;
+            Object[] args=new Object[chunk.size()+1];
+            args[0]=offline;
+            for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
+            sql.execSQL("UPDATE media SET offline=? WHERE id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
+        }
     }
     boolean readableNow(Models.MediaItem m)throws Exception{
         File local=new File(m.path);
@@ -356,6 +382,28 @@ public final class MediaScanner {
         Uri uri=Uri.parse(m.uri);
         if("file".equals(uri.getScheme())&&m.path!=null)return new FileInputStream(m.path);
         return context.getContentResolver().openInputStream(uri);
+    }
+    private static final java.util.concurrent.ExecutorService PREFLIGHT_POOL=java.util.concurrent.Executors.newFixedThreadPool(3,r->{
+        Thread t=new Thread(r,"Scanner-Preflight");t.setDaemon(true);return t;
+    });
+    private void preflightMetadata(List<Models.MediaItem> rows){
+        if(rows.size()<16)return;
+        List<java.util.concurrent.Future<?>> tasks=new ArrayList<>(3);
+        int chunk=(rows.size()+2)/3;
+        for(int start=0;start<rows.size();start+=chunk){
+            final int from=start,to=Math.min(rows.size(),start+chunk);
+            tasks.add(PREFLIGHT_POOL.submit(()->{
+                for(int i=from;i<to;i++){
+                    if(cancelled||Thread.currentThread().isInterrupted())return;
+                    Models.MediaItem m=rows.get(i);
+                    if(m.size<=0&&m.path!=null){
+                        File f=new File(m.path);
+                        if(f.isFile())m.size=f.length();
+                    }
+                }
+            }));
+        }
+        for(java.util.concurrent.Future<?> f:tasks){try{f.get();}catch(Exception ignored){}}
     }
     void readExif(Models.MediaItem m){
         if(m.metadataRead)return;

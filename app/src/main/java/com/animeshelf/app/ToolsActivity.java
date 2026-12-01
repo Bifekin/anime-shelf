@@ -36,7 +36,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         button("主题","light".equals(theme)?"浅色":"system".equals(theme)?"跟随系统":"深色",()->new AlertDialog.Builder(this).setTitle("主题").setItems(new String[]{"深色","浅色","跟随系统"},(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("清理缩略图缓存","释放缓存空间，缩略图会按需重新生成",()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,"已清理，缩略图会按需重建");});
-        section("帮助");button("APP 指南","操作用法、XMP 元数据、文件整理与备份规则",()->startActivity(new Intent(this,AppGuideActivity.class)));
+        section("帮助与诊断");
+        button("APP 指南","操作用法、XMP 元数据、文件整理与备份规则",()->startActivity(new Intent(this,AppGuideActivity.class)));
+        button("诊断与崩溃日志",diagnosticsSummary(),this::showDiagnostics);
         body.addView(SettingsUi.note(this,"次元相册 "+BuildConfig.VERSION_NAME+"\n标签、评分和收藏保存在同名 XMP；相册结构与规则使用图库备份。"));
         setContentView(page);SettingsUi.chrome(this,page);
     }
@@ -55,6 +57,44 @@ public class ToolsActivity extends BaseGalleryActivity {
         description.setTextSize(13);
         description.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));
         body.addView(description);
+    }
+    private String diagnosticsSummary(){
+        java.io.File dir=new java.io.File(getFilesDir(),"crashes");
+        java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
+        int count=logs==null?0:logs.length;
+        return count==0?"暂无异常或卡顿记录":"已记录 "+count+" 份离线崩溃/卡顿诊断日志";
+    }
+    private void showDiagnostics(){
+        java.io.File dir=new java.io.File(getFilesDir(),"crashes");
+        java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
+        if(logs==null||logs.length==0){
+            Ui.toast(this,"当前没有异常或 ANR 日志");
+            return;
+        }
+        java.util.Arrays.sort(logs,java.util.Comparator.comparingLong(java.io.File::lastModified).reversed());
+        StringBuilder preview=new StringBuilder();
+        try{
+            byte[] raw=java.nio.file.Files.readAllBytes(logs[0].toPath());
+            String text=new String(raw,java.nio.charset.StandardCharsets.UTF_8);
+            preview.append(text.length()>1800?text.substring(0,1800)+"\n…":text);
+        }catch(Exception e){
+            preview.append("无法读取日志: ").append(e.getMessage());
+        }
+        DisplayOptions.plain(new AlertDialog.Builder(this)
+                .setTitle("最近诊断日志 ("+logs[0].getName()+")")
+                .setMessage(preview.toString())
+                .setPositiveButton("复制日志",(d,w)->{
+                    android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",preview.toString()));
+                    Ui.toast(this,"已复制到剪贴板");
+                })
+                .setNeutralButton("清空",(d,w)->{
+                    for(java.io.File f:logs)f.delete();
+                    Ui.toast(this,"已清空诊断日志");
+                    home();
+                })
+                .setNegativeButton("关闭",null)
+                .show());
     }
     void backupHome(){backupPage=true;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);

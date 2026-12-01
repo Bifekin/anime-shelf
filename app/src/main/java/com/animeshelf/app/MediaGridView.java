@@ -16,6 +16,9 @@ public final class MediaGridView extends GridView {
     private List<MediaSections.Row> rows=Collections.emptyList();private long version=-1;private IntConsumer clicked;SelectionDrag drag;
     private BiConsumer<String,View> groupAction;
     private GestureDetector groupGestures;
+    private ScaleGestureDetector pinchDetector;
+    private float pinchAccumulator=1f;
+    private boolean pinching;
     private boolean groupTouch;
     private String pressedGroup;
     interface Prefix {int count();View view(int position,View recycled,ViewGroup parent);}
@@ -27,12 +30,43 @@ public final class MediaGridView extends GridView {
     void setPrefix(Prefix value){prefix=value;adapter.notifyDataSetChanged();}
     int prefixCount(){return firstWindow&&prefixVisible&&prefix!=null?prefix.count():0;}
     boolean hasPrefix(){return prefixCount()>0;}
-    public MediaGridView(Context c){this(c,null);}public MediaGridView(Context c,AttributeSet attrs){super(c,attrs);super.setNumColumns(1);setStretchMode(STRETCH_COLUMN_WIDTH);setVerticalSpacing(Ui.dp(c,2));setClipToPadding(false);}
+    public MediaGridView(Context c){this(c,null);}
+    public MediaGridView(Context c,AttributeSet attrs){
+        super(c,attrs);
+        super.setNumColumns(1);
+        setStretchMode(STRETCH_COLUMN_WIDTH);
+        setVerticalSpacing(Ui.dp(c,2));
+        setClipToPadding(false);
+        pinchDetector=new ScaleGestureDetector(c,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+            @Override public boolean onScaleBegin(ScaleGestureDetector d){pinchAccumulator=1f;pinching=true;return true;}
+            @Override public boolean onScale(ScaleGestureDetector d){
+                pinchAccumulator*=d.getScaleFactor();
+                if(pinchAccumulator>1.24f&&columns>2){
+                    pinchAccumulator=1f;
+                    stepPinchColumns(columns-1);
+                }else if(pinchAccumulator<0.80f&&columns<6){
+                    pinchAccumulator=1f;
+                    stepPinchColumns(columns+1);
+                }
+                return true;
+            }
+            @Override public void onScaleEnd(ScaleGestureDetector d){pinching=false;pinchAccumulator=1f;}
+        });
+    }
+    private void stepPinchColumns(int next){
+        long[] anchor=scrollAnchor();
+        columns=next;
+        getContext().getSharedPreferences("display",0).edit().putInt("columns",next).apply();
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if(media!=null)media.refreshDisplayPrefs();
+        rebuild();
+        restoreAnchor(anchor);
+    }
     final DataSetObserver observer=new DataSetObserver(){@Override public void onChanged(){if(media!=null&&version!=media.dataVersion){version=media.dataVersion;rebuild();}else refreshSelection();}};
     public void setMediaAdapter(MediaAdapter value){if(media!=null)media.unregisterDataSetObserver(observer);media=value;media.registerDataSetObserver(observer);super.setAdapter(adapter);rebuild();}
     public MediaAdapter mediaAdapter(){return media;}
     public int mediaColumns(){return columns;}
-    public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);rebuild();restoreAnchor(anchor);}
+    public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);if(media!=null)media.refreshDisplayPrefs();rebuild();restoreAnchor(anchor);}
     public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
     public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
     void setOnGroupLongClickListener(BiConsumer<String,View> action){
@@ -61,7 +95,23 @@ public final class MediaGridView extends GridView {
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
     void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
     void refreshSelection(){
-        if(media==null)return;for(int row=0;row<getChildCount();row++){View view=getChildAt(row);if(!(view instanceof LinearLayout))continue;LinearLayout line=(LinearLayout)view;for(int col=0;col<line.getChildCount();col++){View cell=line.getChildAt(col);if(!(cell.getTag() instanceof Long))continue;View overlay=cell.findViewById(R.id.selectionOverlay);boolean selected=media.isSelectionMode()&&media.isSelected((Long)cell.getTag());cell.setSelected(selected);cell.setActivated(selected);if(overlay!=null)overlay.setVisibility(selected?VISIBLE:GONE);}}
+        if(media==null)return;
+        boolean active=media.isSelectionMode();
+        for(int row=0;row<getChildCount();row++){
+            View view=getChildAt(row);
+            if(!(view instanceof LinearLayout))continue;
+            LinearLayout line=(LinearLayout)view;
+            for(int col=0;col<line.getChildCount();col++){
+                View cell=line.getChildAt(col);
+                Object idTag=cell.getTag();
+                if(!(idTag instanceof Long))continue;
+                Object holderTag=cell.getTag(R.id.image);
+                View overlay=holderTag instanceof MediaAdapter.CellHolder?((MediaAdapter.CellHolder)holderTag).overlay:cell.findViewById(R.id.selectionOverlay);
+                boolean selected=active&&media.isSelected((Long)idTag);
+                cell.setSelected(selected);cell.setActivated(selected);
+                if(overlay!=null)overlay.setVisibility(selected?VISIBLE:GONE);
+            }
+        }
     }
     int firstMediaRowStartAtOrAfter(int minimum){
         for(MediaSections.Row row:rows)if(!row.header&&row.start>=minimum)return row.start;
@@ -158,6 +208,15 @@ public final class MediaGridView extends GridView {
             }
             return true;
         }
+        if(pinchDetector!=null&&event.getPointerCount()>=2&&(drag==null||!drag.active)&&(fastScroll==null||!fastScroll.dragging())){
+            pinchDetector.onTouchEvent(event);
+            if(pinching){
+                MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);cancel.recycle();
+                return true;
+            }
+        }
+        if(pinching&&(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)){pinching=false;return true;}
         if(fastScroll!=null&&fastScroll.touch(event))return true;
         if(drag!=null&&drag.touch(event)){MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();return true;}return super.dispatchTouchEvent(event);
     }
@@ -187,6 +246,16 @@ public final class MediaGridView extends GridView {
             setLongClickable(canHold);
         }
     }
+    private final View.OnClickListener cellClick=v->{
+        Object tag=v.getTag(R.id.mediaFilename);
+        if(clicked!=null&&tag instanceof Integer)clicked.accept((Integer)tag);
+    };
+    private final View.OnLongClickListener cellLongClick=v->{
+        Object tag=v.getTag(R.id.mediaFilename);
+        if(drag==null||!(tag instanceof Integer))return false;
+        drag.begin((Integer)tag);
+        return true;
+    };
     final class Rows extends BaseAdapter{
         public int getCount(){return prefixCount()+rows.size();}public MediaSections.Row getItem(int position){return position<prefixCount()?null:rows.get(position-prefixCount());}public long getItemId(int position){if(position<0||position>=getCount())return AdapterView.INVALID_ROW_ID;if(position<prefixCount())return Long.MIN_VALUE/2+position;MediaSections.Row row=getItem(position);return row.header?Long.MIN_VALUE+position:media.getItem(row.start).id;}
         public int getViewTypeCount(){return 3;}public int getItemViewType(int position){return position<prefixCount()?2:getItem(position).header?0:1;}public boolean areAllItemsEnabled(){return false;}public boolean isEnabled(int position){return position>=prefixCount()&&(!getItem(position).header||groupAction!=null);}
@@ -199,12 +268,40 @@ public final class MediaGridView extends GridView {
                 return header;
             }
             LinearLayout line=recycled instanceof LinearLayout&&!(recycled instanceof GroupHeader)?(LinearLayout)recycled:new LinearLayout(getContext());
-            int gap=Ui.dp(getContext(),2),side=mediaSide();line.setPadding(0,0,0,0);line.setBackgroundColor(android.graphics.Color.TRANSPARENT);line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
+            int gap=Ui.dp(getContext(),2),side=mediaSide();
+            line.setPadding(0,0,0,0);
+            line.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            ViewGroup.LayoutParams rlp=line.getLayoutParams();
+            if(!(rlp instanceof AbsListView.LayoutParams)||rlp.height!=side){
+                line.setLayoutParams(new AbsListView.LayoutParams(-1,side));
+            }
             if(line.getChildCount()!=columns)line.removeAllViews();
-            for(int col=0;col<columns;col++){int index=value.start+col;View old=line.getChildCount()>col?line.getChildAt(col):null;View cell;
-                if(index<value.end){cell=media.getView(index,old instanceof android.widget.FrameLayout?old:null,MediaGridView.this);final int mediaIndex=index;cell.setVisibility(VISIBLE);cell.setOnClickListener(v->{if(clicked!=null)clicked.accept(mediaIndex);});cell.setOnLongClickListener(v->{if(drag==null)return false;drag.begin(mediaIndex);return true;});}
-                else{cell=old==null?new View(getContext()):old;cell.setVisibility(INVISIBLE);cell.setOnClickListener(null);cell.setOnLongClickListener(null);}
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,side,1);if(col<columns-1)lp.rightMargin=gap;cell.setLayoutParams(lp);if(cell!=old){if(old!=null)line.removeViewAt(col);line.addView(cell,col);} }
+            for(int col=0;col<columns;col++){
+                int index=value.start+col;
+                View old=line.getChildCount()>col?line.getChildAt(col):null;
+                View cell;
+                if(index<value.end){
+                    cell=media.getView(index,old instanceof android.widget.FrameLayout?old:null,MediaGridView.this);
+                    cell.setTag(R.id.mediaFilename,index);
+                    cell.setVisibility(VISIBLE);
+                    cell.setOnClickListener(cellClick);
+                    cell.setOnLongClickListener(cellLongClick);
+                }else{
+                    cell=old==null?new View(getContext()):old;
+                    cell.setTag(R.id.mediaFilename,null);
+                    cell.setVisibility(INVISIBLE);
+                    cell.setOnClickListener(null);
+                    cell.setOnLongClickListener(null);
+                }
+                int rightMargin=col<columns-1?gap:0;
+                ViewGroup.LayoutParams existingLp=cell.getLayoutParams();
+                if(!(existingLp instanceof LinearLayout.LayoutParams)||existingLp.height!=side||((LinearLayout.LayoutParams)existingLp).rightMargin!=rightMargin){
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,side,1);
+                    lp.rightMargin=rightMargin;
+                    cell.setLayoutParams(lp);
+                }
+                if(cell!=old){if(old!=null)line.removeViewAt(col);line.addView(cell,col);}
+            }
             return line;
         }
     }

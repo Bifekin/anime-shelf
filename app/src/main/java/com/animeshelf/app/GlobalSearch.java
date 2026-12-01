@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import java.util.*;
+import java.util.concurrent.*;
 
 final class GlobalSearch {
     private static final String LIVE="m.deleted=0 AND m.excluded=0";
@@ -23,6 +24,9 @@ final class GlobalSearch {
             +"||CASE WHEN NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id) THEN ' 无标签' ELSE '' END"
             +"||CASE WHEN EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')"
             +" THEN ' 待保存元数据' ELSE '' END";
+
+    private static final ExecutorService SUMMARY_POOL = Executors.newFixedThreadPool(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())));
 
     enum Category {
         FILES("文件名","匹配媒体文件名", "m.name"+LIKE),
@@ -63,6 +67,49 @@ final class GlobalSearch {
                 +"created INTEGER NOT NULL,PRIMARY KEY(token,media_id))");
         sql.execSQL("CREATE INDEX IF NOT EXISTS idx_global_search_media_id ON global_search_media(media_id)");
         sql.execSQL("CREATE INDEX IF NOT EXISTS idx_global_search_created ON global_search_media(created)");
+        ensureFts5(sql);
+    }
+
+    private static void ensureFts5(SQLiteDatabase sql){
+        try{
+            boolean existed=false;
+            try(Cursor c=sql.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_fts'",null)){
+                existed=c.moveToFirst();
+            }
+            if(!existed){
+                sql.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5("
+                        +"name,relative_path,path,content='media',content_rowid='id',tokenize='trigram')");
+                sql.execSQL("INSERT INTO media_fts(media_fts) VALUES('rebuild')");
+            }
+            sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_fts_ai AFTER INSERT ON media BEGIN "
+                    +"INSERT INTO media_fts(rowid,name,relative_path,path) VALUES(new.id,new.name,new.relative_path,new.path); END");
+            sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_fts_ad AFTER DELETE ON media BEGIN "
+                    +"INSERT INTO media_fts(media_fts,rowid,name,relative_path,path) VALUES('delete',old.id,old.name,old.relative_path,old.path); END");
+            sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_fts_au AFTER UPDATE OF name,relative_path,path ON media BEGIN "
+                    +"INSERT INTO media_fts(media_fts,rowid,name,relative_path,path) VALUES('delete',old.id,old.name,old.relative_path,old.path);"
+                    +"INSERT INTO media_fts(rowid,name,relative_path,path) VALUES(new.id,new.name,new.relative_path,new.path); END");
+        }catch(Exception ignored){
+            // Fall back cleanly on older SQLite builds without FTS5 trigram tokenizer.
+        }
+    }
+
+    static boolean hasFts5(SQLiteDatabase sql){
+        try(Cursor c=sql.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_fts'",null)){
+            return c.moveToFirst();
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+
+    static String ftsTrigramQuery(String term){
+        if(term==null)return null;
+        String clean=term.trim();
+        if(clean.length()<3)return null;
+        for(int i=0;i<clean.length();i++){
+            char ch=clean.charAt(i);
+            if(ch=='"'||ch=='*'||ch=='%'||ch=='_'||ch=='\\'||Character.isISOControl(ch))return null;
+        }
+        return "\""+clean+"\"";
     }
 
     static Map<Category,Integer> summaries(AppDatabase db,String term){
@@ -71,25 +118,50 @@ final class GlobalSearch {
 
     static Map<Category,Integer> summaries(AppDatabase db,String term,CancellationSignal cancellation){
         checkCanceled(cancellation);
-        Map<Category,Integer> results=new LinkedHashMap<>();
         String pattern=pattern(term);
         SQLiteDatabase sql=db.getReadableDatabase();
-        for(Category category:Category.values()){
-            checkCanceled(cancellation);
-            int count;
-            if(category==Category.SMART_ALBUMS){
-                Set<Long> ids=new HashSet<>();
-                collectSmartMatches(db,sql,pattern,cancellation,ids);
-                count=ids.size();
-            }else{
-                SmartRule.Sql filter=predicate(category,term,pattern);
-                if(filter==null)continue;
+        boolean useFts=hasFts5(sql)&&ftsTrigramQuery(term)!=null;
+        String ftsTerm=useFts?ftsTrigramQuery(term):null;
+
+        Category[] cats=Category.values();
+        List<Future<Integer>> futures=new ArrayList<>(cats.length);
+        for(Category category:cats){
+            futures.add(SUMMARY_POOL.submit(()->{
+                checkCanceled(cancellation);
+                if(category==Category.SMART_ALBUMS){
+                    Set<Long> ids=new HashSet<>();
+                    collectSmartMatches(db,sql,pattern,cancellation,ids);
+                    return ids.size();
+                }
+                SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
+                if(filter==null)return 0;
                 try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
                         filter.args.toArray(new String[0]),cancellation)){
-                    count=c.moveToFirst()?c.getInt(0):0;
+                    return c.moveToFirst()?c.getInt(0):0;
                 }
+            }));
+        }
+
+        Map<Category,Integer> results=new LinkedHashMap<>();
+        try{
+            for(int i=0;i<cats.length;i++){
+                checkCanceled(cancellation);
+                int count;
+                try{
+                    count=futures.get(i).get();
+                }catch(ExecutionException ex){
+                    Throwable cause=ex.getCause();
+                    if(cause instanceof OperationCanceledException)throw (OperationCanceledException)cause;
+                    if(cause instanceof RuntimeException)throw (RuntimeException)cause;
+                    throw new RuntimeException(cause);
+                }catch(InterruptedException ie){
+                    Thread.currentThread().interrupt();
+                    throw new OperationCanceledException();
+                }
+                if(count>0)results.put(cats[i],count);
             }
-            if(count>0)results.put(category,count);
+        }finally{
+            for(Future<Integer> f:futures)f.cancel(true);
         }
         checkCanceled(cancellation);
         return results;
@@ -103,6 +175,7 @@ final class GlobalSearch {
         checkCanceled(cancellation);
         SQLiteDatabase sql=db.getWritableDatabase();
         String token=UUID.randomUUID().toString(),pattern=pattern(term);
+        String ftsTerm=hasFts5(sql)?ftsTrigramQuery(term):null;
         long now=System.currentTimeMillis();
         sql.beginTransactionNonExclusive();
         try{
@@ -112,7 +185,7 @@ final class GlobalSearch {
                 if(category==Category.SMART_ALBUMS){
                     collectSmartMatches(db,sql,pattern,cancellation,ids);
                 }else{
-                    SmartRule.Sql filter=predicate(category,term,pattern);
+                    SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
                     if(filter!=null)collectMatches(sql,filter,cancellation,ids);
                 }
             }
@@ -133,10 +206,20 @@ final class GlobalSearch {
         db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
     }
 
-    private static SmartRule.Sql predicate(Category category,String term,String pattern){
+    private static SmartRule.Sql predicate(Category category,String term,String pattern,String ftsTerm){
         if(category==Category.MODELS){
             String filter=models(term);
             return filter==null?null:new SmartRule.Sql(filter,Collections.emptyList());
+        }
+        if(ftsTerm!=null&&category==Category.FILES){
+            return new SmartRule.Sql(
+                    "m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name"+LIKE,
+                    Arrays.asList(ftsTerm,pattern));
+        }
+        if(ftsTerm!=null&&category==Category.PATHS){
+            return new SmartRule.Sql(
+                    "m.id IN(SELECT rowid FROM media_fts WHERE media_fts MATCH ?) AND "+category.predicate,
+                    Arrays.asList(ftsTerm,pattern,pattern,pattern));
         }
         return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
     }
@@ -151,7 +234,6 @@ final class GlobalSearch {
         }
         for(long id:albums){
             checkCanceled(cancellation);
-            // Execute rules with their own bind indexes. A scoped rule may reuse slots such as ?1.
             collectMatches(sql,AlbumRules.sql(db,id),cancellation,ids);
         }
     }

@@ -151,7 +151,12 @@ final class ImageSearchIndex {
             statement.bindLong(12, item.width);
             statement.bindLong(13, item.height);
             if (taskToken!=null) statement.bindString(14,taskToken);
-            return statement.executeInsert() != -1;
+            boolean saved = statement.executeInsert() != -1;
+            if (saved && BuildConfig.IMAGE_SEARCH) {
+                try { Class.forName("com.animeshelf.app.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
+                catch (Throwable ignored) {}
+            }
+            return saved;
         }
     }
 

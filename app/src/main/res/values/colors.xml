@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ink">#1B1B1B</color>
-    <color name="surface">#242424</color>
-    <color name="surface2">#303030</color>
-    <color name="text">#F2F3F7</color>
-    <color name="muted">#9AA3B5</color>
-    <color name="recommendation_confidence">#A7AAAE</color>
-    <color name="accent">#9DAFFF</color>
-    <color name="accent2">#B4C2FF</color>
-    <color name="line">#3A3A3A</color>
-    <color name="toolbar">#3F51B5</color>
+    <color name="ink">#101218</color>
+    <color name="surface">#1A1E28</color>
+    <color name="surface2">#242A38</color>
+    <color name="text">#F1F5F9</color>
+    <color name="muted">#94A3B8</color>
+    <color name="recommendation_confidence">#A7B0C0</color>
+    <color name="accent">#8BA4FF</color>
+    <color name="accent2">#A5B9FF</color>
+    <color name="line">#2B3242</color>
+    <color name="toolbar">#283566</color>
 
-    <color name="dialog_panel">#404040</color>
-    <color name="dialog_action">#80CBC4</color>
-    <color name="popup_panel">#363636</color>
-    <color name="settings_background">#2D2D2D</color>
-    <color name="settings_secondary">#BDBDBD</color>
-    <color name="tag_outline">#858585</color>
-    <color name="tag_state_text">#C4C4C4</color>
-    <color name="tag_partial_fill">#404040</color>
-    <color name="tag_selected_fill">#404DA8</color>
-    <color name="tag_selected_dash">#C1C7F0</color>
+    <color name="dialog_panel">#1E2330</color>
+    <color name="dialog_action">#7DD3FC</color>
+    <color name="popup_panel">#202634</color>
+    <color name="settings_background">#141821</color>
+    <color name="settings_secondary">#94A3B8</color>
+    <color name="tag_outline">#64748B</color>
+    <color name="tag_state_text">#CBD5E1</color>
+    <color name="tag_partial_fill">#334155</color>
+    <color name="tag_selected_fill">#3B4CC0</color>
+    <color name="tag_selected_dash">#C7D2FE</color>
 </resources>

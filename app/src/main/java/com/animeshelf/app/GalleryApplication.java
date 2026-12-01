@@ -1,7 +1,163 @@
 package com.animeshelf.app;
+
+import android.app.Activity;
 import android.app.Application;
+import android.content.ComponentCallbacks2;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Debug;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.StrictMode;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public class GalleryApplication extends Application {
-    final TaskFeedback taskFeedback=new TaskFeedback(this);
-    @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=TRIM_MEMORY_RUNNING_LOW)ThumbnailLoader.trim();}
-    @Override public void onLowMemory(){super.onLowMemory();ThumbnailLoader.trim();}
+    private static final int MAX_CRASH_LOGS = 10;
+    private static final long ANR_TIMEOUT_MS = 4_000L;
+    final TaskFeedback taskFeedback = new TaskFeedback(this);
+    private volatile int startedActivities;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        installCrashLogger();
+        installForegroundTracking();
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .penaltyLog()
+                    .build());
+            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectLeakedSqlLiteObjects()
+                    .penaltyLog()
+                    .build());
+            installAnrWatchdog();
+        }
+    }
+
+    private void installForegroundTracking() {
+        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+            @Override public void onActivityStarted(Activity activity) { startedActivities++; }
+            @Override public void onActivityStopped(Activity activity) { startedActivities = Math.max(0, startedActivities - 1); }
+            @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
+            @Override public void onActivityResumed(Activity activity) {}
+            @Override public void onActivityPaused(Activity activity) {}
+            @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+            @Override public void onActivityDestroyed(Activity activity) {}
+        });
+    }
+
+    private void installAnrWatchdog() {
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        Thread watchdog = new Thread(() -> {
+            final AtomicBoolean responded = new AtomicBoolean(false);
+            final Runnable ping = () -> responded.set(true);
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(ANR_TIMEOUT_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (startedActivities <= 0 || Debug.isDebuggerConnected()) continue;
+                responded.set(false);
+                mainHandler.post(ping);
+                try {
+                    Thread.sleep(ANR_TIMEOUT_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (!responded.get() && startedActivities > 0 && !Debug.isDebuggerConnected()) {
+                    writeMainThreadStallLog();
+                }
+            }
+        }, "AnrWatchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+    }
+
+    private void writeMainThreadStallLog() {
+        Thread main = Looper.getMainLooper().getThread();
+        StringBuilder sb = new StringBuilder();
+        sb.append("main_thread_stall_ms=").append(ANR_TIMEOUT_MS).append('\n');
+        for (StackTraceElement el : main.getStackTrace()) {
+            sb.append("  at ").append(el).append('\n');
+        }
+        writeDiagnosticFile("anr-", sb.toString());
+    }
+
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                writeCrashLog(thread, throwable);
+            } catch (Throwable ignored) {
+            }
+            if (previous != null) {
+                previous.uncaughtException(thread, throwable);
+            }
+        });
+    }
+
+    private void writeCrashLog(Thread thread, Throwable throwable) {
+        StringWriter sw = new StringWriter();
+        throwable.printStackTrace(new PrintWriter(sw));
+        String body = "thread=" + (thread == null ? "unknown" : thread.getName()) + "\n\n" + sw;
+        writeDiagnosticFile("crash-", body);
+    }
+
+    private void writeDiagnosticFile(String prefix, String body) {
+        File dir = new File(getFilesDir(), "crashes");
+        if (!dir.exists() && !dir.mkdirs()) return;
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(new Date());
+        File out = new File(dir, prefix + stamp + ".log");
+        String report = "time=" + stamp
+                + "\nversion=" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
+                + "\nschema=" + AppDatabase.DB_VERSION
+                + "\nsdk=" + Build.VERSION.SDK_INT + " (" + Build.MANUFACTURER + " " + Build.MODEL + ")"
+                + "\n" + body;
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            fos.write(report.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+        File[] logs = dir.listFiles((d, name) -> name.endsWith(".log"));
+        if (logs != null && logs.length > MAX_CRASH_LOGS) {
+            Arrays.sort(logs, Comparator.comparingLong(File::lastModified));
+            for (int i = 0; i < logs.length - MAX_CRASH_LOGS; i++) {
+                logs[i].delete();
+            }
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        ThumbnailLoader.trim(level);
+        if (BuildConfig.AUTO_TAG && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            try {
+                Class.forName("com.animeshelf.app.ImageSearchModel")
+                        .getDeclaredMethod("releaseIdle")
+                        .invoke(null);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        ThumbnailLoader.trim();
+    }
 }

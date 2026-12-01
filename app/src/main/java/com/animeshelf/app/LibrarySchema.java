@@ -27,6 +27,12 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_identity ON media(volume COLLATE NOCASE,folder_key,name,offline,deleted,size,date_modified)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_metadata_scan ON media(volume,folder_key,id) WHERE deleted=0 AND excluded=0 AND offline=0");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_modified ON media(deleted,excluded,offline,date_modified DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_taken ON media(deleted,excluded,offline,date_taken DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_size ON media(deleted,excluded,offline,size DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_rating ON media(deleted,excluded,offline,rating DESC,date_modified DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_name ON media(deleted,excluded,offline,sort_name COLLATE BINARY,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
         db.execSQL("CREATE TABLE IF NOT EXISTS library_settings(key TEXT PRIMARY KEY,value TEXT)");
@@ -53,6 +59,8 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,spec TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at INTEGER NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,undone INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS file_journal(id INTEGER PRIMARY KEY AUTOINCREMENT,media_id INTEGER,operation TEXT,status TEXT,source TEXT,destination TEXT,payload TEXT)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_in_progress ON file_journal(status) WHERE status IN('STAGING','COMMITTED','PURGING')");
         db.execSQL("CREATE TABLE IF NOT EXISTS scan_state(volume TEXT PRIMARY KEY,version TEXT,generation INTEGER DEFAULT 0)");
         String guard="(SELECT value FROM library_settings WHERE key='sync_import')='0'";
         // Avoid a conflict entirely: SQLite propagates an outer REPLACE policy into triggers.

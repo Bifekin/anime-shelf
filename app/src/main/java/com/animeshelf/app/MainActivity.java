@@ -97,6 +97,7 @@ public class MainActivity extends BaseGalleryActivity {
         toolbarIcon(R.id.btnView,"grid","展示方式",this::viewCurrent);
         findViewById(R.id.topBadge).setOnClickListener(v->moreCurrent());
         toolbarIcon(R.id.btnAlbumAdd,"add","新建相册",()->{if(albumBrowser!=null)albumBrowser.createMenu();});
+        bindBottomNav();
         getWindow().setStatusBarColor(getColor(R.color.toolbar));
         getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
@@ -144,7 +145,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private void startupControls(boolean enabled){
-        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd})
+        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabSearch})
             findViewById(id).setEnabled(enabled);
     }
 
@@ -257,6 +258,31 @@ public class MainActivity extends BaseGalleryActivity {
         else if(tagBrowser!=null)tagBrowser.more();
         else if(folderBrowser!=null&&!folderBrowser.nested)folderBrowser.more();
     }
+    private void bindBottomNav(){
+        View all=findViewById(R.id.navTabAll),folders=findViewById(R.id.navTabFolders),
+                albums=findViewById(R.id.navTabAlbums),tags=findViewById(R.id.navTabTags),
+                searchTab=findViewById(R.id.navTabSearch);
+        if(all!=null)all.setOnClickListener(v->{filter="all";showSection(0);});
+        if(folders!=null)folders.setOnClickListener(v->showSection(3));
+        if(albums!=null)albums.setOnClickListener(v->showSection(1));
+        if(tags!=null)tags.setOnClickListener(v->showSection(2));
+        if(searchTab!=null)searchTab.setOnClickListener(v->startActivity(new Intent(this,GlobalSearchActivity.class)));
+    }
+    private void updateBottomNav(int activeTab){
+        int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabSearch};
+        int[] mapped={0,3,1,2,-1};
+        int activeColor=getColor(R.color.accent);
+        int mutedColor=getColor(R.color.muted);
+        for(int i=0;i<ids.length;i++){
+            TextView tv=findViewById(ids[i]);
+            if(tv==null)continue;
+            boolean active=(mapped[i]==activeTab)||(mapped[i]==3&&activeTab==4);
+            tv.setTextColor(active?activeColor:mutedColor);
+            tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
+            tv.setBackgroundResource(active?R.drawable.bg_nav_pill:0);
+            tv.setSelected(active);
+        }
+    }
     void showSection(int index){
         MediaBrowseUi.saveAction(this,false);
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
@@ -275,6 +301,7 @@ public class MainActivity extends BaseGalleryActivity {
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
         title.setText(new String[]{"全部媒体","相册","标签组","文件夹","嵌套文件夹","评分","模型推荐标签"}[index]);
+        updateBottomNav(index);
         if(foreground)StartupView.home(this,selectedNavigation());
         if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else if(index==5)showRatings();else{
             modelRecommendations=new ModelRecommendationBrowser(this);

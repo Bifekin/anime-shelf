@@ -60,7 +60,7 @@ public final class LibraryQuery {
                     if(!descendants)w+=" AND COALESCE(m.relative_path,'')=''";
                 }else{
                     w+=" AND (m.folder_key=?";a.add(path);
-                    if(descendants){w+=" OR instr(m.folder_key,?)=1";a.add(path+"/");}
+                    if(descendants){w+=" OR (m.folder_key>=? AND m.folder_key<?)";a.add(path+"/");a.add(path+"0");}
                     w+=")";
                     if("未分类".equals(path))w+=" AND COALESCE(m.relative_path,'')<>''";
                 }
@@ -102,11 +102,22 @@ public final class LibraryQuery {
             case "offline":w+=" AND m.offline=1";break;
             case "large":w+=" AND m.size>=20971520";break;
         }
+        String ftsText=db!=null?GlobalSearch.ftsTrigramQuery(text):null;
+        boolean ftsReady=db!=null&&(ftsText!=null||GlobalSearch.ftsTrigramQuery(filename)!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
         if(text!=null&&!text.trim().isEmpty()){
             w+=" AND (m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias LIKE ? ESCAPE '\\'))))";
             for(int i=0;i<4;i++)a.add("%"+escape(text.trim())+"%");
         }
-        if(filename!=null&&!filename.isEmpty()){w+=" AND m.name LIKE ? ESCAPE '\\'";a.add("%"+escape(filename)+"%");}
+        if(filename!=null&&!filename.isEmpty()){
+            String ftsFile=ftsReady?GlobalSearch.ftsTrigramQuery(filename):null;
+            if(ftsFile!=null){
+                w+=" AND m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name LIKE ? ESCAPE '\\'";
+                a.add(ftsFile);
+            }else{
+                w+=" AND m.name LIKE ? ESCAPE '\\'";
+            }
+            a.add("%"+escape(filename)+"%");
+        }
         return new SmartRule.Sql(w,a);
     }
     String order(){

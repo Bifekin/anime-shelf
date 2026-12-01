@@ -86,7 +86,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         controlsVisible=savedInstanceState==null?savedControls:savedInstanceState.getBoolean("controlsVisible",savedControls);
         informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
         image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
-        image.setOnLongClickListener(v->{toggleAllInformation();return true;});showControls(controlsVisible);
+        image.setOnLongClickListener(v->{toggleAllInformation();return true;});
+        image.setOnSwipeUpListener(()->{if(media!=null&&!readOnly())tag();});
+        showControls(controlsVisible);
         videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation);
         if(savedInstanceState!=null){
             videoPlayer.setSpeed(savedInstanceState.getFloat("videoSpeed",1f));
