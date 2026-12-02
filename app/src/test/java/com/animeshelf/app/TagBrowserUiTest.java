@@ -43,6 +43,32 @@ public class TagBrowserUiTest {
             a.showSection(0);assertNull(browser.groupButton.getParent());assertEquals(View.VISIBLE,a.findViewById(R.id.title).getVisibility());
         }
     }
+    @Test public void coldLaunchRemembersGroupWithDefaultStartupAndRecoversFromDeletedGroup()throws Exception{
+        TagGroups groups=new TagGroups(db);
+        long group=groups.create("作品");
+        try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
+            host.get().navigate(NavigationMenu.TAGS);
+            TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
+            drain();
+            PopupWindow popup=browser.chooseGroup();
+            SettingsLayoutTest.text(popup.getContentView(),"作品").performClick();
+            drain();
+            assertEquals(group,browser.group);
+        }
+        try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
+            assertNull(field(host.get(),"tagBrowser"));
+            host.get().navigate(NavigationMenu.TAGS);
+            TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
+            drain();
+            assertEquals(group,browser.group);
+            assertEquals("作品",browser.groupButton.getText().toString());
+            groups.delete(group);
+            browser.reload();
+            drain();
+            assertEquals(TagGroups.ALL,StartupView.lastTagGroup(c));
+        }
+    }
+
     private long sampleMedia(String name){
         Models.MediaItem media=new Models.MediaItem();
         media.name=name;

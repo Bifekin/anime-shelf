@@ -108,7 +108,8 @@ public class MainActivity extends BaseGalleryActivity {
         getWindow().setStatusBarColor(getColor(R.color.toolbar));
         getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
-        if(savedInstanceState!=null){tagGroup=savedInstanceState.getLong("tagGroup",TagGroups.ALL);filter=savedInstanceState.getString("filter","all");query=savedInstanceState.getString("query","");albumSearch=savedInstanceState.getString("albumSearch","");folderSearch=savedInstanceState.getString("folderSearch","");tagSearch=savedInstanceState.getString("tagSearch","");tagSearchVisible=savedInstanceState.getBoolean("tagSearchVisible");}
+        tagGroup=StartupView.lastTagGroup(this);
+        if(savedInstanceState!=null){tagGroup=savedInstanceState.getLong("tagGroup",tagGroup);filter=savedInstanceState.getString("filter","all");query=savedInstanceState.getString("query","");albumSearch=savedInstanceState.getString("albumSearch","");folderSearch=savedInstanceState.getString("folderSearch","");tagSearch=savedInstanceState.getString("tagSearch","");tagSearchVisible=savedInstanceState.getBoolean("tagSearchVisible");}
         if(savedInstanceState!=null)savedFolderSelection=savedInstanceState.getStringArray("folderSelection");
         if(savedInstanceState!=null)savedAlbumSelection=savedInstanceState.getLongArray("albumSelection");
         if(savedInstanceState!=null)albumSearchExpanded=savedInstanceState.getBoolean("albumSearchExpanded",!albumSearch.isEmpty());
@@ -162,7 +163,6 @@ public class MainActivity extends BaseGalleryActivity {
         else{
             int startup=StartupView.destination(this);
             startupGallery=startup==StartupView.LAST?StartupView.lastGallery(this):null;
-            if(startup==StartupView.LAST)tagGroup=StartupView.lastTagGroup(this);
             navigate(startup==StartupView.LAST?StartupView.lastHome(this):startup);
         }
     }
@@ -279,8 +279,10 @@ public class MainActivity extends BaseGalleryActivity {
         if(folders!=null)folders.setOnClickListener(v->showSection(3));
         if(albums!=null)albums.setOnClickListener(v->showSection(1));
         if(tags!=null)tags.setOnClickListener(v->showSection(2));
-        metadata.setOnClickListener(v->MetadataSave.confirm(this));
+        metadata.setOnClickListener(v->navigate(NavigationMenu.PENDING));
         metadata.setContentDescription(getString(R.string.home_update_metadata));
+        TextView badge=findViewById(R.id.metadataShortcutCount);
+        badge.setBackground(Ui.roundRect(getColor(R.color.accent),Ui.dp(this,12)));
         TextView label=findViewById(R.id.metadataShortcutLabel);
         ToolbarIcons.Icon icon=new ToolbarIcons.Icon("metadataUpdate",getColor(R.color.muted));
         int side=Ui.dp(this,20);
@@ -298,7 +300,9 @@ public class MainActivity extends BaseGalleryActivity {
         io.execute(()->{
             long count;
             try {
-                count=MetadataSave.pendingCount(db);
+                LibraryQuery pending=new LibraryQuery();
+                pending.filter="pending";
+                count=pending.count(db);
             } catch(android.database.sqlite.SQLiteException error) {
                 android.util.Log.w("AnimeShelf","Cannot read pending metadata count",error);
                 return;
@@ -306,9 +310,9 @@ public class MainActivity extends BaseGalleryActivity {
             runOnUiThread(()->{
                 if(!foreground||isDestroyed())return;
                 String text=getString(R.string.home_pending_metadata,count);
-                TextView subtitle=findViewById(R.id.metadataShortcutCount);
-                subtitle.setText(text);
-                subtitle.setTextColor(getColor(count>0?R.color.accent:R.color.muted));
+                TextView badge=findViewById(R.id.metadataShortcutCount);
+                badge.setText(LocaleFormat.integer(this,count));
+                badge.setVisibility(count>0?View.VISIBLE:View.GONE);
                 findViewById(R.id.navTabMetadata).setContentDescription(getString(R.string.home_update_metadata)+" · "+text);
             });
         });
@@ -317,13 +321,17 @@ public class MainActivity extends BaseGalleryActivity {
         int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags};
         int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags};
         int[] mapped={0,3,1,2};
+        boolean pending=activeTab==0&&"pending".equals(filter);
+        View metadata=findViewById(R.id.navTabMetadata);
+        metadata.setSelected(pending);
+        metadata.setBackgroundResource(pending?R.drawable.bg_nav_pill:0);
         int activeColor=getColor(R.color.accent);
         int mutedColor=getColor(R.color.muted);
         int iconSize=Ui.dp(this,20);
         for(int i=0;i<ids.length;i++){
             TextView tv=findViewById(ids[i]);
             if(tv==null)continue;
-            boolean active=(mapped[i]==activeTab)||(mapped[i]==3&&activeTab==4);
+            boolean active=!pending&&((mapped[i]==activeTab)||(mapped[i]==3&&activeTab==4));
             int tint=active?activeColor:mutedColor;
             tv.setTextColor(tint);
             tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
