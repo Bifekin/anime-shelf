@@ -218,7 +218,7 @@ public final class MediaGridView extends GridView {
         touchAtEnd=end;
         return rows.get(low).start;
     }
-    private int mediaSide(){
+    int mediaSide(){
         int width=(getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels)-getPaddingLeft()-getPaddingRight();
         return Math.max(Ui.dp(getContext(),40),(width-Ui.dp(getContext(),2)*(columns-1))/columns);
     }

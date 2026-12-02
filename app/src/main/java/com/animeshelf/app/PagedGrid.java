@@ -30,6 +30,7 @@ public final class PagedGrid implements AutoCloseable {
     private Position pendingPosition;
     private java.text.SimpleDateFormat dateLabel;
     private java.util.function.Consumer<Exception> loadError;
+    private int lastScrollFirst=-1,lastPrefetchStart=-1,lastPrefetchEnd=-1;
     Runnable scrollSettled=()->{};
 
     record Position(long[] ids,int index,int prefix,int offset) {
@@ -256,7 +257,28 @@ public final class PagedGrid implements AutoCloseable {
 
     void onMediaScroll(int first,int visible,int count){
         fastScroll.scrolled();
-        if(visible==0||busy||closed||!initialized||fastScroll.dragging()||pendingSeek>=0)return;
+        int direction=lastScrollFirst<0?1:Integer.compare(first,lastScrollFirst);
+        lastScrollFirst=first;
+        if(visible==0||closed||!initialized||fastScroll.dragging())return;
+        if(direction!=0&&pendingSeek<0&&adapter.getCount()>0){
+            int cols=Math.max(1,grid.mediaColumns());
+            int lookahead=cols*2;
+            int start,end;
+            if(direction>0){
+                int lastVisible=grid.lastMediaPosition();
+                start=lastVisible>=0?lastVisible+1:0;
+                end=Math.min(adapter.getCount(),start+lookahead);
+            }else{
+                end=Math.max(0,grid.firstMediaPosition());
+                start=Math.max(0,end-lookahead);
+            }
+            if(start<end&&(start!=lastPrefetchStart||end!=lastPrefetchEnd)){
+                lastPrefetchStart=start;
+                lastPrefetchEnd=end;
+                ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.mediaSide()));
+            }
+        }
+        if(busy||pendingSeek>=0)return;
         if(first<36&&windowStart>0)requestAdjacent(true);
         else if(first+visible>=count-36&&windowEnd<total)requestAdjacent(false);
     }
@@ -322,6 +344,7 @@ public final class PagedGrid implements AutoCloseable {
         int token=++generation;
         worker.getQueue().clear();
         pendingSeek=-1;
+        lastScrollFirst=-1;lastPrefetchStart=-1;lastPrefetchEnd=-1;
         fastScroll.reset();
         busy=true;initialized=false;
         LibraryQuery spec=LibraryQuery.parse(source.json());

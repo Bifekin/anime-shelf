@@ -7,8 +7,8 @@ import android.graphics.Paint;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
-import android.widget.AbsListView;
 import android.widget.FrameLayout;
 import java.util.function.BooleanSupplier;
 
@@ -20,7 +20,7 @@ public final class PullScanLayout extends FrameLayout {
     private final int touchSlop;
     private final float threshold,rest;
     private final Runnable scanChanged=this::updateScan;
-    private AbsListView grid;
+    private View grid;
     private BooleanSupplier blocked;
     private Runnable request;
     private ValueAnimator settle;
@@ -35,7 +35,7 @@ public final class PullScanLayout extends FrameLayout {
         rest=Ui.dp(context,46);
     }
 
-    void bind(BaseGalleryActivity activity,AbsListView target,BooleanSupplier selectionActive){
+    void bind(BaseGalleryActivity activity,View target,BooleanSupplier selectionActive){
         grid=target;
         blocked=selectionActive;
         request=activity::requestPullScan;

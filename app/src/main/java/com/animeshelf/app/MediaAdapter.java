@@ -113,7 +113,7 @@ public class MediaAdapter extends BaseAdapter {
         refreshDisplayPrefs();
     }
 
-    private static ImageView upgradeFadeImage(View root){
+    static ImageView upgradeFadeImage(View root){
         View existing=root.findViewById(R.id.image);
         if(existing instanceof FadeImageView)return (FadeImageView)existing;
         if(existing instanceof ImageView&&existing.getParent() instanceof ViewGroup){
@@ -136,6 +136,10 @@ public class MediaAdapter extends BaseAdapter {
         fitCenter=displayPrefs.getBoolean("fit",false);
         showFilenames=displayPrefs.getBoolean("showFilenames",false);
     }
+
+    boolean isFitCenter(){return fitCenter;}
+    boolean isShowFilenames(){return showFilenames;}
+    boolean isShowShortPaths(){return showShortPaths;}
 
     static int thumbBucket(int side){
         if(side<=200)return 200;
