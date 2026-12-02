@@ -83,9 +83,68 @@ public final class Ui {
 
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
         LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
-        Button back=button(a,"←");back.setBackgroundColor(Color.TRANSPARENT);back.setTextColor(Color.WHITE);back.setTextSize(24);back.setContentDescription(a.getString(R.string.common_back));back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
+        Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
         TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
+    }
+
+    public static void setVectorIcon(TextView view,int drawableRes){
+        setVectorIcon(view,drawableRes,24,Color.WHITE);
+    }
+
+    public static void setVectorIcon(TextView view,int drawableRes,int sizeDp,int tintColor){
+        if(view==null)return;
+        android.graphics.drawable.Drawable icon=view.getContext().getDrawable(drawableRes);
+        if(icon!=null){
+            icon=icon.mutate();
+            icon.setTint(tintColor);
+            int size=dp(view.getContext(),sizeDp);
+            icon.setBounds(0,0,size,size);
+        }
+        view.setText("");
+        view.setTextSize(0f);
+        view.setIncludeFontPadding(false);
+        view.setGravity(Gravity.CENTER);
+        view.setCompoundDrawablePadding(0);
+        view.setCompoundDrawablesRelative(null,icon,null,null);
+    }
+
+    public static void clearVectorIcon(TextView view){
+        if(view==null)return;
+        view.setCompoundDrawablesRelative(null,null,null,null);
+        view.setIncludeFontPadding(true);
+    }
+
+    public static void setFullscreen(android.view.Window window,boolean fullscreen){
+        if(window==null)return;
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            android.view.WindowInsetsController controller=window.getInsetsController();
+            if(controller!=null){
+                controller.setSystemBarsBehavior(
+                        android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if(fullscreen){
+                    controller.hide(android.view.WindowInsets.Type.statusBars());
+                }else{
+                    controller.show(android.view.WindowInsets.Type.statusBars());
+                }
+                return;
+            }
+        }
+        if(fullscreen){
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }else{
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }
+    }
+
+    public static android.os.Bundle viewerTransitionBundle(Activity activity,View source){
+        if(activity==null||source==null||source.getWidth()<=0||source.getHeight()<=0)return null;
+        try{
+            return android.app.ActivityOptions.makeScaleUpAnimation(
+                    source,0,0,source.getWidth(),source.getHeight()).toBundle();
+        }catch(Exception ignored){
+            return null;
+        }
     }
 
     /** Paint the status inset as well as the toolbar on Android's edge-to-edge windows. */

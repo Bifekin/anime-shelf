@@ -11,9 +11,11 @@ import android.os.Looper;
 import android.os.StrictMode;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -21,6 +23,8 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public class GalleryApplication extends Application {
     private static final int MAX_CRASH_LOGS = 10;
@@ -49,6 +53,42 @@ public class GalleryApplication extends Application {
         out = WINDOWS_USER_PATH.matcher(out).replaceAll("<storage>");
         out = UNIX_USER_PATH.matcher(out).replaceAll("<storage>");
         return out;
+    }
+
+    /** Exports a sanitized diagnostic ZIP bundle (summary, device info, crash/ANR logs) with zero PII. */
+    public static File exportDiagnosticBundle(android.content.Context context, String summary) throws IOException {
+        File outDir = new File(context.getCacheDir(), "diagnostics");
+        if (!outDir.exists() && !outDir.mkdirs()) {
+            throw new IOException("Cannot create diagnostics directory");
+        }
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        File zipFile = new File(outDir, "animeshelf-diagnostics-" + stamp + ".zip");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
+            writeZipText(zos, "summary.txt", sanitizeDiagnosticText(summary == null ? "" : summary));
+            String deviceInfo = "app=" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n"
+                    + "schema=" + AppDatabase.DB_VERSION + "\n"
+                    + "sdk=" + Build.VERSION.SDK_INT + "\n"
+                    + "device=" + Build.MANUFACTURER + " " + Build.MODEL + "\n"
+                    + "abis=" + Arrays.toString(Build.SUPPORTED_ABIS) + "\n";
+            writeZipText(zos, "device.txt", sanitizeDiagnosticText(deviceInfo));
+
+            File crashDir = new File(context.getFilesDir(), "crashes");
+            File[] logs = crashDir.listFiles((d, name) -> name.endsWith(".log"));
+            if (logs != null) {
+                Arrays.sort(logs, Comparator.comparingLong(File::lastModified).reversed());
+                for (File log : logs) {
+                    String raw = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
+                    writeZipText(zos, "logs/" + log.getName(), sanitizeDiagnosticText(raw));
+                }
+            }
+        }
+        return zipFile;
+    }
+
+    private static void writeZipText(ZipOutputStream zos, String entryName, String content) throws IOException {
+        zos.putNextEntry(new ZipEntry(entryName));
+        zos.write(content.getBytes(StandardCharsets.UTF_8));
+        zos.closeEntry();
     }
 
     @Override

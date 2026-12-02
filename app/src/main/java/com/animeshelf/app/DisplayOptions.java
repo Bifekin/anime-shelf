@@ -138,10 +138,34 @@ public final class DisplayOptions {
     static PopupWindow views(Activity a,View anchor,Runnable reload){
         SharedPreferences p=a.getSharedPreferences("display",0);
         int columns=p.getInt("columns",3);
+        String layoutMode=p.getString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID);
+        int active=columns==1?1
+                :com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_BORDERLESS.equals(layoutMode)?2
+                :com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode)?3:0;
         ToolbarChoices.Submenu grid=new ToolbarChoices.Submenu(0,new String[]{"2 列","3 列","4 列","5 列","6 列"},
-                columns>=2&&columns<=6?columns-2:-1,choice->{p.edit().putInt("columns",choice+2).apply();reload.run();});
-        return ToolbarChoices.choose(a,anchor,"更改视图",new String[]{"网格视图","大缩略图"},columns==1?1:0,
-                Gravity.END,grid,choice->{p.edit().putInt("columns",1).apply();reload.run();});
+                columns>=2&&columns<=6?columns-2:-1,choice->{
+                    p.edit().putInt("columns",choice+2)
+                            .putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID).apply();
+                    reload.run();
+                });
+        String[] labels={"网格视图","大缩略图",
+                a.getString(R.string.layout_mode_borderless),
+                a.getString(R.string.layout_mode_waterfall)};
+        return ToolbarChoices.choose(a,anchor,"更改视图",labels,active,
+                Gravity.END,grid,choice->{
+                    SharedPreferences.Editor edit=p.edit();
+                    if(choice==1){
+                        edit.putInt("columns",1).putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID);
+                    }else if(choice==2){
+                        if(columns<2)edit.putInt("columns",3);
+                        edit.putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_BORDERLESS);
+                    }else if(choice==3){
+                        if(columns<2)edit.putInt("columns",2);
+                        edit.putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_WATERFALL);
+                    }
+                    edit.apply();
+                    reload.run();
+                });
     }
     public static AlertDialog plain(AlertDialog dialog){android.content.Context c=dialog.getContext();Window window=dialog.getWindow();if(window!=null){window.setBackgroundDrawableResource(R.drawable.bg_dialog_panel);window.setLayout(Math.min(c.getResources().getDisplayMetrics().widthPixels-Ui.dp(c,32),Ui.dp(c,480)),ViewGroup.LayoutParams.WRAP_CONTENT);}return dialog;}
     public static void choose(Activity a,String title,String[] labels,int current,java.util.function.IntConsumer applied){int[] choice={current};plain(new AlertDialog.Builder(a).setTitle(title).setSingleChoiceItems(labels,current,(d,n)->choice[0]=n).setPositiveButton("应用",(d,n)->applied.accept(choice[0])).setNegativeButton("取消",null).show());}

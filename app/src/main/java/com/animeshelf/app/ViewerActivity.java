@@ -83,6 +83,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         ids = getIntent().getLongArrayExtra("ids");
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
         pager=findViewById(R.id.photoPager);image=pager.image;previews=new ViewerPreviews(this,this::updatePreviews);pager.setOnPageSelected(delta->{index+=delta;load();});
+        pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
         android.content.SharedPreferences viewer=getSharedPreferences("viewer",0);
         boolean savedControls=viewer.getBoolean("controlsVisible",true),savedInformation=viewer.getBoolean("informationVisible",true);
         controlsVisible=savedInstanceState==null?savedControls:savedInstanceState.getBoolean("controlsVisible",savedControls);
@@ -110,7 +111,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         rating = findViewById(R.id.btnRating);
         actionsEnabled(false);
         chrome=new ViewerChrome(this);showControls(controlsVisible);
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        Ui.setFullscreen(getWindow(),true);
 
         findViewById(R.id.btnBack).setOnClickListener(v -> onBackPressed());
         findViewById(R.id.btnPrev).setOnClickListener(v -> move(-1));

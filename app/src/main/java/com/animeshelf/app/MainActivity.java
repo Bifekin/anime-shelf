@@ -93,11 +93,15 @@ public class MainActivity extends BaseGalleryActivity {
         Ui.blueChrome(this,((ViewGroup)findViewById(android.R.id.content)).getChildAt(0));
         content = findViewById(R.id.content);
         title = findViewById(R.id.title);
-        findViewById(R.id.btnNavigation).setOnClickListener(v->{if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
+        TextView navBtn = findViewById(R.id.btnNavigation);
+        Ui.setVectorIcon(navBtn, R.drawable.ic_nav_menu);
+        navBtn.setOnClickListener(v->{if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
         toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
         toolbarIcon(R.id.btnSort,"sort",getString(R.string.action_sort),this::sortCurrent);
         toolbarIcon(R.id.btnView,"grid",getString(R.string.action_view_mode),this::viewCurrent);
-        findViewById(R.id.topBadge).setOnClickListener(v->moreCurrent());
+        TextView moreBtn = findViewById(R.id.topBadge);
+        Ui.setVectorIcon(moreBtn, R.drawable.ic_nav_more);
+        moreBtn.setOnClickListener(v->moreCurrent());
         toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
         bindBottomNav();
         getWindow().setStatusBarColor(getColor(R.color.toolbar));
@@ -174,6 +178,8 @@ public class MainActivity extends BaseGalleryActivity {
     private void resumeLibrary(){
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
+        View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+        if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
         android.content.Context app=getApplicationContext();
         TaskUi.worker.execute(()->{
             try{MetadataQueue.changed(app);}
@@ -272,17 +278,27 @@ public class MainActivity extends BaseGalleryActivity {
     }
     private void updateBottomNav(int activeTab){
         int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabSearch};
+        int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags,R.drawable.ic_tab_search};
         int[] mapped={0,3,1,2,-1};
         int activeColor=getColor(R.color.accent);
         int mutedColor=getColor(R.color.muted);
+        int iconSize=Ui.dp(this,20);
         for(int i=0;i<ids.length;i++){
             TextView tv=findViewById(ids[i]);
             if(tv==null)continue;
             boolean active=(mapped[i]==activeTab)||(mapped[i]==3&&activeTab==4);
-            tv.setTextColor(active?activeColor:mutedColor);
+            int tint=active?activeColor:mutedColor;
+            tv.setTextColor(tint);
             tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
             tv.setBackgroundResource(active?R.drawable.bg_nav_pill:0);
             tv.setSelected(active);
+            android.graphics.drawable.Drawable d=getDrawable(icons[i]);
+            if(d!=null){
+                d=d.mutate();
+                d.setTint(tint);
+                d.setBounds(0,0,iconSize,iconSize);
+                tv.setCompoundDrawablesRelative(null,d,null,null);
+            }
         }
     }
     void showSection(int index){
@@ -298,7 +314,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(modelRecommendations!=null&&modelRecommendations.selection.active())modelRecommendations.selection.cancel();
         searchHandler.removeCallbacks(refreshSearch);
         tab=index;ratingBrowser=null;modelRecommendations=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
-        TextView nav=findViewById(R.id.btnNavigation);nav.setText("☰");nav.setTextSize(24);nav.setContentDescription("分类导航");
+        TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,R.drawable.ic_nav_menu);nav.setContentDescription("分类导航");
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
@@ -331,7 +347,7 @@ public class MainActivity extends BaseGalleryActivity {
         photosGrid.setClipToPadding(false);
         photosAdapter = new MediaAdapter(this);
         photosGrid.setMediaAdapter(photosAdapter);
-        photosGrid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));
+        photosGrid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         photosGrid.setOnMediaClickListener(position -> {
             Models.MediaItem item = photosAdapter.getItem(position);
             if (photosAdapter.isSelectionMode()) {
@@ -413,7 +429,7 @@ public class MainActivity extends BaseGalleryActivity {
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         String label="favorites".equals(filter)?"收藏夹":"videos".equals(filter)?"视频":"untagged".equals(filter)?"无标签":"rated".equals(filter)?"已评分":"offline".equals(filter)?"离线媒体":"pending".equals(filter)?"更新元数据":"trash".equals(filter)?"回收站":"全部媒体";
         if(mode)SelectionUi.count(title,photosAdapter.getSelected().size(),photoTotal);else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
-        TextView nav=findViewById(R.id.btnNavigation);nav.setText(mode?"×":"☰");nav.setTextSize(mode?30:24);
+        TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
         nav.setContentDescription(mode?"取消选择":"分类导航");
         if (mode && photosAdapter.getSelected().isEmpty()) {
             // keep bar visible so user can cancel
@@ -422,7 +438,10 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void openViewer(int position) {
         Intent it=new Intent(this,ViewerActivity.class);
-        it.putExtra("query",photosPager.query.json());it.putExtra("selection",photosPager.selectionToken);it.putExtra("selectedId",photosAdapter.getItem(position).id);it.putExtra("index",photosPager.absolutePosition(position));startActivity(it);
+        it.putExtra("query",photosPager.query.json());it.putExtra("selection",photosPager.selectionToken);it.putExtra("selectedId",photosAdapter.getItem(position).id);it.putExtra("index",photosPager.absolutePosition(position));
+        View thumb=photosGrid!=null?photosGrid.findViewWithTag(photosAdapter.getItem(position).id):null;
+        android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
+        if(transition!=null)startActivity(it,transition);else startActivity(it);
     }
 
     // ============================================================
@@ -448,7 +467,7 @@ public class MainActivity extends BaseGalleryActivity {
     // ============================================================
 
     private void showTags(){tagBrowser=new TagBrowser(this,db,tagGroup,tagSearch,tagSearchVisible,id->{tagGroup=id;StartupView.tagGroup(this,id);});tagBrowser.selectionChanged=()->{
-        boolean selecting=tagBrowser.isSelecting();title.setText(selecting?tagBrowser.adapter.selected.size()+"/"+tagBrowser.selectionTotal():"标签组");TextView nav=findViewById(R.id.btnNavigation);nav.setText(selecting?"←":"☰");nav.setContentDescription(selecting?"取消标签选择":"分类导航");
+        boolean selecting=tagBrowser.isSelecting();title.setText(selecting?tagBrowser.adapter.selected.size()+"/"+tagBrowser.selectionTotal():"标签组");TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,selecting?R.drawable.ic_nav_back:R.drawable.ic_nav_menu);nav.setContentDescription(selecting?"取消标签选择":"分类导航");
     };tagBrowser.restoreSelection(savedTagSelecting,savedTagSelection);savedTagSelecting=false;savedTagSelection=null;content.addView(tagBrowser);tagBrowser.attachHeader(title);}
 
     private int selectedNavigation(){

@@ -120,9 +120,28 @@ public class ToolsActivity extends BaseGalleryActivity {
             String summary=buildDiagnosticSummary(logs);
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
+                LinearLayout view=TagUi.column(this);
+                int pad=Ui.dp(this,20);
+                view.setPadding(pad,Ui.dp(this,12),pad,Ui.dp(this,4));
+                ScrollView scroller=new ScrollView(this);
+                TextView msg=new TextView(this);
+                msg.setText(summary);
+                msg.setTextColor(getColor(R.color.text));
+                msg.setTextSize(13);
+                msg.setTextIsSelectable(true);
+                scroller.addView(msg);
+                view.addView(scroller,new LinearLayout.LayoutParams(-1,Ui.dp(this,260)));
+
+                Button exportBtn=Ui.button(this,getString(R.string.settings_diagnostics_export));
+                exportBtn.setTextColor(getColor(R.color.accent));
+                exportBtn.setOnClickListener(v->exportDiagnosticsBundle(summary));
+                LinearLayout.LayoutParams btnLp=new LinearLayout.LayoutParams(-2,Ui.dp(this,40));
+                btnLp.topMargin=Ui.dp(this,8);
+                view.addView(exportBtn,btnLp);
+
                 AlertDialog.Builder dialog=new AlertDialog.Builder(this)
                         .setTitle(hasLogs?getString(R.string.settings_diagnostics_with_file,logs[0].getName()):getString(R.string.settings_diagnostics))
-                        .setMessage(summary)
+                        .setView(view)
                         .setPositiveButton(getString(R.string.settings_diagnostics_copy),(d,w)->{
                             android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
                             if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
@@ -138,6 +157,21 @@ public class ToolsActivity extends BaseGalleryActivity {
                 }
                 DisplayOptions.plain(dialog.show());
             });
+        });
+    }
+    private void exportDiagnosticsBundle(String summary){
+        TaskUi.worker.execute(()->{
+            try{
+                java.io.File zip=GalleryApplication.exportDiagnosticBundle(this,summary);
+                runOnUiThread(()->{
+                    if(isFinishing()||isDestroyed())return;
+                    Ui.toast(this,getString(R.string.settings_diagnostics_exported,zip.getName()));
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed())Ui.toast(this,SidecarManager.message(error));
+                });
+            }
         });
     }
     void backupHome(){backupPage=true;

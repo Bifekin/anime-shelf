@@ -583,4 +583,73 @@ public class CommercialPerformanceGateTest {
             closeCleanDatabase(db);
         }
     }
+
+    @Test
+    public void hundredThousandLibraryKeysetPagingAndSearchMeetCommercialSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int total = 100_000;
+            sql.beginTransaction();
+            try (SQLiteStatement ins = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                for (int i = 0; i < total; i++) {
+                    String name = (i == 88_888) ? "星空_100k纪念插画.png"
+                            : String.format(Locale.ROOT, "shelf_%06d.png", i);
+                    String folder = "Pictures/Mega" + (i % 100);
+                    long ts = 1_700_000_000_000L + (long) i * 1000L;
+                    ins.bindString(1, "content://mega100k/" + i);
+                    ins.bindString(2, name);
+                    ins.bindString(3, folder);
+                    ins.bindString(4, folder + "/");
+                    ins.bindString(5, "primary");
+                    ins.bindLong(6, i);
+                    ins.bindLong(7, ts);
+                    ins.bindLong(8, ts);
+                    ins.bindLong(9, 1920);
+                    ins.bindLong(10, 1080);
+                    ins.bindLong(11, 250_000L + i);
+                    ins.bindLong(12, i % 6);
+                    ins.bindString(13, NaturalNames.key(name));
+                    ins.bindString(14, "png");
+                    ins.bindString(15, LibrarySchema.key("primary", folder, name));
+                    ins.executeInsert();
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+
+            GlobalSearch.syncBigrams(db);
+
+            LibraryQuery q = new LibraryQuery();
+            q.sort = "modified";
+            q.grouping = "none";
+            assertEquals(total, q.count(db));
+
+            // Deep keyset seek at row 85,000 on 100k library
+            List<Models.MediaItem> anchor = q.page(db, 84_999, 1);
+            assertEquals(1, anchor.size());
+            LibraryQuery.PageCursor cursor = q.cursorFor(anchor.get(0));
+            assertNotNull(cursor);
+            // Warm up prepared statement
+            q.pageAfter(db, cursor, 240);
+            long t0 = System.nanoTime();
+            List<Models.MediaItem> page = q.pageAfter(db, cursor, 240);
+            long keysetMs = (System.nanoTime() - t0) / 1_000_000L;
+            assertEquals(240, page.size());
+            assertTrue("100k deep keyset pageAfter exceeded 50ms budget: " + keysetMs + "ms", keysetMs < 50L);
+
+            // 2-char CJK search on 100k library
+            GlobalSearch.summaries(db, "星空"); // warm up
+            long t1 = System.nanoTime();
+            Map<GlobalSearch.Category, Integer> found = GlobalSearch.summaries(db, "星空");
+            long searchMs = (System.nanoTime() - t1) / 1_000_000L;
+            assertEquals(Integer.valueOf(1), found.get(GlobalSearch.Category.FILES));
+            assertTrue("100k 2-char CJK search exceeded 80ms budget: " + searchMs + "ms", searchMs < 80L);
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
 }

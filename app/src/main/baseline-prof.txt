@@ -1,0 +1,33 @@
+# AnimeShelf ART Baseline Profile — Cold Start, 120Hz Grid Scroll & Immersive Viewer Hot Paths
+# Generated & maintained alongside :benchmark BaselineProfileGenerator
+HSPLcom/animeshelf/app/GalleryApplication;->onCreate()V
+HSPLcom/animeshelf/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/animeshelf/app/MainActivity;->onResume()V
+HSPLcom/animeshelf/app/MainActivity;->showSection(I)V
+HSPLcom/animeshelf/app/MainActivity;->loadPhotos()V
+HSPLcom/animeshelf/app/GalleryActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/animeshelf/app/GalleryActivity;->load()V
+HSPLcom/animeshelf/app/ViewerActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/animeshelf/app/ViewerActivity;->load()V
+HSPLcom/animeshelf/app/AppDatabase;->get(Landroid/content/Context;)Lcom/animeshelf/app/AppDatabase;
+HSPLcom/animeshelf/app/LibraryQuery;->page(Lcom/animeshelf/app/AppDatabase;II)Ljava/util/List;
+HSPLcom/animeshelf/app/LibraryQuery;->pageAfter(Lcom/animeshelf/app/AppDatabase;Lcom/animeshelf/app/LibraryQuery$PageCursor;II)Ljava/util/List;
+HSPLcom/animeshelf/app/PagedGrid;->load(Lcom/animeshelf/app/LibraryQuery;)V
+HSPLcom/animeshelf/app/PagedGrid;->seek(I)V
+HSPLcom/animeshelf/app/ThumbnailLoader;->load(Lcom/animeshelf/app/Models$MediaItem;Landroid/widget/ImageView;I)V
+HSPLcom/animeshelf/app/ThumbnailLoader;->peek(Lcom/animeshelf/app/Models$MediaItem;I)Landroid/graphics/Bitmap;
+HSPLcom/animeshelf/app/ThumbnailLoader;->prefetchRange(Ljava/util/List;III)V
+HSPLcom/animeshelf/app/grid/MediaRecyclerView;->onMeasure(II)V
+HSPLcom/animeshelf/app/grid/MediaRecyclerAdapter;->onCreateViewHolder(Landroid/view/ViewGroup;I)Landroidx/recyclerview/widget/RecyclerView$ViewHolder;
+HSPLcom/animeshelf/app/grid/MediaRecyclerAdapter;->onBindViewHolder(Landroidx/recyclerview/widget/RecyclerView$ViewHolder;I)V
+HSPLcom/animeshelf/app/MediaSections;->rows(Ljava/util/List;ILjava/lang/String;Ljava/lang/String;ILjava/util/Map;Ljava/util/TimeZone;)Ljava/util/List;
+HSPLcom/animeshelf/app/GlobalSearch;->summaries(Lcom/animeshelf/app/AppDatabase;Ljava/lang/String;)Ljava/util/Map;
+HSPLcom/animeshelf/app/PhotoPager;->onInterceptTouchEvent(Landroid/view/MotionEvent;)Z
+HSPLcom/animeshelf/app/PhotoPager;->onTouchEvent(Landroid/view/MotionEvent;)Z
+HSPLcom/animeshelf/app/ZoomImageView;->onTouchEvent(Landroid/view/MotionEvent;)Z
+HSPLcom/animeshelf/app/TiledDrawable;->open(Landroid/content/Context;Landroid/net/Uri;)Landroid/graphics/drawable/Drawable;
+HSPLcom/animeshelf/app/Ui;->blueChrome(Landroid/app/Activity;Landroid/view/View;)V
+HSPLcom/animeshelf/app/Ui;->setVectorIcon(Landroid/widget/TextView;III)V
+Lcom/animeshelf/app/Models$MediaItem;
+Lcom/animeshelf/app/grid/MediaRecyclerAdapter$Entry;
+Lcom/animeshelf/app/grid/MediaRecyclerAdapter$MediaHolder;
