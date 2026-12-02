@@ -14,6 +14,21 @@
 !/app/build.gradle
 !/app/proguard-rules.pro
 !/app/src/
+!/core-storage/
+/core-storage/*
+!/core-storage/build.gradle
+!/core-storage/consumer-rules.pro
+!/core-storage/src/
+!/core-media/
+/core-media/*
+!/core-media/build.gradle
+!/core-media/consumer-rules.pro
+!/core-media/src/
+!/core-ai/
+/core-ai/*
+!/core-ai/build.gradle
+!/core-ai/consumer-rules.pro
+!/core-ai/src/
 !/gradle/
 /gradle/*
 !/gradle/wrapper/
@@ -32,6 +47,7 @@
 !/scripts/export_image_search_sscd.py
 # Never commit credentials, local settings, generated data or build output.
 **/build/
+**/.cxx/
 **/.gradle/
 **/__pycache__/
 *.pyc

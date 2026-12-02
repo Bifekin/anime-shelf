@@ -191,7 +191,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         TagUi.confirm(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{
             try{
                 boolean deleted=store.delete(task,liveToken(task));
-                if(deleted)SelectionStore.releaseUnusedModelTask(this,store,selection(task));
+                if(deleted)SelectionStore.releaseUnusedModelTask(this,store::usesSelection,selection(task));
                 if(deleted)AutoTagScanService.changed(this);
                 runOnUiThread(()->{if(!resumed)return;if(deleted)go(0,0);else Ui.toast(this,"任务状态已变化，请刷新后重试");});
             }catch(Exception e){runOnUiThread(()->{if(resumed)Ui.toast(this,SidecarManager.message(e));});}

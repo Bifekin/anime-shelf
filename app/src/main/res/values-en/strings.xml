@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnimeShelf</string>
+
+    <!-- Common actions & labels -->
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_save">Save</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_close">Close</string>
+    <string name="common_clear">Clear</string>
+    <string name="common_back">Back</string>
+    <string name="common_more">More</string>
+    <string name="common_more_actions">More actions</string>
+    <string name="common_unknown">Unknown</string>
+    <string name="common_none">None</string>
+    <string name="common_yes">Yes</string>
+    <string name="common_no">No</string>
+
+    <!-- Main & Gallery chrome -->
+    <string name="nav_drawer_desc">Navigation menu</string>
+    <string name="nav_tab_all">All</string>
+    <string name="nav_tab_all_desc">All media</string>
+    <string name="nav_tab_folders">Folders</string>
+    <string name="nav_tab_albums">Albums</string>
+    <string name="nav_tab_tags">Tags</string>
+    <string name="nav_tab_tags_desc">Tag groups</string>
+    <string name="nav_tab_search">Search</string>
+    <string name="nav_tab_search_desc">Global search</string>
+    <string name="action_search">Search</string>
+    <string name="action_search_filename">Filter by filename</string>
+    <string name="action_new_album">New album</string>
+    <string name="action_sort">Sort</string>
+    <string name="action_view_mode">View mode</string>
+    <string name="gallery_default_title">Photos</string>
+    <string name="gallery_empty_scan_hint">Scan device library from the top-left menu</string>
+    <string name="gallery_selected_zero">0 selected</string>
+    <string name="badge_smart">Smart</string>
+    <string name="startup_recovering_folders">Restoring folder positions…</string>
+
+    <!-- Thumbnail state descriptions -->
+    <string name="badge_desc_favorited">Favorited</string>
+    <string name="badge_desc_has_tags">Tagged in library</string>
+    <string name="badge_desc_model_read">AI recognition cached</string>
+    <string name="badge_desc_metadata_pending">Metadata pending save</string>
+    <string name="badge_desc_offline">Offline media</string>
+
+    <!-- Navigation drawer sections & destinations -->
+    <string name="nav_section_collections">Collections</string>
+    <string name="nav_section_browse">Browse</string>
+    <string name="nav_section_tools">Tools</string>
+    <string name="nav_section_tasks">Tasks</string>
+    <string name="nav_dest_search">Search</string>
+    <string name="nav_dest_bookmarks">Bookmarks</string>
+    <string name="nav_dest_albums">Albums</string>
+    <string name="nav_dest_folders">Folders</string>
+    <string name="nav_dest_nested">Nested folders</string>
+    <string name="nav_dest_tags">Tag groups</string>
+    <string name="nav_dest_all">All media</string>
+    <string name="nav_dest_pending">Update metadata</string>
+    <string name="nav_dest_trash">Trash</string>
+    <string name="nav_dest_ratings">Ratings</string>
+    <string name="nav_dest_offline">Offline media</string>
+    <string name="nav_dest_videos">Videos</string>
+    <string name="nav_dest_favorites">Favorites</string>
+    <string name="nav_dest_untagged">Untagged</string>
+    <string name="nav_dest_import">Full library scan</string>
+    <string name="nav_dest_settings">Settings</string>
+    <string name="nav_dest_protection">Encrypted vault</string>
+    <string name="nav_dest_metadata_tasks">Metadata tasks</string>
+    <string name="nav_dest_file_tasks">File tasks</string>
+    <string name="nav_dest_model_tasks">Model tasks</string>
+    <string name="nav_dest_model_recommendations">AI tag suggestions</string>
+    <string name="nav_dest_image_search">Visual search</string>
+    <string name="nav_desc_count">%1$s, %2$s</string>
+    <string name="nav_desc_pending_tasks">%1$s, %2$s pending</string>
+
+    <!-- Viewer toolbar & action bar -->
+    <string name="viewer_panel_settings">Overlay settings</string>
+    <string name="viewer_more_options">More options</string>
+    <string name="viewer_prev">Previous</string>
+    <string name="viewer_next">Next</string>
+    <string name="viewer_delete">Delete image</string>
+    <string name="viewer_info">Media details</string>
+    <string name="viewer_edit_tags">Edit tags</string>
+    <string name="viewer_rating">Rate</string>
+    <string name="viewer_favorite">Favorite</string>
+
+    <!-- Settings / Tools -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_library">Library &amp; Files</string>
+    <string name="settings_section_organize">Organization</string>
+    <string name="settings_section_backup">Library Backup</string>
+    <string name="settings_section_display">Display &amp; Storage</string>
+    <string name="settings_section_help">Help &amp; Diagnostics</string>
+    <string name="settings_all_files">All files access</string>
+    <string name="settings_all_files_on">Enabled — can manage local images and XMP</string>
+    <string name="settings_all_files_off">Allow managing local images and XMP sidecars</string>
+    <string name="settings_notifications">Task notifications</string>
+    <string name="settings_notifications_hint">Manage progress and result notifications in system settings</string>
+    <string name="settings_excluded_folders">Included &amp; excluded folders</string>
+    <string name="settings_excluded_folders_hint">Configure visible library folders and dot-folder exclusions</string>
+    <string name="settings_duplicates">Find exact duplicates</string>
+    <string name="settings_duplicates_hint">Verify file contents and inspect duplicate images</string>
+    <string name="settings_similar">Find similar images</string>
+    <string name="settings_similar_hint">Browse visually similar images grouped together</string>
+    <string name="settings_large_files">Large files (20 MB+)</string>
+    <string name="settings_large_files_hint">Browse media files using significant storage</string>
+    <string name="settings_large_files_title">Large files</string>
+    <string name="settings_backup">Backup &amp; restore</string>
+    <string name="settings_backup_hint">Save library settings, thumbnails, and recognition data</string>
+    <string name="settings_startup_view">Startup screen</string>
+    <string name="settings_remember_position">Remember scroll position</string>
+    <string name="settings_remember_position_hint">Resume your last browsing position in each folder</string>
+    <string name="settings_advance_rating">Auto-advance after rating</string>
+    <string name="settings_advance_rating_hint">Automatically move to the next item after rating in viewer</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_system">Follow system</string>
+    <string name="settings_clear_thumb_cache">Clear thumbnail cache</string>
+    <string name="settings_clear_thumb_cache_hint">Free disk space; thumbnails rebuild on demand</string>
+    <string name="settings_clear_thumb_cache_done">Cleared; thumbnails will rebuild on demand</string>
+    <string name="settings_app_guide">App guide</string>
+    <string name="settings_app_guide_hint">Usage, XMP metadata, file organization, and backup rules</string>
+    <string name="settings_diagnostics">Diagnostics &amp; crash logs</string>
+    <string name="settings_diagnostics_with_file">Diagnostics &amp; crash logs (%1$s)</string>
+    <string name="settings_diagnostics_empty">View diagnostic summary; no crash or ANR logs recorded</string>
+    <string name="settings_diagnostics_copy">Copy sanitized summary</string>
+    <string name="settings_diagnostics_copied">Sanitized diagnostic summary copied</string>
+    <string name="settings_diagnostics_cleared">Diagnostic logs cleared</string>
+    <string name="settings_footer_note">AnimeShelf %1$s\nTags, ratings, and favorites are saved to sidecar XMP; albums and smart rules use library backup.</string>
+
+    <!-- Media details -->
+    <string name="details_loading">Loading details</string>
+    <string name="details_unreadable">Unable to read image</string>
+    <string name="details_tab_basic">Basic</string>
+    <string name="details_tab_advanced">Advanced</string>
+    <string name="details_tab_recommendations">Suggested tags</string>
+    <string name="details_no_advanced">No advanced metadata available</string>
+    <string name="details_dimensions">Dimensions: %1$d × %2$d</string>
+    <string name="details_size">Size: %1$s</string>
+    <string name="details_type">Type: %1$s</string>
+    <string name="details_modified">Modified: %1$s</string>
+    <string name="details_path">Path: %1$s</string>
+    <string name="details_xmp_path">XMP path: %1$s</string>
+    <string name="details_tags">Tags: %1$s</string>
+    <string name="details_rating_fav">Rating: %1$d · Favorite: %2$s</string>
+    <string name="details_date_taken">Date taken: %1$s</string>
+    <string name="details_duration">Duration: %1$s s</string>
+
+    <!-- Image search -->
+    <string name="image_search_scope">Scope · %1$s</string>
+    <string name="image_search_index_error">Failed to read index · %1$s</string>
+    <string name="image_search_query_error">Search failed · %1$s</string>
+    <string name="image_search_similar">Similar images %1$d</string>
+    <string name="image_search_copies">Same-image versions %1$d</string>
+
+    <!-- Quantity plurals -->
+    <plurals name="media_item_count">
+        <item quantity="one">%1$s item</item>
+        <item quantity="other">%1$s items</item>
+    </plurals>
+    <plurals name="selected_item_count">
+        <item quantity="one">%1$s selected</item>
+        <item quantity="other">%1$s selected</item>
+    </plurals>
+    <plurals name="tag_count">
+        <item quantity="one">%1$s tag</item>
+        <item quantity="other">%1$s tags</item>
+    </plurals>
+    <plurals name="album_count">
+        <item quantity="one">%1$s album</item>
+        <item quantity="other">%1$s albums</item>
+    </plurals>
+    <plurals name="folder_count">
+        <item quantity="one">%1$s folder</item>
+        <item quantity="other">%1$s folders</item>
+    </plurals>
+    <plurals name="pending_task_count">
+        <item quantity="one">%1$s pending</item>
+        <item quantity="other">%1$s pending</item>
+    </plurals>
+    <plurals name="diagnostic_log_count">
+        <item quantity="one">%1$d offline crash/ANR log recorded</item>
+        <item quantity="other">%1$d offline crash/ANR logs recorded</item>
+    </plurals>
+</resources>

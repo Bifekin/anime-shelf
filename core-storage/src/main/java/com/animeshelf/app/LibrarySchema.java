@@ -102,6 +102,11 @@ final class LibrarySchema {
         }return "primary";
     }
     static String key(String volume,String rel,String name){
-        return volume.toLowerCase(Locale.ROOT)+"|"+FolderUtils.normalize(rel)+"|"+SidecarManager.baseName(name).toLowerCase(Locale.ROOT);
+        return volume.toLowerCase(Locale.ROOT)+"|"+FolderUtils.normalize(rel)+"|"+baseName(name).toLowerCase(Locale.ROOT);
+    }
+    private static String baseName(String name){
+        if(name==null)return "image";
+        int dot=name.lastIndexOf('.');
+        return dot>0?name.substring(0,dot):name;
     }
 }

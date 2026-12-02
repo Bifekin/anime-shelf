@@ -14,7 +14,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
 import static org.junit.Assert.*;
 
-@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
+@RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="zh-rCN-w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class SettingsLayoutTest {
     LibraryDatabaseTest f;
     @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();MetadataWriteService.running=false;}

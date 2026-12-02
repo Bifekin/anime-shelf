@@ -94,11 +94,11 @@ public class MainActivity extends BaseGalleryActivity {
         content = findViewById(R.id.content);
         title = findViewById(R.id.title);
         findViewById(R.id.btnNavigation).setOnClickListener(v->{if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
-        toolbarIcon(R.id.btnSearch,"search","搜索",this::searchCurrent);
-        toolbarIcon(R.id.btnSort,"sort","排序",this::sortCurrent);
-        toolbarIcon(R.id.btnView,"grid","展示方式",this::viewCurrent);
+        toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
+        toolbarIcon(R.id.btnSort,"sort",getString(R.string.action_sort),this::sortCurrent);
+        toolbarIcon(R.id.btnView,"grid",getString(R.string.action_view_mode),this::viewCurrent);
         findViewById(R.id.topBadge).setOnClickListener(v->moreCurrent());
-        toolbarIcon(R.id.btnAlbumAdd,"add","新建相册",()->{if(albumBrowser!=null)albumBrowser.createMenu();});
+        toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
         bindBottomNav();
         getWindow().setStatusBarColor(getColor(R.color.toolbar));
         getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
@@ -123,7 +123,7 @@ public class MainActivity extends BaseGalleryActivity {
         recoveringStartup=true;
         deferredStartupState=savedInstanceState;
         startupControls(false);
-        TextView message=Ui.muted(this,"正在恢复文件夹位置…");
+        TextView message=Ui.muted(this,getString(R.string.startup_recovering_folders));
         message.setGravity(android.view.Gravity.CENTER);
         content.addView(message,new FrameLayout.LayoutParams(-1,-1));
         TaskUi.worker.execute(()->{

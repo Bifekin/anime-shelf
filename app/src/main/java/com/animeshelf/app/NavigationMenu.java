@@ -16,6 +16,8 @@ public final class NavigationMenu {
     public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18,MODEL_TASKS=19,MODEL_RECOMMENDATIONS=20;
     public static final int IMAGE_SEARCH=21;
     static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务","模型推荐标签","以图搜图"};
+    static final int[] LABEL_RES={R.string.nav_dest_search,R.string.nav_dest_bookmarks,R.string.nav_dest_albums,R.string.nav_dest_folders,R.string.nav_dest_nested,R.string.nav_dest_tags,R.string.nav_dest_all,R.string.nav_dest_pending,R.string.nav_dest_trash,R.string.nav_dest_ratings,R.string.nav_dest_offline,R.string.nav_dest_videos,R.string.nav_dest_favorites,R.string.nav_dest_untagged,R.string.nav_dest_import,R.string.nav_dest_settings,R.string.nav_dest_protection,R.string.nav_dest_metadata_tasks,R.string.nav_dest_file_tasks,R.string.nav_dest_model_tasks,R.string.nav_dest_model_recommendations,R.string.nav_dest_image_search};
+    static String label(Context context,int index){return context.getString(LABEL_RES[index]);}
     static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","metadataUpdate","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations","imageSearch"};
     static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations,R.id.navigationImageSearch};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
@@ -63,10 +65,10 @@ public final class NavigationMenu {
         IntConsumer open=index->{dialog.dismiss();select.accept(index);};
         LinearLayout bookmarkButton=button(activity,BOOKMARKS,selected,false,badges,open);
         BookmarkPanel bookmarks=new BookmarkPanel(activity,dialog,root,bookmarkButton,badges.remove(BOOKMARKS));
-        section(activity,root,"集合",COLLECTIONS,columns,selected,badges,open);
-        section(activity,root,"浏览",BROWSE,columns,selected,badges,open);
-        section(activity,root,"工具",TOOLS,columns,selected,badges,open);
-        section(activity,root,"任务",TASKS,columns,selected,badges,open);
+        section(activity,root,activity.getString(R.string.nav_section_collections),COLLECTIONS,columns,selected,badges,open);
+        section(activity,root,activity.getString(R.string.nav_section_browse),BROWSE,columns,selected,badges,open);
+        section(activity,root,activity.getString(R.string.nav_section_tools),TOOLS,columns,selected,badges,open);
+        section(activity,root,activity.getString(R.string.nav_section_tasks),TASKS,columns,selected,badges,open);
         divider(activity,root);
         root.addView(button(activity,SETTINGS,selected,false,badges,open));
 
@@ -116,8 +118,11 @@ public final class NavigationMenu {
     }
     private static void showCount(Activity activity,Dialog dialog,TextView badge,int index,int count){
         if(!dialog.isShowing()||activity.isFinishing()||activity.isDestroyed())return;
-        String value=java.text.NumberFormat.getIntegerInstance().format(count);badge.setText(value);
-        dialog.findViewById(IDS[index]).setContentDescription(LABELS[index]+"，"+value+(index==FILE_TASKS||index==MODEL_TASKS?" 项未完成":""));
+        String value=LocaleFormat.integer(activity,count);badge.setText(value);
+        String dest=label(activity,index);
+        dialog.findViewById(IDS[index]).setContentDescription(index==FILE_TASKS||index==MODEL_TASKS
+                ?activity.getString(R.string.nav_desc_pending_tasks,dest,value)
+                :activity.getString(R.string.nav_desc_count,dest,value));
     }
 
     private static void section(Activity activity,LinearLayout root,String title,int[] destinations,int columns,
@@ -169,7 +174,7 @@ public final class NavigationMenu {
         button.setMinimumHeight(Ui.dp(activity,tile?61:48));
         button.setFocusable(true);
         button.setSelected(active);
-        button.setContentDescription(LABELS[index]);
+        button.setContentDescription(label(activity,index));
         button.setAccessibilityDelegate(new View.AccessibilityDelegate(){
             @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
                 super.onInitializeAccessibilityNodeInfo(host,info);
@@ -192,7 +197,7 @@ public final class NavigationMenu {
         iconRow.addView(icon,new LinearLayout.LayoutParams(iconSize,iconSize));
         button.addView(iconRow,new LinearLayout.LayoutParams(tile?-1:-2,-2));
         TextView label=new TextView(activity);
-        label.setText(LABELS[index]);
+        label.setText(label(activity,index));
         label.setTextColor(textColor);
         label.setTextSize(tile?TILE_LABEL_SP:15);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);

@@ -9,10 +9,12 @@ import java.util.Arrays;
  * with bit-equivalent pure-Java fallback for JVM/Robolectric unit tests and non-NEON targets.
  */
 public final class VectorSimd {
+    public static final int DINO_DIMS = 384;
+    public static final int SSCD_DIMS = 512;
     public static final int ASV3_MAGIC = 0x41535633; // "ASV3"
     public static final int ASV3_HEADER_BYTES = 24;
-    public static final int ASV3_DINO_BYTES = ImageSearchIndex.DINO_DIMS; // 384
-    public static final int ASV3_SSCD_BYTES = ImageSearchIndex.SSCD_DIMS; // 512
+    public static final int ASV3_DINO_BYTES = DINO_DIMS; // 384
+    public static final int ASV3_SSCD_BYTES = SSCD_DIMS; // 512
     public static final int ASV3_RECORD_PREFIX_BYTES = 8 + 8 + 8 + 4 + 4 + 4 + ASV3_DINO_BYTES + ASV3_SSCD_BYTES; // 932
     public static final int ASV3_MIN_SUMMARY_BYTES = 144;
     public static final int MAX_BATCH_RESULTS = 60 + 60 + 60 + 18 + 14 + 12; // 224

@@ -15,31 +15,32 @@ public class ToolsActivity extends BaseGalleryActivity {
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     void button(String text,String hint,Runnable action){body.addView(SettingsUi.row(this,text,hint,action));}
     void home(){backupPage=false;
-        LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);page.addView(SettingsUi.toolbar(this,"设置"));
+        LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);page.addView(SettingsUi.toolbar(this,getString(R.string.settings_title)));
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        section("图库与文件");
-        button("统一文件授权",StorageAccess.allFilesAccess()?"已开启，可管理本机图片和 XMP":"允许管理本机图片和 XMP",()->FilePermissionUi.explain(this));
-        button("任务通知","在系统设置中管理进度和结果通知",()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        section(getString(R.string.settings_section_library));
+        button(getString(R.string.settings_all_files),StorageAccess.allFilesAccess()?getString(R.string.settings_all_files_on):getString(R.string.settings_all_files_off),()->FilePermissionUi.explain(this));
+        button(getString(R.string.settings_notifications),getString(R.string.settings_notifications_hint),()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
-        button("排除、包含文件夹","设置图库显示的文件夹范围和点号排除规则",()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
-        section("文件整理");
-        button("查找完全相同的文件","校验文件内容并查看重复图片",this::duplicates);
-        if(BuildConfig.IMAGE_SEARCH)button("查找相似图像","按组查看图库中的相似图片",
+        button(getString(R.string.settings_excluded_folders),getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
+        section(getString(R.string.settings_section_organize));
+        button(getString(R.string.settings_duplicates),getString(R.string.settings_duplicates_hint),this::duplicates);
+        if(BuildConfig.IMAGE_SEARCH)button(getString(R.string.settings_similar),getString(R.string.settings_similar_hint),
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
-        button("大文件（20MB 以上）","浏览占用空间较大的媒体文件",()->openFilter("large","大文件"));
-        section("图库备份");button("备份和还原","保存图库设置、缩略图与识别数据",this::backupHome);
-        section("显示与存储");
-        button("启动画面",StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,"启动画面",
+        button(getString(R.string.settings_large_files),getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
+        section(getString(R.string.settings_section_backup));button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
+        section(getString(R.string.settings_section_display));
+        button(getString(R.string.settings_startup_view),StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
-        displayToggle("记住位置","返回各文件夹时继续上次的浏览位置","rememberFolderPosition");
-        displayToggle("评级后继续","在大图模式对图像评级后自动切换到下一张图像","advanceRating");
+        displayToggle(getString(R.string.settings_remember_position),getString(R.string.settings_remember_position_hint),"rememberFolderPosition");
+        displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
         String theme=getSharedPreferences("display",0).getString("theme","dark");
-        button("主题","light".equals(theme)?"浅色":"system".equals(theme)?"跟随系统":"深色",()->new AlertDialog.Builder(this).setTitle("主题").setItems(new String[]{"深色","浅色","跟随系统"},(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
-        button("清理缩略图缓存","释放缓存空间，缩略图会按需重新生成",()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,"已清理，缩略图会按需重建");});
-        section("帮助与诊断");
-        button("APP 指南","操作用法、XMP 元数据、文件整理与备份规则",()->startActivity(new Intent(this,AppGuideActivity.class)));
-        button("诊断与崩溃日志",diagnosticsSummary(),this::showDiagnostics);
-        body.addView(SettingsUi.note(this,"次元相册 "+BuildConfig.VERSION_NAME+"\n标签、评分和收藏保存在同名 XMP；相册结构与规则使用图库备份。"));
+        String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
+        button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
+        button(getString(R.string.settings_clear_thumb_cache),getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
+        section(getString(R.string.settings_section_help));
+        button(getString(R.string.settings_app_guide),getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
+        button(getString(R.string.settings_diagnostics),diagnosticsSummary(),this::showDiagnostics);
+        body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
     }
     private void displayToggle(String label,String hint,String key){
@@ -62,7 +63,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         java.io.File dir=new java.io.File(getFilesDir(),"crashes");
         java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
         int count=logs==null?0:logs.length;
-        return count==0?"查看诊断摘要，暂无异常或卡顿记录":"已记录 "+count+" 份离线崩溃/卡顿诊断日志";
+        return LocaleFormat.diagnosticLogs(this,count);
     }
     private long queryCount(android.database.sqlite.SQLiteDatabase sql,String query){
         try{return android.database.DatabaseUtils.longForQuery(sql,query,null);}
@@ -120,18 +121,18 @@ public class ToolsActivity extends BaseGalleryActivity {
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
                 AlertDialog.Builder dialog=new AlertDialog.Builder(this)
-                        .setTitle(hasLogs?"诊断与崩溃日志 ("+logs[0].getName()+")":"诊断与崩溃日志")
+                        .setTitle(hasLogs?getString(R.string.settings_diagnostics_with_file,logs[0].getName()):getString(R.string.settings_diagnostics))
                         .setMessage(summary)
-                        .setPositiveButton("复制脱敏诊断摘要",(d,w)->{
+                        .setPositiveButton(getString(R.string.settings_diagnostics_copy),(d,w)->{
                             android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
                             if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
-                            Ui.toast(this,"已复制脱敏诊断摘要");
+                            Ui.toast(this,getString(R.string.settings_diagnostics_copied));
                         })
-                        .setNegativeButton("关闭",null);
+                        .setNegativeButton(getString(R.string.common_close),null);
                 if(hasLogs){
-                    dialog.setNeutralButton("清空",(d,w)->{
+                    dialog.setNeutralButton(getString(R.string.common_clear),(d,w)->{
                         for(java.io.File f:logs)f.delete();
-                        Ui.toast(this,"已清空诊断日志");
+                        Ui.toast(this,getString(R.string.settings_diagnostics_cleared));
                         home();
                     });
                 }

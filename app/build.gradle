@@ -13,15 +13,9 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 113
-        versionName '2.0.17'
+        versionCode 114
+        versionName '2.0.18'
         manifestPlaceholders = [galleryLabel: '@string/app_name', imageSearchEnabled: 'false']
-    }
-
-    externalNativeBuild {
-        ndkBuild {
-            path file('src/main/jni/Android.mk')
-        }
     }
 
     signingConfigs {
@@ -45,6 +39,7 @@ android {
     buildTypes {
         review {
             initWith debug
+            matchingFallbacks = ['debug']
             applicationIdSuffix '.review'
             versionNameSuffix '-review'
             manifestPlaceholders = [galleryLabel: '次元相册·工作版']
@@ -52,8 +47,9 @@ android {
         }
         autoTag {
             initWith debug
+            matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.23'
+            versionNameSuffix '-autotag.24'
             ndk { abiFilters 'arm64-v8a' }
             manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
@@ -61,15 +57,17 @@ android {
         }
         autoTagGpu {
             initWith autoTag
+            matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag.gpu'
-            versionNameSuffix '-autotag.23-gpu'
+            versionNameSuffix '-autotag.24-gpu'
             manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
         imageSearch {
             initWith autoTagGpu
+            matchingFallbacks = ['debug']
             applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.29'
+            versionNameSuffix '-image-search.30'
             manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
         }
         release {
@@ -124,13 +122,13 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(129) }
+    variant.outputs.each { it.versionCode.set(130) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(154) }
+    variant.outputs.each { it.versionCode.set(155) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
-    variant.outputs.each { it.versionCode.set(129) }
+    variant.outputs.each { it.versionCode.set(130) }
 }
 acceleratedBuildTypes.each { buildType ->
     androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
@@ -145,18 +143,17 @@ acceleratedBuildTypes.each { buildType ->
 }
 
 dependencies {
+    implementation project(':core-storage')
+    implementation project(':core-media')
+    implementation project(':core-ai')
     autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     acceleratedBuildTypes.each { buildType ->
         add("${buildType}Implementation", 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0')
         add("${buildType}Implementation", 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0')
         add("${buildType}Implementation", 'com.qualcomm.qti:qnn-runtime:2.51.0')
     }
-    implementation 'androidx.exifinterface:exifinterface:1.4.1'
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
-    implementation 'androidx.media3:media3-exoplayer:1.5.1'
     implementation 'androidx.work:work-runtime:2.10.0'
-    implementation 'com.drewnoakes:metadata-extractor:2.19.0'
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
     compileOnly 'androidx.annotation:annotation:1.8.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
