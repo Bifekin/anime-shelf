@@ -36,7 +36,7 @@
     </style>
 
     <style name="AccentButton" parent="android:Widget.Material.Button">
-        <item name="android:textColor">#1A0B12</item>
+        <item name="android:textColor">#101218</item>
         <item name="android:backgroundTint">@color/accent</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:textSize">14sp</item>
@@ -45,10 +45,11 @@
     <style name="AppThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:colorAccent">@color/accent</item>
-        <item name="android:alertDialogTheme">@style/GalleryDialogTheme</item>
-        <item name="android:popupMenuStyle">@style/GalleryPopupMenu</item>
+        <item name="android:alertDialogTheme">@style/GalleryDialogThemeLight</item>
+        <item name="android:popupMenuStyle">@style/GalleryPopupMenuLight</item>
         <item name="android:windowBackground">@color/ink</item>
         <item name="android:statusBarColor">@color/ink</item>
         <item name="android:navigationBarColor">@color/ink</item>
@@ -60,8 +61,18 @@
         <item name="android:windowMinWidthMinor">88%</item>
         <item name="android:windowMinWidthMajor">60%</item>
     </style>
+    <style name="GalleryDialogThemeLight" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog_panel</item>
+        <item name="android:colorBackgroundFloating">@color/dialog_panel</item>
+        <item name="android:colorAccent">@color/dialog_action</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+        <item name="android:windowMinWidthMajor">60%</item>
+    </style>
 
     <style name="GalleryPopupMenu" parent="android:Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@color/popup_panel</item>
+    </style>
+    <style name="GalleryPopupMenuLight" parent="android:Widget.Material.Light.PopupMenu">
         <item name="android:popupBackground">@color/popup_panel</item>
     </style>
     <style name="NavigationSlide" parent="@android:style/Animation">

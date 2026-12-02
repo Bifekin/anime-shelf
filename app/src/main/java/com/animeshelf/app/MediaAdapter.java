@@ -277,7 +277,7 @@ public class MediaAdapter extends BaseAdapter {
         if (item.offline) {
             if (image instanceof FadeImageView) ((FadeImageView) image).prepareForBind(false);
             image.setTag(null);
-            image.setImageDrawable(new ColorDrawable(OFFLINE_PLACEHOLDER_COLOR));
+            image.setImageDrawable(new ColorDrawable(context.getColor(R.color.media_offline)));
         } else {
             int bucket = thumbBucket(side);
             Bitmap cached = item.uri != null ? loader.peek(item, bucket) : null;

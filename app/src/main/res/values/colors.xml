@@ -21,4 +21,28 @@
     <color name="tag_partial_fill">#3E4044</color>
     <color name="tag_selected_fill">#3B4CC0</color>
     <color name="tag_selected_dash">#C7D2FE</color>
+
+    <color name="nav_pill_active">#242E48</color>
+    <color name="drawer_bg">#181C26</color>
+    <color name="drawer_tile">#222836</color>
+    <color name="drawer_tile_border">#2F374B</color>
+    <color name="drawer_tile_active">#293352</color>
+    <color name="drawer_tile_active_border">#6E89F0</color>
+    <color name="drawer_text">#F1F5F9</color>
+    <color name="drawer_text_active">#A5B9FF</color>
+    <color name="drawer_icon">#CBD5E1</color>
+    <color name="drawer_muted">#94A3B8</color>
+    <color name="drawer_divider">#2B3242</color>
+    <color name="drawer_ripple">#26FFFFFF</color>
+
+    <color name="media_placeholder">#202431</color>
+    <color name="media_offline">#252936</color>
+    <color name="smart_badge_list">#FFD54F</color>
+
+    <color name="fastscroll_handle_idle">#A69097BD</color>
+    <color name="fastscroll_handle_drag">#FFA5B9FF</color>
+    <color name="fastscroll_bubble_fill">#EB222A44</color>
+    <color name="fastscroll_bubble_border">#55A5B9FF</color>
+    <color name="fastscroll_bubble_shadow">#38000000</color>
+    <color name="fastscroll_bubble_text">#FFF1F5F9</color>
 </resources>

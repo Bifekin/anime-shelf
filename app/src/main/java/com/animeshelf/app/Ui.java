@@ -23,9 +23,16 @@ public final class Ui {
 
     private Ui() {}
     public static void prepareViewer(Activity a){a.setTheme(R.style.AppTheme);}
+    public static boolean isLight(Context c){
+        return (c.getResources().getConfiguration().uiMode
+                &android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                ==android.content.res.Configuration.UI_MODE_NIGHT_NO;
+    }
+    public static int themeRes(Context c){
+        return isLight(c)?R.style.AppThemeLight:R.style.AppTheme;
+    }
     public static void prepare(Activity a){
-        int night=a.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-        a.setTheme(night==android.content.res.Configuration.UI_MODE_NIGHT_NO?R.style.AppThemeLight:R.style.AppTheme);
+        a.setTheme(themeRes(a));
     }
 
     public static int dp(Context c, float v) {
@@ -89,7 +96,7 @@ public final class Ui {
     static void blueChrome(Activity a,android.view.Window window,View root,int background){
         int base=a.getColor(background);
         window.setStatusBarColor(a.getColor(R.color.toolbar));window.setNavigationBarColor(base);
-        window.getDecorView().setSystemUiVisibility(window.getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        applySystemBarContrast(window,false,Color.luminance(base)>0.5f);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
@@ -101,6 +108,25 @@ public final class Ui {
             int top=statusInset(insets);if(top<=0&&v.getRootWindowInsets()!=null)top=statusInset(v.getRootWindowInsets());
             if(top>0)height[0]=top;paint.accept(height[0]);return v.onApplyWindowInsets(insets);
         });root.requestApplyInsets();
+    }
+    static void applySystemBarContrast(android.view.Window window,boolean lightStatus,boolean lightNav){
+        View decor=window.getDecorView();
+        int flags=decor.getSystemUiVisibility();
+        if(lightStatus)flags|=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        else flags&=~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if(lightNav)flags|=View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        else flags&=~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        decor.setSystemUiVisibility(flags);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            android.view.WindowInsetsController controller=window.getInsetsController();
+            if(controller!=null){
+                int mask=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        |android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                int value=(lightStatus?android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS:0)
+                        |(lightNav?android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS:0);
+                controller.setSystemBarsAppearance(value,mask);
+            }
+        }
     }
     private static int statusInset(android.view.WindowInsets insets){int top=insets.getSystemWindowInsetTop();if(android.os.Build.VERSION.SDK_INT>=30)top=Math.max(top,insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top);return top;}
     static final class SystemBarBackground extends android.graphics.drawable.Drawable{

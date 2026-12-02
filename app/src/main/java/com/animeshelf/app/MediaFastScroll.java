@@ -15,12 +15,8 @@ final class MediaFastScroll {
 
     private static final long BUBBLE_FADE_IN_MS = 110L;
     private static final long BUBBLE_FADE_OUT_MS = 220L;
-    private static final int HANDLE_COLOR_IDLE = 0xa69097bd;
-    private static final int HANDLE_COLOR_DRAG = 0xffa5b9ff;
-    private static final int BUBBLE_FILL_COLOR = 0xeb222a44;
-    private static final int BUBBLE_BORDER_COLOR = 0x55a5b9ff;
-    private static final int BUBBLE_SHADOW_COLOR = 0x38000000;
-    private static final int BUBBLE_TEXT_COLOR = 0xfff1f5f9;
+    private final int handleColorIdle, handleColorDrag;
+    private final int bubbleFillAlpha, bubbleBorderAlpha, bubbleShadowAlpha;
 
     private final MediaGridView grid;
     private final PagedGrid pager;
@@ -88,16 +84,27 @@ final class MediaFastScroll {
         bubbleTextPadH = dp(28);
         bubbleTextPadV = dp(18);
 
+        android.content.Context context = grid.getContext();
+        handleColorIdle = context.getColor(R.color.fastscroll_handle_idle);
+        handleColorDrag = context.getColor(R.color.fastscroll_handle_drag);
+        int bubbleFillColor = context.getColor(R.color.fastscroll_bubble_fill);
+        int bubbleBorderColor = context.getColor(R.color.fastscroll_bubble_border);
+        int bubbleShadowColor = context.getColor(R.color.fastscroll_bubble_shadow);
+        int bubbleTextColor = context.getColor(R.color.fastscroll_bubble_text);
+        bubbleFillAlpha = Color.alpha(bubbleFillColor);
+        bubbleBorderAlpha = Color.alpha(bubbleBorderColor);
+        bubbleShadowAlpha = Color.alpha(bubbleShadowColor);
+
         handlePaint.setStyle(Paint.Style.FILL);
         bubblePaint.setStyle(Paint.Style.FILL);
-        bubblePaint.setColor(BUBBLE_FILL_COLOR);
+        bubblePaint.setColor(bubbleFillColor);
         bubbleBorderPaint.setStyle(Paint.Style.STROKE);
         bubbleBorderPaint.setStrokeWidth(Math.max(1f, dp(1)));
-        bubbleBorderPaint.setColor(BUBBLE_BORDER_COLOR);
+        bubbleBorderPaint.setColor(bubbleBorderColor);
         bubbleShadowPaint.setStyle(Paint.Style.FILL);
-        bubbleShadowPaint.setColor(BUBBLE_SHADOW_COLOR);
+        bubbleShadowPaint.setColor(bubbleShadowColor);
 
-        text.setColor(BUBBLE_TEXT_COLOR);
+        text.setColor(bubbleTextColor);
         text.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 14,
                 grid.getResources().getDisplayMetrics()));
         text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -323,7 +330,7 @@ final class MediaFastScroll {
         float right = grid.getWidth() - handleMarginRight;
         float top = handleTop();
         float width = dragging() ? handleWidthDrag : handleWidthIdle;
-        handlePaint.setColor(dragging() ? HANDLE_COLOR_DRAG : HANDLE_COLOR_IDLE);
+        handlePaint.setColor(dragging() ? handleColorDrag : handleColorIdle);
         handleRect.set(right - width, top, right, top + handleHeight);
         canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handlePaint);
 
@@ -348,15 +355,15 @@ final class MediaFastScroll {
         float bubbleTop = Math.max(bubbleEdgeMargin, Math.min(grid.getHeight() - bubbleHeight - bubbleEdgeMargin, middle - bubbleHeight * 0.5f));
         float radius = Math.min(bubbleMaxRadius, bubbleHeight * 0.5f);
 
-        bubbleShadowPaint.setAlpha((int) (0x38 * bubbleAlpha));
+        bubbleShadowPaint.setAlpha((int) (bubbleShadowAlpha * bubbleAlpha));
         shadowRect.set(bubbleLeft - shadowExpand, bubbleTop + shadowOffsetY, bubbleRight + shadowExpand, bubbleTop + bubbleHeight + shadowOffsetY + shadowExpand);
         canvas.drawRoundRect(shadowRect, radius, radius, bubbleShadowPaint);
 
-        bubblePaint.setAlpha((int) (0xeb * bubbleAlpha));
+        bubblePaint.setAlpha((int) (bubbleFillAlpha * bubbleAlpha));
         bubbleRect.set(bubbleLeft, bubbleTop, bubbleRight, bubbleTop + bubbleHeight);
         canvas.drawRoundRect(bubbleRect, radius, radius, bubblePaint);
 
-        bubbleBorderPaint.setAlpha((int) (0x55 * bubbleAlpha));
+        bubbleBorderPaint.setAlpha((int) (bubbleBorderAlpha * bubbleAlpha));
         canvas.drawRoundRect(bubbleRect, radius, radius, bubbleBorderPaint);
 
         text.setAlpha((int) (255 * bubbleAlpha));

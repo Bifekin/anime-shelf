@@ -123,7 +123,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             boolean heldTile=dragging&&id==held;
             if(item==null){
                 image.setTag(null);
-                image.setImageDrawable(new ColorDrawable(0xff252936));
+                image.setImageDrawable(new ColorDrawable(getColor(R.color.media_offline)));
                 image.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 ThumbnailDecorations.bind(tile,EMPTY_ITEM,side,true,false);
                 TextView name=tile.findViewById(R.id.mediaFilename);
@@ -133,7 +133,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             }else{
                 if(item.offline||item.uri.isEmpty()){
                     image.setTag(null);
-                    image.setImageDrawable(item.offline?new ColorDrawable(0xff252936)
+                    image.setImageDrawable(item.offline?new ColorDrawable(getColor(R.color.media_offline))
                             :new ToolbarIcons.Icon("folder",getColor(R.color.settings_secondary)));
                     image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
                 }else{

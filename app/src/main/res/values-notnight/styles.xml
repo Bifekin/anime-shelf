@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AccentButton" parent="android:Widget.Material.Button">
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:backgroundTint">@color/accent</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="GalleryDialogTheme" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog_panel</item>
+        <item name="android:colorBackgroundFloating">@color/dialog_panel</item>
+        <item name="android:colorAccent">@color/dialog_action</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+        <item name="android:windowMinWidthMajor">60%</item>
+    </style>
+
+    <style name="GalleryPopupMenu" parent="android:Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@color/popup_panel</item>
+    </style>
+</resources>

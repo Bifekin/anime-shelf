@@ -80,7 +80,7 @@ final class BookmarkPanel {
     }
 
     private void updateHeader(){
-        arrow.setImageDrawable(new ToolbarIcons.Icon("down",0xffd0d0d0));
+        arrow.setImageDrawable(new ToolbarIcons.Icon("down",activity.getColor(R.color.drawer_icon)));
         arrow.setRotation(expanded?180:0);
         header.setContentDescription("书签"+(count.length()==0?"":"，"+count.getText())+(expanded?"，已展开":"，已折叠"));
     }
@@ -140,7 +140,7 @@ final class BookmarkPanel {
         body.removeAllViews();
         if(cards.isEmpty()){
             TextView note=SettingsUi.note(activity,HELP);
-            note.setTextColor(0xffdddddd);
+            note.setTextColor(activity.getColor(R.color.drawer_muted));
             body.addView(note);
             return;
         }
