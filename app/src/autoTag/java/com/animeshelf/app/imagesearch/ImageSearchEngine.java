@@ -32,7 +32,7 @@ import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
 public final class ImageSearchEngine {
-    private static final int LIMIT=60, ALIGN_LIMIT=24;
+    private static final int LIMIT=60, ALIGN_LIMIT=24, EXACT_SIZE_SCAN_LIMIT=256;
     static final float WHOLE_MIN_SEMANTIC=.61f, WHOLE_MIN_COPY=.38f;
     private static final VisualAlignment.Box WHOLE=new VisualAlignment.Box(0,0,1,1);
     private static final int BATCH_SIZE=512;
@@ -51,7 +51,7 @@ public final class ImageSearchEngine {
     public record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
                             float copy, float rank) {}
     private record Entry(Candidate candidate, float score) {}
-    private record Stamp(long dev,long inode,long bytes,long seconds,long nanos,long changed,long changedNanos) {}
+    private record Stamp(long dev,long inode,long bytes,long seconds,long nanos) {}
 
     public ImageSearchEngine(Context context) {
         this.context=context.getApplicationContext();
@@ -73,8 +73,7 @@ public final class ImageSearchEngine {
 
     private static Stamp stamp(StructStat stat) {
         if (!android.system.OsConstants.S_ISREG(stat.st_mode)) return null;
-        return new Stamp(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtim.tv_sec,stat.st_mtim.tv_nsec,
-                stat.st_ctim.tv_sec,stat.st_ctim.tv_nsec);
+        return new Stamp(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtim.tv_sec,stat.st_mtim.tv_nsec);
     }
 
     public boolean build(Models.MediaItem item, ImageSearchModel model, String taskToken, byte[] buffer, BooleanSupplier stop) throws Exception {
@@ -85,6 +84,7 @@ public final class ImageSearchEngine {
         String digest=StorageAccess.hash(context,uri,stop,buffer);
         check(stop);
         ImageSearchIndex.Features features=index.previous(item.id,digest);
+        if (features==null) features=index.byDigest(digest);
         if (features==null) {
             try { features=extract(uri,null,digest,model,false); }
             catch (ImageSearchPixels.Animated ignore) {
@@ -110,33 +110,132 @@ public final class ImageSearchEngine {
         } finally { bitmap.recycle(); }
     }
 
+    private ImageSearchIndex.Features extractFingerprintOnly(Uri source, RectF region, String digest) throws Exception {
+        Bitmap bitmap=ImageSearchPixels.decode(context,source,VisualFingerprint.EDGE,region);
+        try {
+            VisualFingerprint fingerprint=new VisualFingerprint(ImageSearchPixels.frame(bitmap));
+            return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),null,null);
+        } finally { bitmap.recycle(); }
+    }
+
+    private String hashItemOrUri(Models.MediaItem item, Uri uri, BooleanSupplier stop, byte[] buffer) {
+        if (uri!=null) {
+            try {
+                String digest=StorageAccess.hash(context,uri,stop,buffer);
+                if (digest!=null) return digest;
+            } catch (Exception ignored) {}
+        }
+        if (item!=null && item.path!=null && !item.path.isEmpty()) {
+            java.io.File local=new java.io.File(item.path);
+            if (local.isFile() && local.canRead()) {
+                try {
+                    return StorageAccess.hash(context,Uri.fromFile(local),stop,buffer);
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private long resolveBytes(Models.MediaItem item, Uri uri) {
+        if (item!=null && item.size>0) return item.size;
+        if (uri!=null) {
+            Stamp s=stamp(uri);
+            if (s!=null && s.bytes>0) return s.bytes;
+        }
+        if (item!=null && item.path!=null && !item.path.isEmpty()) {
+            java.io.File local=new java.io.File(item.path);
+            if (local.isFile()) return local.length();
+        }
+        return 0;
+    }
+
+    /**
+     * Functionality-first exact-byte matching across ALL live media in scope (indexed OR unindexed),
+     * ensuring byte-identical copies are always found even before AI scanning or model installation.
+     */
+    private Map<Long,Hit> findExactByteMatches(Models.MediaItem sourceItem, Uri source, long sourceId,
+                                               String sourceDigest, LibraryQuery scope, BooleanSupplier stop) throws InterruptedException {
+        Map<Long,Hit> exactHits=new java.util.LinkedHashMap<>();
+        if (sourceDigest==null || sourceDigest.isEmpty()) return exactHits;
+        for (Models.MediaItem matched:index.exactDigestMatches(scope,sourceId,sourceDigest)) {
+            check(stop);
+            if (exactHits.size()>=LIMIT) break;
+            exactHits.put(matched.id,new Hit(matched,true,"文件内容一致",WHOLE,WHOLE,5));
+        }
+        long sourceBytes=resolveBytes(sourceItem,source);
+        if (sourceBytes>0 && exactHits.size()<LIMIT) {
+            byte[] buffer=null;
+            for (Models.MediaItem candidate:index.sameSizeCandidates(scope,sourceId,sourceBytes,EXACT_SIZE_SCAN_LIMIT)) {
+                check(stop);
+                if (exactHits.containsKey(candidate.id)) continue;
+                if (exactHits.size()>=LIMIT) break;
+                if (buffer==null) buffer=new byte[128*1024];
+                String candDigest=hashItemOrUri(candidate,Uri.parse(candidate.uri),stop,buffer);
+                check(stop);
+                if (sourceDigest.equals(candDigest)) {
+                    exactHits.put(candidate.id,new Hit(candidate,true,"文件内容一致",WHOLE,WHOLE,5));
+                }
+            }
+        }
+        return exactHits;
+    }
+
     public List<Hit> search(Uri source, long sourceId, RectF region, LibraryQuery scope, BooleanSupplier stop) throws Exception {
         Models.MediaItem sourceItem=sourceId==0?null:index.media(sourceId);
         if (sourceId!=0 && sourceItem==null) throw new IOException("查询图已移出普通图库");
         ImageSearchIndex.Features query=sourceId>0&&region==null?index.cached(sourceId):null;
+        String sourceDigest=query!=null?query.digest():null;
+        if (region==null && sourceDigest==null) {
+            if (sourceItem!=null) sourceDigest=index.duplicateDigest(sourceItem);
+            if (sourceDigest==null) sourceDigest=hashItemOrUri(sourceItem,source,stop,new byte[128*1024]);
+        }
+        check(stop);
+
+        // Phase 1: Guaranteed byte-identical matching across all live media in scope (including unindexed copies).
+        Map<Long,Hit> exactHits=region==null
+                ?findExactByteMatches(sourceItem,source,sourceId,sourceDigest,scope,stop)
+                :new java.util.LinkedHashMap<>();
+
+        // Phase 2: Visual & semantic matching across indexed images in scope.
+        ImageSearchIndex.Coverage coverage=index.coverage(scope);
+        boolean hasModels=true;
+        if (coverage.ready()==0) {
+            List<Hit> directOnly=new ArrayList<>(exactHits.values());
+            directOnly.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
+            return new ArrayList<>(directOnly.subList(0,Math.min(LIMIT,directOnly.size())));
+        }
         if (query==null) {
-            String digest=null;
-            if (region==null) {
-                if (sourceItem!=null) digest=index.duplicateDigest(sourceItem);
-                if (digest==null) digest=StorageAccess.hash(context,source,stop,new byte[128*1024]);
-            }
-            check(stop);
-            try (ImageSearchModel model=new ImageSearchModel(context)) {
-                query=extract(source,region,digest,model,region==null);
+            ImageSearchModel.Kind missing=ImageSearchModel.missing(context);
+            if (missing==null) {
+                try (ImageSearchModel model=new ImageSearchModel(context)) {
+                    query=extract(source,region,sourceDigest,model,region==null);
+                }
+            } else {
+                hasModels=false;
+                try {
+                    query=extractFingerprintOnly(source,region,sourceDigest);
+                } catch (Exception error) {
+                    if (!exactHits.isEmpty()) {
+                        return new ArrayList<>(exactHits.values());
+                    }
+                    throw new IOException("请先准备 "+missing.label+" 模型",error);
+                }
             }
         }
         check(stop);
         VisualFingerprint fingerprint=new VisualFingerprint(query.summary(),query.local());
         List<Candidate> selected=shortlist(query,fingerprint,scope,sourceId,region!=null,stop);
         List<Long> ids=new ArrayList<>();
-        for (Candidate candidate:selected) ids.add(candidate.id);
+        for (Candidate candidate:selected) if (!exactHits.containsKey(candidate.id)) ids.add(candidate.id);
         Map<Long,Models.MediaItem> items=new HashMap<>();
         for (Models.MediaItem item:index.media(scope,ids)) items.put(item.id,item);
-        List<Hit> hits=new ArrayList<>();
+        List<Hit> hits=new ArrayList<>(exactHits.values());
         VisualFingerprint.Frame qFrame=null;
+        boolean qFrameFailed=false;
         int aligned=0;
         for (Candidate candidate:selected) {
             check(stop);
+            if (exactHits.containsKey(candidate.id)) continue;
             Models.MediaItem item=items.get(candidate.id);
             if (item==null) continue;
             if (candidate.exact) {
@@ -144,17 +243,28 @@ public final class ImageSearchEngine {
                 continue;
             }
             VisualFingerprint.Similarity f=candidate.fingerprint;
+            if (region==null && f!=null && f.identical() && (!hasModels || candidate.copy>=.75f)) {
+                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f));
+                continue;
+            }
             VisualAlignment.Evidence evidence=null;
-            if (aligned<ALIGN_LIMIT && fingerprint.points.size()>=7 &&
+            if (!qFrameFailed && aligned<ALIGN_LIMIT && fingerprint.points.size()>=7 &&
                     (f.corners()>=.055f || candidate.copy>.56f || f.wholeDistance()<19)) {
-                if (qFrame==null) qFrame=frame(source,region);
-                ImageSearchIndex.Features saved=index.cached(item.id);
-                if (saved==null) continue;
-                aligned++;
-                try {
-                    VisualFingerprint.Frame target=frame(Uri.parse(item.uri),null);
-                    evidence=VisualAlignment.verify(qFrame,fingerprint.points,target,VisualFingerprint.points(saved.local()));
-                } catch (IOException | SecurityException ignored) { continue; }
+                if (qFrame==null) {
+                    try { qFrame=frame(source,region); }
+                    catch (IOException | RuntimeException ignored) { qFrameFailed=true; }
+                }
+                ImageSearchIndex.Features saved=qFrameFailed?null:index.cached(item.id);
+                if (saved!=null) {
+                    aligned++;
+                    try {
+                        VisualFingerprint.Frame target=frame(Uri.parse(item.uri),null);
+                        evidence=VisualAlignment.verify(qFrame,fingerprint.points,target,VisualFingerprint.points(saved.local()));
+                    } catch (IOException | RuntimeException ignored) {
+                        // Never drop a candidate merely because alignment verification could not decode it.
+                        evidence=null;
+                    }
+                }
             }
             boolean same=region==null && VisualAlignment.copyEvidence(f,evidence,candidate.copy);
             if (!same && !hasDisplayEvidence(region!=null,f,evidence,candidate.semantic,candidate.copy)) continue;
@@ -183,7 +293,8 @@ public final class ImageSearchEngine {
         if (crop) return semantic>=.85f || copy>=.67f
                 || (semantic>=.58f && copy>=.235f && semantic+copy>=.92f);
         return semantic>=.82f || copy>=.69f || (semantic>=WHOLE_MIN_SEMANTIC && copy>=WHOLE_MIN_COPY)
-                || (fingerprint.wholeDistance()<=6 && fingerprint.colors()>=.88f && (semantic>=.65f || copy>=.45f));
+                || (fingerprint.wholeDistance()<=6 && fingerprint.colors()>=.88f && (semantic>=.65f || copy>=.45f))
+                || (fingerprint.wholeDistance()<=4 && fingerprint.colors()>=.90f && (semantic>=.55f || copy>=.35f));
     }
 
     private VisualFingerprint.Frame frame(Uri uri, RectF region) throws IOException {
@@ -198,7 +309,13 @@ public final class ImageSearchEngine {
             java.nio.MappedByteBuffer mapped=ImageSearchVectorCache.openReady(context,index,stop);
             if (mapped!=null) return shortlistMapped(mapped,query,fingerprint,sourceId,stop);
         }
+        return shortlistDirect(query,fingerprint,scope,sourceId,crop,stop);
+    }
+
+    public List<Candidate> shortlistDirect(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
+                                           long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         List<Candidate> identical=new ArrayList<>();
+        List<Candidate> pixelIdentical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
         List<RawRow> batch=new ArrayList<>(BATCH_SIZE);
         try (Cursor rows=index.candidates(scope,sourceId,crop)) {
@@ -213,16 +330,20 @@ public final class ImageSearchEngine {
                 }
                 batch.add(new RawRow(id,rowDigest,rows.getBlob(2),rows.getBlob(3),rows.getBlob(4)));
                 if (batch.size()==BATCH_SIZE) {
-                    scoreBatch(batch,query,fingerprint,crop,stop,semantic,local,copies,hash);
+                    scoreBatch(batch,query,fingerprint,crop,stop,pixelIdentical,semantic,local,copies,hash);
                     batch.clear();
                 }
             }
         }
         if (!batch.isEmpty()) {
-            scoreBatch(batch,query,fingerprint,crop,stop,semantic,local,copies,hash);
+            scoreBatch(batch,query,fingerprint,crop,stop,pixelIdentical,semantic,local,copies,hash);
             batch.clear();
         }
         Set<Long> seen=new HashSet<>();
+        for (Candidate c:identical) seen.add(c.id);
+        for (Candidate c:pixelIdentical) {
+            if (seen.add(c.id) && identical.size()<LIMIT) identical.add(c);
+        }
         List<Candidate> ranked=new ArrayList<>();
         for (Queue queue:new Queue[]{local,copies,hash,semantic}) for (Entry entry:queue.heap)
             if (seen.add(entry.candidate.id)) ranked.add(entry.candidate);
@@ -239,17 +360,20 @@ public final class ImageSearchEngine {
         long queryDigestHi=ImageSearchVectorCache.digestHash1(query.digest());
         long queryDigestLo=ImageSearchVectorCache.digestHash2(query.digest());
         List<Candidate> identical=new ArrayList<>();
+        List<Candidate> pixelIdentical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
         int workers=total<128?1:Math.min(SEARCH_THREADS,4);
         int chunk=(total+workers-1)/workers;
         Queue[] semP=new Queue[workers], locP=new Queue[workers], copP=new Queue[workers], hshP=new Queue[workers];
         @SuppressWarnings("unchecked") List<Candidate>[] idP=new List[workers];
+        @SuppressWarnings("unchecked") List<Candidate>[] pixP=new List[workers];
         List<Future<?>> futures=new ArrayList<>(workers);
         try {
             for (int w=0;w<workers;w++) {
                 final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
                 semP[wi]=new Queue(LIMIT); locP[wi]=new Queue(18); copP[wi]=new Queue(14); hshP[wi]=new Queue(12);
                 idP[wi]=new ArrayList<>();
+                pixP[wi]=new ArrayList<>();
                 if (from>=to) continue;
                 futures.add(SEARCH_POOL.submit(()->{
                     java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -280,6 +404,9 @@ public final class ImageSearchEngine {
                         float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
                                 +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
                         Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
+                        if (f.identical()) {
+                            if (pixP[wi].size()<LIMIT) pixP[wi].add(candidate);
+                        }
                         semP[wi].add(candidate,visual);
                         locP[wi].add(candidate,f.corners());
                         copP[wi].add(candidate,copy);
@@ -297,12 +424,17 @@ public final class ImageSearchEngine {
         check(stop);
         for (int w=0;w<workers;w++) {
             for (Candidate c:idP[w]) if (identical.size()<LIMIT) identical.add(c);
+            for (Candidate c:pixP[w]) if (pixelIdentical.size()<LIMIT) pixelIdentical.add(c);
             for (Entry e:semP[w].heap) semantic.add(e.candidate,e.score);
             for (Entry e:locP[w].heap) local.add(e.candidate,e.score);
             for (Entry e:copP[w].heap) copies.add(e.candidate,e.score);
             for (Entry e:hshP[w].heap) hash.add(e.candidate,e.score);
         }
         Set<Long> seen=new HashSet<>();
+        for (Candidate c:identical) seen.add(c.id);
+        for (Candidate c:pixelIdentical) {
+            if (seen.add(c.id) && identical.size()<LIMIT) identical.add(c);
+        }
         List<Candidate> ranked=new ArrayList<>();
         for (Queue queue:new Queue[]{local,copies,hash,semantic}) for (Entry entry:queue.heap)
             if (seen.add(entry.candidate.id)) ranked.add(entry.candidate);
@@ -313,7 +445,8 @@ public final class ImageSearchEngine {
     }
 
     private static void scoreBatch(List<RawRow> batch,ImageSearchIndex.Features query,VisualFingerprint fingerprint,
-                                   boolean crop,BooleanSupplier stop,Queue semantic,Queue local,Queue copies,Queue hash)
+                                   boolean crop,BooleanSupplier stop,List<Candidate> pixelIdentical,
+                                   Queue semantic,Queue local,Queue copies,Queue hash)
             throws InterruptedException {
         int n=batch.size();
         Candidate[] scored=new Candidate[n];
@@ -352,6 +485,9 @@ public final class ImageSearchEngine {
         for (int i=0;i<n;i++) {
             Candidate c=scored[i];
             if (c==null) continue;
+            if (!crop && c.fingerprint.identical() && pixelIdentical.size()<LIMIT) {
+                pixelIdentical.add(c);
+            }
             semantic.add(c,c.semantic);
             local.add(c,c.fingerprint.corners());
             copies.add(c,c.copy);

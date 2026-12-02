@@ -57,9 +57,22 @@ public final class ImageSearchVectorCache {
     public static boolean isFullLibraryScope(LibraryQuery scope) {
         if (scope == null) return true;
         return "filter".equals(scope.mode) && "all".equals(scope.filter)
+                && scope.ratingBucket < 0
                 && (scope.text == null || scope.text.isEmpty())
                 && (scope.filename == null || scope.filename.isEmpty())
                 && (scope.volume == null || scope.volume.isEmpty());
+    }
+
+    private static int expectedCount(String signature) {
+        if (signature == null) return -1;
+        int sep = signature.indexOf(':');
+        if (sep <= 0) return -1;
+        try {
+            long value = Long.parseLong(signature.substring(0, sep));
+            return value >= 0 && value <= Integer.MAX_VALUE ? (int) value : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
     }
 
     public static MappedByteBuffer openReady(Context context, ImageSearchIndex index, BooleanSupplier stop) {
@@ -67,7 +80,8 @@ public final class ImageSearchVectorCache {
         String dirPath = dir.getAbsolutePath();
         long expectedEpoch = FileJobs.epoch(context);
         String expectedSignature = index.activeVectorSignature();
-        if (expectedSignature == null) return null;
+        int expectedRows = expectedCount(expectedSignature);
+        if (expectedSignature == null || expectedRows < 0) return null;
         synchronized (SYNC_LOCK) {
             long targetVersion = version.get();
             boolean cacheHit = cachedBuffer != null
@@ -78,7 +92,7 @@ public final class ImageSearchVectorCache {
                     && builtPath.startsWith(dirPath);
             if (cacheHit && version.get() == targetVersion && expectedEpoch == FileJobs.epoch(context)) {
                 File active = new File(builtPath);
-                if (active.isFile() && active.length() >= HEADER_BYTES) {
+                if (active.isFile() && active.length() >= HEADER_BYTES && cachedBuffer.getInt(4) == expectedRows) {
                     return duplicateLittleEndian(cachedBuffer);
                 }
             }
@@ -87,7 +101,8 @@ public final class ImageSearchVectorCache {
             long buildStartVersion = version.get();
             long buildEpoch = FileJobs.epoch(context);
             String buildSignature = index.activeVectorSignature();
-            if (buildSignature == null) return null;
+            int buildExpectedRows = expectedCount(buildSignature);
+            if (buildSignature == null || buildExpectedRows < 0) return null;
             File target = new File(dir, FILE_PREFIX + "-" + fileGen.incrementAndGet() + FILE_SUFFIX);
             if (!rebuild(index, target, stop, buildStartVersion, buildEpoch)) return null;
             if (version.get() != buildStartVersion) {
@@ -101,7 +116,8 @@ public final class ImageSearchVectorCache {
                 return null;
             }
             MappedByteBuffer mapped = mapIfValid(target, buildEpoch);
-            if (mapped == null) {
+            // Functionality first: never serve a cache whose record count diverges from SQLite.
+            if (mapped == null || mapped.getInt(4) != buildExpectedRows) {
                 target.delete();
                 return null;
             }

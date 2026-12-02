@@ -60,7 +60,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private Bitmap preview;
     private ImageSearchGrid grid;
     private ImageSearchPreview queryPreview;
-    private Button pickButton,scopeButton,resetCrop,scanButton,similarButton,copiesButton;
+    private Button pickButton,scopeButton,resetCrop,scanButton,similarButton,copiesButton,expandScopeButton;
     private TextView status,resultsStatus;
     private LinearLayout queryActions,tabs;
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
@@ -84,7 +84,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         source=saved==null?null:saved.getParcelable("source");
         crop=saved==null?null:saved.getParcelable("crop");
         initialScope=ImageSearchIndex.searchScope(LibraryQuery.parse(getIntent().getStringExtra("imageSearchScope")));
-        scope=saved==null?initialScope:LibraryQuery.parse(saved.getString("scope"));
+        // When launched from a specific image (viewer/selection), default to full-library search
+        // so identical or similar images in other folders are never silently hidden; keep initialScope selectable.
+        scope=saved!=null?LibraryQuery.parse(saved.getString("scope"))
+                :(sourceId>0?new LibraryQuery():initialScope);
         if (saved!=null) {
             onlyCopies=saved.getBoolean("copies");
             restoreAnchor=saved.getLongArray("scroll");
@@ -140,6 +143,16 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         resultsStatus.setPadding(dp(16),dp(10),dp(16),dp(10));
         resultsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(resultsStatus);
+        expandScopeButton=button("在全库中搜索",()->{
+            setScope(new LibraryQuery());
+            search(false);
+        });
+        styleButton(expandScopeButton,R.color.accent,R.color.ink);
+        expandScopeButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams expandParams=new LinearLayout.LayoutParams(-2,-2);
+        expandParams.gravity=Gravity.CENTER_HORIZONTAL;
+        expandParams.bottomMargin=dp(8);
+        root.addView(expandScopeButton,expandParams);
         grid=new ImageSearchGrid(this);
         grid.setOnItemClickListener((parent,tile,position,id)->compare(position));
         root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
@@ -477,13 +490,18 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         searchWork=worker.submit(()->{
             try {
                 ImageSearchIndex.Coverage count=engine.index.coverage(requested);
-                List<ImageSearchEngine.Hit> found=count.ready()==0?new ArrayList<>()
-                        :engine.search(uri,id,selected,requested,Thread.currentThread()::isInterrupted);
+                List<ImageSearchEngine.Hit> found=engine.search(uri,id,selected,requested,Thread.currentThread()::isInterrupted);
                 runOnUiThread(()->{
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
                     results=found;
-                    searchStatus=count.ready()==0&&count.total()>0?(needsModels?"准备模型并扫描后即可搜索":"扫描后即可搜索此范围"):null;
+                    if (count.ready()==0&&count.total()>0) {
+                        searchStatus=found.isEmpty()
+                                ?(needsModels?"准备模型并扫描后即可搜索":"扫描后即可搜索此范围")
+                                :"已匹配完全一致的图片 · 扫描后可搜更多相似图";
+                    } else {
+                        searchStatus=null;
+                    }
                     render(anchor);
                 });
             } catch (InterruptedException ignored) {
@@ -527,10 +545,18 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void updateSearchStatus() {
         String message=searchStatus;
-        if (message==null&&preview!=null&&visible.isEmpty())
-            message=results.isEmpty()?"没有相似图片":"未找到可确认的同图版本";
+        boolean narrowed=!ImageSearchVectorCache.isFullLibraryScope(scope);
+        if (message==null&&preview!=null&&visible.isEmpty()) {
+            if (results.isEmpty()) {
+                message=narrowed?"当前范围内没有相似图片，可切换全库搜索":"没有相似图片";
+            } else {
+                message="未找到可确认的同图版本";
+            }
+        }
         resultsStatus.setText(message);
         resultsStatus.setVisibility(message==null?View.GONE:View.VISIBLE);
+        boolean offerFullLibrary=narrowed&&preview!=null&&results.isEmpty()&&!"正在查找…".equals(searchStatus);
+        expandScopeButton.setVisibility(offerFullLibrary?View.VISIBLE:View.GONE);
     }
 
     private void compare(int position) {

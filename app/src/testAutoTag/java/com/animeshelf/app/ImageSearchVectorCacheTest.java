@@ -211,4 +211,174 @@ public class ImageSearchVectorCacheTest {
         assertEquals(1, mapped.getInt(4));
         assertFalse("Legacy ASV1 file should be deleted after ASV2 rebuild", legacy.exists());
     }
+
+    @Test
+    public void unindexedIdenticalCopyIsFoundImmediatelyWithoutModelsOrScan() throws Exception {
+        RichFixture fixture = createRichFixture("unindexed_orig_", "unused", 314159L);
+        File copyFile = copyToNewFile(fixture.file(), "unindexed_copy_");
+        Models.MediaItem orig = insertImage("unindexed_orig", "Pictures/A/", fixture.file(), 100);
+        Models.MediaItem copy = insertImage("unindexed_copy", "Pictures/B/", copyFile, 200);
+        // Intentionally do NOT save anything into image_search_features and do NOT install models.
+        assertEquals(new ImageSearchIndex.Coverage(2, 0), index.coverage(fullLibrary));
+
+        List<ImageSearchEngine.Hit> hits = engine.search(
+                Uri.parse(orig.uri), orig.id, null, fullLibrary, () -> false);
+        assertEquals("Unindexed byte-identical copy must still be found", 1, hits.size());
+        assertEquals(copy.id, hits.get(0).media().id);
+        assertTrue(hits.get(0).same());
+        assertEquals("文件内容一致", hits.get(0).evidence());
+    }
+
+    @Test
+    public void unindexedCopyIsFoundWhenOriginalIsIndexed() throws Exception {
+        RichFixture fixture = createRichFixture("partial_orig_", "unused", 271828L);
+        String realSha = StorageAccess.hash(context, Uri.fromFile(fixture.file()), () -> false, new byte[64 * 1024]);
+        ImageSearchIndex.Features indexedFeat = new ImageSearchIndex.Features(
+                realSha, fixture.features().summary(), fixture.features().local(),
+                fixture.features().dino(), fixture.features().sscd());
+        File copyFile = copyToNewFile(fixture.file(), "partial_copy_");
+        Models.MediaItem orig = insertImage("partial_orig", "Pictures/A/", fixture.file(), 100);
+        Models.MediaItem copy = insertImage("partial_copy", "Download/New/", copyFile, 200);
+        assertTrue(index.save(orig, indexedFeat));
+        // copy is NOT indexed yet!
+        assertEquals(new ImageSearchIndex.Coverage(2, 1), index.coverage(fullLibrary));
+
+        List<ImageSearchEngine.Hit> hits = engine.search(
+                Uri.parse(orig.uri), orig.id, null, fullLibrary, () -> false);
+        assertEquals(1, hits.size());
+        assertEquals(copy.id, hits.get(0).media().id);
+        assertTrue(hits.get(0).same());
+        assertEquals("文件内容一致", hits.get(0).evidence());
+    }
+
+    @Test
+    public void flatPixelIdenticalImageWithDifferentDigestStillQualifiesAsSameCopy() throws Exception {
+        int w = 80, h = 80;
+        int[] solid = new int[w * h];
+        java.util.Arrays.fill(solid, 0xffddeeff);
+        VisualFingerprint fp = new VisualFingerprint(new VisualFingerprint.Frame(w, h, solid));
+        byte[] dino = new byte[ImageSearchModel.DIMS * ImageSearchModel.BLOCKS];
+        byte[] sscd = new byte[ImageSearchIndex.SSCD_DIMS];
+        dino[0] = 127;
+        sscd[0] = 127;
+        Models.MediaItem orig = insertImage("flat_orig", "Pictures/A/",
+                File.createTempFile("flat_o_", ".png", context.getCacheDir()), 100);
+        Models.MediaItem reencoded = insertImage("flat_reenc", "Pictures/B/",
+                File.createTempFile("flat_r_", ".png", context.getCacheDir()), 200);
+        assertTrue(index.save(orig, new ImageSearchIndex.Features("sha-flat-1", fp.summary(), fp.local(), dino, sscd)));
+        assertTrue(index.save(reencoded, new ImageSearchIndex.Features("sha-flat-2", fp.summary(), fp.local(), dino, sscd)));
+
+        List<ImageSearchEngine.Hit> hits = engine.search(
+                Uri.parse(orig.uri), orig.id, null, fullLibrary, () -> false);
+        assertEquals(1, hits.size());
+        assertEquals(reencoded.id, hits.get(0).media().id);
+        assertTrue("Pixel-identical copy with strong SSCD must be marked same=true", hits.get(0).same());
+        assertEquals("画面完全一致", hits.get(0).evidence());
+    }
+
+    @Test
+    public void alignmentDecodeFailureDoesNotDropValidVisualCandidate() throws Exception {
+        RichFixture fixture = createRichFixture("align_orig_", "sha-align-1", 55555L);
+        Models.MediaItem orig = insertImage("align_orig", "Pictures/A/", fixture.file(), 100);
+        // Create candidate pointing to a non-existent URI so alignment frame() throws IOException
+        Models.MediaItem unreadable = new Models.MediaItem();
+        unreadable.name = "align_missing.png";
+        unreadable.uri = "file:///non-existent-path/align_missing.png";
+        unreadable.relativePath = "Pictures/B/";
+        unreadable.dateModified = 200;
+        unreadable.size = 12345;
+        unreadable.width = 160;
+        unreadable.height = 160;
+        unreadable = db.getMedia(db.upsertMedia(unreadable));
+
+        // Perturb first pixel hash byte so it goes through alignment path (not f.identical()), while keeping high DINO/SSCD
+        byte[] tweakedSummary = fixture.features().summary().clone();
+        tweakedSummary[0] ^= 0x55;
+        ImageSearchIndex.Features candFeat = new ImageSearchIndex.Features(
+                "sha-align-2", tweakedSummary, fixture.features().local(),
+                fixture.features().dino(), fixture.features().sscd());
+        assertTrue(index.save(orig, fixture.features()));
+        assertTrue(index.save(unreadable, candFeat));
+
+        List<ImageSearchEngine.Hit> hits = engine.search(
+                Uri.parse(orig.uri), orig.id, null, fullLibrary, () -> false);
+        assertEquals("Candidate must not be dropped when alignment decode fails", 1, hits.size());
+        assertEquals(unreadable.id, hits.get(0).media().id);
+    }
+
+    @Test
+    public void mmapShortlistMatchesDirectSqliteShortlistExactly() throws Exception {
+        RichFixture qFix = createRichFixture("par_q_", "sha-par-q", 11111L);
+        RichFixture otherFix = createRichFixture("par_o_", "sha-par-o", 22222L);
+        Models.MediaItem q = insertImage("par_q", "Pictures/A/", qFix.file(), 100);
+        Models.MediaItem exact = insertImage("par_exact", "Pictures/B/", copyToNewFile(qFix.file(), "par_ex_"), 101);
+        Models.MediaItem pixSame = insertImage("par_pix", "Pictures/C/", copyToNewFile(qFix.file(), "par_px_"), 102);
+        Models.MediaItem other = insertImage("par_other", "Pictures/D/", otherFix.file(), 103);
+
+        assertTrue(index.save(q, qFix.features()));
+        assertTrue(index.save(exact, qFix.features()));
+        assertTrue(index.save(pixSame, new ImageSearchIndex.Features(
+                "sha-par-different", qFix.features().summary(), qFix.features().local(),
+                qFix.features().dino(), qFix.features().sscd())));
+        assertTrue(index.save(other, otherFix.features()));
+
+        VisualFingerprint qFp = new VisualFingerprint(qFix.features().summary(), qFix.features().local());
+        List<ImageSearchEngine.Candidate> mapped = engine.shortlist(qFix.features(), qFp, fullLibrary, q.id, false, () -> false);
+        List<ImageSearchEngine.Candidate> direct = engine.shortlistDirect(qFix.features(), qFp, fullLibrary, q.id, false, () -> false);
+
+        assertEquals(direct.size(), mapped.size());
+        for (int i = 0; i < direct.size(); i++) {
+            assertEquals("Mismatch at candidate rank " + i, direct.get(i).id(), mapped.get(i).id());
+            assertEquals(direct.get(i).exact(), mapped.get(i).exact());
+        }
+        assertEquals(exact.id, mapped.get(0).id());
+        assertTrue(mapped.get(0).exact());
+        assertEquals(pixSame.id, mapped.get(1).id());
+        assertTrue(mapped.get(1).fingerprint().identical());
+    }
+
+    @Test
+    public void openingSearchFromFolderImageDefaultsToFullLibraryAndFindsCrossFolderCopy() throws Exception {
+        RichFixture fixture = createRichFixture("cross_orig_", "unused", 98765L);
+        File copyFile = copyToNewFile(fixture.file(), "cross_copy_");
+        Models.MediaItem orig = insertImage("cross_orig", "Pictures/FolderA/", fixture.file(), 100);
+        Models.MediaItem copy = insertImage("cross_copy", "Pictures/FolderB/", copyFile, 200);
+
+        LibraryQuery folderA = new LibraryQuery();
+        folderA.mode = "folder";
+        folderA.folder = "primary|Pictures/FolderA";
+        android.content.Intent intent = new android.content.Intent(context, ImageSearchActivity.class)
+                .putExtra("imageSearchSource", orig.id)
+                .putExtra("imageSearchScope", folderA.json());
+        try (org.robolectric.android.controller.ActivityController<ImageSearchActivity> host =
+                     org.robolectric.Robolectric.buildActivity(ImageSearchActivity.class, intent).setup()) {
+            ImageSearchActivity activity = host.get();
+            java.util.concurrent.ExecutorService worker =
+                    org.robolectric.util.ReflectionHelpers.getField(activity, "worker");
+            for (int i = 0; i < 4; i++) {
+                worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+            ImageSearchGrid grid = org.robolectric.util.ReflectionHelpers.getField(activity, "grid");
+            assertEquals("Cross-folder identical copy must be found immediately when opened from FolderA",
+                    1, grid.images.getCount());
+            assertEquals(copy.id, grid.images.getItemId(0));
+        }
+    }
+
+    @Test
+    public void byDigestAndRelocateFeaturesPreserveIndexAcrossCopiesAndMoves() throws Exception {
+        RichFixture fixture = createRichFixture("reloc_", "sha-reloc-001", 65432L);
+        Models.MediaItem orig = insertImage("reloc_orig", "Pictures/A/", fixture.file(), 100);
+        assertTrue(index.save(orig, fixture.features()));
+
+        ImageSearchIndex.Features reused = index.byDigest("sha-reloc-001");
+        assertNotNull(reused);
+        assertEquals("sha-reloc-001", reused.digest());
+
+        File copyFile = copyToNewFile(fixture.file(), "reloc_copy_");
+        Models.MediaItem copy = insertImage("reloc_copy", "Pictures/B/", copyFile, 200);
+        ImageSearchIndex.relocateFeatures(db.getWritableDatabase(), orig, copy, false, copy.dateModified, copy.size);
+        assertNotNull("Cloned copy should immediately have valid cached features", index.cached(copy.id));
+    }
 }

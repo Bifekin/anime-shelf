@@ -447,5 +447,8 @@ public final class MediaScanner {
             }
         }catch(Exception error){v.put("metadata_error",error.getClass().getSimpleName()+": "+SidecarManager.message(error));v.put("metadata_done",0);}
         db.getWritableDatabase().update("media",v,"id=?",new String[]{""+m.id});
+        if(BuildConfig.IMAGE_SEARCH&&!m.video&&v.containsKey("width")&&v.containsKey("height")){
+            ImageSearchIndex.syncDimensions(db.getWritableDatabase(),m,v.getAsInteger("width"),v.getAsInteger("height"));
+        }
     }
 }

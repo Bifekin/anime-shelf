@@ -111,6 +111,38 @@ public final class ImageSearchIndex {
         }
     }
 
+    /** Reuses verified visual descriptors from any already-indexed copy with the exact same file digest. */
+    public Features byDigest(String digest) {
+        if (digest == null || digest.isEmpty()) return null;
+        try (Cursor rows = db().rawQuery("SELECT "+FEATURES+" FROM image_search_features e "+
+                "WHERE e.version=? AND e.digest=? AND e.summary IS NOT NULL AND length(e.dino_global)="
+                +DINO_DIMS+" AND "+HAS_COPY+" LIMIT 1",
+                new String[]{Integer.toString(VERSION),digest})) {
+            return features(rows);
+        }
+    }
+
+    /** Finds live images in scope already verified in SQLite to have the exact same SHA-256 digest. */
+    public List<Models.MediaItem> exactDigestMatches(LibraryQuery query, long exclude, String digest) {
+        if (digest == null || digest.isEmpty()) return new ArrayList<>();
+        SmartRule.Sql scope = scope(query);
+        String sql = "SELECT m.* FROM media m WHERE "+scope.where+" AND m.id<>? AND ("
+                +"EXISTS(SELECT 1 FROM image_search_features e WHERE e.media_id=m.id AND "+MATCH+" AND e.digest=?)"
+                +" OR EXISTS(SELECT 1 FROM duplicate_checks d WHERE d.media_id=m.id AND d.uri=m.uri"
+                +" AND d.indexed_size=COALESCE(m.size,0) AND d.modified=COALESCE(m.date_modified,0) AND d.hash=?)"
+                +") ORDER BY m.id";
+        return library.rawMedia(sql, AutoTagStore.args(scope, exclude, digest, digest));
+    }
+
+    /** Finds live images in scope with the exact same byte length (including unindexed images). */
+    public List<Models.MediaItem> sameSizeCandidates(LibraryQuery query, long exclude, long bytes, int limit) {
+        if (bytes <= 0 || limit <= 0) return new ArrayList<>();
+        SmartRule.Sql scope = scope(query);
+        return library.rawMedia("SELECT m.* FROM media m WHERE "+scope.where
+                +" AND m.id<>? AND m.size=? ORDER BY m.id LIMIT ?",
+                AutoTagStore.args(scope, exclude, bytes, limit));
+    }
+
     public String duplicateDigest(Models.MediaItem item) {
         try (Cursor rows = db().rawQuery("SELECT d.hash FROM "+DuplicateFiles.FROM+" WHERE m.id=? AND "+AutoTagStore.LIVE,
                 new String[]{Long.toString(item.id)})) {
@@ -155,6 +187,36 @@ public final class ImageSearchIndex {
             if (saved) notifyVectorCacheDirty();
             return saved;
         }
+    }
+
+    /** Preserves verified image-search features across byte-identical in-app copies, moves, and renames. */
+    static void relocateFeatures(SQLiteDatabase sql, Models.MediaItem source, Models.MediaItem target,
+                                 boolean move, long modified, long size) {
+        if (!BuildConfig.IMAGE_SEARCH || source == null || target == null || source.video) return;
+        if (move) {
+            sql.execSQL("UPDATE image_search_features SET uri=?,bytes=?,modified=?"
+                    +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
+                    new Object[]{target.uri, size, modified, source.id, VERSION,
+                            source.uri, source.size, source.dateModified, source.width, source.height});
+        } else {
+            sql.execSQL("INSERT OR REPLACE INTO image_search_features"
+                    +"(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
+                    +" SELECT ?,version,?,?,?,width,height,digest,summary,dino_global,sscd,dino,local"
+                    +" FROM image_search_features"
+                    +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
+                    new Object[]{target.id, target.uri, size, modified, source.id, VERSION,
+                            source.uri, source.size, source.dateModified, source.width, source.height});
+        }
+        notifyVectorCacheDirty();
+    }
+
+    /** Keeps image-search feature rows valid when EXIF/bounds repair populates previously-zero dimensions. */
+    static void syncDimensions(SQLiteDatabase sql, Models.MediaItem item, int width, int height) {
+        if (!BuildConfig.IMAGE_SEARCH || item == null || item.video || width <= 0 || height <= 0) return;
+        sql.execSQL("UPDATE image_search_features SET width=?,height=?"
+                +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
+                new Object[]{width, height, item.id, VERSION, item.uri, item.size, item.dateModified, item.width, item.height});
+        notifyVectorCacheDirty();
     }
 
     static void notifyVectorCacheDirty() {

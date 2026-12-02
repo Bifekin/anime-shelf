@@ -154,9 +154,14 @@ public final class ImageSearchService extends Service {
                         if (!AutoTagScanService.waitForIdle(this,stop)) break;
                         after=item.id;
                         try {
-                            if (engine.build(item,model,token,buffer,stop)) done++; else failed++;
+                            if (engine.build(item,model,token,buffer,stop)) done++;
+                            else {
+                                failed++;
+                                android.util.Log.w("ImageSearch","Skipped indexing media "+item.id+" (file or metadata changed during scan)");
+                            }
                         } catch (IOException | SecurityException | IllegalArgumentException error) {
                             failed++;
+                            android.util.Log.w("ImageSearch","Failed indexing media "+item.id+": "+SidecarManager.message(error));
                         }
                         long now=SystemClock.elapsedRealtime();
                         if (now-reported>=1000) {
