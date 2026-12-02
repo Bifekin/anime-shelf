@@ -12,6 +12,10 @@
 -keep class com.animeshelf.app.imagesearch.ImageSearchVectorCache {
     static void markDirty();
     static boolean onRecordSaved(android.content.Context, long, com.animeshelf.app.ImageSearchIndex$Features, long, long);
+    public static boolean compactNow(android.content.Context, com.animeshelf.app.ImageSearchIndex);
+}
+-keep class com.animeshelf.app.LibraryMaintenanceWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class com.animeshelf.app.accel.AcceleratedTagModel {
     public <init>(android.content.Context, com.animeshelf.app.AssistEngine, int, int, java.util.function.Consumer);

@@ -56,6 +56,9 @@ public class GalleryApplication extends Application {
         super.onCreate();
         installCrashLogger();
         installForegroundTracking();
+        if (!"robolectric".equalsIgnoreCase(Build.FINGERPRINT)) {
+            LibraryMaintenanceWorker.schedule(this);
+        }
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
                     .detectDiskReads()

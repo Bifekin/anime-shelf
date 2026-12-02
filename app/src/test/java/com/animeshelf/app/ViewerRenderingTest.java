@@ -105,12 +105,13 @@ public class ViewerRenderingTest {
         }
     }
 
-    @Test public void videoSurfaceSwipesBothDirectionsWhileTimelineKeepsItsTouch(){
+    @Test public void videoSurfaceSwipesBothDirectionsWhileTimelineKeepsItsTouch()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();
         AppDatabase db=AppDatabase.get(context);
         long[] ids={testVideo(db,"clip-a.mp4"),testVideo(db,"clip-b.mp4"),testVideo(db,"clip-c.mp4")};
         android.content.Intent intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",ids).putExtra("index",1);
-        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+        java.util.List<FakeMedia3Player> fakes=new java.util.ArrayList<>();
+        try(AutoCloseable ignored=FakeMedia3Player.install(fakes);var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
             ViewerActivity activity=host.get();
             VideoStage stage=activity.findViewById(R.id.videoStage);
             GalleryInteractionTest.layout(stage,400,800);
@@ -127,10 +128,8 @@ public class ViewerRenderingTest {
             assertEquals("clip-c.mp4",videoTitle(activity));
 
             VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
-            android.media.MediaPlayer preparedPlayer=new android.media.MediaPlayer();
-            var shadow=Shadows.shadowOf(player.video);
-            shadow.setDuration(120000);
-            shadow.getOnPreparedListener().onPrepared(preparedPlayer);
+            FakeMedia3Player fake=FakeMedia3Player.last(fakes);
+            fake.prepareReady(120000);
             player.center.performClick();
             assertTrue(player.wantsPlayback());
             swipe(stage,80,90,320,90);
@@ -138,10 +137,9 @@ public class ViewerRenderingTest {
             GalleryInteractionTest.layout(stage,400,800);
             assertEquals("clip-b.mp4",videoTitle(activity));
             assertFalse(player.wantsPlayback());
-            assertFalse(player.video.isPlaying());
+            assertFalse(player.isPlaying());
             assertEquals(0,player.position());
             assertEquals("播放视频",player.center.getContentDescription());
-            preparedPlayer.release();
 
             boolean details=activity.informationVisible;
             assertTrue(player.video.performLongClick());
@@ -214,39 +212,32 @@ public class ViewerRenderingTest {
         }
     }
 
-    @Test public void speedMenuWaitsForPlaybackAndCanChangeSpeedWhilePlaying(){
+    @Test public void speedMenuWaitsForPlaybackAndCanChangeSpeedWhilePlaying()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();
         long id=testVideo(AppDatabase.get(context),"speed.mp4");
         var intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{id});
-        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+        java.util.List<FakeMedia3Player> fakes=new java.util.ArrayList<>();
+        try(AutoCloseable ignored=FakeMedia3Player.install(fakes);var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
             VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(host.get(),"videoPlayer");
-            var shadow=Shadows.shadowOf(player.video);
-            shadow.setDuration(100000);
-            SpeedPlayer device=new SpeedPlayer();
-            shadow.getOnPreparedListener().onPrepared(device);
+            FakeMedia3Player device=FakeMedia3Player.last(fakes);
+            device.prepareReady(100000);
             player.speedControl.performClick();
             var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
             assertTrue(menu.performIdentifierAction(5,0));
             assertEquals("2×",player.speedControl.getText().toString());
-            assertFalse(player.video.isPlaying());
-            assertTrue(device.speeds.isEmpty());
+            assertFalse(player.isPlaying());
+            assertTrue(device.appliedSpeeds.isEmpty());
             player.center.performClick();
-            assertEquals(java.util.List.of(2f),device.speeds);
+            assertEquals(java.util.List.of(2f),device.appliedSpeeds);
             player.setSpeed(.5f);
-            assertEquals(java.util.List.of(2f,.5f),device.speeds);
+            assertEquals(java.util.List.of(2f,.5f),device.appliedSpeeds);
             player.toggle.performClick();
             player.setSpeed(1f);
-            assertFalse(player.video.isPlaying());
-            assertEquals(2,device.speeds.size());
+            assertFalse(player.isPlaying());
+            assertEquals(2,device.appliedSpeeds.size());
             player.toggle.performClick();
-            assertEquals(java.util.List.of(2f,.5f,1f),device.speeds);
-            device.release();
+            assertEquals(java.util.List.of(2f,.5f,1f),device.appliedSpeeds);
         }
-    }
-
-    private static final class SpeedPlayer extends android.media.MediaPlayer {
-        final java.util.List<Float> speeds=new java.util.ArrayList<>();
-        @Override public void setPlaybackParams(android.media.PlaybackParams params){speeds.add(params.getSpeed());}
     }
 
     @Test public void videoThumbnailUsesFrameZeroAndASeparateCacheKey()throws Exception{
@@ -261,18 +252,18 @@ public class ViewerRenderingTest {
         assertNotEquals(ThumbnailLoader.key(uri.toString(),160,"1:200",false),ThumbnailLoader.key(uri.toString(),160,"1:200",true));
     }
 
-    @Test public void videoSeekPreviewFollowsTheThumbAndCommitsOnlyOnRelease(){
+    @Test public void videoSeekPreviewFollowsTheThumbAndCommitsOnlyOnRelease()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();
         long id=testVideo(AppDatabase.get(context),"seek-preview.mp4");
         android.content.Intent intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{id});
-        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+        java.util.List<FakeMedia3Player> fakes=new java.util.ArrayList<>();
+        try(AutoCloseable ignored=FakeMedia3Player.install(fakes);var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
             ViewerActivity activity=host.get();
             VideoPlayer player=org.robolectric.util.ReflectionHelpers.getField(activity,"videoPlayer");
             VideoSeekPreview preview=org.robolectric.util.ReflectionHelpers.getField(player,"seekPreview");
-            var shadow=Shadows.shadowOf(player.video);
-            shadow.setDuration(100000);
-            RecordingSeekPlayer mediaPlayer=new RecordingSeekPlayer();
-            shadow.getOnPreparedListener().onPrepared(mediaPlayer);
+            FakeMedia3Player mediaPlayer=FakeMedia3Player.last(fakes);
+            mediaPlayer.autoCompleteSeek=false;
+            mediaPlayer.prepareReady(100000);
             GalleryInteractionTest.layout(player.stage,720,960);
             android.widget.SeekBar bar=(android.widget.SeekBar)player.controls.getChildAt(2);
             float y=bar.getHeight()/2f;
@@ -297,7 +288,7 @@ public class ViewerRenderingTest {
             sendTouch(bar,android.view.MotionEvent.ACTION_UP,bar.getWidth()*.7f,y,down,down+120);
             assertEquals(android.view.View.GONE,preview.bubble.getVisibility());
             assertEquals(target,player.position());
-            assertTrue(mediaPlayer.targets.isEmpty());
+            assertTrue(mediaPlayer.seekTargets.isEmpty());
             assertFalse(player.wantsPlayback());
 
             down+=200;
@@ -312,33 +303,16 @@ public class ViewerRenderingTest {
             sendTouch(bar,android.view.MotionEvent.ACTION_DOWN,betweenKeyframes,y,down,down);
             sendTouch(bar,android.view.MotionEvent.ACTION_UP,betweenKeyframes,y,down,down+100);
             assertEquals(47000,player.position());
-            assertTrue(mediaPlayer.targets.isEmpty());
-            player.video.seekTo(100000);
+            assertTrue(mediaPlayer.seekTargets.isEmpty());
+            mediaPlayer.positionMs=100000;
             assertEquals(47000,player.position());
             player.center.performClick();
             assertTrue(player.wantsPlayback());
-            assertEquals(java.util.List.of(47000L),mediaPlayer.targets);
-            assertEquals(android.media.MediaPlayer.SEEK_CLOSEST,mediaPlayer.mode);
-            player.video.seekTo(47000);
+            assertEquals(java.util.List.of(47000L),mediaPlayer.seekTargets);
+            mediaPlayer.positionMs=47000;
             mediaPlayer.completeSeek();
             assertEquals(47000,player.position());
-            mediaPlayer.release();
         }
-    }
-
-    private static final class RecordingSeekPlayer extends android.media.MediaPlayer {
-        final java.util.List<Long> targets=new java.util.ArrayList<>();
-        int mode;
-        private OnSeekCompleteListener listener;
-
-        @Override public void seekTo(long position,int mode){
-            targets.add(position);
-            this.mode=mode;
-        }
-
-        @Override public void setOnSeekCompleteListener(OnSeekCompleteListener listener){this.listener=listener;}
-
-        void completeSeek(){listener.onSeekComplete(this);}
     }
 
     private static long testVideo(AppDatabase db,String name){
