@@ -156,6 +156,27 @@
     <string name="image_search_similar">類似画像 %1$d</string>
     <string name="image_search_copies">同一画像の別バージョン %1$d</string>
 
+    <!-- Wave 7 commercial polish -->
+    <string name="action_undo">元に戻す</string>
+    <string name="file_banner_view">表示</string>
+    <string name="file_banner_running">バックグラウンド処理中（%1$s）</string>
+    <string name="layout_mode_grid">標準グリッド</string>
+    <string name="layout_mode_borderless">枠なしギャラリー</string>
+    <string name="layout_mode_waterfall">比率保持グリッド</string>
+    <string name="details_palette_title">メインカラー（タップで HEX コピー）</string>
+    <string name="details_palette_copied">カラー %1$s をコピーしました</string>
+    <string name="details_ai_params_title">AI 生成パラメータ（%1$s）</string>
+    <string name="details_ai_copy_prompt">プロンプトをコピー</string>
+    <string name="details_ai_copy_seed">Seed をコピー</string>
+    <string name="details_ai_copied">%1$s をコピーしました</string>
+    <string name="details_source_title">ソースリンク</string>
+    <string name="details_source_open">元作品ページを開く</string>
+    <string name="settings_diagnostics_export">診断 ZIP を出力</string>
+    <string name="settings_diagnostics_exported">診断パッケージを出力しました：%1$s</string>
+    <string name="undo_trashed">%1$d 件をゴミ箱へ移動中</string>
+    <string name="undo_restored">取り消しを受け付けました・復元中</string>
+    <string name="undo_updated">%1$d 件を更新しました</string>
+
     <!-- Quantity plurals -->
     <plurals name="media_item_count">
         <item quantity="other">%1$s 件</item>

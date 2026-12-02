@@ -70,7 +70,9 @@ public class GalleryActivity extends BaseGalleryActivity {
         if (filter == null) filter = "all";
         if (mode == null) mode = "filter";
 
-        findViewById(R.id.btnBack).setOnClickListener(v -> onBackPressed());
+        Button backBtn = findViewById(R.id.btnBack);
+        Ui.setVectorIcon(backBtn, R.drawable.ic_nav_back);
+        backBtn.setOnClickListener(v -> onBackPressed());
         TextView title = findViewById(R.id.title);
         if (titleText != null) title.setText(titleText);
 
@@ -79,10 +81,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         selectionBar = findViewById(R.id.selectionBar);
         selCount = findViewById(R.id.selCount);
         selectBtn = findViewById(R.id.btnSelect);
+        Ui.setVectorIcon(selectBtn, R.drawable.ic_nav_more);
 
         adapter = new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
-        grid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));
+        grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         grid.setOnMediaClickListener(position -> {
             if (adapter.isSelectionMode()) {
                 adapter.toggleFromTap(adapter.getItem(position).id);drag.tapped(position);
@@ -113,7 +116,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         findViewById(R.id.btnDelete).setOnClickListener(v -> deleteMedia(adapter.getSelectedList()));
         findViewById(R.id.btnCancel).setOnClickListener(v -> {
             adapter.setSelectionMode(false);
-            selectBtn.setText("⋮");
+            Ui.setVectorIcon(selectBtn, R.drawable.ic_nav_more);
             updateSelection();
         });
 
@@ -134,6 +137,8 @@ public class GalleryActivity extends BaseGalleryActivity {
     protected void onResume() {
         super.onResume();
         StartupView.gallery(this,browseQuery(),titleText,nestedFolder);
+        View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+        if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
         if(!firstResume)refreshGallery();
         firstResume=false;
     }
@@ -405,12 +410,18 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(adapter!=null&&adapter.isSelectionMode()&&albumSelection!=null&&albumSelection.active())albumSelection.cancel();
         if(adapter.isSelectionMode()&&folderSelection!=null&&folderSelection.active())folderSelection.cancel();
         boolean mode = adapter.isSelectionMode();if(browseUi!=null)browseUi.selecting(mode);
-        selectBtn.setText(mode?"完成":"⋮");selectBtn.setTextSize(mode?14:24);selectBtn.setContentDescription(mode?"取消选择":"更多操作");
+        if(mode){
+            Ui.clearVectorIcon(selectBtn);
+            selectBtn.setText("完成");selectBtn.setTextSize(14);
+        }else{
+            Ui.setVectorIcon(selectBtn,R.drawable.ic_nav_more);
+        }
+        selectBtn.setContentDescription(mode?"取消选择":"更多操作");
         SlideChrome.vertical(selectionBar,mode&&!"trash".equals(filter),1);
         TextView heading=findViewById(R.id.title);if(mode)SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);else{heading.setText((titleText==null?"照片":titleText)+" ("+(pager==null?0:pager.total)+")");heading.setContentDescription(null);}
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.enabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
-        Button back=findViewById(R.id.btnBack);back.setText(mode?"×":"←");back.setTextSize(mode?30:24);
+        Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
         back.setContentDescription(mode?"取消选择":"返回");
     }
 
@@ -424,7 +435,11 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private void openViewer(int position) {
         if(folderSelection!=null&&folderSelection.active()||albumSelection!=null&&albumSelection.active())return;
-        Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",adapter.getItem(position).id);it.putExtra("index",pager.absolutePosition(position));startActivity(it);
+        long itemId=adapter.getItem(position).id;
+        Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",itemId);it.putExtra("index",pager.absolutePosition(position));
+        View thumb=grid!=null?grid.findViewWithTag(itemId):null;
+        android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
+        if(transition!=null)startActivity(it,transition);else startActivity(it);
     }
 
     private void addToAlbum(List<Long> ids) {AsyncBatch.album(this,ids,this::load);}

@@ -29,6 +29,10 @@
 !/core-ai/build.gradle
 !/core-ai/consumer-rules.pro
 !/core-ai/src/
+!/benchmark/
+/benchmark/*
+!/benchmark/build.gradle
+!/benchmark/src/
 !/gradle/
 /gradle/*
 !/gradle/wrapper/

@@ -162,6 +162,27 @@
     <string name="image_search_similar">相似图片 %1$d</string>
     <string name="image_search_copies">同图版本 %1$d</string>
 
+    <!-- Wave 7 commercial polish -->
+    <string name="action_undo">撤销</string>
+    <string name="file_banner_view">查看</string>
+    <string name="file_banner_running">后台文件任务进行中（%1$s）</string>
+    <string name="layout_mode_grid">规整方格</string>
+    <string name="layout_mode_borderless">无边框画廊</string>
+    <string name="layout_mode_waterfall">瀑布流原比例</string>
+    <string name="details_palette_title">主色调色板（点击复制色值）</string>
+    <string name="details_palette_copied">已复制色值 %1$s</string>
+    <string name="details_ai_params_title">AI 生成参数（%1$s）</string>
+    <string name="details_ai_copy_prompt">复制 Prompt</string>
+    <string name="details_ai_copy_seed">复制 Seed</string>
+    <string name="details_ai_copied">已复制 %1$s</string>
+    <string name="details_source_title">来源链接</string>
+    <string name="details_source_open">打开原图来源</string>
+    <string name="settings_diagnostics_export">导出诊断包</string>
+    <string name="settings_diagnostics_exported">诊断包已导出：%1$s</string>
+    <string name="undo_trashed">已提交移入回收站（%1$d 项）</string>
+    <string name="undo_restored">已提交撤销，正在恢复原位置</string>
+    <string name="undo_updated">已更新 %1$d 项</string>
+
     <!-- Quantity plurals -->
     <plurals name="media_item_count">
         <item quantity="other">%1$s 张</item>

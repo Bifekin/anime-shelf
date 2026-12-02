@@ -13,8 +13,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 114
-        versionName '2.0.18'
+        versionCode 115
+        versionName '2.0.19'
         manifestPlaceholders = [galleryLabel: '@string/app_name', imageSearchEnabled: 'false']
     }
 
@@ -49,7 +49,7 @@ android {
             initWith debug
             matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.24'
+            versionNameSuffix '-autotag.25'
             ndk { abiFilters 'arm64-v8a' }
             manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
@@ -59,7 +59,7 @@ android {
             initWith autoTag
             matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag.gpu'
-            versionNameSuffix '-autotag.24-gpu'
+            versionNameSuffix '-autotag.25-gpu'
             manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
@@ -67,7 +67,7 @@ android {
             initWith autoTagGpu
             matchingFallbacks = ['debug']
             applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.30'
+            versionNameSuffix '-image-search.31'
             manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
         }
         release {
@@ -75,6 +75,12 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.release.storeFile != null ? signingConfigs.release : signingConfigs.debug
+        }
+        benchmark {
+            initWith release
+            matchingFallbacks = ['release']
+            signingConfig signingConfigs.debug
+            debuggable false
         }
     }
 
@@ -122,13 +128,13 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(130) }
+    variant.outputs.each { it.versionCode.set(131) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(155) }
+    variant.outputs.each { it.versionCode.set(156) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
-    variant.outputs.each { it.versionCode.set(130) }
+    variant.outputs.each { it.versionCode.set(131) }
 }
 acceleratedBuildTypes.each { buildType ->
     androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
@@ -154,6 +160,7 @@ dependencies {
     }
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'androidx.work:work-runtime:2.10.0'
+    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
     compileOnly 'androidx.annotation:annotation:1.8.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'

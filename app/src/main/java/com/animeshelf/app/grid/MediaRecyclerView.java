@@ -38,8 +38,27 @@ import java.util.function.Supplier;
  * and drag-to-select range selection.
  */
 public final class MediaRecyclerView extends RecyclerView {
+    public static final String LAYOUT_GRID = "grid";
+    public static final String LAYOUT_BORDERLESS = "borderless";
+    public static final String LAYOUT_WATERFALL = "waterfall";
     private static final int MIN_PINCH_COLUMNS = 2;
     private static final int MAX_PINCH_COLUMNS = 6;
+
+    /** Scales grid columns gracefully for foldables and tablets while keeping compact phones exact. */
+    public static int adaptiveColumns(Context context, int preferredColumns) {
+        int clamped = Math.max(1, Math.min(MAX_PINCH_COLUMNS, preferredColumns));
+        if (context == null || clamped == 1) return clamped;
+        int widthDp = context.getResources().getConfiguration().screenWidthDp;
+        if (widthDp >= 840) return Math.min(MAX_PINCH_COLUMNS, Math.max(clamped + 2, 5));
+        if (widthDp >= 600) return Math.min(MAX_PINCH_COLUMNS, Math.max(clamped, 4));
+        return clamped;
+    }
+
+    public static String normalizeLayoutMode(String mode) {
+        if (LAYOUT_BORDERLESS.equals(mode)) return LAYOUT_BORDERLESS;
+        if (LAYOUT_WATERFALL.equals(mode)) return LAYOUT_WATERFALL;
+        return LAYOUT_GRID;
+    }
 
     public interface Prefix {
         int count();
@@ -89,6 +108,7 @@ public final class MediaRecyclerView extends RecyclerView {
     private MediaAdapter media;
     private long dataVersion = -1;
     private int columns = 3;
+    private String layoutMode = LAYOUT_GRID;
     private int namePrefixChars = 1;
     private String grouping = "day";
     private String sort = "date";
@@ -136,9 +156,11 @@ public final class MediaRecyclerView extends RecyclerView {
         super(context, attrs);
         this.loader = ThumbnailLoader.get(context);
         this.gapPx = Ui.dp(context, 2);
-        this.columns = Math.max(1, Math.min(MAX_PINCH_COLUMNS,
-                context.getSharedPreferences("display", 0).getInt("columns", 3)));
+        android.content.SharedPreferences displayPrefs = context.getSharedPreferences("display", 0);
+        this.columns = adaptiveColumns(context, displayPrefs.getInt("columns", 3));
+        this.layoutMode = normalizeLayoutMode(displayPrefs.getString("layoutMode", LAYOUT_GRID));
         this.recyclerAdapter = new MediaRecyclerAdapter(context);
+        this.recyclerAdapter.setLayoutMode(this.layoutMode);
         this.layoutManager = new GridLayoutManager(context, columns);
         this.layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
         this.layoutManager.setRecycleChildrenOnDetach(true);
@@ -146,7 +168,7 @@ public final class MediaRecyclerView extends RecyclerView {
         setLayoutManager(layoutManager);
         setAdapter(recyclerAdapter);
         setRecycledViewPool(sharedPool(context));
-        setHasFixedSize(true);
+        setHasFixedSize(!LAYOUT_WATERFALL.equals(this.layoutMode));
         setClipToPadding(false);
         setItemViewCacheSize(24);
         setVerticalScrollBarEnabled(false);
@@ -254,6 +276,27 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public int mediaColumns() {
         return columns;
+    }
+
+    public String layoutMode() {
+        return layoutMode;
+    }
+
+    public int effectiveGapPx() {
+        return LAYOUT_BORDERLESS.equals(layoutMode) ? 0 : gapPx;
+    }
+
+    public void setLayoutMode(String mode) {
+        String normalized = normalizeLayoutMode(mode);
+        if (normalized.equals(layoutMode)) return;
+        layoutMode = normalized;
+        int pad = LAYOUT_BORDERLESS.equals(layoutMode) ? 0 : gapPx;
+        setPadding(pad, pad, pad, pad);
+        setHasFixedSize(!LAYOUT_WATERFALL.equals(layoutMode));
+        recyclerAdapter.setLayoutMode(layoutMode);
+        recyclerAdapter.setCellSide(computeCellSide());
+        invalidateItemDecorations();
+        requestLayout();
     }
 
     public void setMediaColumns(int value) {
@@ -366,11 +409,14 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public void refreshPresentation() {
         long[] anchor = scrollAnchor();
-        int nextCols = getContext().getSharedPreferences("display", 0).getInt("columns", 3);
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("display", 0);
+        int nextCols = adaptiveColumns(getContext(), prefs.getInt("columns", 3));
+        String nextLayout = normalizeLayoutMode(prefs.getString("layoutMode", LAYOUT_GRID));
         if (media != null) {
             media.refreshDisplayPrefs();
             recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
         }
+        setLayoutMode(nextLayout);
         setMediaColumns(nextCols);
         restoreAnchor(anchor);
     }
@@ -465,7 +511,8 @@ public final class MediaRecyclerView extends RecyclerView {
     int computeCellSide() {
         int width = (getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels)
                 - getPaddingLeft() - getPaddingRight();
-        return Math.max(Ui.dp(getContext(), 40), (width - gapPx * Math.max(0, columns - 1)) / Math.max(1, columns));
+        int gap = effectiveGapPx();
+        return Math.max(Ui.dp(getContext(), 40), (width - gap * Math.max(0, columns - 1)) / Math.max(1, columns));
     }
 
     public int firstVisibleAdapterPosition() {
@@ -719,17 +766,22 @@ public final class MediaRecyclerView extends RecyclerView {
                                    @NonNull RecyclerView parent, @NonNull State state) {
             int pos = parent.getChildAdapterPosition(view);
             if (pos == NO_POSITION || pos >= recyclerAdapter.getItemCount()) return;
+            int gap = effectiveGapPx();
             int type = recyclerAdapter.getItemViewType(pos);
             if (type == MediaRecyclerAdapter.TYPE_HEADER || type == MediaRecyclerAdapter.TYPE_PREFIX) {
-                outRect.set(0, 0, 0, gapPx);
+                outRect.set(0, 0, 0, gap);
+                return;
+            }
+            if (gap == 0) {
+                outRect.set(0, 0, 0, 0);
                 return;
             }
             ViewGroup.LayoutParams rawLp = view.getLayoutParams();
             int spanIndex = rawLp instanceof GridLayoutManager.LayoutParams
                     ? ((GridLayoutManager.LayoutParams) rawLp).getSpanIndex() : 0;
-            int left = spanIndex * gapPx / Math.max(1, columns);
-            int right = gapPx - (spanIndex + 1) * gapPx / Math.max(1, columns);
-            outRect.set(left, 0, right, gapPx);
+            int left = spanIndex * gap / Math.max(1, columns);
+            int right = gap - (spanIndex + 1) * gap / Math.max(1, columns);
+            outRect.set(left, 0, right, gap);
         }
     }
 }

@@ -148,6 +148,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean fitCenter;
     private boolean showFilenames;
     private boolean showShortPaths;
+    private String layoutMode = MediaRecyclerView.LAYOUT_GRID;
     private int cellSide = 320;
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
@@ -264,6 +265,30 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
     public int cellSide() {
         return cellSide;
+    }
+
+    public void setLayoutMode(String mode) {
+        String normalized = MediaRecyclerView.normalizeLayoutMode(mode);
+        if (!normalized.equals(this.layoutMode)) {
+            this.layoutMode = normalized;
+            if (!entries.isEmpty()) {
+                notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
+            }
+        }
+    }
+
+    public String layoutMode() {
+        return layoutMode;
+    }
+
+    public static int cellHeightFor(Models.MediaItem item, int cellSide, String layoutMode) {
+        if (!MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode) || item == null
+                || item.width <= 0 || item.height <= 0) {
+            return cellSide;
+        }
+        float ratio = (float) item.height / (float) item.width;
+        float clamped = Math.max(0.65f, Math.min(1.85f, ratio));
+        return Math.max(80, Math.round(cellSide * clamped));
     }
 
     public void setDisplayOptions(boolean fitCenter, boolean showFilenames) {
@@ -564,11 +589,13 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     private void bindDisplayChrome(MediaHolder mh, Models.MediaItem item) {
+        int targetHeight = cellHeightFor(item, cellSide, layoutMode);
         ViewGroup.LayoutParams lp = mh.itemView.getLayoutParams();
-        if (!(lp instanceof RecyclerView.LayoutParams) || lp.height != cellSide) {
-            mh.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellSide));
+        if (!(lp instanceof RecyclerView.LayoutParams) || lp.height != targetHeight) {
+            mh.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetHeight));
         }
-        ImageView.ScaleType targetScale = fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
+        boolean naturalAspect = fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
+        ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
         ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
         if (showFilenames || showShortPaths) {

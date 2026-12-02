@@ -6,22 +6,44 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import androidx.exifinterface.media.ExifInterface;
 import java.io.*;
 import java.util.*;
 
 final class MediaDetails {
-    private final String name,basic,advanced;
-    private final long mediaId;
-    private MediaDetails(long mediaId,String name,String basic,String advanced){
+    private static final int[] GROUP_COLORS = {
+            0xFF5C6BC0, 0xFF26A69A, 0xFFAB47BC, 0xFFEC407A, 0xFF42A5F5, 0xFFFFA726
+    };
+
+    final String name,basic,advanced;
+    final long mediaId;
+    final List<Models.Tag> tagObjects;
+    final int[] palette;
+    final AiMetadataParser.AiParams aiParams;
+    final List<String> sourceUrls;
+
+    private MediaDetails(long mediaId,String name,String basic,String advanced,
+                         List<Models.Tag> tagObjects,int[] palette,
+                         AiMetadataParser.AiParams aiParams,List<String> sourceUrls){
         this.mediaId=mediaId;this.name=name;this.basic=basic;this.advanced=advanced;
+        this.tagObjects=tagObjects==null?Collections.emptyList():tagObjects;
+        this.palette=palette==null?new int[0]:palette;
+        this.aiParams=aiParams;
+        this.sourceUrls=sourceUrls==null?Collections.emptyList():sourceUrls;
     }
+
     static long fileSize(Context context,Models.MediaItem item){
         if(item.path!=null&&!item.path.isEmpty()){
             File file=new File(item.path);
@@ -31,6 +53,7 @@ final class MediaDetails {
             return descriptor==null?0:Math.max(0,descriptor.getLength());
         }catch(Exception unavailable){return 0;}
     }
+
     static long repairSize(Context context,AppDatabase db,Models.MediaItem item){
         if(item.size>0)return item.size;
         long size=fileSize(context,item);
@@ -41,6 +64,7 @@ final class MediaDetails {
         }
         return size;
     }
+
     static void show(Activity activity,long id){
         TaskUi.load(activity,activity.getString(R.string.details_loading),()->{
             AppDatabase db=AppDatabase.get(activity);
@@ -49,10 +73,12 @@ final class MediaDetails {
             return read(activity,db,item);
         },details->details.show(activity));
     }
-    private static MediaDetails read(Context context,AppDatabase db,Models.MediaItem item){
+
+    static MediaDetails read(Context context,AppDatabase db,Models.MediaItem item){
         long size=repairSize(context,db,item);
-        List<String> tags=new ArrayList<>();
-        for(Models.Tag tag:db.getTagsForMedia(item.id))tags.add(tag.name);
+        List<Models.Tag> tagObjects=db.getTagsForMedia(item.id);
+        List<String> tags=new ArrayList<>(tagObjects.size());
+        for(Models.Tag tag:tagObjects)tags.add(tag.name);
         String path=item.path;
         String modified=item.dateModified>0
                 ?("zh".equalsIgnoreCase(LocaleFormat.localeOf(context).getLanguage())
@@ -82,8 +108,65 @@ final class MediaDetails {
             double[] coordinates=coordinates(context,item);
             if(coordinates!=null)advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
         }
-        return new MediaDetails(item.id,item.name,basic,advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced));
+        int[] palette=extractPalette(context,item);
+        AiMetadataParser.AiParams ai=extractAiParams(context,item);
+        List<String> sources=AiMetadataParser.extractSourceUrls(item.name,item.path,ai!=null?ai.rawParameters:null);
+        return new MediaDetails(item.id,item.name,basic,
+                advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced),
+                tagObjects,palette,ai,sources);
     }
+
+    private static int[] extractPalette(Context context,Models.MediaItem item){
+        if(item==null||item.offline||item.video)return new int[0];
+        try{
+            Bitmap cached=ThumbnailLoader.get(context).peek(item,320);
+            if(cached!=null&&!cached.isRecycled())return DominantPalette.extract(cached,5);
+        }catch(Exception ignored){}
+        Bitmap sampled=decodeSmall(context,item);
+        if(sampled==null)return new int[0];
+        try{return DominantPalette.extract(sampled,5);}
+        finally{sampled.recycle();}
+    }
+
+    private static Bitmap decodeSmall(Context context,Models.MediaItem item){
+        try{
+            BitmapFactory.Options opts=new BitmapFactory.Options();
+            opts.inSampleSize=8;
+            opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
+            if(item.path!=null&&!item.path.isEmpty()){
+                File f=new File(item.path);
+                if(f.isFile())return BitmapFactory.decodeFile(f.getAbsolutePath(),opts);
+            }
+            if(item.uri!=null&&!item.uri.isEmpty()){
+                try(InputStream in=context.getContentResolver().openInputStream(Uri.parse(item.uri))){
+                    if(in!=null)return BitmapFactory.decodeStream(in,null,opts);
+                }
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+
+    private static AiMetadataParser.AiParams extractAiParams(Context context,Models.MediaItem item){
+        if(item==null||item.offline||item.video)return null;
+        if(item.path!=null&&!item.path.isEmpty()){
+            File local=new File(item.path);
+            if(local.isFile()){
+                AiMetadataParser.AiParams fromFile=AiMetadataParser.parseFile(local);
+                if(fromFile!=null&&!fromFile.isEmpty())return fromFile;
+            }
+        }
+        if(item.uri!=null&&!item.uri.isEmpty()){
+            try(InputStream raw=context.getContentResolver().openInputStream(Uri.parse(item.uri));
+                InputStream in=raw==null?null:new BufferedInputStream(raw)){
+                if(in!=null){
+                    AiMetadataParser.AiParams fromPng=AiMetadataParser.parsePngStream(in);
+                    if(fromPng!=null&&!fromPng.isEmpty())return fromPng;
+                }
+            }catch(Exception ignored){}
+        }
+        return null;
+    }
+
     static String sidecarPath(Context context,AppDatabase db,Models.MediaItem item){
         try{
             SidecarManager manager=new SidecarManager(context,db);
@@ -92,6 +175,7 @@ final class MediaDetails {
             return ref.file!=null?ref.file.getAbsolutePath():ref.uri.toString();
         }catch(Exception unavailable){return "无法确定（"+SidecarManager.message(unavailable)+"）";}
     }
+
     private static double[] coordinates(Context context,Models.MediaItem item){
         File local=item.path==null?null:new File(item.path);
         if(local!=null&&local.isFile())try(InputStream input=new BufferedInputStream(new FileInputStream(local))){
@@ -103,7 +187,8 @@ final class MediaDetails {
             return input==null?null:new ExifInterface(input).getLatLong();
         }catch(Exception unavailable){return null;}
     }
-    private void show(Activity activity){
+
+    void show(Activity activity){
         LinearLayout body=TagUi.column(activity);
         LinearLayout tabs=new LinearLayout(activity);
         String[] pages=BuildConfig.AUTO_TAG
@@ -111,8 +196,8 @@ final class MediaDetails {
                 :new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced)};
         TextView[] labels=new TextView[pages.length];
         View[] lines=new View[pages.length];
-        int maxContentHeight=Ui.dp(activity,Math.min(360,
-                Math.max(120,activity.getResources().getConfiguration().screenHeightDp-245)));
+        int maxContentHeight=Ui.dp(activity,Math.min(420,
+                Math.max(140,activity.getResources().getConfiguration().screenHeightDp-220)));
         ScrollView scroll=new ScrollView(activity){
             @Override protected void onMeasure(int widthSpec,int heightSpec){
                 int limit=MeasureSpec.getMode(heightSpec)==MeasureSpec.UNSPECIFIED
@@ -122,12 +207,15 @@ final class MediaDetails {
         };
         TextView content=new TextView(activity);
         content.setTextColor(activity.getColor(R.color.text));
-        content.setTextSize(15);
+        content.setTextSize(14);
         content.setLineSpacing(Ui.dp(activity,4),1);
-        content.setPadding(Ui.dp(activity,24),Ui.dp(activity,14),Ui.dp(activity,24),Ui.dp(activity,12));
+        content.setPadding(Ui.dp(activity,20),Ui.dp(activity,14),Ui.dp(activity,20),Ui.dp(activity,10));
         content.setTextIsSelectable(true);
+
+        LinearLayout cards=buildModularCards(activity);
         LinearLayout pane=TagUi.column(activity);
         pane.addView(content);
+        pane.addView(cards);
         LinearLayout recommendations=TagUi.column(activity);
         recommendations.setPadding(Ui.dp(activity,18),Ui.dp(activity,10),Ui.dp(activity,18),Ui.dp(activity,12));
         pane.addView(recommendations);
@@ -138,6 +226,7 @@ final class MediaDetails {
             currentPage[0]=page;
             select(activity,labels,lines,page);
             content.setVisibility(page==2?View.GONE:View.VISIBLE);
+            cards.setVisibility(page==0&&cards.getChildCount()>0?View.VISIBLE:View.GONE);
             recommendations.setVisibility(page==2?View.VISIBLE:View.GONE);
             scroll.scrollTo(0,0);
             if(page!=2){content.setText(page==0?basic:advanced);return;}
@@ -172,19 +261,212 @@ final class MediaDetails {
         body.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         showPage.accept(0);
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(name).setView(body)
-                .setNeutralButton("复制",null).setPositiveButton("关闭",null).create();
+                .setNeutralButton("复制",null).setPositiveButton(activity.getString(R.string.common_close),null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
         DisplayOptions.plain(dialog);
         Button copy=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         if(copy!=null)copy.setOnClickListener(v->{
-            ClipboardManager clipboard=activity.getSystemService(ClipboardManager.class);
-            if(clipboard!=null){
-                clipboard.setPrimaryClip(ClipData.newPlainText(name,currentPage[0]==1?advanced:basic));
-                Ui.toast(activity,"已复制详情");
-            }
+            copyText(activity,name,currentPage[0]==1?advanced:basic);
+            Ui.toast(activity,"已复制详情");
         });
     }
+
+    LinearLayout buildModularCards(Activity activity){
+        LinearLayout container=TagUi.column(activity);
+        container.setPadding(Ui.dp(activity,16),Ui.dp(activity,4),Ui.dp(activity,16),Ui.dp(activity,12));
+
+        // 1. Dominant Color Palette Swatch Card
+        if(palette.length>0){
+            LinearLayout card=card(activity);
+            card.addView(cardHeading(activity,activity.getString(R.string.details_palette_title)));
+            LinearLayout row=new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0,Ui.dp(activity,8),0,0);
+            for(int color:palette){
+                String hex=DominantPalette.toHex(color);
+                LinearLayout swatchCol=TagUi.column(activity);
+                swatchCol.setGravity(Gravity.CENTER_HORIZONTAL);
+                View dot=new View(activity);
+                GradientDrawable gd=new GradientDrawable();
+                gd.setColor(color);
+                gd.setCornerRadius(Ui.dp(activity,8));
+                gd.setStroke(Ui.dp(activity,1),0x33FFFFFF);
+                dot.setBackground(gd);
+                swatchCol.addView(dot,new LinearLayout.LayoutParams(Ui.dp(activity,36),Ui.dp(activity,28)));
+                TextView hexLabel=Ui.muted(activity,hex);
+                hexLabel.setTextSize(10);
+                hexLabel.setPadding(0,Ui.dp(activity,3),0,0);
+                swatchCol.addView(hexLabel);
+                swatchCol.setOnClickListener(v->{
+                    copyText(activity,"Color",hex);
+                    Ui.toast(activity,activity.getString(R.string.details_palette_copied,hex));
+                });
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f);
+                row.addView(swatchCol,lp);
+            }
+            card.addView(row);
+            container.addView(card,cardParams(activity));
+        }
+
+        // 2. Group-Colored Clickable Tag Pills Card
+        if(!tagObjects.isEmpty()){
+            LinearLayout card=card(activity);
+            HorizontalScrollView hsv=new HorizontalScrollView(activity);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout pillRow=new LinearLayout(activity);
+            pillRow.setOrientation(LinearLayout.HORIZONTAL);
+            for(Models.Tag tag:tagObjects){
+                int key=(tag.groupNames!=null&&!tag.groupNames.isEmpty())?tag.groupNames.hashCode():(int)tag.id;
+                int accent=tag.color!=0?tag.color:GROUP_COLORS[Math.abs(key)%GROUP_COLORS.length];
+                TextView pill=new TextView(activity);
+                String label="#"+tag.name;
+                pill.setText(label);
+                pill.setTextSize(12);
+                pill.setTextColor(Color.WHITE);
+                pill.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
+                GradientDrawable pillBg=new GradientDrawable();
+                pillBg.setColor(accent);
+                pillBg.setCornerRadius(Ui.dp(activity,14));
+                pill.setBackground(pillBg);
+                pill.setOnClickListener(v->{
+                    LibraryQuery q=new LibraryQuery();
+                    q.mode="tag";q.id=tag.id;
+                    Intent it=new Intent(activity,GalleryActivity.class);
+                    it.putExtra("mode","tag").putExtra("id",tag.id)
+                            .putExtra("title",tag.name).putExtra("query",q.json());
+                    activity.startActivity(it);
+                });
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.rightMargin=Ui.dp(activity,6);
+                pillRow.addView(pill,lp);
+            }
+            hsv.addView(pillRow);
+            card.addView(hsv);
+            container.addView(card,cardParams(activity));
+        }
+
+        // 3. Collapsible AI Generation Parameters Card
+        if(aiParams!=null&&!aiParams.isEmpty()){
+            LinearLayout card=card(activity);
+            card.setTag("ai_params_card");
+            TextView header=cardHeading(activity,
+                    activity.getString(R.string.details_ai_params_title,
+                            aiParams.generator.isEmpty()?"AI":aiParams.generator));
+            TextView summary=Ui.muted(activity,aiParams.summaryLine());
+            summary.setPadding(0,Ui.dp(activity,4),0,0);
+
+            LinearLayout detailBox=TagUi.column(activity);
+            detailBox.setPadding(0,Ui.dp(activity,8),0,0);
+            detailBox.setVisibility(View.GONE);
+            StringBuilder aiBody=new StringBuilder();
+            if(!aiParams.model.isEmpty())aiBody.append("Model: ").append(aiParams.model).append('\n');
+            if(!aiParams.sampler.isEmpty())aiBody.append("Sampler: ").append(aiParams.sampler).append('\n');
+            if(!aiParams.steps.isEmpty())aiBody.append("Steps: ").append(aiParams.steps);
+            if(!aiParams.cfgScale.isEmpty())aiBody.append(aiParams.steps.isEmpty()?"":" · ").append("CFG: ").append(aiParams.cfgScale);
+            if(!aiParams.seed.isEmpty())aiBody.append(" · Seed: ").append(aiParams.seed);
+            if(!aiParams.steps.isEmpty()||!aiParams.cfgScale.isEmpty()||!aiParams.seed.isEmpty())aiBody.append('\n');
+            if(!aiParams.positivePrompt.isEmpty())aiBody.append("\nPrompt:\n").append(aiParams.positivePrompt);
+            if(!aiParams.negativePrompt.isEmpty())aiBody.append("\n\nNegative:\n").append(aiParams.negativePrompt);
+
+            TextView aiText=new TextView(activity);
+            aiText.setText(aiBody.toString().trim());
+            aiText.setTextColor(activity.getColor(R.color.text));
+            aiText.setTextSize(12);
+            aiText.setTextIsSelectable(true);
+            detailBox.addView(aiText);
+
+            LinearLayout actions=new LinearLayout(activity);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setPadding(0,Ui.dp(activity,8),0,0);
+            if(!aiParams.positivePrompt.isEmpty()){
+                Button copyPrompt=Ui.button(activity,activity.getString(R.string.details_ai_copy_prompt));
+                copyPrompt.setTextColor(activity.getColor(R.color.accent));
+                copyPrompt.setOnClickListener(v->{
+                    copyText(activity,"Prompt",aiParams.positivePrompt);
+                    Ui.toast(activity,activity.getString(R.string.details_ai_copied,"Prompt"));
+                });
+                actions.addView(copyPrompt,new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,Ui.dp(activity,36)));
+            }
+            if(!aiParams.seed.isEmpty()){
+                Button copySeed=Ui.button(activity,activity.getString(R.string.details_ai_copy_seed));
+                copySeed.setTextColor(activity.getColor(R.color.accent));
+                copySeed.setOnClickListener(v->{
+                    copyText(activity,"Seed",aiParams.seed);
+                    Ui.toast(activity,activity.getString(R.string.details_ai_copied,"Seed "+aiParams.seed));
+                });
+                actions.addView(copySeed,new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,Ui.dp(activity,36)));
+            }
+            if(actions.getChildCount()>0)detailBox.addView(actions);
+
+            View.OnClickListener toggle=v->detailBox.setVisibility(
+                    detailBox.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);
+            header.setOnClickListener(toggle);
+            summary.setOnClickListener(toggle);
+
+            card.addView(header);
+            if(!aiParams.summaryLine().isEmpty())card.addView(summary);
+            card.addView(detailBox);
+            container.addView(card,cardParams(activity));
+        }
+
+        // 4. Source Link Card (Pixiv / X / Danbooru / etc.)
+        if(!sourceUrls.isEmpty()){
+            LinearLayout card=card(activity);
+            card.addView(cardHeading(activity,activity.getString(R.string.details_source_title)));
+            for(String url:sourceUrls){
+                TextView link=new TextView(activity);
+                link.setText(url);
+                link.setTextColor(activity.getColor(R.color.accent));
+                link.setTextSize(13);
+                link.setPadding(0,Ui.dp(activity,6),0,Ui.dp(activity,2));
+                link.setOnClickListener(v->{
+                    try{
+                        activity.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));
+                    }catch(Exception noBrowser){
+                        copyText(activity,"Source",url);
+                        Ui.toast(activity,activity.getString(R.string.details_ai_copied,url));
+                    }
+                });
+                card.addView(link);
+            }
+            container.addView(card,cardParams(activity));
+        }
+        return container;
+    }
+
+    private static LinearLayout card(Activity activity){
+        LinearLayout box=TagUi.column(activity);
+        int pad=Ui.dp(activity,12);
+        box.setPadding(pad,pad,pad,pad);
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(activity.getColor(R.color.surface2));
+        bg.setCornerRadius(Ui.dp(activity,10));
+        box.setBackground(bg);
+        return box;
+    }
+
+    private static TextView cardHeading(Activity activity,String text){
+        TextView tv=Ui.title(activity,text,13);
+        tv.setTextColor(activity.getColor(R.color.text));
+        return tv;
+    }
+
+    private static LinearLayout.LayoutParams cardParams(Activity activity){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin=Ui.dp(activity,8);
+        return lp;
+    }
+
+    private static void copyText(Context context,String label,String value){
+        ClipboardManager clipboard=context.getSystemService(ClipboardManager.class);
+        if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText(label,value));
+    }
+
     private static void select(Activity a,TextView[] labels,View[] lines,int index){
         for(int i=0;i<labels.length;i++){
             labels[i].setSelected(i==index);

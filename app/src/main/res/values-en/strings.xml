@@ -156,6 +156,27 @@
     <string name="image_search_similar">Similar images %1$d</string>
     <string name="image_search_copies">Same-image versions %1$d</string>
 
+    <!-- Wave 7 commercial polish -->
+    <string name="action_undo">Undo</string>
+    <string name="file_banner_view">View</string>
+    <string name="file_banner_running">Background file tasks (%1$s)</string>
+    <string name="layout_mode_grid">Regular Grid</string>
+    <string name="layout_mode_borderless">Borderless Gallery</string>
+    <string name="layout_mode_waterfall">Waterfall Aspect</string>
+    <string name="details_palette_title">Dominant Palette (tap to copy HEX)</string>
+    <string name="details_palette_copied">Copied color %1$s</string>
+    <string name="details_ai_params_title">AI Generation Params (%1$s)</string>
+    <string name="details_ai_copy_prompt">Copy Prompt</string>
+    <string name="details_ai_copy_seed">Copy Seed</string>
+    <string name="details_ai_copied">Copied %1$s</string>
+    <string name="details_source_title">Artwork Source</string>
+    <string name="details_source_open">Open source link</string>
+    <string name="settings_diagnostics_export">Export ZIP Bundle</string>
+    <string name="settings_diagnostics_exported">Diagnostic bundle exported: %1$s</string>
+    <string name="undo_trashed">Moving %1$d item(s) to trash</string>
+    <string name="undo_restored">Undo submitted — restoring items</string>
+    <string name="undo_updated">Updated %1$d item(s)</string>
+
     <!-- Quantity plurals -->
     <plurals name="media_item_count">
         <item quantity="one">%1$s item</item>
