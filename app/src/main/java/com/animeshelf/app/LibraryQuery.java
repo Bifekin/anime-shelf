@@ -28,6 +28,9 @@ public final class LibraryQuery {
             q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
+    public static LibraryQuery forMediaIds(AppDatabase db,Collection<Long> ids){
+        return GlobalSearch.snapshotIds(db,ids);
+    }
     SmartRule.Sql where(){return where(null);}
     SmartRule.Sql where(AppDatabase db){return where(db,false);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState);}

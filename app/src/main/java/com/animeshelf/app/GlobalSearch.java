@@ -413,6 +413,29 @@ final class GlobalSearch {
         return query;
     }
 
+    static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids){
+        SQLiteDatabase sql=db.getWritableDatabase();
+        String token=UUID.randomUUID().toString();
+        long now=System.currentTimeMillis();
+        Set<Long> unique=new LinkedHashSet<>();
+        if(ids!=null){
+            for(Long id:ids){
+                if(id!=null&&id>0)unique.add(id);
+            }
+        }
+        sql.beginTransactionNonExclusive();
+        try{
+            sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
+            if(!unique.isEmpty())saveMatches(sql,token,now,unique,new CancellationSignal());
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        LibraryQuery query=new LibraryQuery();
+        query.mode="globalSearch";
+        query.rule=token;
+        query.categoryCover=false;
+        return query;
+    }
+
     static void discardSnapshot(AppDatabase db,String token){
         db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
     }

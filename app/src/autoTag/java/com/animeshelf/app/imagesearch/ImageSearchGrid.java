@@ -21,6 +21,12 @@ public final class ImageSearchGrid extends GridView {
         setAdapter(images);
     }
 
+    public void refreshPresentation() {
+        images.refreshDisplayPrefs();
+        images.notifyDataSetChanged();
+        invalidateViews();
+    }
+
     long[] scrollAnchor() {
         int position=getFirstVisiblePosition();
         return getChildCount()==0||position>=images.getCount()?null
