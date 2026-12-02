@@ -157,17 +157,16 @@
 
     <!-- Image search -->
     <string name="image_search_original">元画像</string>
-    <string name="image_search_choose_scope">検索範囲</string>
     <string name="image_search_index">索引</string>
     <string name="image_search_index_count">索引 %1$d/%2$d</string>
     <string name="image_search_open_original">元画像を全画面で表示</string>
-    <string name="image_search_similarity">類似度</string>
+    <string name="image_search_complete_index">未登録の画像を索引に追加</string>
+    <string name="image_search_similarity">類似度を設定</string>
     <string-array name="image_search_similarity_levels">
         <item>高 · 精度優先</item>
         <item>中 · バランス</item>
         <item>低 · 件数優先</item>
     </string-array>
-    <string name="image_search_scope">範囲 · %1$s</string>
     <string name="image_search_index_error">インデックスを読み込めません · %1$s</string>
     <string name="image_search_query_error">検索に失敗しました · %1$s</string>
     <string name="image_search_similar">類似画像 %1$d</string>

@@ -507,8 +507,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
             case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")
-                    .putExtra("imageSearchSource",media.id).putExtra("imageSearchScope",getIntent().getStringExtra("imageSearchScope")!=null
-                            ?getIntent().getStringExtra("imageSearchScope"):source.json()));break;
+                    .putExtra("imageSearchSource",media.id));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
             case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;
             case 13:VaultActivity.fromGallery(this,current);break;case 10:share();break;case 11:delete();break;case 12:toggleSlideshow();break;case 7:CategoryCovers.current(this,source,media.id,()->{});break;case 8:info();break;

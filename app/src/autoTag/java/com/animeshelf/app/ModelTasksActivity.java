@@ -137,7 +137,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     }
     private void open(AutoTagStore.Scan task){
         try{
-            if(imageSearch(task)){startActivity(new Intent(this,ImageSearchActivity.class).putExtra("imageSearchScope",task.scope));return;}
+            if(imageSearch(task)){startActivity(new Intent(this,ImageSearchActivity.class));return;}
             String key=selection(task);
             if(key!=null){startActivity(new Intent(this,AssistActivity.class).putExtra("selection",key).putExtra("taskModel",task.scope).putExtra("autoStarted",true));return;}
             String request=recognition(task)?AssistEngine.payload(task.scope):task.scope;

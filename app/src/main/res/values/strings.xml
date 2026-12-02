@@ -163,17 +163,16 @@
 
     <!-- Image search -->
     <string name="image_search_original">原图</string>
-    <string name="image_search_choose_scope">搜索范围</string>
     <string name="image_search_index">索引</string>
     <string name="image_search_index_count">索引 %1$d/%2$d</string>
     <string name="image_search_open_original">查看原图大图</string>
-    <string name="image_search_similarity">相似度</string>
+    <string name="image_search_complete_index">补齐索引</string>
+    <string name="image_search_similarity">设置相似度</string>
     <string-array name="image_search_similarity_levels">
         <item>高 · 更精准</item>
         <item>中 · 均衡</item>
         <item>低 · 更多结果</item>
     </string-array>
-    <string name="image_search_scope">范围 · %1$s</string>
     <string name="image_search_index_error">无法读取索引 · %1$s</string>
     <string name="image_search_query_error">搜索失败 · %1$s</string>
     <string name="image_search_similar">相似图片 %1$d</string>
