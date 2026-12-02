@@ -184,6 +184,32 @@ public final class ThumbnailLoader {
         return memory.get(key(m.uri,size,m.dateModified+":"+m.size,m.video));
     }
 
+    public void prefetch(Models.MediaItem m,int size){
+        if(m==null||m.offline||m.uri==null||size<=0)return;
+        if(diskWorkers.isShutdown()||workers.isShutdown())return;
+        if(diskWorkers.getQueue().size()>64||workers.getQueue().size()>48)return;
+        String version=m.dateModified+":"+m.size;
+        String key=key(m.uri,size,version,m.video);
+        synchronized(requests){
+            Bitmap cached=memory.get(key);
+            if(cached!=null&&!cached.isRecycled())return;
+            if(requests.containsKey(key))return;
+            Request r=new Request(key,m.uri,size,m.video,true);
+            requests.put(key,r);
+            dispatch(r);
+        }
+    }
+
+    public void prefetchRange(List<Models.MediaItem> items,int start,int end,int size){
+        if(items==null||items.isEmpty()||size<=0)return;
+        int from=Math.max(0,start);
+        int to=Math.min(items.size(),Math.min(end,from+18));
+        for(int i=from;i<to;i++){
+            if(diskWorkers.getQueue().size()>64||workers.getQueue().size()>48)break;
+            prefetch(items.get(i),size);
+        }
+    }
+
     public void loadUri(String uri,boolean video,ImageView view,int size){
         enqueue(uri,video,view,size,"");
     }
@@ -197,7 +223,7 @@ public final class ThumbnailLoader {
                 Request old=requests.get(previous);
                 if(old!=null){
                     old.views.removeIf(ref->ref.get()==null||ref.get()==view);
-                    if(old.views.isEmpty()){
+                    if(!old.prefetch&&old.views.isEmpty()){
                         old.cancel.cancel();
                         workers.remove(old);
                         videoWorkers.remove(old);
@@ -215,11 +241,12 @@ public final class ThumbnailLoader {
             view.setImageDrawable(new ColorDrawable(view.getContext().getColor(R.color.media_placeholder)));
             Request r=requests.get(key);
             if(r==null){
-                r=new Request(key,uri,size,video);
+                r=new Request(key,uri,size,video,false);
                 requests.put(key,r);
                 r.views.add(new WeakReference<>(view));
                 dispatch(r);
             }else{
+                r.prefetch=false;
                 boolean has=false;
                 for(WeakReference<ImageView> ref:r.views)if(ref.get()==view){has=true;break;}
                 if(!has)r.views.add(new WeakReference<>(view));
@@ -283,9 +310,11 @@ public final class ThumbnailLoader {
         final CancellationSignal cancel=new CancellationSignal();
         final List<WeakReference<ImageView>> views=new ArrayList<>();
         final boolean video;
+        volatile boolean prefetch;
         volatile DiskProbe probe;
-        Request(String k,String u,int s){this(k,u,s,false);}
-        Request(String k,String u,int s,boolean v){key=k;uri=u;size=s;video=v;}
+        Request(String k,String u,int s){this(k,u,s,false,false);}
+        Request(String k,String u,int s,boolean v){this(k,u,s,v,false);}
+        Request(String k,String u,int s,boolean v,boolean p){key=k;uri=u;size=s;video=v;prefetch=p;}
         @Override public void run(){
             Bitmap bitmap=null;
             try{

@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -13,16 +14,18 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * Drop-in RecyclerView + GridLayoutManager adapter with DiffUtil, ViewHolder, and selection Payloads.
- * Ready for progressive migration of MediaGridView screens and Phase 3 Material 3 / pinch-to-zoom grids.
+ * Commercial 120Hz RecyclerView + GridLayoutManager adapter with DiffUtil, ViewHolder recycling,
+ * zero-flicker async fade-in, and targeted PAYLOAD_SELECTION / PAYLOAD_DISPLAY partial updates.
  */
 public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter.Entry, RecyclerView.ViewHolder> {
     public static final int TYPE_HEADER = 0;
     public static final int TYPE_MEDIA = 1;
-    private static final Object PAYLOAD_SELECTION = new Object();
+    static final Object PAYLOAD_SELECTION = new Object();
+    static final Object PAYLOAD_DISPLAY = new Object();
 
     public static final class Entry {
         public final boolean header;
@@ -62,7 +65,8 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         public boolean areContentsTheSame(@NonNull Entry a, @NonNull Entry b) {
             if (a.header) return a.count == b.count && Objects.equals(a.label, b.label);
             Models.MediaItem x = a.media, y = b.media;
-            return x.dateModified == y.dateModified
+            return a.mediaIndex == b.mediaIndex
+                    && x.dateModified == y.dateModified
                     && x.size == y.size
                     && x.rating == y.rating
                     && x.favorite == y.favorite
@@ -79,9 +83,11 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
     private boolean selectionMode;
     private boolean fitCenter;
     private boolean showFilenames;
+    private boolean showShortPaths;
     private int cellSide = 320;
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
+    private BiConsumer<String, View> onGroupLongClick;
 
     public MediaRecyclerAdapter(Context context) {
         super(DIFF);
@@ -89,13 +95,64 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         setHasStableIds(true);
     }
 
+    public static List<Entry> buildEntries(
+            List<Models.MediaItem> items,
+            int columns,
+            String grouping,
+            String sort,
+            int namePrefixChars,
+            Map<String, Integer> totals,
+            TimeZone tz) {
+        if (items == null || items.isEmpty()) return Collections.emptyList();
+        Map<String, Integer> counts = totals == null ? Collections.emptyMap() : totals;
+        Map<String, Integer> groupNumbers = new HashMap<>();
+        if (MediaSections.SIMILAR_GROUPS.equals(sort)) {
+            int ordinal = 0;
+            for (String key : counts.keySet()) groupNumbers.put(key, ++ordinal);
+        }
+        List<MediaSections.Row> rows = MediaSections.rows(items, Math.max(1, columns), grouping, sort, namePrefixChars, counts, tz == null ? TimeZone.getDefault() : tz);
+        List<Entry> entries = new ArrayList<>(items.size() + Math.max(4, rows.size() / 3));
+        for (MediaSections.Row row : rows) {
+            if (row.header) {
+                String heading = MediaSections.SIMILAR_GROUPS.equals(sort)
+                        ? String.format(Locale.getDefault(), "%d", groupNumbers.getOrDefault(row.key, 1))
+                        : row.label;
+                entries.add(Entry.header(row.key, heading, row.count));
+            } else {
+                for (int i = row.start; i < row.end; i++) {
+                    entries.add(Entry.media(items.get(i), i));
+                }
+            }
+        }
+        return entries;
+    }
+
     public void setCellSide(int sidePx) {
-        this.cellSide = Math.max(120, sidePx);
+        int clamped = Math.max(120, sidePx);
+        if (this.cellSide != clamped) {
+            this.cellSide = clamped;
+            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_DISPLAY);
+        }
+    }
+
+    public int cellSide() {
+        return cellSide;
     }
 
     public void setDisplayOptions(boolean fitCenter, boolean showFilenames) {
+        setDisplayOptions(fitCenter, showFilenames, showShortPaths);
+    }
+
+    public void setDisplayOptions(boolean fitCenter, boolean showFilenames, boolean showShortPaths) {
+        boolean changed = this.fitCenter != fitCenter
+                || this.showFilenames != showFilenames
+                || this.showShortPaths != showShortPaths;
         this.fitCenter = fitCenter;
         this.showFilenames = showFilenames;
+        this.showShortPaths = showShortPaths;
+        if (changed && getItemCount() > 0) {
+            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_DISPLAY);
+        }
     }
 
     public void setListeners(IntConsumer onClick, IntConsumer onLongClick) {
@@ -103,20 +160,55 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         this.onMediaLongClick = onLongClick;
     }
 
+    public void setOnGroupLongClickListener(BiConsumer<String, View> listener) {
+        this.onGroupLongClick = listener;
+        int count = getItemCount();
+        for (int i = 0; i < count; i++) {
+            if (getItem(i).header) notifyItemChanged(i);
+        }
+    }
+
     public void setSelectionState(boolean active, Set<Long> ids) {
-        this.selectionMode = active;
-        this.selected.clear();
-        if (ids != null) this.selected.addAll(ids);
-        notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+        boolean modeChanged = this.selectionMode != active;
+        Set<Long> next = ids == null ? Collections.emptySet() : ids;
+        if (!modeChanged) {
+            Set<Long> diff = new HashSet<>();
+            for (Long id : selected) if (!next.contains(id)) diff.add(id);
+            for (Long id : next) if (!selected.contains(id)) diff.add(id);
+            if (diff.isEmpty()) return;
+            selected.clear();
+            selected.addAll(next);
+            if (diff.size() <= 32) {
+                int count = getItemCount();
+                int remaining = diff.size();
+                for (int i = 0; i < count && remaining > 0; i++) {
+                    Entry e = getItem(i);
+                    if (!e.header && diff.contains(e.media.id)) {
+                        notifyItemChanged(i, PAYLOAD_SELECTION);
+                        remaining--;
+                    }
+                }
+                return;
+            }
+        } else {
+            this.selectionMode = active;
+            selected.clear();
+            selected.addAll(next);
+        }
+        int count = getItemCount();
+        if (count > 0) notifyItemRangeChanged(0, count, PAYLOAD_SELECTION);
     }
 
     public GridLayoutManager.SpanSizeLookup createSpanLookup(int columns) {
-        return new GridLayoutManager.SpanSizeLookup() {
+        final int span = Math.max(1, columns);
+        GridLayoutManager.SpanSizeLookup lookup = new GridLayoutManager.SpanSizeLookup() {
             @Override
             public int getSpanSize(int position) {
-                return getItemViewType(position) == TYPE_HEADER ? Math.max(1, columns) : 1;
+                return position >= 0 && position < getItemCount() && getItem(position).header ? span : 1;
             }
         };
+        lookup.setSpanIndexCacheEnabled(true);
+        return lookup;
     }
 
     @Override
@@ -134,9 +226,13 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         if (viewType == TYPE_HEADER) {
-            return new HeaderHolder(new MediaGroupHeader(parent.getContext()));
+            MediaGroupHeader header = new MediaGroupHeader(parent.getContext());
+            header.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(parent.getContext(), 36)));
+            return new HeaderHolder(header);
         }
         View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_media, parent, false);
+        MediaAdapter.upgradeFadeImage(v);
         ThumbnailDecorations.initialize(v);
         MediaHolder holder = new MediaHolder(v);
         ThumbnailPress.attach(v, holder.image);
@@ -166,8 +262,26 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         if (!payloads.isEmpty() && holder instanceof MediaHolder) {
             Entry e = getItem(position);
             if (!e.header) {
-                ((MediaHolder) holder).bindSelection(selectionMode && selected.contains(e.media.id));
-                return;
+                MediaHolder mh = (MediaHolder) holder;
+                boolean selectionOnly = true;
+                boolean displayChanged = false;
+                for (Object payload : payloads) {
+                    if (payload == PAYLOAD_DISPLAY) {
+                        displayChanged = true;
+                        selectionOnly = false;
+                    } else if (payload != PAYLOAD_SELECTION) {
+                        selectionOnly = false;
+                    }
+                }
+                if (selectionOnly) {
+                    mh.bindSelection(selectionMode && selected.contains(e.media.id));
+                    return;
+                }
+                if (displayChanged) {
+                    bindDisplayChrome(mh, e.media);
+                    mh.bindSelection(selectionMode && selected.contains(e.media.id));
+                    return;
+                }
             }
         }
         onBindViewHolder(holder, position);
@@ -177,33 +291,64 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
         Entry e = getItem(position);
         if (holder instanceof HeaderHolder) {
-            ((HeaderHolder) holder).header.bind(e.label, e.count, "");
+            HeaderHolder hh = (HeaderHolder) holder;
+            boolean canHold = onGroupLongClick != null;
+            hh.header.bind(e.label, e.count, canHold ? "，长按打开组操作" : "");
+            hh.header.setLongClickable(canHold);
+            hh.header.setOnLongClickListener(canHold ? v -> {
+                onGroupLongClick.accept(e.key, v);
+                return true;
+            } : null);
             return;
         }
         MediaHolder mh = (MediaHolder) holder;
         Models.MediaItem item = e.media;
+        mh.itemView.setTag(item.id);
+        mh.itemView.setTag(R.id.mediaFilename, e.mediaIndex);
+        mh.itemView.setContentDescription(item.name);
+        ThumbnailPress.reset(mh.image);
+        mh.image.animate().cancel();
+        mh.image.setAlpha(1f);
+        bindDisplayChrome(mh, item);
+        if (item.offline) {
+            if (mh.image instanceof MediaAdapter.FadeImageView) {
+                ((MediaAdapter.FadeImageView) mh.image).prepareForBind(false);
+            }
+            mh.image.setTag(null);
+            mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
+        } else {
+            int bucket = MediaAdapter.thumbBucket(cellSide);
+            Bitmap cached = item.uri != null ? loader.peek(item, bucket) : null;
+            boolean memoryHit = cached != null && !cached.isRecycled();
+            if (mh.image instanceof MediaAdapter.FadeImageView) {
+                ((MediaAdapter.FadeImageView) mh.image).prepareForBind(item.uri != null && !memoryHit);
+            }
+            loader.load(item, mh.image, bucket);
+        }
+        mh.bindSelection(selectionMode && selected.contains(item.id));
+    }
+
+    private void bindDisplayChrome(MediaHolder mh, Models.MediaItem item) {
         ViewGroup.LayoutParams lp = mh.itemView.getLayoutParams();
         if (lp == null || lp.height != cellSide) {
             mh.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellSide));
         }
-        mh.itemView.setTag(item.id);
-        mh.itemView.setContentDescription(item.name);
-        ThumbnailPress.reset(mh.image);
-        mh.image.setScaleType(fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
-        if (!item.offline) {
-            loader.load(item, mh.image, MediaAdapter.thumbBucket(cellSide));
-        } else {
-            mh.image.setTag(null);
-            mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
-        }
-        ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames, true);
-        if (showFilenames) {
-            mh.filename.setText(item.name);
+        ImageView.ScaleType targetScale = fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
+        if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
+        ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
+        if (showFilenames || showShortPaths) {
+            String caption = item.name;
+            if (showShortPaths) {
+                caption = MediaAdapter.shortPath(item);
+                int slash = caption.lastIndexOf('/');
+                if (showFilenames && slash >= 0) caption = caption.substring(0, slash + 1) + "\n" + item.name;
+            }
+            mh.filename.setText(caption);
             mh.filename.setVisibility(View.VISIBLE);
         } else {
-            mh.filename.setVisibility(View.GONE);
+            mh.filename.setText(item.name);
+            if (mh.filename.getVisibility() != View.GONE) mh.filename.setVisibility(View.GONE);
         }
-        mh.bindSelection(selectionMode && selected.contains(item.id));
     }
 
     static final class HeaderHolder extends RecyclerView.ViewHolder {
