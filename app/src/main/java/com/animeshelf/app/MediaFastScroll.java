@@ -6,9 +6,10 @@ import android.text.*;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
+import com.animeshelf.app.grid.MediaRecyclerView;
 
 /** Draws the handle and its floating rounded-capsule drag preview above the media rows. */
-final class MediaFastScroll {
+final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     public interface SectionLabelProvider {
         String sectionLabel();
     }
@@ -18,7 +19,7 @@ final class MediaFastScroll {
     private final int handleColorIdle, handleColorDrag;
     private final int bubbleFillAlpha, bubbleBorderAlpha, bubbleShadowAlpha;
 
-    private final MediaGridView grid;
+    private final MediaRecyclerView grid;
     private final PagedGrid pager;
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -56,7 +57,7 @@ final class MediaFastScroll {
     private final Runnable move = () -> { scheduled = false; seek(false); };
     private final Runnable hold = this::arm;
 
-    MediaFastScroll(MediaGridView grid, PagedGrid pager) {
+    MediaFastScroll(MediaRecyclerView grid, PagedGrid pager) {
         this.grid = grid;
         this.pager = pager;
         handleHeight = dp(44);
@@ -121,6 +122,9 @@ final class MediaFastScroll {
 
     private int dp(int value) { return Ui.dp(grid.getContext(), value); }
     boolean dragging() { return armed; }
+    @Override public boolean isDragging() { return dragging(); }
+    @Override public boolean onTouch(MotionEvent event) { return touch(event); }
+    @Override public void onDraw(Canvas canvas) { draw(canvas); }
 
     private boolean visible() {
         return pager != null && pager.total > 0 && grid.getHeight() > 2 * trackInset + handleHeight

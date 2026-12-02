@@ -13,6 +13,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.animeshelf.app.grid.MediaRecyclerView;
 import com.animeshelf.app.rename.BatchRenameActivity;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     FolderBreadcrumb breadcrumb;private String filename="";private boolean filterExpanded;
     private AppDatabase db;
     private MediaAdapter adapter;
-    private MediaGridView grid;
+    private MediaRecyclerView grid;
     private SelectionDrag drag;
     private LinearLayout empty;
     private LinearLayout selectionBar;
@@ -341,10 +342,10 @@ public class GalleryActivity extends BaseGalleryActivity {
         AlbumUi.createItems(this,menu.getMenu().addSubMenu(2,35,12,"新建子相册"),id,this::showChildren);
     }
 
-    FolderSelection folderSelection(List<Models.FolderNode> folders){if(folderSelection==null){folderSelection=new FolderSelection(this,findViewById(R.id.title),()->grid.invalidateViews(),this::showChildren,true);folderSelection.restore(savedFolderSelection);savedFolderSelection=null;}folderSelection.rows(folders);return folderSelection;}
+    FolderSelection folderSelection(List<Models.FolderNode> folders){if(folderSelection==null){folderSelection=new FolderSelection(this,findViewById(R.id.title),()->grid.invalidatePrefixViews(),this::showChildren,true);folderSelection.restore(savedFolderSelection);savedFolderSelection=null;}folderSelection.rows(folders);return folderSelection;}
     void selectFolder(Models.FolderNode folder){if(adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}folderSelection.toggle(folder);}
     void selectAlbum(Models.Album album){if(adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}albumSelection.toggle(album);}
-    AlbumSelection albumSelection(List<Models.Album> albums){if(albumSelection==null){albumSelection=new AlbumSelection(this,findViewById(R.id.title),()->grid.invalidateViews(),this::showChildren);albumSelection.restore(savedAlbumSelection);savedAlbumSelection=null;}albumSelection.rows(albums);return albumSelection;}
+    AlbumSelection albumSelection(List<Models.Album> albums){if(albumSelection==null){albumSelection=new AlbumSelection(this,findViewById(R.id.title),()->grid.invalidatePrefixViews(),this::showChildren);albumSelection.restore(savedAlbumSelection);savedAlbumSelection=null;}albumSelection.rows(albums);return albumSelection;}
     private void load() {
         if(loadingFolder||checkingDuplicates||readingDuplicateCache)return;
         if(pager==null){

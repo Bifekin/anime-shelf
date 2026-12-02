@@ -20,7 +20,7 @@ import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.GalleryActivity;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
-import com.animeshelf.app.MediaGridView;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
@@ -48,7 +48,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private final LibraryQuery scope=new LibraryQuery();
     private SimilarImageClusters clusters;
     private SimilarImageClusters.Status saved;
-    private MediaGridView grid;
+    private MediaRecyclerView grid;
     private MediaAdapter adapter;
     private PagedGrid pager;
     private ImageButton more;
@@ -91,7 +91,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
         FrameLayout results=new FrameLayout(this);
         root.addView(results,new LinearLayout.LayoutParams(-1,0,1));
-        grid=new MediaGridView(this);
+        grid=new MediaRecyclerView(this);
         grid.setPadding(dp(2),0,dp(2),dp(2));
         adapter=new MediaAdapter(this);
         grid.setMediaAdapter(adapter);

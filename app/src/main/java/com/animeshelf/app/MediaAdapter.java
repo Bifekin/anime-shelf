@@ -261,7 +261,7 @@ public class MediaAdapter extends BaseAdapter {
         int side = context.getResources().getDisplayMetrics().widthPixels;
         if (parent instanceof android.widget.GridView) {
             android.widget.GridView grid = (android.widget.GridView) parent;
-            int columns = grid instanceof MediaGridView ? ((MediaGridView) grid).mediaColumns() : Math.max(1, grid.getNumColumns());
+            int columns = Math.max(1, grid.getNumColumns());
             side = ThumbnailDecorations.side(grid, columns);
             int targetH = Math.max(Ui.dp(context, 40), side);
             ViewGroup.LayoutParams lp = v.getLayoutParams();

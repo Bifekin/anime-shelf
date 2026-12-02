@@ -2,7 +2,9 @@ package com.animeshelf.app;
 
 import android.app.Activity;
 import android.database.Cursor;
-import android.widget.AbsListView;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.IntConsumer;
@@ -13,10 +15,11 @@ public final class PagedGrid implements AutoCloseable {
     final Activity activity;
     final AppDatabase db;
     final MediaAdapter adapter;
-    final MediaGridView grid;
+    final MediaRecyclerView grid;
     final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new LinkedBlockingQueue<>());
     final IntConsumer changed;
     final MediaFastScroll fastScroll;
+    private final RecyclerView.OnScrollListener scrollListener;
     public LibraryQuery query=new LibraryQuery();
     public int total;
     public String selectionToken;
@@ -237,22 +240,27 @@ public final class PagedGrid implements AutoCloseable {
         return result;
     }
 
-    public PagedGrid(Activity activity,MediaGridView grid,MediaAdapter items,IntConsumer changed){
+    public PagedGrid(Activity activity,MediaRecyclerView grid,MediaAdapter items,IntConsumer changed){
         this.activity=activity;this.grid=grid;db=AppDatabase.get(activity);adapter=items;this.changed=changed;
         fastScroll=new MediaFastScroll(grid,this);
-        grid.fastScroll=fastScroll;
-        grid.pagedGrid=this;
+        fastScroll.setSectionLabelProvider(grid::currentSectionLabel);
+        grid.setTouchOverlay(fastScroll);
+        grid.setPagedHost(this);
+        grid.setSectionFallbackProvider(()->label(firstVisibleIndex()));
         adapter.selectionOrder=this::orderedSelection;
-        grid.setFastScrollEnabled(false);
         grid.setVerticalScrollBarEnabled(false);
-        grid.setOnScrollListener(new AbsListView.OnScrollListener(){
-            @Override public void onScrollStateChanged(AbsListView view,int state){
-                if(state==SCROLL_STATE_IDLE)scrollSettled.run();
+        scrollListener=new RecyclerView.OnScrollListener(){
+            @Override public void onScrollStateChanged(@NonNull RecyclerView view,int state){
+                if(state==RecyclerView.SCROLL_STATE_IDLE)scrollSettled.run();
             }
-            @Override public void onScroll(AbsListView view,int first,int visible,int count){
-                onMediaScroll(first,visible,count);
+            @Override public void onScrolled(@NonNull RecyclerView view,int dx,int dy){
+                int first=grid.firstVisibleAdapterPosition();
+                int last=grid.lastVisibleAdapterPosition();
+                int visible=first>=0&&last>=first?(last-first+1):0;
+                onMediaScroll(first,visible,grid.recyclerAdapter().getItemCount());
             }
-        });
+        };
+        grid.addOnScrollListener(scrollListener);
     }
 
     void onMediaScroll(int first,int visible,int count){
@@ -279,8 +287,9 @@ public final class PagedGrid implements AutoCloseable {
             }
         }
         if(busy||pendingSeek>=0)return;
-        if(first<36&&windowStart>0)requestAdjacent(true);
-        else if(first+visible>=count-36&&windowEnd<total)requestAdjacent(false);
+        int threshold=Math.max(36,grid.mediaColumns()*16);
+        if(first<threshold&&windowStart>0)requestAdjacent(true);
+        else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
     }
 
     public void load(LibraryQuery source){load(source,null);}
@@ -308,7 +317,7 @@ public final class PagedGrid implements AutoCloseable {
         reload(source,anchor);
     }
 
-    public void refreshVisible(MediaGridView grid){refreshAt(position());}
+    public void refreshVisible(MediaRecyclerView grid){refreshAt(position());}
 
     void refreshAt(Position anchor){
         if(closed)return;
@@ -658,8 +667,9 @@ public final class PagedGrid implements AutoCloseable {
     @Override public void close(){
         closed=true;generation++;
         fastScroll.reset();
-        if(grid.fastScroll==fastScroll)grid.fastScroll=null;
-        if(grid.pagedGrid==this){grid.pagedGrid=null;adapter.selectionOrder=null;}
+        grid.removeOnScrollListener(scrollListener);
+        if(grid.touchOverlay()==fastScroll)grid.setTouchOverlay(null);
+        if(grid.pagedHost()==this){grid.setPagedHost(null);grid.setSectionFallbackProvider(null);adapter.selectionOrder=null;}
         worker.shutdownNow();
     }
 }

@@ -1,9 +1,12 @@
 package com.animeshelf.app.grid;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.database.DataSetObserver;
+import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -15,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.Models;
 import com.animeshelf.app.ThumbnailLoader;
 import com.animeshelf.app.Ui;
 import java.util.Collections;
@@ -25,15 +29,56 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 /**
- * Commercial 120Hz RecyclerView grid engine with GridLayoutManager, DiffUtil incremental updates,
- * direction-aware thumbnail prefetching, pinch-to-zoom (2-6 columns) with anchor preservation,
+ * Commercial 120Hz RecyclerView grid engine with GridLayoutManager, shared RecycledViewPool,
+ * synchronous DiffUtil updates, full-width prefix & group header rows, direction-aware thumbnail
+ * prefetching, pinch-to-zoom (2-6 columns) with anchor preservation, fast-scroll overlay host,
  * and drag-to-select range selection.
  */
 public final class MediaRecyclerView extends RecyclerView {
     private static final int MIN_PINCH_COLUMNS = 2;
     private static final int MAX_PINCH_COLUMNS = 6;
+
+    public interface Prefix {
+        int count();
+        View view(int position, View recycled, ViewGroup parent);
+    }
+
+    public interface TouchOverlay {
+        boolean onTouch(MotionEvent event);
+        void onDraw(Canvas canvas);
+        boolean isDragging();
+    }
+
+    public interface DragSelectHandler {
+        boolean isActive();
+        boolean onTouch(MotionEvent event);
+        void begin(int mediaPosition);
+    }
+
+    private static RecycledViewPool sharedPool;
+    private static int sharedPoolKey;
+
+    public static RecycledViewPool sharedPool(Context context) {
+        Configuration cfg = context.getResources().getConfiguration();
+        int key = ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) << 16)
+                ^ (cfg.densityDpi << 4)
+                ^ Ui.themeRes(context);
+        if (sharedPool == null || sharedPoolKey != key) {
+            sharedPool = new RecycledViewPool();
+            sharedPool.setMaxRecycledViews(MediaRecyclerAdapter.TYPE_MEDIA, 48);
+            sharedPool.setMaxRecycledViews(MediaRecyclerAdapter.TYPE_HEADER, 12);
+            sharedPool.setMaxRecycledViews(MediaRecyclerAdapter.TYPE_PREFIX, 0);
+            sharedPoolKey = key;
+        }
+        return sharedPool;
+    }
+
+    public static void clearSharedPool() {
+        if (sharedPool != null) sharedPool.clear();
+    }
 
     private final MediaRecyclerAdapter recyclerAdapter;
     private final GridLayoutManager layoutManager;
@@ -48,9 +93,23 @@ public final class MediaRecyclerView extends RecyclerView {
     private String grouping = "day";
     private String sort = "date";
     private Map<String, Integer> totals = Collections.emptyMap();
+    private Prefix prefix;
+    private boolean prefixVisible = true;
+    private boolean firstWindow = true;
+
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
     private Runnable onSelectionChanged;
+    private BiConsumer<String, View> groupAction;
+    private GestureDetector groupGestures;
+    private boolean groupTouch;
+    private String pressedGroup;
+
+    private TouchOverlay touchOverlay;
+    private DragSelectHandler dragSelectHandler;
+    private Object pagedHost;
+    private Supplier<String> sectionFallback;
+
     private float pinchAccumulator = 1f;
     private boolean pinching;
     private int lastPrefetchStart = -1;
@@ -82,16 +141,15 @@ public final class MediaRecyclerView extends RecyclerView {
         this.recyclerAdapter = new MediaRecyclerAdapter(context);
         this.layoutManager = new GridLayoutManager(context, columns);
         this.layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
+        this.layoutManager.setRecycleChildrenOnDetach(true);
 
         setLayoutManager(layoutManager);
         setAdapter(recyclerAdapter);
+        setRecycledViewPool(sharedPool(context));
         setHasFixedSize(true);
         setClipToPadding(false);
         setItemViewCacheSize(24);
-
-        RecycledViewPool pool = getRecycledViewPool();
-        pool.setMaxRecycledViews(MediaRecyclerAdapter.TYPE_MEDIA, 40);
-        pool.setMaxRecycledViews(MediaRecyclerAdapter.TYPE_HEADER, 10);
+        setVerticalScrollBarEnabled(false);
 
         ItemAnimator animator = getItemAnimator();
         if (animator instanceof SimpleItemAnimator) {
@@ -141,6 +199,59 @@ public final class MediaRecyclerView extends RecyclerView {
         return layoutManager;
     }
 
+    public void setTouchOverlay(TouchOverlay overlay) {
+        this.touchOverlay = overlay;
+        invalidate();
+    }
+
+    public TouchOverlay touchOverlay() {
+        return touchOverlay;
+    }
+
+    public void setDragSelectHandler(DragSelectHandler handler) {
+        this.dragSelectHandler = handler;
+    }
+
+    public DragSelectHandler dragSelectHandler() {
+        return dragSelectHandler;
+    }
+
+    public void setPagedHost(Object host) {
+        this.pagedHost = host;
+    }
+
+    public Object pagedHost() {
+        return pagedHost;
+    }
+
+    public void setSectionFallbackProvider(Supplier<String> provider) {
+        this.sectionFallback = provider;
+    }
+
+    public void setPrefix(Prefix value) {
+        this.prefix = value;
+        recyclerAdapter.setPrefix(value);
+        rebuild();
+    }
+
+    public int prefixCount() {
+        return firstWindow && prefixVisible && prefix != null ? prefix.count() : 0;
+    }
+
+    public boolean hasPrefix() {
+        return prefixCount() > 0;
+    }
+
+    public void setFirstWindow(boolean value) {
+        if (firstWindow == value) return;
+        firstWindow = value;
+        rebuild();
+    }
+
+    public void invalidatePrefixViews() {
+        recyclerAdapter.invalidatePrefixViews(prefixCount());
+    }
+
     public int mediaColumns() {
         return columns;
     }
@@ -183,7 +294,7 @@ public final class MediaRecyclerView extends RecyclerView {
             media.registerDataSetObserver(mediaObserver);
             syncFromMediaAdapter();
         } else {
-            recyclerAdapter.submitList(Collections.emptyList());
+            rebuild();
         }
     }
 
@@ -193,6 +304,7 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public void configure(LibraryQuery query) {
         if (query == null) return;
+        prefixVisible = query.filename == null || query.filename.isEmpty();
         namePrefixChars = query.namePrefixChars;
         grouping = query.grouping;
         sort = query.sort;
@@ -203,6 +315,23 @@ public final class MediaRecyclerView extends RecyclerView {
     public void setSectionCounts(Map<String, Integer> value) {
         totals = value == null ? Collections.emptyMap() : value;
         rebuild();
+    }
+
+    public int sectionCount() {
+        return totals.size();
+    }
+
+    public String currentSectionLabel() {
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        if (!list.isEmpty()) {
+            int first = Math.max(0, firstVisibleAdapterPosition());
+            int start = Math.min(first, list.size() - 1);
+            for (int i = start; i >= 0; i--) {
+                MediaRecyclerAdapter.Entry e = list.get(i);
+                if (e.header) return e.label != null ? e.label : "";
+            }
+        }
+        return sectionFallback != null ? sectionFallback.get() : "";
     }
 
     public void setOnMediaClickListener(IntConsumer listener) {
@@ -218,6 +347,20 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     public void setOnGroupLongClickListener(BiConsumer<String, View> action) {
+        groupAction = action;
+        groupGestures = action == null ? null : new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(@NonNull MotionEvent event) {
+                return true;
+            }
+
+            @Override
+            public void onLongPress(@NonNull MotionEvent event) {
+                MediaRecyclerAdapter.HeaderHolder holder = pressedHeader(event);
+                if (holder != null) holder.header.performLongClick();
+            }
+        });
+        if (groupGestures != null) groupGestures.setOnDoubleTapListener(null);
         recyclerAdapter.setOnGroupLongClickListener(action);
     }
 
@@ -245,9 +388,10 @@ public final class MediaRecyclerView extends RecyclerView {
     void rebuild() {
         lastPrefetchStart = -1;
         lastPrefetchEnd = -1;
-        if (media == null) return;
+        List<Models.MediaItem> items = media == null ? Collections.emptyList() : media.getItems();
+        int prefixes = prefixCount();
         List<MediaRecyclerAdapter.Entry> entries = MediaRecyclerAdapter.buildEntries(
-                media.getItems(), columns, grouping, sort, namePrefixChars, totals, TimeZone.getDefault());
+                prefixes, prefix, items, columns, grouping, sort, namePrefixChars, totals, TimeZone.getDefault());
         recyclerAdapter.submitList(entries);
     }
 
@@ -256,7 +400,9 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     private void dispatchLongClick(int mediaIndex) {
-        if (media != null && mediaIndex >= 0 && mediaIndex < media.getCount()) {
+        if (dragSelectHandler != null) {
+            dragSelectHandler.begin(mediaIndex);
+        } else if (media != null && mediaIndex >= 0 && mediaIndex < media.getCount()) {
             beginDragSelect(mediaIndex);
         }
         if (onMediaLongClick != null) onMediaLongClick.accept(mediaIndex);
@@ -296,11 +442,24 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     @Override
+    protected void onMeasure(int widthSpec, int heightSpec) {
+        if (media != null) {
+            recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
+        }
+        super.onMeasure(widthSpec, heightSpec);
+    }
+
+    @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w != oldw) {
             recyclerAdapter.setCellSide(computeCellSide());
+            invalidatePrefixViews();
         }
+    }
+
+    public int mediaSide() {
+        return computeCellSide();
     }
 
     int computeCellSide() {
@@ -309,13 +468,36 @@ public final class MediaRecyclerView extends RecyclerView {
         return Math.max(Ui.dp(getContext(), 40), (width - gapPx * Math.max(0, columns - 1)) / Math.max(1, columns));
     }
 
+    public int firstVisibleAdapterPosition() {
+        return layoutManager.findFirstVisibleItemPosition();
+    }
+
+    public int lastVisibleAdapterPosition() {
+        return layoutManager.findLastVisibleItemPosition();
+    }
+
+    public int firstMediaRowStartAtOrAfter(int minimum) {
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        int col = 0;
+        for (int i = 0; i < list.size(); i++) {
+            MediaRecyclerAdapter.Entry e = list.get(i);
+            if (!e.isMedia()) {
+                col = 0;
+                continue;
+            }
+            if (col == 0 && e.mediaIndex >= minimum) return e.mediaIndex;
+            col = (col + 1) % Math.max(1, columns);
+        }
+        return minimum;
+    }
+
     public int firstMediaPosition() {
         int first = layoutManager.findFirstVisibleItemPosition();
-        int count = recyclerAdapter.getItemCount();
-        if (first < 0 || count == 0) return 0;
-        for (int i = first; i < count; i++) {
-            MediaRecyclerAdapter.Entry e = recyclerAdapter.getCurrentList().get(i);
-            if (!e.header) return e.mediaIndex;
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        if (first < 0 || list.isEmpty()) return 0;
+        for (int i = first; i < list.size(); i++) {
+            MediaRecyclerAdapter.Entry e = list.get(i);
+            if (e.isMedia()) return e.mediaIndex;
         }
         return 0;
     }
@@ -326,7 +508,7 @@ public final class MediaRecyclerView extends RecyclerView {
         if (last < 0 || list.isEmpty()) return -1;
         for (int i = Math.min(last, list.size() - 1); i >= 0; i--) {
             MediaRecyclerAdapter.Entry e = list.get(i);
-            if (!e.header) return e.mediaIndex;
+            if (e.isMedia()) return e.mediaIndex;
         }
         return -1;
     }
@@ -338,16 +520,22 @@ public final class MediaRecyclerView extends RecyclerView {
         List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
         if (pos < 0 || pos >= list.size()) return -1;
         MediaRecyclerAdapter.Entry entry = list.get(pos);
-        return entry.header ? -1 : entry.mediaIndex;
+        return entry.isMedia() ? entry.mediaIndex : -1;
     }
 
     public long[] scrollAnchor() {
         int first = layoutManager.findFirstVisibleItemPosition();
         List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
         if (first < 0 || first >= list.size()) return null;
+        MediaRecyclerAdapter.Entry head = list.get(first);
+        if (head.isPrefix()) {
+            View child = layoutManager.findViewByPosition(first);
+            int topOffset = child != null ? child.getTop() - getPaddingTop() : 0;
+            return new long[]{Long.MIN_VALUE, head.prefixIndex, topOffset};
+        }
         for (int i = first; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
-            if (!e.header) {
+            if (e.isMedia()) {
                 View child = layoutManager.findViewByPosition(i);
                 int topOffset = child != null ? child.getTop() - getPaddingTop() : 0;
                 return new long[]{e.media.id, topOffset};
@@ -358,19 +546,131 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public void restoreAnchor(long[] anchor) {
         if (anchor == null || anchor.length < 2) return;
+        if (anchor[0] == Long.MIN_VALUE) {
+            if (hasPrefix() && anchor.length >= 3) {
+                int target = Math.max(0, Math.min((int) anchor[1], prefixCount() - 1));
+                setSelectionFromTop(target, (int) anchor[2]);
+            }
+            return;
+        }
         List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
-            if (!e.header && e.media.id == anchor[0]) {
-                layoutManager.scrollToPositionWithOffset(i, (int) anchor[1]);
+            if (e.isMedia() && e.media.id == anchor[0]) {
+                setSelectionFromTop(i, (int) anchor[1]);
                 return;
             }
         }
     }
 
+    public void setSelectionFromTop(int position, int offset) {
+        if (position < 0 || position >= recyclerAdapter.getItemCount()) return;
+        stopScroll();
+        layoutManager.scrollToPositionWithOffset(position, offset);
+    }
+
+    public int scrollToMedia(int position, boolean beginning, boolean end) {
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        if (list.isEmpty()) return 0;
+        if (beginning) {
+            setSelectionFromTop(0, 0);
+            return 0;
+        }
+        int targetAdapterPos = -1;
+        int rowStartMedia = position;
+        int col = 0;
+        int currentRowStart = 0;
+        for (int i = 0; i < list.size(); i++) {
+            MediaRecyclerAdapter.Entry e = list.get(i);
+            if (!e.isMedia()) {
+                col = 0;
+                continue;
+            }
+            if (col == 0) currentRowStart = e.mediaIndex;
+            if (e.mediaIndex <= position) {
+                targetAdapterPos = i;
+                rowStartMedia = currentRowStart;
+            }
+            if (e.mediaIndex == position) break;
+            col = (col + 1) % Math.max(1, columns);
+        }
+        if (targetAdapterPos < 0) return 0;
+        int offset = 0;
+        if (end) {
+            int viewport = (getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels)
+                    - getPaddingTop() - getPaddingBottom();
+            offset = Math.max(0, viewport - computeCellSide() - gapPx);
+        }
+        setSelectionFromTop(targetAdapterPos, offset);
+        return rowStartMedia;
+    }
+
+    public void startRegularScroll(MotionEvent down) {
+        super.dispatchTouchEvent(down);
+    }
+
+    @Override
+    protected void dispatchDraw(@NonNull Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (touchOverlay != null) {
+            touchOverlay.onDraw(canvas);
+        }
+    }
+
+    private MediaRecyclerAdapter.HeaderHolder groupHeaderAt(MotionEvent event) {
+        View child = findChildViewUnder(event.getX(), event.getY());
+        if (child == null) return null;
+        ViewHolder vh = getChildViewHolder(child);
+        return vh instanceof MediaRecyclerAdapter.HeaderHolder ? (MediaRecyclerAdapter.HeaderHolder) vh : null;
+    }
+
+    private MediaRecyclerAdapter.HeaderHolder pressedHeader(MotionEvent event) {
+        if (pressedGroup == null || !isAttachedToWindow()) return null;
+        MediaRecyclerAdapter.HeaderHolder holder = groupHeaderAt(event);
+        return holder != null && pressedGroup.equals(holder.groupKey) ? holder : null;
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            MediaRecyclerAdapter.HeaderHolder header = groupAction == null ? null : groupHeaderAt(event);
+            groupTouch = header != null && header.groupKey != null;
+            pressedGroup = groupTouch ? header.groupKey : null;
+        }
+        if (groupTouch) {
+            super.onTouchEvent(event);
+            if (groupGestures != null) groupGestures.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                groupTouch = false;
+                pressedGroup = null;
+            }
+            return true;
+        }
+        boolean dragActive = dragSelecting || (dragSelectHandler != null && dragSelectHandler.isActive());
+        boolean overlayDragging = touchOverlay != null && touchOverlay.isDragging();
+        if (event.getPointerCount() >= 2 && !dragActive && !overlayDragging) {
+            pinchDetector.onTouchEvent(event);
+            if (pinching) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                return true;
+            }
+        }
+        if (pinching && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            pinching = false;
+            return true;
+        }
+        if (touchOverlay != null && touchOverlay.onTouch(event)) return true;
+        if (dragSelectHandler != null && dragSelectHandler.onTouch(event)) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            return true;
+        }
         if (dragSelecting) {
             if (action == MotionEvent.ACTION_MOVE) {
                 int target = mediaPositionAt(event.getX(), event.getY());
@@ -386,20 +686,6 @@ public final class MediaRecyclerView extends RecyclerView {
                 return true;
             }
         }
-        if (event.getPointerCount() >= 2) {
-            pinchDetector.onTouchEvent(event);
-            if (pinching) {
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                return true;
-            }
-        }
-        if (pinching && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-            pinching = false;
-            return true;
-        }
         return super.dispatchTouchEvent(event);
     }
 
@@ -407,6 +693,7 @@ public final class MediaRecyclerView extends RecyclerView {
         @Override
         public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
             if (dy == 0 || media == null || media.getCount() == 0) return;
+            if (touchOverlay != null && touchOverlay.isDragging()) return;
             int lookahead = Math.max(1, columns) * 2;
             int start;
             int end;
@@ -432,7 +719,8 @@ public final class MediaRecyclerView extends RecyclerView {
                                    @NonNull RecyclerView parent, @NonNull State state) {
             int pos = parent.getChildAdapterPosition(view);
             if (pos == NO_POSITION || pos >= recyclerAdapter.getItemCount()) return;
-            if (recyclerAdapter.getItemViewType(pos) == MediaRecyclerAdapter.TYPE_HEADER) {
+            int type = recyclerAdapter.getItemViewType(pos);
+            if (type == MediaRecyclerAdapter.TYPE_HEADER || type == MediaRecyclerAdapter.TYPE_PREFIX) {
                 outRect.set(0, 0, 0, gapPx);
                 return;
             }

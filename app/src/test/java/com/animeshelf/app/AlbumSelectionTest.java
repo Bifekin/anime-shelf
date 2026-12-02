@@ -1,4 +1,6 @@
 package com.animeshelf.app;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
 import android.app.*;
 import android.content.*;
 import android.os.Bundle;
@@ -105,7 +107,7 @@ public class AlbumSelectionTest {
  }
  @Test public void nestedAlbumsUseTheSameSelectionToolbarAndKeepPhotoIndices()throws Exception{
   long child=f.db.createAlbum("子相册",f.album,false,null);try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class,new Intent(f.c,GalleryActivity.class).putExtra("mode","album").putExtra("id",f.album).putExtra("title","相册")).setup()){
-   GalleryActivity a=h.get();ActivitySmokeTest.drain();PagedGrid pager=(PagedGrid)f.field(a,"pager");f.drain(pager);LinearLayout row=(LinearLayout)pager.grid.getAdapter().getView(1,null,pager.grid);pager.selectAll();f.drain(pager);assertTrue(pager.adapter.isSelectionMode());row.getChildAt(0).performLongClick();assertTrue(a.albumSelection.active());assertTrue(a.albumSelection.selected.contains(child));assertEquals(2,pager.total);assertFalse(pager.adapter.isSelectionMode());a.onBackPressed();assertFalse(a.albumSelection.active());
+   GalleryActivity a=h.get();ActivitySmokeTest.drain();PagedGrid pager=(PagedGrid)f.field(a,"pager");f.drain(pager);MediaRecyclerAdapter ra=pager.grid.recyclerAdapter();RecyclerView.ViewHolder vh=ra.onCreateViewHolder(pager.grid,MediaRecyclerAdapter.TYPE_PREFIX);ra.onBindViewHolder(vh,1);LinearLayout row=(LinearLayout)((ViewGroup)vh.itemView).getChildAt(0);pager.selectAll();f.drain(pager);assertTrue(pager.adapter.isSelectionMode());row.getChildAt(0).performLongClick();assertTrue(a.albumSelection.active());assertTrue(a.albumSelection.selected.contains(child));assertEquals(2,pager.total);assertFalse(pager.adapter.isSelectionMode());a.onBackPressed();assertFalse(a.albumSelection.active());
   }
  }
  @Test public void ruleEditorHasSeparatedRowsAndOnlyTwelveNewRuleCategories(){

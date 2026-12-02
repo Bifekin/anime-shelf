@@ -6,6 +6,8 @@ import android.graphics.drawable.BitmapDrawable;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
@@ -31,7 +33,7 @@ public class GalleryInteractionTest {
             AppDatabase db=AppDatabase.get(activity);
             db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<18000) "
                     +"INSERT INTO media(uri,name,sort_name,date_modified) SELECT 'content://fast/'||n,'图'||n,printf('%05d',n),n FROM seq");
-            MediaGridView grid=new MediaGridView(activity);
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
@@ -103,7 +105,7 @@ public class GalleryInteractionTest {
             AppDatabase db=AppDatabase.get(activity);
             db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<3600) "
                     +"INSERT INTO media(uri,name,sort_name) SELECT 'content://bounded/'||n,'frame'||n,printf('%05d',n) FROM seq");
-            MediaGridView grid=new MediaGridView(activity);
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             SelectionDrag drag=new SelectionDrag(grid,adapter,()->{});
@@ -126,11 +128,11 @@ public class GalleryInteractionTest {
                 for(int page=0;page<7;page++){
                     int start=pager.absolutePosition(0);
                     int last=pager.absolutePosition(adapter.getCount()-1);
-                    grid.setSelectionFromTop(grid.getAdapter().getCount()-2,0);
+                    grid.setSelectionFromTop(grid.recyclerAdapter().getItemCount()-2,0);
                     layout(grid,360,720);
                     layout(grid,360,720);
                     long[] anchor=grid.scrollAnchor();
-                    pager.onMediaScroll(grid.getFirstVisiblePosition(),grid.getChildCount(),grid.getAdapter().getCount());
+                    pager.onMediaScroll(grid.firstVisibleAdapterPosition(),grid.getChildCount(),grid.recyclerAdapter().getItemCount());
                     fixture.drain(pager);
                     layout(grid,360,720);
                     assertTrue("page="+page+", prior end="+last+", first="+pager.firstVisibleIndex()
@@ -150,7 +152,7 @@ public class GalleryInteractionTest {
                 grid.setSelectionFromTop(1,0);
                 layout(grid,360,720);
                 layout(grid,360,720);
-                pager.onMediaScroll(grid.getFirstVisiblePosition(),grid.getChildCount(),grid.getAdapter().getCount());
+                pager.onMediaScroll(grid.firstVisibleAdapterPosition(),grid.getChildCount(),grid.recyclerAdapter().getItemCount());
                 fixture.drain(pager);
                 layout(grid,360,720);
                 assertTrue(pager.absolutePosition(0)<first);
@@ -169,7 +171,7 @@ public class GalleryInteractionTest {
             sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1200) "
                     +"INSERT INTO media(uri,name,sort_name,date_modified) SELECT 'content://album-page/'||n,'frame'||n,printf('%05d',n),n FROM seq");
             sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT ?,id FROM media WHERE uri LIKE 'content://album-page/%'",new Object[]{album});
-            MediaGridView grid=new MediaGridView(activity);
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
@@ -208,14 +210,14 @@ public class GalleryInteractionTest {
 
     @Test public void headersAndBlankCellsNeverOpenPicturesAndClicksUseMediaIndices(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
-            MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);final int[] clicked={-1};grid.setOnMediaClickListener(n->clicked[0]=n);data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1200);
-            ListAdapter rows=grid.getAdapter();assertEquals(4,rows.getCount());assertFalse(rows.isEnabled(0));assertFalse(rows.getView(0,null,grid).isLongClickable());LinearLayout first=(LinearLayout)rows.getView(1,null,grid);assertEquals(View.INVISIBLE,first.getChildAt(2).getVisibility());first.getChildAt(1).performClick();assertEquals(1,clicked[0]);
-            LinearLayout second=(LinearLayout)rows.getView(3,null,grid);second.getChildAt(0).performClick();assertEquals(2,clicked[0]);assertEquals("日期标题不应改变 viewer 的媒体编号",3,data.getCount());
+            MediaRecyclerView grid=new MediaRecyclerView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);final int[] clicked={-1};grid.setOnMediaClickListener(n->clicked[0]=n);data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1200);
+            MediaRecyclerAdapter rows=grid.recyclerAdapter();assertEquals(5,rows.getItemCount());assertTrue(rows.getItem(0).header);assertFalse(grid.getChildAt(0).isClickable());assertFalse(grid.getChildAt(0).isLongClickable());assertEquals(-1,grid.mediaPositionAt(850,grid.getChildAt(1).getTop()+30));grid.findViewHolderForAdapterPosition(2).itemView.performClick();assertEquals(1,clicked[0]);
+            grid.findViewHolderForAdapterPosition(4).itemView.performClick();assertEquals(2,clicked[0]);assertEquals("日期标题不应改变 viewer 的媒体编号",3,data.getCount());
         }
     }
     @Test public void aDragAcrossAHeaderSelectsOnlyTheActualPictures(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
-            MediaGridView grid=new MediaGridView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);SelectionDrag drag=new SelectionDrag(grid,data,()->{});data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1400);
+            MediaRecyclerView grid=new MediaRecyclerView(activity.get());grid.setMediaColumns(3);MediaAdapter data=new MediaAdapter(activity.get());grid.setMediaAdapter(data);activity.get().setContentView(grid);SelectionDrag drag=new SelectionDrag(grid,data,()->{});data.setItems(Arrays.asList(media(1,26),media(2,26),media(3,25)));layout(grid,900,1400);
             assertEquals(-1,grid.mediaPositionAt(30,grid.getChildAt(0).getTop()+5));assertEquals(-1,grid.mediaPositionAt(850,grid.getChildAt(1).getTop()+30));drag.begin(0);drag.move(2);assertEquals(new LinkedHashSet<>(Arrays.asList(1L,2L,3L)),data.getSelected());drag.active=false;drag.handler.removeCallbacksAndMessages(null);
         }
     }

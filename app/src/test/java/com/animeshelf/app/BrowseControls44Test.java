@@ -1,4 +1,5 @@
 package com.animeshelf.app;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import android.app.*;
 import android.content.*;
 import android.view.*;
@@ -27,7 +28,7 @@ public class BrowseControls44Test {
  @Test public void nestedPendingToolbarHidesSaveWhileSelectingAndMenuHasNoDuplicateSave()throws Exception{
   LibraryQuery q=new LibraryQuery();q.filter="pending";try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class,new Intent(f.c,GalleryActivity.class).putExtra("query",q.json())).setup()){
    GalleryActivity a=h.get();f.drain((PagedGrid)f.field(a,"pager"));order(a,R.id.btnSelect);a.findViewById(R.id.btnSelect).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(4));assertNotNull(menu.getMenu().findItem(5));menu.dismiss();
-   MediaAdapter adapter=((MediaGridView)a.findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);java.lang.reflect.Method update=GalleryActivity.class.getDeclaredMethod("updateSelection");update.setAccessible(true);update.invoke(a);assertEquals(View.GONE,a.findViewById(R.id.btnSaveMetadata).getVisibility());a.onBackPressed();assertEquals(View.VISIBLE,a.findViewById(R.id.btnSaveMetadata).getVisibility());
+   MediaAdapter adapter=((MediaRecyclerView)a.findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);java.lang.reflect.Method update=GalleryActivity.class.getDeclaredMethod("updateSelection");update.setAccessible(true);update.invoke(a);assertEquals(View.GONE,a.findViewById(R.id.btnSaveMetadata).getVisibility());a.onBackPressed();assertEquals(View.VISIBLE,a.findViewById(R.id.btnSaveMetadata).getVisibility());
   }
  }
  @Test public void sortChoicesApplyImmediatelyAndLayoutOpensColumnMenu()throws Exception{
