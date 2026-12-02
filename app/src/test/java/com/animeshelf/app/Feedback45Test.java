@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
-import android.media.MediaPlayer;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -100,11 +99,12 @@ public class Feedback45Test {
  }
  @Test public void videoStartsOnlyAfterClickPausesInPlaceAndCentersInBothOrientations()throws Exception{
   Models.MediaItem item=f.db.getMedia(f.first);item.uri="content://test/video";item.video=true;item.mime="video/mp4";item.name="movie.mp4";item.width=1920;item.height=1080;long id=f.db.upsertMedia(item);
-  try(ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){
-   ViewerActivity a=h.get();VideoPlayer p=(VideoPlayer)f.field(a,"videoPlayer");assertFalse(p.video.isPlaying());assertEquals(View.VISIBLE,p.center.getVisibility());assertEquals(View.VISIBLE,p.controls.getVisibility());
-   org.robolectric.shadows.ShadowVideoView shadow=Shadows.shadowOf(p.video);shadow.setDuration(120000);MediaPlayer mp=new MediaPlayer();shadow.getOnPreparedListener().onPrepared(mp);assertFalse(p.video.isPlaying());p.center.performClick();assertTrue(p.video.isPlaying());assertEquals(View.GONE,p.center.getVisibility());assertEquals(View.VISIBLE,p.controls.getVisibility());assertEquals("暂停视频",p.toggle.getContentDescription());
-   p.toggle.performClick();assertFalse(p.video.isPlaying());assertEquals("继续播放视频",p.toggle.getContentDescription());p.toggle.performClick();assertTrue(p.video.isPlaying());p.video.seekTo(37000);h.pause().stop();assertFalse(p.video.isPlaying());assertEquals("继续播放视频",p.toggle.getContentDescription());h.start().resume();assertFalse(p.video.isPlaying());
-   GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);p.insets();GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)p.video.getLayoutParams();assertEquals(Gravity.CENTER,lp.gravity);assertEquals(p.stage.getHeight()/2,p.video.getTop()+p.video.getHeight()/2,1);GalleryInteractionTest.layout(a.findViewById(android.R.id.content),800,360);assertEquals(p.stage.getHeight()/2,p.video.getTop()+p.video.getHeight()/2,1);mp.release();
+  List<FakeMedia3Player> fakes=new ArrayList<>();
+  try(AutoCloseable ignored=FakeMedia3Player.install(fakes);ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){
+   ViewerActivity a=h.get();VideoPlayer p=(VideoPlayer)f.field(a,"videoPlayer");assertFalse(p.isPlaying());assertEquals(View.VISIBLE,p.center.getVisibility());assertEquals(View.VISIBLE,p.controls.getVisibility());
+   FakeMedia3Player fake=FakeMedia3Player.last(fakes);fake.prepareReady(120000);assertFalse(p.isPlaying());p.center.performClick();assertTrue(p.isPlaying());assertEquals(View.GONE,p.center.getVisibility());assertEquals(View.VISIBLE,p.controls.getVisibility());assertEquals("暂停视频",p.toggle.getContentDescription());
+   p.toggle.performClick();assertFalse(p.isPlaying());assertEquals("继续播放视频",p.toggle.getContentDescription());p.toggle.performClick();assertTrue(p.isPlaying());p.seekTo(37000);h.pause().stop();assertFalse(p.isPlaying());assertEquals("继续播放视频",p.toggle.getContentDescription());h.start().resume();assertFalse(p.isPlaying());
+   GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);p.insets();GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)p.video.getLayoutParams();assertEquals(Gravity.CENTER,lp.gravity);assertEquals(p.stage.getHeight()/2,p.video.getTop()+p.video.getHeight()/2,1);GalleryInteractionTest.layout(a.findViewById(android.R.id.content),800,360);assertEquals(p.stage.getHeight()/2,p.video.getTop()+p.video.getHeight()/2,1);
   }
  }
 }

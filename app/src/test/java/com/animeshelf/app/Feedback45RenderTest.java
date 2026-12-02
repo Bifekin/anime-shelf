@@ -2,7 +2,6 @@ package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
-import android.media.MediaPlayer;
 import android.view.*;
 import android.widget.*;
 import org.junit.*;
@@ -35,9 +34,10 @@ public class Feedback45RenderTest {
  }
  @Test public void renderVideoBeforePlaybackAndSmallControlsInBothOrientations()throws Exception{
   MediaBrowseTest f=new MediaBrowseTest();f.setup();Models.MediaItem item=f.db.getMedia(f.first);item.uri="content://test/video-preview";item.video=true;item.mime="video/mp4";item.name="横屏视频示例.mp4";item.width=1920;item.height=1080;long id=f.db.upsertMedia(item);
-  try(ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){
-   ViewerActivity a=h.get();VideoPlayer p=(VideoPlayer)f.field(a,"videoPlayer");ReflectionHelpers.setField(p.video,"mVideoWidth",1920);ReflectionHelpers.setField(p.video,"mVideoHeight",1080);p.video.requestLayout();draw(a,"video-ready");
-   org.robolectric.shadows.ShadowVideoView shadow=Shadows.shadowOf(p.video);shadow.setDuration(125000);MediaPlayer mp=new MediaPlayer();shadow.getOnPreparedListener().onPrepared(mp);p.center.performClick();p.video.seekTo(24000);p.setControls(true);draw(a,"video-playing");p.toggle.performClick();draw(a,"video-paused");draw(a,"video-landscape",800,360);mp.release();
+  List<FakeMedia3Player> fakes=new ArrayList<>();
+  try(AutoCloseable ignored=FakeMedia3Player.install(fakes);ActivityController<ViewerActivity> h=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{id})).setup()){
+   ViewerActivity a=h.get();VideoPlayer p=(VideoPlayer)f.field(a,"videoPlayer");p.video.setVideoSize(1920,1080);p.video.requestLayout();draw(a,"video-ready");
+   FakeMedia3Player fake=FakeMedia3Player.last(fakes);fake.prepareReady(125000);p.center.performClick();p.seekTo(24000);p.setControls(true);draw(a,"video-playing");p.toggle.performClick();draw(a,"video-paused");draw(a,"video-landscape",800,360);
   }
  }
 }

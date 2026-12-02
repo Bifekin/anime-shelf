@@ -15,6 +15,7 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -33,6 +34,7 @@ public final class VideoStage extends FrameLayout {
 
     private final ImageView previous,current,next;
     private SurfaceView surface;
+    private VideoSurfaceView videoSurface;
     private View controls,center,loading;
     private ViewerButton previousPlay,nextPlay;
     private IntConsumer page;
@@ -66,6 +68,13 @@ public final class VideoStage extends FrameLayout {
 
     void mountPreviews(SurfaceView surface){
         this.surface=surface;
+        this.videoSurface=null;
+        for(ImageView view:new ImageView[]{previous,current,next})addView(view,new LayoutParams(-1,-1));
+    }
+
+    void mountPreviews(VideoSurfaceView videoSurface){
+        this.videoSurface=videoSurface;
+        this.surface=videoSurface==null?null:videoSurface.activeSurfaceView();
         for(ImageView view:new ImageView[]{previous,current,next})addView(view,new LayoutParams(-1,-1));
     }
 
@@ -205,19 +214,33 @@ public final class VideoStage extends FrameLayout {
         moving=true;
         previous.setImageDrawable(leftPage==null?null:leftPage.artwork());
         next.setImageDrawable(rightPage==null?null:rightPage.artwork());
-        if(posterVisible||surface==null||!surface.getHolder().getSurface().isValid()
-                ||surface.getWidth()<=0||surface.getHeight()<=0){
+        TextureView texture=videoSurface==null?null:videoSurface.activeTextureView();
+        if(!posterVisible&&texture!=null&&texture.isAvailable()&&texture.getWidth()>0&&texture.getHeight()>0){
+            float scale=Math.min(1f,(float)FRAME_EDGE/Math.max(texture.getWidth(),texture.getHeight()));
+            try{
+                Bitmap frame=texture.getBitmap(Math.max(1,Math.round(texture.getWidth()*scale)),
+                        Math.max(1,Math.round(texture.getHeight()*scale)));
+                showOverlay(frame!=null?new BitmapDrawable(getResources(),frame):poster);
+                return;
+            }catch(IllegalArgumentException|OutOfMemoryError unavailable){
+                showOverlay(poster);
+                return;
+            }
+        }
+        SurfaceView targetSurface=videoSurface!=null?videoSurface.activeSurfaceView():surface;
+        if(posterVisible||targetSurface==null||!targetSurface.getHolder().getSurface().isValid()
+                ||targetSurface.getWidth()<=0||targetSurface.getHeight()<=0){
             showOverlay(poster);
             return;
         }
 
         // A single scaled copy keeps the outgoing frame stable for the whole gesture.
         int request=++frameRequest;
-        float scale=Math.min(1f,(float)FRAME_EDGE/Math.max(surface.getWidth(),surface.getHeight()));
+        float scale=Math.min(1f,(float)FRAME_EDGE/Math.max(targetSurface.getWidth(),targetSurface.getHeight()));
         try{
-            Bitmap frame=Bitmap.createBitmap(Math.max(1,Math.round(surface.getWidth()*scale)),
-                    Math.max(1,Math.round(surface.getHeight()*scale)),Bitmap.Config.ARGB_8888);
-            PixelCopy.request(surface,frame,result->{
+            Bitmap frame=Bitmap.createBitmap(Math.max(1,Math.round(targetSurface.getWidth()*scale)),
+                    Math.max(1,Math.round(targetSurface.getHeight()*scale)),Bitmap.Config.ARGB_8888);
+            PixelCopy.request(targetSurface,frame,result->{
                 if(request==frameRequest){
                     showOverlay(result==PixelCopy.SUCCESS?new BitmapDrawable(getResources(),frame):poster);
                     frameRequest++;
