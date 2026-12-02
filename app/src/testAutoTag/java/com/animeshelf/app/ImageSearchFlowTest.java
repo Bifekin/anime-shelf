@@ -198,12 +198,13 @@ public class ImageSearchFlowTest {
         try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
             ImageSearchActivity activity=host.get();
             settleSearch(activity);
-            View indexButton=ReflectionHelpers.getField(activity,"indexButton");
-            assertTrue(indexButton.performClick());
-            var setup=ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE);
-            assertEquals("准备模型",setup.getText().toString());
-            assertTrue(setup.performClick());
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            View indexStatus=ReflectionHelpers.getField(activity,"indexStatus");
+            assertFalse(indexStatus.isClickable());
+            assertFalse(indexStatus.isLongClickable());
+            assertFalse(indexStatus.performClick());
+            var menu=activity.showMenu().getMenu();
+            assertEquals("补齐索引",menu.getItem(0).getTitle().toString());
+            assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
             AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("导入 SSCD",first.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
             first.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -215,8 +216,8 @@ public class ImageSearchFlowTest {
             ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
             try (var output=new java.io.RandomAccessFile(sscd.file(context),"rw")) { output.setLength(sscd.bytes); }
             settleSearch(activity);
-            assertTrue(indexButton.performClick());
-            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            menu=activity.showMenu().getMenu();
+            assertTrue(menu.performIdentifierAction(menu.getItem(0).getItemId(),0));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             AlertDialog second=ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("下载 DINOv2",second.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
@@ -276,7 +277,7 @@ public class ImageSearchFlowTest {
     private static void selectSimilarity(ImageSearchActivity activity,ImageSearchEngine.SimilarityLevel current,
                                          ImageSearchEngine.SimilarityLevel next) throws Exception {
         var menu=activity.showMenu().getMenu();
-        menu.performIdentifierAction(AssistNavigationTest.item(menu,"相似度").getItemId(),0);
+        menu.performIdentifierAction(AssistNavigationTest.item(menu,"设置相似度").getItemId(),0);
         AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
         assertEquals(current.ordinal(),dialog.getListView().getCheckedItemPosition());
         dialog.getListView().performItemClick(null,next.ordinal(),next.ordinal());
@@ -332,6 +333,25 @@ public class ImageSearchFlowTest {
             View tile=grid.findViewWithTag(result.id);
             assertNotNull(tile);
             host.windowFocusChanged(true);
+            float x=tile.getLeft()+tile.getWidth()/2f,y=tile.getTop()+tile.getHeight()/2f;
+            long downTime=SystemClock.uptimeMillis();
+            MotionEvent down=MotionEvent.obtain(downTime,downTime,MotionEvent.ACTION_DOWN,x,y,0);
+            MotionEvent up=null;
+            try {
+                assertTrue(grid.dispatchTouchEvent(down));
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(android.view.ViewConfiguration.getLongPressTimeout()+200,TimeUnit.MILLISECONDS);
+                up=MotionEvent.obtain(downTime,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,x,y,0);
+                assertTrue(grid.dispatchTouchEvent(up));
+            } finally {
+                down.recycle();
+                if (up!=null) up.recycle();
+            }
+            Intent directViewer=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(directViewer);
+            assertEquals(ViewerActivity.class.getName(),directViewer.getComponent().getClassName());
+            assertArrayEquals(new long[]{result.id},directViewer.getLongArrayExtra("ids"));
+            assertEquals(0,directViewer.getIntExtra("index",-1));
+            assertNull(ReflectionHelpers.getField(activity,"comparisonDialog"));
             ExecutorService searchWorker=ReflectionHelpers.getField(activity,"worker");
             searchWorker.submit(()->{
                 blocked.countDown();
@@ -526,8 +546,9 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
-            assertEquals(2,popup.getMenu().size());
-            assertNotNull(AssistNavigationTest.item(popup.getMenu(),"相似度"));
+            assertEquals(3,popup.getMenu().size());
+            assertEquals("补齐索引",popup.getMenu().getItem(0).getTitle().toString());
+            assertNotNull(AssistNavigationTest.item(popup.getMenu(),"设置相似度"));
             var toggle=AssistNavigationTest.item(popup.getMenu(),"显示文件名");
             assertNotNull(toggle);
             assertFalse(toggle.isChecked());
@@ -701,14 +722,19 @@ public class ImageSearchFlowTest {
         }
     }
 
-    @Test public void entryOpensAndRestoresScope() {
+    @Test public void entryAlwaysUsesFullLibraryIncludingAfterRestore() {
         LibraryQuery scope=new LibraryQuery();scope.mode="folder";scope.descendants=true;scope.folder="primary|Pictures/A";
         Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchScope",scope.json());
         try (ActivityController<ImageSearchActivity> controller=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
-            assertFalse(controller.get().isFinishing());
+            LibraryQuery activeScope=ReflectionHelpers.getField(controller.get(),"scope");
+            assertEquals(new LibraryQuery().json(),activeScope.json());
             Bundle saved=new Bundle();
             controller.get().onSaveInstanceState(saved);
-            assertEquals(scope.json(),saved.getString("scope"));
+            saved.putString("scope",scope.json());
+            try (ActivityController<ImageSearchActivity> restored=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup(saved)) {
+                activeScope=ReflectionHelpers.getField(restored.get(),"scope");
+                assertEquals(new LibraryQuery().json(),activeScope.json());
+            }
         }
     }
 
@@ -750,7 +776,7 @@ public class ImageSearchFlowTest {
             assertNotNull(opened);
             assertEquals(ImageSearchActivity.class.getName(),opened.getComponent().getClassName());
             assertEquals(first.id,opened.getLongExtra("imageSearchSource",0));
-            assertEquals(folder.json(),opened.getStringExtra("imageSearchScope"));
+            assertFalse(opened.hasExtra("imageSearchScope"));
         }
     }
 }

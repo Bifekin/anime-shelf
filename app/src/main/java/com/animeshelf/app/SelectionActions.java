@@ -16,7 +16,7 @@ final class SelectionActions {
             popup.getMenu().add(0,11,12,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
                 if (image==null) return false;
                 a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.imagesearch.ImageSearchActivity")
-                        .putExtra("imageSearchSource",image.id).putExtra("imageSearchScope",q.json()));
+                        .putExtra("imageSearchSource",image.id));
                 return true;
             });
         }

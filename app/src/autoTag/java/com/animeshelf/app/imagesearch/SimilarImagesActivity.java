@@ -294,6 +294,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private void openImage(Models.MediaItem media){
         startActivity(new Intent(this,ViewerActivity.class).putExtra("query",SimilarImageClusters.groupQuery(media.similarLeader).json())
-                .putExtra("selectedId",media.id).putExtra("imageSearchScope",scope.json()));
+                .putExtra("selectedId",media.id));
     }
 }

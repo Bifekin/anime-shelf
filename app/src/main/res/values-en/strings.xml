@@ -157,17 +157,16 @@
 
     <!-- Image search -->
     <string name="image_search_original">Original</string>
-    <string name="image_search_choose_scope">Search scope</string>
     <string name="image_search_index">Index</string>
     <string name="image_search_index_count">Index %1$d/%2$d</string>
     <string name="image_search_open_original">View original full screen</string>
-    <string name="image_search_similarity">Similarity</string>
+    <string name="image_search_complete_index">Complete index</string>
+    <string name="image_search_similarity">Set similarity</string>
     <string-array name="image_search_similarity_levels">
         <item>High · More precise</item>
         <item>Medium · Balanced</item>
         <item>Low · More results</item>
     </string-array>
-    <string name="image_search_scope">Scope · %1$s</string>
     <string name="image_search_index_error">Failed to read index · %1$s</string>
     <string name="image_search_query_error">Search failed · %1$s</string>
     <string name="image_search_similar">Similar images %1$d</string>
