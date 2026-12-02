@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContentValues;
 import android.content.res.AssetFileDescriptor;
@@ -60,14 +62,16 @@ final class MediaDetails {
                 +"\n评分："+item.rating+" · 收藏："+(item.favorite?"是":"否");
         List<String> advanced=new ArrayList<>();
         String[] labels={"相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距（毫米）"};
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,date_taken,duration FROM media WHERE id=?",new String[]{""+item.id})){
+        Integer gpsPresent=null;
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,date_taken,duration,gps_present FROM media WHERE id=?",new String[]{""+item.id})){
             if(c.moveToFirst()){
                 for(int i=0;i<labels.length;i++)if(!c.isNull(i)&&!c.getString(i).isEmpty())advanced.add(labels[i]+"："+c.getString(i));
                 if(c.getLong(7)>0)advanced.add("拍摄日期："+Ui.date(c.getLong(7)));
                 if(c.getLong(8)>0)advanced.add("视频时长："+(c.getLong(8)/1000.0)+" 秒");
+                if(!c.isNull(9))gpsPresent=c.getInt(9);
             }
         }
-        if(!item.video){
+        if(!item.video&&(gpsPresent==null||gpsPresent!=0)){
             double[] coordinates=coordinates(context,item);
             if(coordinates!=null)advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
         }
@@ -83,11 +87,12 @@ final class MediaDetails {
     }
     private static double[] coordinates(Context context,Models.MediaItem item){
         File local=item.path==null?null:new File(item.path);
-        if(local!=null&&local.isFile())try(InputStream input=new FileInputStream(local)){
+        if(local!=null&&local.isFile())try(InputStream input=new BufferedInputStream(new FileInputStream(local))){
             double[] values=new ExifInterface(input).getLatLong();
             if(values!=null)return values;
         }catch(IOException ignored){}
-        try(InputStream input=context.getContentResolver().openInputStream(GpsPresence.original(context,Uri.parse(item.uri)))){
+        try(InputStream raw=context.getContentResolver().openInputStream(GpsPresence.original(context,Uri.parse(item.uri)));
+            InputStream input=raw==null?null:new BufferedInputStream(raw)){
             return input==null?null:new ExifInterface(input).getLatLong();
         }catch(Exception unavailable){return null;}
     }
@@ -119,7 +124,9 @@ final class MediaDetails {
         pane.addView(recommendations);
         scroll.addView(pane);
         boolean[] requested={false};
+        int[] currentPage={0};
         java.util.function.IntConsumer showPage=page->{
+            currentPage[0]=page;
             select(activity,labels,lines,page);
             content.setVisibility(page==2?View.GONE:View.VISIBLE);
             recommendations.setVisibility(page==2?View.VISIBLE:View.GONE);
@@ -155,10 +162,19 @@ final class MediaDetails {
         body.addView(tabs);
         body.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         showPage.accept(0);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(name).setView(body).setPositiveButton("关闭",null).create();
+        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(name).setView(body)
+                .setNeutralButton("复制",null).setPositiveButton("关闭",null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
         DisplayOptions.plain(dialog);
+        Button copy=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if(copy!=null)copy.setOnClickListener(v->{
+            ClipboardManager clipboard=activity.getSystemService(ClipboardManager.class);
+            if(clipboard!=null){
+                clipboard.setPrimaryClip(ClipData.newPlainText(name,currentPage[0]==1?advanced:basic));
+                Ui.toast(activity,"已复制详情");
+            }
+        });
     }
     private static void select(Activity a,TextView[] labels,View[] lines,int index){
         for(int i=0;i<labels.length;i++){

@@ -33,6 +33,8 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_size ON media(deleted,excluded,offline,size DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_rating ON media(deleted,excluded,offline,rating DESC,date_modified DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_name ON media(deleted,excluded,offline,sort_name COLLATE BINARY,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_ext ON media(deleted,excluded,offline,extension,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_fav ON media(deleted,excluded,offline,favorite,date_modified DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
         db.execSQL("CREATE TABLE IF NOT EXISTS library_settings(key TEXT PRIMARY KEY,value TEXT)");
@@ -44,6 +46,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS metadata_save_items(run_id INTEGER REFERENCES metadata_save_runs(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,volume TEXT NOT NULL,folder TEXT NOT NULL,saved_before INTEGER DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDING',error TEXT,PRIMARY KEY(run_id,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_save_work ON metadata_save_items(run_id,status,volume,folder,media_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_aliases_tag ON tag_aliases(tag_id,alias)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
         Set<String> groupColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tag_groups)",null)){while(q.moveToNext())groupColumns.add(q.getString(1));}
         if(!groupColumns.contains("chip_color"))db.execSQL("ALTER TABLE tag_groups ADD COLUMN chip_color INTEGER NOT NULL DEFAULT 0");

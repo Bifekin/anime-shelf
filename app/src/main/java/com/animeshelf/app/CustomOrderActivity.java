@@ -5,32 +5,77 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PointF;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.util.LruCache;
 import android.view.*;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.*;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class CustomOrderActivity extends BaseGalleryActivity {
+    private static final int MEDIA_CACHE_CAPACITY=600;
+    private static final int PREFETCH_WINDOW=120;
+    private static final int PREFETCH_MARGIN=48;
+    private static final Models.MediaItem EMPTY_ITEM=new Models.MediaItem();
+
     LibraryQuery query;
     OrderDraft draft;
-    final Map<Long,Models.MediaItem> media=new HashMap<>();
+    final LruCache<Long,Models.MediaItem> mediaCache=new LruCache<>(MEDIA_CACHE_CAPACITY);
+    private final Map<Long,Models.MediaItem> categoryMedia=new HashMap<>();
+    private final Set<Long> knownIds=new HashSet<>();
+    final Map<Long,Models.MediaItem> media=new AbstractMap<Long,Models.MediaItem>(){
+        @Override public Models.MediaItem get(Object key){
+            if(!(key instanceof Long))return null;
+            long id=(Long)key;
+            return category.isEmpty()?mediaCache.get(id):categoryMedia.get(id);
+        }
+        @Override public Models.MediaItem put(Long key,Models.MediaItem value){
+            if(key==null||value==null)return null;
+            return category.isEmpty()?mediaCache.put(key,value):categoryMedia.put(key,value);
+        }
+        @Override public boolean containsKey(Object key){
+            if(!(key instanceof Long))return false;
+            long id=(Long)key;
+            return category.isEmpty()?(mediaCache.get(id)!=null||knownIds.contains(id)):categoryMedia.containsKey(id);
+        }
+        @Override public Models.MediaItem remove(Object key){
+            if(!(key instanceof Long))return null;
+            long id=(Long)key;
+            return category.isEmpty()?mediaCache.remove(id):categoryMedia.remove(id);
+        }
+        @Override public void clear(){
+            if(category.isEmpty())mediaCache.evictAll();
+            else categoryMedia.clear();
+        }
+        @Override public Set<Entry<Long,Models.MediaItem>> entrySet(){
+            return category.isEmpty()?mediaCache.snapshot().entrySet():categoryMedia.entrySet();
+        }
+    };
     List<Long> defaults=new ArrayList<>();
     List<Long> visible=Collections.emptyList();
     GridView grid;
     FrameLayout stage;
     TextView heading,note;
+    LinearLayout selectionBar;
     boolean busy=true,dragging;
     private String category="";
     private long tagGroup,held;
+    private int heldIndex=-1;
     private final Map<Long,String> categoryKeys=new HashMap<>();
     private float dragX,dragY,grabX,grabY;
     private int pointer=-1;
     private Long tapId;
+    private View tapCell;
     private float tapX,tapY;
     private ImageView ghost;
     private Bitmap ghostBitmap;
     private int animationGeneration;
+    private final Set<Long> inflightPrefetch=new HashSet<>();
+    private final ExecutorService prefetchExecutor=Executors.newSingleThreadExecutor();
+    private volatile boolean destroyed;
     private final Runnable edgeScroll=new Runnable(){
         @Override public void run(){
             if(!dragging)return;
@@ -41,6 +86,15 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             grid.postDelayed(this,24);
         }
     };
+    private final Runnable longPress=new Runnable(){
+        @Override public void run(){
+            if(busy||dragging||tapId==null||tapCell==null||isFinishing()||isDestroyed())return;
+            long id=tapId;
+            View anchor=tapCell;
+            tapId=null;tapCell=null;
+            showItemMenu(id,anchor);
+        }
+    };
 
     final BaseAdapter adapter=new BaseAdapter(){
         public int getCount(){return visible.size();}
@@ -49,7 +103,10 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         public boolean hasStableIds(){return true;}
         public View getView(int position,View recycled,ViewGroup parent){
             long id=visible.get(position);
-            Models.MediaItem item=media.get(id);
+            Models.MediaItem item=category.isEmpty()?mediaCache.get(id):categoryMedia.get(id);
+            if(item==null&&category.isEmpty()&&!busy){
+                prefetchAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
+            }
             FrameLayout tile=(FrameLayout)recycled;
             if(tile==null){
                 tile=(FrameLayout)getLayoutInflater().inflate(R.layout.item_media,parent,false);
@@ -63,25 +120,36 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             int side=ThumbnailDecorations.side(grid,grid.getNumColumns());
             tile.setLayoutParams(new AbsListView.LayoutParams(-1,Math.max(Ui.dp(CustomOrderActivity.this,40),side)));
             ImageView image=tile.findViewById(R.id.image);
-            if(item.offline||item.uri.isEmpty()){
-                image.setTag(null);
-                image.setImageDrawable(item.offline?new android.graphics.drawable.ColorDrawable(0xff252936)
-                        :new ToolbarIcons.Icon("folder",getColor(R.color.settings_secondary)));
-                image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            }else{
-                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                ThumbnailLoader.get(CustomOrderActivity.this).load(item,image,320);
-            }
             boolean heldTile=dragging&&id==held;
-            ThumbnailDecorations.bind(tile,item,side,true,!heldTile);
-            TextView name=tile.findViewById(R.id.mediaFilename);
-            name.setText(item.name);
-            name.setVisibility(!heldTile&&(!category.isEmpty()||getSharedPreferences("display",0).getBoolean("showFilenames",false))
-                    ?View.VISIBLE:View.GONE);
+            if(item==null){
+                image.setTag(null);
+                image.setImageDrawable(new ColorDrawable(0xff252936));
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                ThumbnailDecorations.bind(tile,EMPTY_ITEM,side,true,false);
+                TextView name=tile.findViewById(R.id.mediaFilename);
+                name.setText("");
+                name.setVisibility(View.GONE);
+                tile.setContentDescription("");
+            }else{
+                if(item.offline||item.uri.isEmpty()){
+                    image.setTag(null);
+                    image.setImageDrawable(item.offline?new ColorDrawable(0xff252936)
+                            :new ToolbarIcons.Icon("folder",getColor(R.color.settings_secondary)));
+                    image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                }else{
+                    image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    ThumbnailLoader.get(CustomOrderActivity.this).load(item,image,320);
+                }
+                ThumbnailDecorations.bind(tile,item,side,true,!heldTile);
+                TextView name=tile.findViewById(R.id.mediaFilename);
+                name.setText(item.name);
+                name.setVisibility(!heldTile&&(!category.isEmpty()||getSharedPreferences("display",0).getBoolean("showFilenames",false))
+                        ?View.VISIBLE:View.GONE);
+                tile.setContentDescription(item.name);
+            }
             tile.findViewById(R.id.selectionOverlay).setVisibility(!heldTile&&draft.selected.contains(id)?View.VISIBLE:View.GONE);
             tile.setActivated(draft.selected.contains(id));
             tile.setTag(id);
-            tile.setContentDescription(item.name);
             tile.setAlpha(heldTile?.24f:1f);
             View handle=tile.findViewById(R.id.orderHandle);
             FrameLayout.LayoutParams handleSize=(FrameLayout.LayoutParams)handle.getLayoutParams();
@@ -98,7 +166,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             int inset=ThumbnailDecorations.scale(tile,side,6);
             handle.setPadding(inset,inset,inset,inset);
             handle.setBackground(Ui.roundRect(0xaa222222,handleSize.width/2));
-            handle.setContentDescription("拖动排序："+item.name);
+            handle.setContentDescription(item==null?"拖动排序":"拖动排序："+item.name);
             return tile;
         }
     };
@@ -121,7 +189,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 if(dragging){track(event);return true;}
                 int action=event.getActionMasked();
                 if(action==MotionEvent.ACTION_DOWN&&!busy){
-                    tapId=null;
+                    cancelTap();
                     int position=pointToPosition((int)event.getX(),(int)event.getY());
                     View cell=getChildAt(position-getFirstVisiblePosition());
                     if(position!=INVALID_POSITION&&cell!=null&&position<visible.size()){
@@ -132,13 +200,14 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                             begin(id,cell,event);
                             return true;
                         }
-                        tapId=id;tapX=event.getX();tapY=event.getY();
+                        tapId=id;tapCell=cell;tapX=event.getX();tapY=event.getY();
+                        grid.postDelayed(longPress,ViewConfiguration.getLongPressTimeout());
                     }
                 }else if(action==MotionEvent.ACTION_MOVE&&tapId!=null){
                     int slop=ViewConfiguration.get(CustomOrderActivity.this).getScaledTouchSlop();
-                    if(Math.abs(event.getX()-tapX)>slop||Math.abs(event.getY()-tapY)>slop)tapId=null;
+                    if(Math.abs(event.getX()-tapX)>slop||Math.abs(event.getY()-tapY)>slop)cancelTap();
                 }else if(action==MotionEvent.ACTION_UP&&tapId!=null){
-                    long id=tapId;tapId=null;
+                    long id=tapId;cancelTap();
                     int position=pointToPosition((int)event.getX(),(int)event.getY());
                     if(position>=0&&position<visible.size()&&visible.get(position)==id){
                         MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -146,22 +215,159 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                         toggle(id);
                         return true;
                     }
-                }else if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN)tapId=null;
+                }else if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN)cancelTap();
                 return super.dispatchTouchEvent(event)||tapId!=null;
             }
         };
         grid.setFastScrollEnabled(true);
         grid.setOnItemClickListener((parent,view,position,id)->toggle(id));
+        grid.setOnScrollListener(new AbsListView.OnScrollListener(){
+            @Override public void onScrollStateChanged(AbsListView view,int scrollState){
+                if(scrollState==SCROLL_STATE_IDLE&&!busy&&category.isEmpty()&&!visible.isEmpty()){
+                    prefetchAround(view.getFirstVisiblePosition(),view.getChildCount());
+                }
+            }
+            @Override public void onScroll(AbsListView view,int firstVisibleItem,int visibleItemCount,int totalItemCount){
+                if(!busy&&category.isEmpty()&&visibleItemCount>0&&!visible.isEmpty()){
+                    prefetchAround(firstVisibleItem,visibleItemCount);
+                }
+            }
+        });
         int columns=category.isEmpty()?getSharedPreferences("display",0).getInt("columns",3):CategoryOrderEditor.columns(this,category);
         grid.setNumColumns(Math.max(2,Math.min(6,columns)));
         grid.setHorizontalSpacing(Ui.dp(this,2));grid.setVerticalSpacing(Ui.dp(this,2));grid.setAdapter(adapter);
         stage.addView(grid,new FrameLayout.LayoutParams(-1,-1));page.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        selectionBar=buildSelectionBar();
+        page.addView(selectionBar,new LinearLayout.LayoutParams(-1,-2));
         note=SettingsUi.note(this,"正在读取…");page.addView(note);setContentView(page);Ui.blueChrome(this,page);
         TaskUi.worker.execute(()->readDraft(state));
     }
 
+    private LinearLayout buildSelectionBar(){
+        LinearLayout bar=new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(Ui.dp(this,16),Ui.dp(this,8),Ui.dp(this,16),Ui.dp(this,4));
+        bar.setVisibility(View.GONE);
+        bar.addView(quickActionButton("移到最前",()->moveToTop(null)),new LinearLayout.LayoutParams(0,-2,1));
+        View spacer=new View(this);
+        bar.addView(spacer,new LinearLayout.LayoutParams(Ui.dp(this,10),1));
+        bar.addView(quickActionButton("移到最后",()->moveToBottom(null)),new LinearLayout.LayoutParams(0,-2,1));
+        return bar;
+    }
+
+    private TextView quickActionButton(String label,Runnable action){
+        TextView btn=new TextView(this);
+        btn.setText(label);
+        btn.setTextSize(14);
+        btn.setTextColor(getColor(R.color.dialog_action));
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(Ui.dp(this,12),Ui.dp(this,10),Ui.dp(this,12),Ui.dp(this,10));
+        btn.setBackground(Ui.roundRect(0x1a3f78e0,Ui.dp(this,8)));
+        btn.setContentDescription(label);
+        btn.setOnClickListener(v->action.run());
+        return btn;
+    }
+
+    private void cancelTap(){
+        tapId=null;tapCell=null;
+        if(grid!=null)grid.removeCallbacks(longPress);
+    }
+
+    private void showItemMenu(long id,View anchor){
+        if(busy||dragging||draft==null||!knownIds.contains(id))return;
+        PopupMenu menu=new PopupMenu(this,anchor);
+        int count=draft.selected.contains(id)?draft.selected.size():1;
+        String suffix=count>1?"（"+count+" 项）":"";
+        menu.getMenu().add(0,1,0,"移到最前"+suffix);
+        menu.getMenu().add(0,2,1,"移到最后"+suffix);
+        menu.setOnMenuItemClickListener(item->{
+            if(item.getItemId()==1){moveToTop(id);return true;}
+            if(item.getItemId()==2){moveToBottom(id);return true;}
+            return false;
+        });
+        menu.show();
+    }
+
+    void moveToTop(Long anchorId){moveToEdge(anchorId,true);}
+    void moveToBottom(Long anchorId){moveToEdge(anchorId,false);}
+
+    private void moveToEdge(Long anchorId,boolean toTop){
+        if(busy||dragging||draft==null||draft.order.isEmpty())return;
+        Set<Long> targets;
+        if(anchorId!=null){
+            if(!knownIds.contains(anchorId))return;
+            targets=draft.selected.contains(anchorId)?new HashSet<>(draft.selected):Collections.singleton(anchorId);
+        }else{
+            if(draft.selected.isEmpty())return;
+            targets=new HashSet<>(draft.selected);
+        }
+        ArrayList<Long> moved=new ArrayList<>(targets.size());
+        ArrayList<Long> rest=new ArrayList<>(draft.order.size());
+        for(int i=0,n=draft.order.size();i<n;i++){
+            long id=draft.order.get(i);
+            if(targets.contains(id))moved.add(id);
+            else rest.add(id);
+        }
+        if(moved.isEmpty())return;
+        ArrayList<Long> updated=new ArrayList<>(draft.order.size());
+        if(toTop){updated.addAll(moved);updated.addAll(rest);}
+        else{updated.addAll(rest);updated.addAll(moved);}
+        if(!updated.equals(draft.order)){
+            draft.order.clear();
+            draft.order.addAll(updated);
+            draft.dirty=true;
+        }
+        refresh(0,null,Collections.emptySet());
+        status();
+        int targetPos=toTop?0:Math.max(0,visible.size()-1);
+        grid.setSelection(targetPos);
+        if(category.isEmpty())prefetchAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
+        Ui.toast(this,"已将 "+moved.size()+" 项移到"+(toTop?"最前":"最后"));
+    }
+
+    private void prefetchAround(int firstVisible,int visibleCount){
+        if(destroyed||busy||!category.isEmpty()||visible.isEmpty())return;
+        int total=visible.size();
+        int count=Math.max(visibleCount,grid.getNumColumns()*6);
+        int from=Math.max(0,firstVisible-PREFETCH_MARGIN);
+        int to=Math.min(total,firstVisible+count+PREFETCH_MARGIN);
+        List<Long> missing=new ArrayList<>();
+        for(int i=from;i<to&&missing.size()<PREFETCH_WINDOW;i++){
+            long id=visible.get(i);
+            if(mediaCache.get(id)==null&&inflightPrefetch.add(id)){
+                missing.add(id);
+            }
+        }
+        if(missing.isEmpty())return;
+        prefetchExecutor.execute(()->{
+            Map<Long,Models.MediaItem> loaded;
+            try{
+                loaded=CustomOrder.loadMediaByIds(AppDatabase.get(this),missing);
+            }catch(Exception ignored){
+                loaded=Collections.emptyMap();
+            }
+            Map<Long,Models.MediaItem> finalLoaded=loaded;
+            runOnUiThread(()->{
+                inflightPrefetch.removeAll(missing);
+                if(destroyed||isDestroyed()||isFinishing())return;
+                for(Map.Entry<Long,Models.MediaItem> entry:finalLoaded.entrySet()){
+                    mediaCache.put(entry.getKey(),entry.getValue());
+                }
+                if(!finalLoaded.isEmpty()&&!dragging){
+                    int first=grid.getFirstVisiblePosition(),last=grid.getLastVisiblePosition();
+                    boolean touchesViewport=false;
+                    for(int i=Math.max(0,first);i<=last&&i<visible.size();i++){
+                        if(finalLoaded.containsKey(visible.get(i))){touchesViewport=true;break;}
+                    }
+                    if(touchesViewport)adapter.notifyDataSetChanged();
+                }
+            });
+        });
+    }
+
     private void toggle(long id){
-        if(busy||dragging||!media.containsKey(id))return;
+        if(busy||dragging||!knownIds.contains(id))return;
         draft.toggle(id);
         adapter.notifyDataSetChanged();status();
     }
@@ -170,32 +376,56 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         try{
             AppDatabase db=AppDatabase.get(this);
             Map<Long,Models.MediaItem> found=new HashMap<>();
+            List<Long> loadedDefaults=new ArrayList<>();
             List<Long> initial;
+            Set<Long> validIds;
             if(category.isEmpty()){
                 LibraryQuery base=LibraryQuery.parse(query.json());base.sort="modified";base.ascending=false;
-                defaults=base.ids(db);
+                loadedDefaults=base.ids(db);
                 LibraryQuery ordered=LibraryQuery.parse(query.json());
                 ordered.sort=CustomOrder.exists(db,query)?"custom":"modified";ordered.ascending=false;
-                for(Models.MediaItem item:ordered.page(db,0,-1))found.put(item.id,item);
                 initial=ordered.ids(db);
+                validIds=new HashSet<>(loadedDefaults.size()+initial.size());
+                validIds.addAll(loadedDefaults);
+                validIds.addAll(initial);
             }else{
-                initial=CategoryOrderEditor.load(db,category,tagGroup,found,categoryKeys,defaults);
+                Map<Long,String> loadedKeys=new HashMap<>();
+                initial=CategoryOrderEditor.load(db,category,tagGroup,found,loadedKeys,loadedDefaults);
+                validIds=new HashSet<>(found.keySet());
+                runOnUiThread(()->{if(!destroyed&&!isDestroyed()){categoryKeys.clear();categoryKeys.putAll(loadedKeys);}});
             }
             List<Long> ids=state!=null&&state.containsKey("draft")?SelectionStore.read(this,state.getString("draft")):initial;
-            ids.removeIf(id->!found.containsKey(id));
-            Set<Long> present=new HashSet<>(ids);for(long id:defaults)if(present.add(id))ids.add(id);
+            ids.removeIf(id->!validIds.contains(id));
+            Set<Long> present=new HashSet<>(ids);for(long id:loadedDefaults)if(present.add(id))ids.add(id);
+            if(category.isEmpty()&&!ids.isEmpty()){
+                List<Long> initialWindow=new ArrayList<>(ids.subList(0,Math.min(ids.size(),PREFETCH_WINDOW)));
+                found.putAll(CustomOrder.loadMediaByIds(db,initialWindow));
+            }
             OrderDraft ready=new OrderDraft(ids);
             if(state!=null){
                 ready.dirty=state.getBoolean("dirty");
                 if(state.containsKey("chosen"))ready.selected.addAll(SelectionStore.read(this,state.getString("chosen")));
-                ready.selected.retainAll(ids);
+                ready.selected.retainAll(validIds);
             }
-            runOnUiThread(()->{if(isDestroyed())return;media.putAll(found);draft=ready;busy=false;refresh(0,null,Collections.emptySet());status();});
-        }catch(Exception error){runOnUiThread(()->{Ui.toast(this,SidecarManager.message(error));finish();});}
+            List<Long> finalDefaults=loadedDefaults;
+            runOnUiThread(()->{
+                if(destroyed||isDestroyed())return;
+                defaults=finalDefaults;
+                knownIds.clear();knownIds.addAll(validIds);
+                if(category.isEmpty()){
+                    mediaCache.evictAll();
+                    for(Map.Entry<Long,Models.MediaItem> entry:found.entrySet())mediaCache.put(entry.getKey(),entry.getValue());
+                }else{
+                    categoryMedia.clear();categoryMedia.putAll(found);
+                }
+                draft=ready;busy=false;refresh(0,null,Collections.emptySet());status();
+            });
+        }catch(Exception error){runOnUiThread(()->{if(destroyed||isDestroyed())return;Ui.toast(this,SidecarManager.message(error));finish();});}
     }
 
     private void begin(long id,View tile,MotionEvent event){
         if(tile.getWidth()==0||tile.getHeight()==0)return;
+        cancelTap();
         grid.requestDisallowInterceptTouchEvent(true);
         pointer=event.getPointerId(0);held=id;
         dragX=event.getX();dragY=event.getY();
@@ -236,16 +466,35 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         int at=grid.pointToPosition((int)x,(int)y);
         if(at<0||at>=visible.size())return;
         long target=visible.get(at);
-        int from=visible.indexOf(held);
+        int from=heldIndex;
+        if(from<0||from>=visible.size()||visible.get(from)!=held){
+            from=visible.indexOf(held);
+            heldIndex=from;
+        }
         View cell=grid.getChildAt(at-grid.getFirstVisiblePosition());
-        if(target==held||cell==null)return;
+        if(from<0||target==held||cell==null)return;
         boolean after=at>from;
         boolean sameRow=at/grid.getNumColumns()==from/grid.getNumColumns();
         float position=sameRow?x:y;
         float center=sameRow?(cell.getLeft()+cell.getRight())/2f:(cell.getTop()+cell.getBottom())/2f;
         if(after?position<center:position>center)return;
-        draft.place(target,after);
-        refresh(145,null,Collections.emptySet());
+        Map<Long,PointF> positions=captureVisiblePositions();
+        int blockSize=draft.block!=null?draft.block.size():0;
+        boolean fastOrderSync=blockSize>0&&from+blockSize<=draft.order.size()&&draft.order.get(from).equals(draft.block.get(0));
+        if(fastOrderSync){
+            if(after){
+                Collections.rotate(visible.subList(from,at+1),-1);
+                Collections.rotate(draft.order.subList(from,at+blockSize),-blockSize);
+            }else{
+                Collections.rotate(visible.subList(at,from+1),1);
+                Collections.rotate(draft.order.subList(at,from+blockSize),blockSize);
+            }
+            heldIndex=at;
+            animateVisibleChange(positions,145,null,Collections.emptySet());
+        }else{
+            draft.place(target,after);
+            refresh(145,null,Collections.emptySet());
+        }
     }
 
     private void finishDrag(boolean accepted){
@@ -254,7 +503,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         PointF anchor=new PointF(ghost.getTranslationX(),ghost.getTranslationY());
         ImageView released=ghost;Bitmap bitmap=ghostBitmap;
         Set<Long> releasedIds=draft.moving;
-        ghost=null;ghostBitmap=null;dragging=false;pointer=-1;draft.end(accepted);
+        ghost=null;ghostBitmap=null;dragging=false;pointer=-1;heldIndex=-1;draft.end(accepted);
         grid.requestDisallowInterceptTouchEvent(false);
         refresh(270,anchor,releasedIds);status();
         released.animate().alpha(0).scaleX(.93f).scaleY(.93f).setDuration(155).withEndAction(()->{
@@ -262,14 +511,34 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         }).start();
     }
 
-    private void refresh(int duration,PointF expandFrom,Set<Long> expanded){
+    private Map<Long,PointF> captureVisiblePositions(){
         Map<Long,PointF> positions=new HashMap<>();
         for(int n=0;n<grid.getChildCount();n++){
             View child=grid.getChildAt(n);
             if(child.getTag() instanceof Long)positions.put((Long)child.getTag(),new PointF(child.getX(),child.getY()));
         }
-        visible=new ArrayList<>();
-        for(long id:draft.order)if(!dragging||id==held||!draft.moving.contains(id))visible.add(id);
+        return positions;
+    }
+
+    private void refresh(int duration,PointF expandFrom,Set<Long> expanded){
+        Map<Long,PointF> positions=captureVisiblePositions();
+        ArrayList<Long> nextVisible=new ArrayList<>(draft.order.size());
+        int nextHeldIndex=-1;
+        if(dragging&&draft.moving!=null){
+            for(int i=0,n=draft.order.size();i<n;i++){
+                long id=draft.order.get(i);
+                if(id==held){nextHeldIndex=nextVisible.size();nextVisible.add(id);}
+                else if(!draft.moving.contains(id))nextVisible.add(id);
+            }
+        }else{
+            nextVisible.addAll(draft.order);
+        }
+        visible=nextVisible;
+        heldIndex=nextHeldIndex;
+        animateVisibleChange(positions,duration,expandFrom,expanded);
+    }
+
+    private void animateVisibleChange(Map<Long,PointF> positions,int duration,PointF expandFrom,Set<Long> expanded){
         adapter.notifyDataSetChanged();
         int generation=++animationGeneration;
         if(duration==0)return;
@@ -296,7 +565,8 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
 
     void status(){
         heading.setText("自定义排序"+(draft.selected.isEmpty()?"":" · "+draft.selected.size()));
-        note.setText("点击缩略图多选，拖动上方手柄整体移动。右上角 √ 保存。"+(category.isEmpty()?"":"置顶项目仍优先显示。")+(draft.dirty?" 未保存":""));
+        if(selectionBar!=null)selectionBar.setVisibility(!draft.selected.isEmpty()&&!dragging?View.VISIBLE:View.GONE);
+        note.setText("点击缩略图多选，拖动上方手柄整体移动，长按可置顶/置底。右上角 √ 保存。"+(category.isEmpty()?"":"置顶项目仍优先显示。")+(draft.dirty?" 未保存":""));
     }
 
     void reset(){
@@ -342,5 +612,12 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         }
         super.onSaveInstanceState(out);
     }
-    @Override protected void onDestroy(){grid.removeCallbacks(edgeScroll);super.onDestroy();}
+    @Override protected void onDestroy(){
+        destroyed=true;
+        if(dragging)finishDrag(false);
+        cancelTap();
+        if(grid!=null)grid.removeCallbacks(edgeScroll);
+        prefetchExecutor.shutdownNow();
+        super.onDestroy();
+    }
 }

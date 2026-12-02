@@ -152,12 +152,27 @@ final class ImageSearchIndex {
             statement.bindLong(13, item.height);
             if (taskToken!=null) statement.bindString(14,taskToken);
             boolean saved = statement.executeInsert() != -1;
-            if (saved && BuildConfig.IMAGE_SEARCH) {
-                try { Class.forName("com.animeshelf.app.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
-                catch (Throwable ignored) {}
-            }
+            if (saved) notifyVectorCacheDirty();
             return saved;
         }
+    }
+
+    static void notifyVectorCacheDirty() {
+        if (!BuildConfig.AUTO_TAG) return;
+        try { Class.forName("com.animeshelf.app.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
+        catch (Throwable ignored) {}
+    }
+
+    String activeVectorSignature() {
+        try (Cursor rows = library.getReadableDatabase().rawQuery(
+                "SELECT COUNT(*),COALESCE(MAX(m.id),0),COALESCE(SUM(m.id),0) FROM media m"
+                        + " JOIN image_search_features e ON e.media_id=m.id AND " + MATCH
+                        + " WHERE " + AutoTagStore.LIVE + " AND e.summary IS NOT NULL", null)) {
+            if (rows.moveToFirst()) {
+                return rows.getLong(0) + ":" + rows.getLong(1) + ":" + rows.getLong(2);
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     static LibraryQuery searchScope(LibraryQuery source) {

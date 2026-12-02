@@ -20,12 +20,36 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 public class GalleryApplication extends Application {
     private static final int MAX_CRASH_LOGS = 10;
     private static final long ANR_TIMEOUT_MS = 4_000L;
+    private static final Pattern STORAGE_EMULATED_PATH =
+            Pattern.compile("/storage/emulated/\\d+");
+    private static final Pattern STORAGE_VOLUME_PATH =
+            Pattern.compile("/storage/(?:self/primary|(?!emulated\\b|self\\b)[A-Za-z0-9._-]+)(?=/)");
+    private static final Pattern SDCARD_PATH =
+            Pattern.compile("(?<![A-Za-z0-9._-])/(?:mnt/)?sdcard(?=/|\\b)");
+    private static final Pattern WINDOWS_USER_PATH =
+            Pattern.compile("[A-Za-z]:[/\\\\]Users[/\\\\][^/\\\\\\s'\"()\\[\\],;:]+");
+    private static final Pattern UNIX_USER_PATH =
+            Pattern.compile("(?<![A-Za-z0-9._-])/(?:Users|home)/[^/\\s'\"()\\[\\],;:]+");
+
     final TaskFeedback taskFeedback = new TaskFeedback(this);
+    private static volatile boolean crashLoggerInstalled;
     private volatile int startedActivities;
+    private Thread anrWatchdog;
+
+    static String sanitizeDiagnosticText(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String out = STORAGE_EMULATED_PATH.matcher(text).replaceAll("<storage>");
+        out = STORAGE_VOLUME_PATH.matcher(out).replaceAll("<storage>");
+        out = SDCARD_PATH.matcher(out).replaceAll("<storage>");
+        out = WINDOWS_USER_PATH.matcher(out).replaceAll("<storage>");
+        out = UNIX_USER_PATH.matcher(out).replaceAll("<storage>");
+        return out;
+    }
 
     @Override
     public void onCreate() {
@@ -44,8 +68,20 @@ public class GalleryApplication extends Application {
                     .detectLeakedSqlLiteObjects()
                     .penaltyLog()
                     .build());
-            installAnrWatchdog();
+            if (!"robolectric".equalsIgnoreCase(Build.FINGERPRINT)) {
+                installAnrWatchdog();
+            }
         }
+    }
+
+    @Override
+    public void onTerminate() {
+        Thread w = anrWatchdog;
+        if (w != null) {
+            w.interrupt();
+            anrWatchdog = null;
+        }
+        super.onTerminate();
     }
 
     private void installForegroundTracking() {
@@ -85,6 +121,7 @@ public class GalleryApplication extends Application {
             }
         }, "AnrWatchdog");
         watchdog.setDaemon(true);
+        anrWatchdog = watchdog;
         watchdog.start();
     }
 
@@ -99,6 +136,8 @@ public class GalleryApplication extends Application {
     }
 
     private void installCrashLogger() {
+        if (crashLoggerInstalled) return;
+        crashLoggerInstalled = true;
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             try {
@@ -128,8 +167,9 @@ public class GalleryApplication extends Application {
                 + "\nschema=" + AppDatabase.DB_VERSION
                 + "\nsdk=" + Build.VERSION.SDK_INT + " (" + Build.MANUFACTURER + " " + Build.MODEL + ")"
                 + "\n" + body;
+        String sanitized = sanitizeDiagnosticText(report);
         try (FileOutputStream fos = new FileOutputStream(out)) {
-            fos.write(report.getBytes(StandardCharsets.UTF_8));
+            fos.write(sanitized.getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
         File[] logs = dir.listFiles((d, name) -> name.endsWith(".log"));
@@ -141,11 +181,8 @@ public class GalleryApplication extends Application {
         }
     }
 
-    @Override
-    public void onTrimMemory(int level) {
-        super.onTrimMemory(level);
-        ThumbnailLoader.trim(level);
-        if (BuildConfig.AUTO_TAG && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+    private void releaseIdleModels() {
+        if (BuildConfig.AUTO_TAG) {
             try {
                 Class.forName("com.animeshelf.app.ImageSearchModel")
                         .getDeclaredMethod("releaseIdle")
@@ -156,8 +193,18 @@ public class GalleryApplication extends Application {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        ThumbnailLoader.trim(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            releaseIdleModels();
+        }
+    }
+
+    @Override
     public void onLowMemory() {
         super.onLowMemory();
         ThumbnailLoader.trim();
+        releaseIdleModels();
     }
 }

@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=2, MIN_MEDIA=512, MAX_ENTRIES=500_000, MAX_BYTES=12*1024*1024;
+    private static final int FORMAT=2, MIN_MEDIA=512, MAX_ENTRIES=2_500_000, MAX_BYTES=32*1024*1024;
 
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");

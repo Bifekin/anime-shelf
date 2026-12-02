@@ -138,7 +138,7 @@ public class ActivitySmokeTest {
 
     @Test public void mainToolsAndNestedEditorCanOpen(){
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
-            choose(main.get(),R.id.navigationAll);assertEquals(0,main.get().getResources().getIdentifier("bottomNav","id",main.get().getPackageName()));
+            choose(main.get(),R.id.navigationAll);assertNotNull(main.get().findViewById(R.id.bottomNav));
             choose(main.get(),R.id.navigationMetadataTasks);
             assertEquals(MetadataStatusActivity.class.getName(),Shadows.shadowOf(main.get()).getNextStartedActivity().getComponent().getClassName());
             choose(main.get(),R.id.navigationFileTasks);
@@ -163,7 +163,7 @@ public class ActivitySmokeTest {
         Intent intent=new Intent(c,SmartAlbumActivity.class).putExtra("id",album);
         try(ActivityController<SmartAlbumActivity> editor=Robolectric.buildActivity(SmartAlbumActivity.class,intent).setup()){
             SmartRule result=editor.get().collect();assertTrue(result.groups.get(0).not);assertEquals(1,result.groups.get(0).groups.size());
-            assertEquals(0xff171c2a,editor.get().getColor(R.color.text));
+            assertEquals(0xff0f172a,editor.get().getColor(R.color.text));
         }
     }
     @Test public void backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar()throws Exception{

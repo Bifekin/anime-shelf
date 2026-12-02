@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.net.Uri;
 import org.json.*;
 import java.io.*;
@@ -12,6 +13,7 @@ import java.util.*;
  * File deletion is not transactional: a durable manifest permits safe retries;
  * the media record survives until every expected member is verified absent. */
 final class TrashPurger {
+    private static final int SQL_BATCH_SIZE=240;
     final Context context;final AppDatabase db;final FileOperations files;final StorageAccess storage;
     TrashPurger(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);files=new FileOperations(c);storage=files.storage;}
     static File root(Context context){return new File(context.getFilesDir(),".animeshelf-trash");}
@@ -170,6 +172,7 @@ final class TrashPurger {
     }
 
     void complete(Collection<Removed> removed)throws Exception{
+        if(removed==null||removed.isEmpty())return;
         Set<String> uris=new HashSet<>();Set<Long> ids=new LinkedHashSet<>();
         for(Removed item:removed){
             String[] remaining=item.bucket.list();
@@ -184,34 +187,75 @@ final class TrashPurger {
             if(separator>=0&&uris.contains(key.substring(0,separator))){edit.remove(key);changed=true;}
         }
         if(changed&&!edit.commit())throw new IOException("无法清理图片的查看位置，请重试");
-        String[] args=ids.stream().map(String::valueOf).toArray(String[]::new);
-        String selected=" IN("+BulkMetadataEdit.marks(args.length)+")";
+        List<Long> idList=new ArrayList<>(ids);
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
         try{
             history(ids,true);
-            sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE cover_media_id"+selected,args);
-            sql.execSQL("UPDATE tags SET cover_media_id=0 WHERE cover_media_id"+selected,args);
-            sql.delete("file_journal","media_id"+selected,args);
-            if(sql.delete("media","deleted=1 AND id"+selected,args)!=ids.size())throw new IOException("图片记录已变化，未提交清理结果");
+            int deletedMedia=0;
+            for(int start=0;start<idList.size();start+=SQL_BATCH_SIZE){
+                int count=Math.min(SQL_BATCH_SIZE,idList.size()-start);
+                String[] args=new String[count];
+                for(int i=0;i<count;i++)args[i]=String.valueOf(idList.get(start+i));
+                String selected=" IN("+BulkMetadataEdit.marks(count)+")";
+                sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE cover_media_id"+selected,args);
+                sql.execSQL("UPDATE tags SET cover_media_id=0 WHERE cover_media_id"+selected,args);
+                sql.delete("file_journal","media_id"+selected,args);
+                deletedMedia+=sql.delete("media","deleted=1 AND id"+selected,args);
+            }
+            if(deletedMedia!=ids.size())throw new IOException("图片记录已变化，未提交清理结果");
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         FileOperations.journalGeneration++;
         // Delete only an empty bucket, never recursively remove a directory.
         for(Removed item:removed)try{item.bucket.delete();}catch(SecurityException ignored){}
     }
+    private static boolean isJsonSpace(char c){
+        return c==' '||c=='\t'||c=='\r'||c=='\n';
+    }
+    private static boolean mightAffectHistory(String payload,Set<Long> ids){
+        if(payload==null||payload.isEmpty())return false;
+        if(payload.indexOf('\\')>=0||payload.contains("album_add"))return true;
+        int len=payload.length();
+        int pos=0;
+        while((pos=payload.indexOf("\"id\"",pos))>=0){
+            int i=pos+4;
+            while(i<len&&isJsonSpace(payload.charAt(i)))i++;
+            if(i>=len||payload.charAt(i)!=':'){pos+=4;continue;}
+            i++;
+            while(i<len&&isJsonSpace(payload.charAt(i)))i++;
+            if(i>=len)return true;
+            char c=payload.charAt(i);
+            if(c<'0'||c>'9')return true;
+            long val=0;
+            int digits=0;
+            while(i<len){
+                char d=payload.charAt(i);
+                if(d<'0'||d>'9')break;
+                if(++digits>18)return true;
+                val=val*10+(d-'0');
+                i++;
+            }
+            if(i<len&&(payload.charAt(i)=='.'||payload.charAt(i)=='e'||payload.charAt(i)=='E'))return true;if(ids.contains(val))return true;
+            pos=i;
+        }
+        return false;
+    }
     private void history(Set<Long> ids,boolean apply)throws Exception{
-        SQLiteDatabase sql=db.getWritableDatabase();List<Object[]> edits=new ArrayList<>();
-        String compact="replace(replace(replace(replace(payload,' ',''),char(9),''),char(10),''),char(13),'')";
+        if(ids.isEmpty())return;
+        SQLiteDatabase sql=apply?db.getWritableDatabase():db.getReadableDatabase();
+        List<Long> deleteHistoryIds=new ArrayList<>();
+        List<Object[]> updateHistoryRows=new ArrayList<>();
         String query="SELECT id,payload FROM edit_history";
         String[] args=null;
         if(ids.size()==1){
-            String needle="%\"id\":"+ids.iterator().next();
-            query+=" WHERE "+compact+" LIKE ? OR "+compact+" LIKE ? OR "+compact+" LIKE '%\"operation\":\"album_add\"%'";
-            args=new String[]{needle+",%",needle+"}%"};
+            String onlyId=String.valueOf(ids.iterator().next());
+            query+=" WHERE payload LIKE ? OR payload LIKE '%album_add%' OR payload LIKE '%\\%'";
+            args=new String[]{"%"+onlyId+"%"};
         }
         try(Cursor q=sql.rawQuery(query,args)){
             while(q.moveToNext()){
                 String payload=q.getString(1);
+                if(!mightAffectHistory(payload,ids))continue;
                 JSONObject item;
                 try{item=new JSONObject(payload);}catch(JSONException malformed){
                     String stripped=payload.replaceAll("[ \\t\\r\\n]","");
@@ -226,10 +270,30 @@ final class TrashPurger {
                         if(ids.contains(id))removed=true;
                         else if(apply)next.put(id);
                     }
-                    if(apply&&removed)edits.add(new Object[]{q.getLong(0),next.length()==0?null:item.put("added",next).toString()});
-                }else if(apply&&ids.contains(item.optLong("id",-1)))edits.add(new Object[]{q.getLong(0),null});
+                    if(apply&&removed){
+                        if(next.length()==0)deleteHistoryIds.add(q.getLong(0));
+                        else updateHistoryRows.add(new Object[]{q.getLong(0),item.put("added",next).toString()});
+                    }
+                }else if(apply&&ids.contains(item.optLong("id",-1)))deleteHistoryIds.add(q.getLong(0));
             }
         }
-        if(apply)for(Object[] row:edits)if(row[1]==null)sql.delete("edit_history","id=?",new String[]{""+row[0]});else sql.execSQL("UPDATE edit_history SET payload=? WHERE id=?",new Object[]{row[1],row[0]});
+        if(apply){
+            for(int start=0;start<deleteHistoryIds.size();start+=SQL_BATCH_SIZE){
+                int count=Math.min(SQL_BATCH_SIZE,deleteHistoryIds.size()-start);
+                String[] delArgs=new String[count];
+                for(int i=0;i<count;i++)delArgs[i]=String.valueOf(deleteHistoryIds.get(start+i));
+                sql.delete("edit_history","id IN("+BulkMetadataEdit.marks(count)+")",delArgs);
+            }
+            if(!updateHistoryRows.isEmpty()){
+                try(SQLiteStatement update=sql.compileStatement("UPDATE edit_history SET payload=? WHERE id=?")){
+                    for(Object[] row:updateHistoryRows){
+                        update.clearBindings();
+                        update.bindString(1,(String)row[1]);
+                        update.bindLong(2,(Long)row[0]);
+                        update.executeUpdateDelete();
+                    }
+                }
+            }
+        }
     }
 }

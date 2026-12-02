@@ -26,7 +26,12 @@ final class GlobalSearch {
             +" THEN ' 待保存元数据' ELSE '' END";
 
     private static final ExecutorService SUMMARY_POOL = Executors.newFixedThreadPool(
-            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())));
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            r -> {
+                Thread t = new Thread(r, "GlobalSearch-Summary");
+                t.setDaemon(true);
+                return t;
+            });
 
     enum Category {
         FILES("文件名","匹配媒体文件名", "m.name"+LIKE),
@@ -117,6 +122,7 @@ final class GlobalSearch {
     }
 
     static Map<Category,Integer> summaries(AppDatabase db,String term,CancellationSignal cancellation){
+        if(cancellation==null)cancellation=new CancellationSignal();
         checkCanceled(cancellation);
         String pattern=pattern(term);
         SQLiteDatabase sql=db.getReadableDatabase();
@@ -124,26 +130,34 @@ final class GlobalSearch {
         String ftsTerm=useFts?ftsTrigramQuery(term):null;
 
         Category[] cats=Category.values();
+        List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
+        for(int i=0;i<cats.length;i++)childSignals.add(new CancellationSignal());
         List<Future<Integer>> futures=new ArrayList<>(cats.length);
-        for(Category category:cats){
-            futures.add(SUMMARY_POOL.submit(()->{
-                checkCanceled(cancellation);
-                if(category==Category.SMART_ALBUMS){
-                    Set<Long> ids=new HashSet<>();
-                    collectSmartMatches(db,sql,pattern,cancellation,ids);
-                    return ids.size();
-                }
-                SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
-                if(filter==null)return 0;
-                try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
-                        filter.args.toArray(new String[0]),cancellation)){
-                    return c.moveToFirst()?c.getInt(0):0;
-                }
-            }));
-        }
-
         Map<Category,Integer> results=new LinkedHashMap<>();
         try{
+            cancellation.setOnCancelListener(()->{
+                for(CancellationSignal child:childSignals)child.cancel();
+            });
+            checkCanceled(cancellation);
+            for(int i=0;i<cats.length;i++){
+                final Category category=cats[i];
+                final CancellationSignal child=childSignals.get(i);
+                futures.add(SUMMARY_POOL.submit(()->{
+                    checkCanceled(child);
+                    if(category==Category.SMART_ALBUMS){
+                        Set<Long> ids=new HashSet<>();
+                        collectSmartMatches(db,sql,pattern,child,ids);
+                        return ids.size();
+                    }
+                    SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
+                    if(filter==null)return 0;
+                    try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
+                            filter.args.toArray(new String[0]),child)){
+                        return c.moveToFirst()?c.getInt(0):0;
+                    }
+                }));
+            }
+
             for(int i=0;i<cats.length;i++){
                 checkCanceled(cancellation);
                 int count;
@@ -161,6 +175,8 @@ final class GlobalSearch {
                 if(count>0)results.put(cats[i],count);
             }
         }finally{
+            cancellation.setOnCancelListener(null);
+            for(CancellationSignal child:childSignals)child.cancel();
             for(Future<Integer> f:futures)f.cancel(true);
         }
         checkCanceled(cancellation);
@@ -172,6 +188,7 @@ final class GlobalSearch {
     }
 
     static LibraryQuery snapshot(AppDatabase db,String term,Collection<Category> selected,CancellationSignal cancellation){
+        if(cancellation==null)cancellation=new CancellationSignal();
         checkCanceled(cancellation);
         SQLiteDatabase sql=db.getWritableDatabase();
         String token=UUID.randomUUID().toString(),pattern=pattern(term);
@@ -216,10 +233,10 @@ final class GlobalSearch {
                     "m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name"+LIKE,
                     Arrays.asList(ftsTerm,pattern));
         }
-        if(ftsTerm!=null&&category==Category.PATHS){
+        if(ftsTerm!=null&&category==Category.PATHS&&term!=null&&term.indexOf('/')<0){
             return new SmartRule.Sql(
-                    "m.id IN(SELECT rowid FROM media_fts WHERE media_fts MATCH ?) AND "+category.predicate,
-                    Arrays.asList(ftsTerm,pattern,pattern,pattern));
+                    "(m.id IN(SELECT rowid FROM media_fts WHERE media_fts MATCH ?) OR m.volume"+LIKE+") AND "+category.predicate,
+                    Arrays.asList(ftsTerm,pattern,pattern,pattern,pattern));
         }
         return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
     }
@@ -265,7 +282,7 @@ final class GlobalSearch {
 
     private static void checkCanceled(CancellationSignal cancellation){
         if(Thread.currentThread().isInterrupted())throw new OperationCanceledException();
-        cancellation.throwIfCanceled();
+        if(cancellation!=null)cancellation.throwIfCanceled();
     }
 
     private static String models(String term){

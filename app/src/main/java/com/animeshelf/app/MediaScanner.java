@@ -232,6 +232,7 @@ public final class MediaScanner {
             while(previous.moveToNext()){
                 check();
                 long id=previous.getLong(0);
+                if(transfers.protects(id))continue;
                 boolean offline=!accessible.contains(previous.getString(1));
                 if(offline==(previous.getInt(2)!=0))continue;
                 if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
@@ -397,8 +398,7 @@ public final class MediaScanner {
                     if(cancelled||Thread.currentThread().isInterrupted())return;
                     Models.MediaItem m=rows.get(i);
                     if(m.size<=0&&m.path!=null){
-                        File f=new File(m.path);
-                        if(f.isFile())m.size=f.length();
+                        new File(m.path).isFile();
                     }
                 }
             }));

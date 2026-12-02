@@ -36,7 +36,10 @@ Java_com_animeshelf_app_VectorSimd_cosineInt8(JNIEnv *env, jclass type,
                                               jbyteArray bArr, jint bOff,
                                               jint count) {
     (void) type;
-    if (count <= 0 || aArr == NULL || bArr == NULL) return 0.0f;
+    if (count <= 0 || aArr == NULL || bArr == NULL || aOff < 0 || bOff < 0) return 0.0f;
+    jsize aLen = (*env)->GetArrayLength(env, aArr);
+    jsize bLen = (*env)->GetArrayLength(env, bArr);
+    if (aOff > aLen || bOff > bLen || count > aLen - aOff || count > bLen - bOff) return 0.0f;
     jbyte *aPtr = (*env)->GetPrimitiveArrayCritical(env, aArr, NULL);
     if (aPtr == NULL) return 0.0f;
     jbyte *bPtr = (*env)->GetPrimitiveArrayCritical(env, bArr, NULL);
@@ -53,35 +56,39 @@ Java_com_animeshelf_app_VectorSimd_cosineInt8(JNIEnv *env, jclass type,
     int i = 0;
 
 #if defined(__aarch64__)
-    int32x4_t vSum = vdupq_n_s32(0);
-    int32x4_t vNormA = vdupq_n_s32(0);
-    int32x4_t vNormB = vdupq_n_s32(0);
-    for (; i + 16 <= count; i += 16) {
-        int8x16_t va = vld1q_s8(a + i);
-        int8x16_t vb = vld1q_s8(b + i);
-        int16x8_t vaLo = vmovl_s8(vget_low_s8(va));
-        int16x8_t vaHi = vmovl_s8(vget_high_s8(va));
-        int16x8_t vbLo = vmovl_s8(vget_low_s8(vb));
-        int16x8_t vbHi = vmovl_s8(vget_high_s8(vb));
+    while (i + 16 <= count) {
+        int blockEnd = i + 4096;
+        if (blockEnd > count) blockEnd = count;
+        int32x4_t vSum = vdupq_n_s32(0);
+        int32x4_t vNormA = vdupq_n_s32(0);
+        int32x4_t vNormB = vdupq_n_s32(0);
+        for (; i + 16 <= blockEnd; i += 16) {
+            int8x16_t va = vld1q_s8(a + i);
+            int8x16_t vb = vld1q_s8(b + i);
+            int16x8_t vaLo = vmovl_s8(vget_low_s8(va));
+            int16x8_t vaHi = vmovl_s8(vget_high_s8(va));
+            int16x8_t vbLo = vmovl_s8(vget_low_s8(vb));
+            int16x8_t vbHi = vmovl_s8(vget_high_s8(vb));
 
-        int16x8_t prodLo = vmulq_s16(vaLo, vbLo);
-        int16x8_t prodHi = vmulq_s16(vaHi, vbHi);
-        vSum = vpadalq_s16(vSum, prodLo);
-        vSum = vpadalq_s16(vSum, prodHi);
+            int16x8_t prodLo = vmulq_s16(vaLo, vbLo);
+            int16x8_t prodHi = vmulq_s16(vaHi, vbHi);
+            vSum = vpadalq_s16(vSum, prodLo);
+            vSum = vpadalq_s16(vSum, prodHi);
 
-        int16x8_t aaLo = vmulq_s16(vaLo, vaLo);
-        int16x8_t aaHi = vmulq_s16(vaHi, vaHi);
-        vNormA = vpadalq_s16(vNormA, aaLo);
-        vNormA = vpadalq_s16(vNormA, aaHi);
+            int16x8_t aaLo = vmulq_s16(vaLo, vaLo);
+            int16x8_t aaHi = vmulq_s16(vaHi, vaHi);
+            vNormA = vpadalq_s16(vNormA, aaLo);
+            vNormA = vpadalq_s16(vNormA, aaHi);
 
-        int16x8_t bbLo = vmulq_s16(vbLo, vbLo);
-        int16x8_t bbHi = vmulq_s16(vbHi, vbHi);
-        vNormB = vpadalq_s16(vNormB, bbLo);
-        vNormB = vpadalq_s16(vNormB, bbHi);
+            int16x8_t bbLo = vmulq_s16(vbLo, vbLo);
+            int16x8_t bbHi = vmulq_s16(vbHi, vbHi);
+            vNormB = vpadalq_s16(vNormB, bbLo);
+            vNormB = vpadalq_s16(vNormB, bbHi);
+        }
+        sum += (int64_t) vaddvq_s32(vSum);
+        normA += (int64_t) vaddvq_s32(vNormA);
+        normB += (int64_t) vaddvq_s32(vNormB);
     }
-    sum = (int64_t) vaddvq_s32(vSum);
-    normA = (int64_t) vaddvq_s32(vNormA);
-    normB = (int64_t) vaddvq_s32(vNormB);
 #endif
 
     for (; i < count; i++) {

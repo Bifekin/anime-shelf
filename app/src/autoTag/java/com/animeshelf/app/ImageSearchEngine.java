@@ -235,47 +235,51 @@ final class ImageSearchEngine {
         Queue[] semP=new Queue[workers], locP=new Queue[workers], copP=new Queue[workers], hshP=new Queue[workers];
         @SuppressWarnings("unchecked") List<Candidate>[] idP=new List[workers];
         List<Future<?>> futures=new ArrayList<>(workers);
-        for (int w=0;w<workers;w++) {
-            final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
-            semP[wi]=new Queue(LIMIT); locP[wi]=new Queue(18); copP[wi]=new Queue(14); hshP[wi]=new Queue(12);
-            idP[wi]=new ArrayList<>();
-            if (from>=to) continue;
-            futures.add(SEARCH_POOL.submit(()->{
-                java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
-                byte[] summary=new byte[ImageSearchVectorCache.SUMMARY_BYTES];
-                byte[] dino=new byte[ImageSearchVectorCache.DINO_BYTES];
-                byte[] sscd=new byte[ImageSearchVectorCache.SSCD_BYTES];
-                for (int idx=from;idx<to;idx++) {
-                    if ((idx&127)==0 && (stop.getAsBoolean()||Thread.currentThread().isInterrupted())) return;
-                    int base=16+idx*ImageSearchVectorCache.RECORD_BYTES;
-                    long id=slice.getLong(base);
-                    if (id==sourceId) continue;
-                    long dHash=slice.getLong(base+8);
-                    if (queryDigestHash!=0L && dHash==queryDigestHash) {
-                        if (idP[wi].size()<LIMIT) idP[wi].add(new Candidate(id,null,true,1,1,5));
-                        continue;
+        try {
+            for (int w=0;w<workers;w++) {
+                final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
+                semP[wi]=new Queue(LIMIT); locP[wi]=new Queue(18); copP[wi]=new Queue(14); hshP[wi]=new Queue(12);
+                idP[wi]=new ArrayList<>();
+                if (from>=to) continue;
+                futures.add(SEARCH_POOL.submit(()->{
+                    java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+                    byte[] summary=new byte[ImageSearchVectorCache.SUMMARY_BYTES];
+                    byte[] dino=new byte[ImageSearchVectorCache.DINO_BYTES];
+                    byte[] sscd=new byte[ImageSearchVectorCache.SSCD_BYTES];
+                    for (int idx=from;idx<to;idx++) {
+                        if ((idx&127)==0 && (stop.getAsBoolean()||Thread.currentThread().isInterrupted())) return;
+                        int base=16+idx*ImageSearchVectorCache.RECORD_BYTES;
+                        long id=slice.getLong(base);
+                        if (id==sourceId) continue;
+                        long dHash=slice.getLong(base+8);
+                        if (queryDigestHash!=0L && dHash==queryDigestHash) {
+                            if (idP[wi].size()<LIMIT) idP[wi].add(new Candidate(id,null,true,1,1,5));
+                            continue;
+                        }
+                        slice.position(base+16);
+                        slice.get(summary,0,summary.length);
+                        slice.get(dino,0,dino.length);
+                        slice.get(sscd,0,sscd.length);
+                        VisualFingerprint.Similarity f=lookup.compare(summary);
+                        float visual=dino(query.dino(),dino,false), copy=copies(query.sscd(),sscd);
+                        float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
+                        float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
+                                +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
+                        Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
+                        semP[wi].add(candidate,visual);
+                        locP[wi].add(candidate,f.corners());
+                        copP[wi].add(candidate,copy);
+                        hshP[wi].add(candidate,shape);
                     }
-                    slice.position(base+16);
-                    slice.get(summary,0,summary.length);
-                    slice.get(dino,0,dino.length);
-                    slice.get(sscd,0,sscd.length);
-                    VisualFingerprint.Similarity f=lookup.compare(summary);
-                    float visual=dino(query.dino(),dino,false), copy=copies(query.sscd(),sscd);
-                    float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
-                    float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
-                            +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
-                    Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
-                    semP[wi].add(candidate,visual);
-                    locP[wi].add(candidate,f.corners());
-                    copP[wi].add(candidate,copy);
-                    hshP[wi].add(candidate,shape);
-                }
-            }));
-        }
-        for (Future<?> f:futures) {
-            try { f.get(); }
-            catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+                }));
+            }
+            for (Future<?> f:futures) {
+                try { f.get(); }
+                catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+            }
+        } finally {
+            for (Future<?> f:futures) f.cancel(true);
         }
         check(stop);
         for (int w=0;w<workers;w++) {
@@ -310,21 +314,25 @@ final class ImageSearchEngine {
             int workers=Math.min(SEARCH_THREADS,Math.max(2,(n+63)/64));
             int chunk=(n+workers-1)/workers;
             List<Future<?>> futures=new ArrayList<>(workers);
-            for (int w=0;w<workers;w++) {
-                final int from=w*chunk;
-                final int to=Math.min(n,from+chunk);
-                if (from>=to) break;
-                futures.add(SEARCH_POOL.submit(()->{
-                    VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
-                    for (int i=from;i<to;i++) {
-                        if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
-                        scored[i]=scoreRow(batch.get(i),query,lookup,crop);
-                    }
-                }));
-            }
-            for (Future<?> f:futures) {
-                try { f.get(); }
-                catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+            try {
+                for (int w=0;w<workers;w++) {
+                    final int from=w*chunk;
+                    final int to=Math.min(n,from+chunk);
+                    if (from>=to) break;
+                    futures.add(SEARCH_POOL.submit(()->{
+                        VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+                        for (int i=from;i<to;i++) {
+                            if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                            scored[i]=scoreRow(batch.get(i),query,lookup,crop);
+                        }
+                    }));
+                }
+                for (Future<?> f:futures) {
+                    try { f.get(); }
+                    catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+                }
+            } finally {
+                for (Future<?> f:futures) f.cancel(true);
             }
             check(stop);
         }

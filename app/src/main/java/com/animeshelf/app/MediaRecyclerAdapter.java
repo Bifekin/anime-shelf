@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.graphics.drawable.ColorDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -191,6 +192,9 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         mh.image.setScaleType(fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
         if (!item.offline) {
             loader.load(item, mh.image, MediaAdapter.thumbBucket(cellSide));
+        } else {
+            mh.image.setTag(null);
+            mh.image.setImageDrawable(new ColorDrawable(MediaAdapter.OFFLINE_PLACEHOLDER_COLOR));
         }
         ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames, true);
         if (showFilenames) {

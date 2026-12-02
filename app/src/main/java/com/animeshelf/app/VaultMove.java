@@ -23,6 +23,97 @@ final class VaultMove {
 
     record Entry(String id,VaultRepository.Source source) {}
 
+    static final class DirectoryIndex {
+        private static final class Snapshot {
+            final Map<String,Set<String>> xmpByBase=new HashMap<>();
+            final Map<String,Set<String>> imagesByBase=new HashMap<>();
+            final Map<String,Set<String>> allByBase=new HashMap<>();
+
+            Snapshot(File folder)throws IOException{
+                File[] listed=folder.listFiles();
+                if(listed==null)throw new IOException("无法核对原目录");
+                for(File file:listed){
+                    if(!file.isFile())continue;
+                    String name=file.getName();
+                    String baseKey=SidecarManager.baseName(name).toLowerCase(Locale.ROOT);
+                    allByBase.computeIfAbsent(baseKey,k->new LinkedHashSet<>()).add(name);
+                    if(VaultSources.isXmp(name)){
+                        xmpByBase.computeIfAbsent(baseKey,k->new LinkedHashSet<>()).add(name);
+                    }else if(VaultSources.isImage(name,null)){
+                        imagesByBase.computeIfAbsent(baseKey,k->new LinkedHashSet<>()).add(name);
+                    }
+                }
+            }
+
+            void remove(String name){
+                String baseKey=SidecarManager.baseName(name).toLowerCase(Locale.ROOT);
+                removeFrom(allByBase,baseKey,name);
+                removeFrom(xmpByBase,baseKey,name);
+                removeFrom(imagesByBase,baseKey,name);
+            }
+
+            private static void removeFrom(Map<String,Set<String>> map,String key,String name){
+                Set<String> set=map.get(key);
+                if(set!=null){
+                    set.remove(name);
+                    if(set.isEmpty())map.remove(key);
+                }
+            }
+        }
+
+        private final Map<File,Snapshot> snapshots=new HashMap<>();
+
+        private Snapshot snapshot(File folder)throws IOException{
+            Snapshot existing=snapshots.get(folder);
+            if(existing==null){
+                existing=new Snapshot(folder);
+                snapshots.put(folder,existing);
+            }
+            return existing;
+        }
+
+        List<File> sidecars(File folder,String imageName,String stem)throws IOException{
+            Snapshot snap=snapshot(folder);
+            String stemKey=stem.toLowerCase(Locale.ROOT);
+            String fullKey=imageName.toLowerCase(Locale.ROOT);
+            Set<String> matched=new LinkedHashSet<>();
+            Set<String> byStem=snap.xmpByBase.get(stemKey);
+            if(byStem!=null)matched.addAll(byStem);
+            if(!fullKey.equals(stemKey)){
+                Set<String> byFull=snap.xmpByBase.get(fullKey);
+                if(byFull!=null)matched.addAll(byFull);
+            }
+            List<File> result=new ArrayList<>(matched.size());
+            for(String name:matched)result.add(new File(folder,name));
+            return result;
+        }
+
+        int imageSiblings(File folder,String stem)throws IOException{
+            Snapshot snap=snapshot(folder);
+            Set<String> byStem=snap.imagesByBase.get(stem.toLowerCase(Locale.ROOT));
+            return byStem==null?0:byStem.size();
+        }
+
+        int relatedCount(File folder,String imageName,String stem)throws IOException{
+            Snapshot snap=snapshot(folder);
+            String stemKey=stem.toLowerCase(Locale.ROOT);
+            String fullKey=imageName.toLowerCase(Locale.ROOT);
+            Set<String> matched=new HashSet<>();
+            Set<String> byStem=snap.allByBase.get(stemKey);
+            if(byStem!=null)matched.addAll(byStem);
+            if(!fullKey.equals(stemKey)){
+                Set<String> byFull=snap.xmpByBase.get(fullKey);
+                if(byFull!=null)matched.addAll(byFull);
+            }
+            return matched.size();
+        }
+
+        void remove(File folder,String name){
+            Snapshot existing=snapshots.get(folder);
+            if(existing!=null)existing.remove(name);
+        }
+    }
+
     static void move(Context context,VaultRepository vault,VaultRepository.Source source)throws Exception{
         Map<String,Exception> errors=batch(context,vault,Collections.singletonList(new Entry(UUID.randomUUID().toString(),source)),
                 ()->false,ready->{},(id,failure)->{});
@@ -38,10 +129,11 @@ final class VaultMove {
         failures.forEach(completed);
         if(committed.isEmpty()||stopped.getAsBoolean())return failures;
         Changes changes=new Changes(context);
+        DirectoryIndex directoryIndex=new DirectoryIndex();
         try(VaultRepository recovered=vault.reopenCopy(vault.files)){
             if(recovered.fallback())throw new IOException("保险箱索引发生回退，原文件未移除");
             Map<String,JSONObject> assets=new HashMap<>();
-            for(JSONObject asset:recovered.assets())assets.put(asset.getString("id"),asset);
+            for(JSONObject asset:recovered.assetsView())assets.put(asset.getString("id"),asset);
             for(Entry entry:entries){
                 if(stopped.getAsBoolean())break;
                 String id=committed.get(entry.id());
@@ -50,7 +142,7 @@ final class VaultMove {
                 try{
                     JSONObject asset=assets.get(id);
                     if(asset==null)throw new IOException("保险箱读回校验失败，原文件未移除");
-                    if(!clean(context,recovered,entry,asset,changes,stopped))break;
+                    if(!clean(context,recovered,entry,asset,changes,stopped,directoryIndex))break;
                 }catch(Exception error){failures.put(entry.id(),error);failure=error;}
                 completed.accept(entry.id(),failure);
             }
@@ -59,8 +151,13 @@ final class VaultMove {
     }
 
     static JSONObject prepare(Context context,VaultRepository.Source source,List<JSONObject> matches)throws Exception{
+        return prepare(context,source,matches,null);
+    }
+
+    static JSONObject prepare(Context context,VaultRepository.Source source,List<JSONObject> matches,
+                              DirectoryIndex directoryIndex)throws Exception{
         if(!canMove(source))throw new IOException("无法核实原位置、修改时间或 XMP。请从普通图库或已授权的文件夹移入。");
-        if(source.localOriginal!=null)new Local(source);
+        if(source.localOriginal!=null)new Local(source,directoryIndex);
         String xmpHash=source.xmp==null?null:hash(source.xmp);
         checkSavedMetadata(context,source,xmpHash);
         if(matches!=null){
@@ -79,7 +176,7 @@ final class VaultMove {
     }
 
     private static boolean clean(Context context,VaultRepository recovered,Entry entry,JSONObject asset,Changes changes,
-                                 java.util.function.BooleanSupplier stopped)throws Exception{
+                                 java.util.function.BooleanSupplier stopped,DirectoryIndex directoryIndex)throws Exception{
         VaultRepository.Source source=entry.source();
         JSONObject linked=asset.optJSONObject("xmp");
         if(!canMove(source)||!sameSource(asset,source,asset.getJSONObject("primary").getString("sha"),
@@ -91,7 +188,7 @@ final class VaultMove {
             if(source.localOriginal==null)VaultSources.cleanVerifiedOriginal(context,recovered,source,asset,changes,recover);
             else{
                 checkSavedMetadata(context,source,linked==null?null:linked.getString("sha"));
-                Local.remove(context,recovered,source,asset,changes,recover);
+                Local.remove(context,recovered,source,asset,changes,recover,directoryIndex);
             }
         }
         return true;
@@ -172,27 +269,17 @@ final class VaultMove {
 
     private static final class Local {
         final File image,xmp;
-        Local(VaultRepository.Source source)throws Exception{
+        Local(VaultRepository.Source source,DirectoryIndex index)throws Exception{
             image=source.localOriginal;
             File folder=image.getParentFile();
             if(folder==null||!folder.canWrite()||!image.getName().equals(source.name)
                     ||!image.getCanonicalFile().equals(image.getAbsoluteFile())
                     ||Files.isSymbolicLink(image.toPath())||!image.isFile()||image.lastModified()!=source.modified)
                 throw new IOException("原文件位置、修改时间或写入权限已变化");
-            String[] entries=folder.list();
-            if(entries==null)throw new IOException("无法核对原目录");
-            List<File> sidecars=new ArrayList<>();
-            int siblings=0;
+            DirectoryIndex active=index!=null?index:new DirectoryIndex();
             String stem=SidecarManager.baseName(source.name);
-            for(String name:entries){
-                String base=SidecarManager.baseName(name);
-                if(VaultSources.isXmp(name)){
-                    if(base.equalsIgnoreCase(stem)||base.equalsIgnoreCase(source.name)){
-                        File file=new File(folder,name);
-                        if(file.isFile())sidecars.add(file);
-                    }
-                }else if(base.equalsIgnoreCase(stem)&&VaultSources.isImage(name,null)&&new File(folder,name).isFile())siblings++;
-            }
+            List<File> sidecars=active.sidecars(folder,source.name,stem);
+            int siblings=source.xmp!=null?active.imageSiblings(folder,stem):0;
             if(source.xmp==null&&!sidecars.isEmpty()||source.xmp!=null&&(siblings!=1||sidecars.size()!=1
                     ||!sidecars.get(0).getName().equals(source.xmpName)))
                 throw new IOException("原目录的 XMP 关联不明确，原文件未移除");
@@ -200,7 +287,7 @@ final class VaultMove {
         }
 
         static void remove(Context context,VaultRepository recovered,VaultRepository.Source source,JSONObject asset,
-                           Changes changes,boolean allowMissing)throws Exception{
+                           Changes changes,boolean allowMissing,DirectoryIndex index)throws Exception{
             File image=source.localOriginal;
             String id=asset.getString("id");
             File folder=image.getParentFile();
@@ -212,30 +299,28 @@ final class VaultMove {
                     recovered.readObject(id,"xmp",asset.getJSONObject("xmp"),null);
                     File sidecar=new File(folder,source.xmpName);
                     if(!Files.notExists(sidecar.toPath(),LinkOption.NOFOLLOW_LINKS)){
-                        File[] others=folder.listFiles();
-                        if(others==null)throw new IOException("无法核对原 XMP");
+                        DirectoryIndex active=index!=null?index:new DirectoryIndex();
                         String stem=SidecarManager.baseName(source.name);
-                        int related=0;
-                        for(File file:others)if(file.isFile()&&(
-                                SidecarManager.baseName(file.getName()).equalsIgnoreCase(stem)
-                                ||VaultSources.isXmp(file.getName())&&SidecarManager.baseName(file.getName()).equalsIgnoreCase(source.name)))
-                            related++;
+                        int related=active.relatedCount(folder,source.name,stem);
                         if(related!=1)throw new IOException("原图已清理，但原 XMP 可能关联其他文件");
                         verify(recovered,id,"xmp",asset.getJSONObject("xmp"),sidecar,source.xmpModified);
                         delete(sidecar);
+                        if(index!=null)index.remove(folder,sidecar.getName());
                     }
                 }
                 forgetOriginal(context,source,Uri.fromFile(image),changes);
                 return;
             }
-            Local current=new Local(source);
+            Local current=new Local(source,index);
             verify(recovered,id,"primary",asset.getJSONObject("primary"),current.image,source.modified);
             if(current.xmp!=null)verify(recovered,id,"xmp",asset.getJSONObject("xmp"),current.xmp,source.xmpModified);
             delete(current.image);
+            if(index!=null)index.remove(folder,current.image.getName());
             forgetOriginal(context,source,Uri.fromFile(current.image),changes);
             if(current.xmp!=null)try{
                 verify(recovered,id,"xmp",asset.getJSONObject("xmp"),current.xmp,source.xmpModified);
                 delete(current.xmp);
+                if(index!=null)index.remove(folder,current.xmp.getName());
             }catch(Exception failure){throw new IOException("原图已隐藏，但原目录的 XMP 未能移除",failure);}
         }
 

@@ -604,10 +604,22 @@ public final class AssistActivity extends BaseGalleryActivity {
                 for(var group:List.of(all.known,all.novel,all.characters,all.artists,all.ratings))for(var row:group)if(rule.matches(row))matched.addAll(row.scores.keySet());
             }else{
                 AssistRank.Feature feature=AssistRank.ratingFeature(rule.feature());if(feature==null)for(var candidate:features)if(candidate.key().equals(rule.feature())){feature=candidate;break;}
-                if(feature!=null)for(var image:images){byte[] raw=AssistStore.unpack(store.score(image.id),features.size());if(raw==null)continue;
-                    if(AssistRank.ratingCandidate(feature)||AssistRank.artist(feature)){
-                        for(var prediction:AssistRank.predictions(engine,features,raw))if(prediction.feature().key().equals(feature.key())){matched.add(image.id);break;}
-                    }else if(AssistRank.value(raw,feature.id)>=(AssistRank.role(feature)?engine.role:engine.general))matched.add(image.id);
+                if(feature!=null){
+                    byte[] raw=new byte[features.size()];
+                    java.util.zip.Inflater inflater=new java.util.zip.Inflater();
+                    try{
+                        for(int offset=0;offset<images.size();offset+=BulkMetadataEdit.PAGE){
+                            if(!alive())break;
+                            List<Models.MediaItem> page=images.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,images.size()));
+                            AssistStore.RecommendationBatch batch=store.recommendationBatch(page);
+                            for(var image:page){
+                                if(!AssistStore.unpackInto(batch.scores().get(image.id),raw,inflater))continue;
+                                if(AssistRank.ratingCandidate(feature)||AssistRank.artist(feature)){
+                                    for(var prediction:AssistRank.predictions(engine,features,raw))if(prediction.feature().key().equals(feature.key())){matched.add(image.id);break;}
+                                }else if(AssistRank.value(raw,feature.id)>=(AssistRank.role(feature)?engine.role:engine.general))matched.add(image.id);
+                            }
+                        }
+                    }finally{inflater.end();}
                 }
             }
             List<Models.MediaItem> selected=new ArrayList<>();for(var image:images)if(matched.contains(image.id))selected.add(image);return selected;
@@ -965,6 +977,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         });
     }
     @Override public void onBackPressed(){
+        if(applying){
+            Ui.toast(this,"正在应用标签，请稍候");
+            return;
+        }
         if(busy)return;
         if(staged.isEmpty()){super.onBackPressed();return;}
         new AlertDialog.Builder(this).setTitle("放弃尚未应用的推荐？").setNegativeButton("继续核对",null).setPositiveButton("放弃",(d,w)->finish()).show();

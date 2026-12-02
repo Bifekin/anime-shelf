@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** File pairs and their library records advance through one durable journal. */
 public class FileOperations {
@@ -17,7 +18,8 @@ public class FileOperations {
     static long journalGeneration;
     final Context context;final AppDatabase db;final StorageAccess storage;
     final TransferDirectories directories;
-    private final Map<String,Boolean> publicationSupport=new HashMap<>();
+    private static final int MAX_PUBLICATION_CACHE=512;
+    private static final ConcurrentHashMap<String,Boolean> publicationSupport=new ConcurrentHashMap<>();
     private final Set<String> unavailableMoves=new HashSet<>();
     private final Set<String> mediaChanges=new LinkedHashSet<>();
     interface Checkpoint{void reached(String point,long job)throws Exception;}
@@ -26,7 +28,7 @@ public class FileOperations {
     private static final int BUFFER_SIZE=256*1024;
     boolean bulk;
     private byte[] ioBuffer;
-    private byte[] buffer(){if(ioBuffer==null)ioBuffer=new byte[bulk?4*BUFFER_SIZE:BUFFER_SIZE];return ioBuffer;}
+    private byte[] buffer(){int target=bulk?4*BUFFER_SIZE:BUFFER_SIZE;if(ioBuffer==null||ioBuffer.length!=target)ioBuffer=new byte[target];return ioBuffer;}
     public FileOperations(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);storage=new StorageAccess(c);directories=new TransferDirectories(storage);}
     boolean nativeMovesAvailable(){return LocalFileMove.available();}
     boolean moveLocal(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
@@ -177,7 +179,7 @@ public class FileOperations {
             throw new IOException("无法确认未完成文件的内容，已保留文件供核对");
         StorageAccess.Ref source=storage.fromToken(data.getString(key+"Input"));
         checkFileState(source,sourceState);
-        byte[] partial=buffer(),original=new byte[BUFFER_SIZE];
+        byte[] partial=buffer(),original=new byte[partial.length];
         try(InputStream written=input(target);DataInputStream input=new DataInputStream(input(source))){
             if(written==null)throw new IOException("无法核对未完成文件");
             int count;
@@ -203,17 +205,41 @@ public class FileOperations {
         checkFileState(source,expected);
     }
     void removeVerifiedSources(JSONObject data)throws Exception{
+        removeVerifiedSources(data,false);
+    }
+    private JSONObject verifiedFreshLocalSource(StorageAccess.Ref original,JSONObject expectedProof){
+        try{
+            StorageAccess.Ref ref=storage.resolved(original);
+            if(ref.file==null)return null;
+            JSONObject current=fileState(ref);
+            compareAttributes(expectedProof,current);
+            return expectedProof;
+        }catch(Exception changedOrMissing){
+            return null;
+        }
+    }
+    private void removeVerifiedSources(JSONObject data,boolean allowFreshStateFastPath)throws Exception{
+        boolean fastPath=allowFreshStateFastPath&&getClass()==FileOperations.class;
         Map<StorageAccess.Ref,JSONObject> removable=new LinkedHashMap<>();
         for(String key:new String[]{"sourceImage","sourceXmp"})if(!data.isNull(key)){
             if(key.equals("sourceImage")&&data.optBoolean("renamedImage"))continue;
             if(key.equals("sourceXmp")&&(data.optBoolean("retainSourceXmp")||hasRemainingXmpPeer(data)))continue;
             StorageAccess.Ref ref=storage.fromToken(data.getString(key));
-            JSONObject actual=proofIfPresent(ref);
-            if(actual==null)continue;
             String hashKey=key.equals("sourceImage")?"imageHash":"xmpHash";
-            if(!data.getString(hashKey).equals(actual.getString("sha256")))
-                throw new IOException("原文件在复制后发生变化，已保留原文件和目标文件，请核对后处理");
-            if(data.has(key+"Proof"))compareProof(data.getJSONObject(key+"Proof"),actual);
+            JSONObject expectedProof=data.optJSONObject(key+"Proof");
+            JSONObject actual=null;
+            if(fastPath&&ref.file!=null&&expectedProof!=null&&expectedProof.has("owner")
+                    &&expectedProof.has("modified")&&expectedProof.has("size")
+                    &&data.getString(hashKey).equals(expectedProof.optString("sha256"))){
+                actual=verifiedFreshLocalSource(ref,expectedProof);
+            }
+            if(actual==null){
+                actual=proofIfPresent(ref);
+                if(actual==null)continue;
+                if(!data.getString(hashKey).equals(actual.getString("sha256")))
+                    throw new IOException("原文件在复制后发生变化，已保留原文件和目标文件，请核对后处理");
+                if(expectedProof!=null)compareProof(expectedProof,actual);
+            }
             removable.put(ref,actual);
         }
         for(Map.Entry<StorageAccess.Ref,JSONObject> file:removable.entrySet()){
@@ -260,15 +286,22 @@ public class FileOperations {
             throw new IOException("复制校验失败，原文件已保留");
         return target;
     }
+    private String publicationCacheKey(StorageAccess.Ref dir){
+        String token=dir.token();
+        return getClass()==FileOperations.class?token:getClass().getName()+"\n"+token;
+    }
     private boolean canPublish(StorageAccess.Ref dir)throws Exception{
         if(dir.file==null||!nativeMovesAvailable())return false;
-        if(publicationSupport.containsKey(dir.token()))return publicationSupport.get(dir.token());
+        String cacheKey=publicationCacheKey(dir);
+        Boolean cached=publicationSupport.get(cacheKey);
+        if(cached!=null)return cached;
         File probe=Files.createTempFile(dir.file.toPath(),".animeshelf-",".part").toFile();
         File result=new File(dir.file,probe.getName()+".probe");
         boolean supported=false;
         try{
             supported=moveLocal(probe,result);
-            publicationSupport.put(dir.token(),supported);
+            if(publicationSupport.size()>=MAX_PUBLICATION_CACHE)publicationSupport.clear();
+            publicationSupport.put(cacheKey,supported);
             return supported;
         }finally{
             Files.deleteIfExists((supported?result:probe).toPath());
@@ -509,7 +542,7 @@ public class FileOperations {
             if(move){
                 checkFileState(newImage,imageProof);
                 if(xmp!=null)checkFileState(newXmp,payload.getJSONObject(payload.has("sharedDestXmp")?"sharedDestXmpProof":"destXmpProof"));
-                removeVerifiedSources(payload);
+                removeVerifiedSources(payload,true);
             }
             checkpoint.reached("SOURCE_REMOVED",job);
             state(job,"COMPLETE");recordMediaChanges(payload,move);return next.id;

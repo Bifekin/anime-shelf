@@ -16,7 +16,7 @@ public final class ThumbnailLoader {
     private static final String FIRST_FRAME_SUFFIX="@first-frame";
     private static final long MIN_DISK_BYTES=256L*1024*1024;
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
-    private static final ColorDrawable PLACEHOLDER=new ColorDrawable(0xff202431);
+    private static final int PLACEHOLDER_COLOR=0xff202431;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
 
     static ThumbnailLoader INSTANCE;
@@ -213,7 +213,7 @@ public final class ThumbnailLoader {
                 view.setImageBitmap(cached);
                 return;
             }
-            view.setImageDrawable(PLACEHOLDER);
+            view.setImageDrawable(new ColorDrawable(PLACEHOLDER_COLOR));
             Request r=requests.get(key);
             if(r==null){
                 r=new Request(key,uri,size,video);
@@ -275,9 +275,7 @@ public final class ThumbnailLoader {
     }
 
     private static Bitmap decodeCachedFile(File file){
-        BitmapFactory.Options opts=new BitmapFactory.Options();
-        opts.inPreferredConfig=Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeFile(file.getAbsolutePath(),opts);
+        return BitmapFactory.decodeFile(file.getAbsolutePath());
     }
 
     class Request implements Runnable {
@@ -413,7 +411,7 @@ public final class ThumbnailLoader {
     public void clearMemory(){memory.evictAll();}
 
     public void clearDisk(){
-        workers.execute(()->{
+        diskWorkers.execute(()->{
             synchronized(diskLock){
                 File[] files=disk.listFiles();
                 if(files!=null)for(File f:files)f.delete();
@@ -466,30 +464,17 @@ public final class ThumbnailLoader {
             }
         }
         synchronized(loader.diskLock){
-            if(false){
-                List<String> toDelete=new ArrayList<>();
-                for(String p:prefixes){
-                    Set<String> matched=loader.prefixIndex.get(p);
-                    if(matched!=null)toDelete.addAll(matched);
-                }
-                for(String name:toDelete){
-                    File file=new File(loader.disk,name);
+            File[] cached=loader.disk.listFiles();
+            if(cached!=null)for(File file:cached){
+                String name=file.getName();
+                boolean remove=isLegacyName(name);
+                if(name.length()>=65&&prefixes.contains(name.substring(0,65)))remove=true;
+                if(remove){
                     if(file.exists()&&!file.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
                     loader.removeEntryLocked(name);
                 }
-            }else{
-                File[] cached=loader.disk.listFiles();
-                if(cached!=null)for(File file:cached){
-                    String name=file.getName();
-                    boolean remove=isLegacyName(name);
-                    if(name.length()>=65&&prefixes.contains(name.substring(0,65)))remove=true;
-                    if(remove){
-                        if(file.exists()&&!file.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
-                        loader.removeEntryLocked(name);
-                    }
-                }
-                loader.hasLegacyFiles=false;
             }
+            loader.hasLegacyFiles=false;
             loader.lastKnownDiskMod=loader.disk.lastModified();
         }
     }

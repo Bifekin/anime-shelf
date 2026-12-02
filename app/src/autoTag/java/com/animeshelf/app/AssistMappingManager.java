@@ -29,7 +29,7 @@ final class AssistMappingManager {
             LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),0,Ui.dp(activity,12),0);
             body.addView(Ui.muted(activity,"模型标签 → 图库标签，多项可指向同一个图库标签。两种模型共用同名特征的映射；更改映射只影响后续推荐，已核对或保存的标注保留原标签。"));
             EditText search=TagUi.field(activity,"搜索模型标签或图库标签");body.addView(search);
-            ListView list=new ListView(activity);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(activity,Math.min(360,Math.max(160,activity.getResources().getConfiguration().screenHeightDp-300)))));
+            ListView list=new ListView(activity);list.setFastScrollEnabled(true);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(activity,Math.min(360,Math.max(160,activity.getResources().getConfiguration().screenHeightDp-300)))));
             if(!navigation.active())return;
             List<Group> visible=new ArrayList<>();AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("模型-图库标签映射").setView(body)
                     .setPositiveButton("新增映射",null).setNegativeButton("关闭",null).create();
@@ -48,7 +48,7 @@ final class AssistMappingManager {
         Set<String> selected=new LinkedHashSet<>();String[] labels=group.features().stream().map(feature->feature+" → "+group.tag().name).toArray(String[]::new);
         LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),0,Ui.dp(activity,12),Ui.dp(activity,4));
         body.addView(Ui.muted(activity,"选择要更改或移除的模型标签，可上下滚动浏览。"));
-        ListView list=new ListView(activity);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);list.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_list_item_multiple_choice,labels));
+        ListView list=new ListView(activity);list.setFastScrollEnabled(true);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);list.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_list_item_multiple_choice,labels));
         body.addView(list,new LinearLayout.LayoutParams(-1,0,1));list.setOnItemClickListener((p,v,pos,id)->{if(!selected.remove(group.features().get(pos)))selected.add(group.features().get(pos));});
         LinearLayout footer=new LinearLayout(activity);body.addView(footer);
         Button change=AssistDialogs.button(activity,"更改图库标签"),remove=AssistDialogs.button(activity,"移除所选映射"),add=AssistDialogs.button(activity,"添加模型标签");

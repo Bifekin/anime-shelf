@@ -1,7 +1,9 @@
 package com.animeshelf.app;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -17,7 +19,61 @@ import java.util.Set;
 
 public class MediaAdapter extends BaseAdapter {
     private static final java.util.regex.Pattern EMULATED_ROOT=java.util.regex.Pattern.compile("^/storage/emulated/[0-9]+/");
-    private static final ColorDrawable OFFLINE_PLACEHOLDER=new ColorDrawable(0xff252936);
+    static final int OFFLINE_PLACEHOLDER_COLOR=0xff252936;
+    private static final long ASYNC_FADE_MS=120L;
+
+    static final class FadeImageView extends ImageView {
+        private boolean pendingAsyncFade;
+        private ObjectAnimator fadeAnimator;
+
+        FadeImageView(Context context){
+            super(context);
+        }
+
+        private void cancelFade(){
+            if(fadeAnimator!=null){
+                fadeAnimator.cancel();
+                fadeAnimator=null;
+            }
+        }
+
+        void prepareForBind(boolean expectAsync){
+            cancelFade();
+            setAlpha(1f);
+            pendingAsyncFade=expectAsync;
+        }
+
+        @Override
+        public void setImageBitmap(Bitmap bm){
+            super.setImageBitmap(bm);
+            if(pendingAsyncFade&&bm!=null){
+                pendingAsyncFade=false;
+                cancelFade();
+                if(isAttachedToWindow()){
+                    setAlpha(0f);
+                    fadeAnimator=ObjectAnimator.ofFloat(this,View.ALPHA,0f,1f);
+                    fadeAnimator.setDuration(ASYNC_FADE_MS);
+                    fadeAnimator.start();
+                }else{
+                    setAlpha(1f);
+                }
+            }else{
+                pendingAsyncFade=false;
+                if(getAlpha()!=1f||fadeAnimator!=null){
+                    cancelFade();
+                    setAlpha(1f);
+                }
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow(){
+            cancelFade();
+            setAlpha(1f);
+            pendingAsyncFade=false;
+            super.onDetachedFromWindow();
+        }
+    }
 
     static final class CellHolder {
         final ImageView image;
@@ -55,6 +111,25 @@ public class MediaAdapter extends BaseAdapter {
         this.animatePress = animatePress;
         this.displayPrefs.registerOnSharedPreferenceChangeListener(displayListener);
         refreshDisplayPrefs();
+    }
+
+    private static ImageView upgradeFadeImage(View root){
+        View existing=root.findViewById(R.id.image);
+        if(existing instanceof FadeImageView)return (FadeImageView)existing;
+        if(existing instanceof ImageView&&existing.getParent() instanceof ViewGroup){
+            ImageView old=(ImageView)existing;
+            ViewGroup parent=(ViewGroup)old.getParent();
+            int index=parent.indexOfChild(old);
+            FadeImageView upgraded=new FadeImageView(old.getContext());
+            upgraded.setId(old.getId());
+            upgraded.setScaleType(old.getScaleType());
+            upgraded.setContentDescription(old.getContentDescription());
+            upgraded.setLayoutParams(old.getLayoutParams());
+            parent.removeViewAt(index);
+            parent.addView(upgraded,index);
+            return upgraded;
+        }
+        return existing instanceof ImageView?(ImageView)existing:null;
     }
 
     void refreshDisplayPrefs(){
@@ -169,6 +244,7 @@ public class MediaAdapter extends BaseAdapter {
         CellHolder holder;
         if (v == null) {
             v = LayoutInflater.from(context).inflate(R.layout.item_media, parent, false);
+            upgradeFadeImage(v);
             holder = new CellHolder(v);
             v.setTag(R.id.image, holder);
             if (animatePress) ThumbnailPress.attach(v, holder.image);
@@ -194,13 +270,22 @@ public class MediaAdapter extends BaseAdapter {
         v.setContentDescription(item.name);
         ImageView image = holder.image;
         ThumbnailPress.reset(image);
+        image.animate().cancel();
+        image.setAlpha(1f);
         ImageView.ScaleType targetScale = fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (image.getScaleType() != targetScale) image.setScaleType(targetScale);
         if (item.offline) {
+            if (image instanceof FadeImageView) ((FadeImageView) image).prepareForBind(false);
             image.setTag(null);
-            image.setImageDrawable(OFFLINE_PLACEHOLDER);
+            image.setImageDrawable(new ColorDrawable(OFFLINE_PLACEHOLDER_COLOR));
         } else {
-            loader.load(item, image, thumbBucket(side));
+            int bucket = thumbBucket(side);
+            Bitmap cached = item.uri != null ? loader.peek(item, bucket) : null;
+            boolean memoryHit = cached != null && !cached.isRecycled();
+            if (image instanceof FadeImageView) {
+                ((FadeImageView) image).prepareForBind(item.uri != null && !memoryHit);
+            }
+            loader.load(item, image, bucket);
         }
         ThumbnailDecorations.bind(v, item, side, !showFilenames && !showShortPaths, true);
         TextView filename = holder.filename;

@@ -393,10 +393,13 @@ public class MainActivity extends BaseGalleryActivity {
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
         if(photosGrid==null)return;
-        if(photosPager==null)photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{
-            photoTotal=count;
-            photosGrid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelectionBar();
-        });
+        if(photosPager==null){
+            photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{
+                photoTotal=count;
+                photosGrid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelectionBar();
+            });
+            photosGrid.bindFastScrollSectionProvider();
+        }
         LibraryQuery q=photosQuery();
         DisplayOptions.applyMedia(this,q);photosPager.filter(q);
 

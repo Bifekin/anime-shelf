@@ -9,6 +9,9 @@ import android.os.ParcelFileDescriptor;
 import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 
 final class DuplicateFiles {
@@ -18,6 +21,13 @@ final class DuplicateFiles {
     static final String MATCH="EXISTS (SELECT 1 FROM duplicate_checks other JOIN media peer ON peer.id=other.media_id "
             +"WHERE other.hash=d.hash AND other.media_id<>d.media_id AND peer.deleted=0 AND peer.excluded=0 "
             +"AND peer.offline=0 AND other.uri=peer.uri AND other.indexed_size=COALESCE(peer.size,0) AND other.modified=COALESCE(peer.date_modified,0))";
+
+    private static final int HASH_BUFFER_BYTES=128*1024;
+    private static final int MAX_HASH_THREADS=4;
+    private static final int HASH_BATCH_SIZE=64;
+    private static final int SCAN_PROGRESS_STEP=256;
+    private static final int SAMPLE_BYTES=16*1024;
+    private static final long SAMPLE_THRESHOLD=SAMPLE_BYTES*2L;
 
     static void ensure(SQLiteDatabase sql){
         sql.execSQL("CREATE TABLE IF NOT EXISTS duplicate_checks (media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
@@ -65,6 +75,9 @@ final class DuplicateFiles {
                 if(local.isFile()&&local.canRead())file=local;
             }
         }
+        boolean needsDbUpdate(){
+            return !hash.equals(previousHash)||size!=previousSize||mtime!=previousMtime;
+        }
     }
 
     static int verify(Context context,AppDatabase db,IntConsumer progress)throws Exception{
@@ -78,8 +91,11 @@ final class DuplicateFiles {
             while(rows.moveToNext()){checkInterrupted();candidates.add(new Candidate(rows));}
         }
         Map<Long,Integer> sizes=new HashMap<>();
-        byte[] buffer=new byte[128*1024];
-        int unreadable=0,checked=0;
+        byte[] scanBuffer=new byte[HASH_BUFFER_BYTES];
+        Object progressLock=new Object();
+        AtomicInteger unreadable=new AtomicInteger(0);
+        AtomicInteger checked=new AtomicInteger(0);
+        int scanned=0;
         for(Candidate candidate:candidates){
             checkInterrupted();
             try{
@@ -92,62 +108,247 @@ final class DuplicateFiles {
                         if(descriptor!=null)candidate.size=descriptor.getStatSize();
                     }catch(IOException|RuntimeException ignored){}
                     if(candidate.size<0){
-                        hash(context,candidate,buffer);
-                        if(++checked%16==0||checked==1)progress.accept(checked);
+                        hash(context,candidate,scanBuffer,null);
+                        int done=checked.incrementAndGet();
+                        if(done==1||done%16==0)notifyProgress(progress,progressLock,done);
                     }
                 }
                 if(candidate.hash==null&&candidate.size==candidate.previousSize&&candidate.mtime==candidate.previousMtime)
                     candidate.hash=candidate.previousHash;
                 sizes.merge(candidate.size,1,Integer::sum);
-            }catch(IOException|RuntimeException error){candidate.failed=true;unreadable++;}
+            }catch(IOException|RuntimeException error){
+                candidate.failed=true;
+                unreadable.incrementAndGet();
+            }
+            if(++scanned%SCAN_PROGRESS_STEP==0)notifyProgress(progress,progressLock,checked.get());
         }
+
+        List<Candidate> toDelete=new ArrayList<>();
+        List<Candidate> toUpsert=new ArrayList<>();
+        Map<Long,List<Candidate>> sameSizeGroups=new HashMap<>();
         for(Candidate candidate:candidates){
-            checkInterrupted();
-            if(candidate.failed||sizes.getOrDefault(candidate.size,0)<2)continue;
-            try{
+            if(candidate.failed){
+                if(candidate.previousHash!=null)toDelete.add(candidate);
+            }else if(sizes.getOrDefault(candidate.size,0)<2){
                 if(candidate.hash==null){
-                    hash(context,candidate,buffer);
-                    if(++checked%16==0||checked==1)progress.accept(checked);
+                    if(candidate.previousHash!=null)toDelete.add(candidate);
+                }else if(candidate.needsDbUpdate()){
+                    toUpsert.add(candidate);
                 }
-            }catch(IOException|RuntimeException error){candidate.failed=true;unreadable++;}
+            }else{
+                sameSizeGroups.computeIfAbsent(candidate.size,k->new ArrayList<>()).add(candidate);
+            }
         }
+        candidates.clear();
+        sizes.clear();
+
+        List<Candidate> toHash=new ArrayList<>();
+        for(Map.Entry<Long,List<Candidate>> entry:sameSizeGroups.entrySet()){
+            checkInterrupted();
+            long groupSize=entry.getKey();
+            List<Candidate> group=entry.getValue();
+            boolean anyNeedsHash=false;
+            boolean allLocal=true;
+            for(Candidate candidate:group){
+                if(candidate.hash==null)anyNeedsHash=true;
+                if(candidate.file==null)allLocal=false;
+            }
+            if(!anyNeedsHash){
+                for(Candidate candidate:group){
+                    if(candidate.needsDbUpdate())toUpsert.add(candidate);
+                }
+                continue;
+            }
+            if(allLocal&&groupSize>SAMPLE_THRESHOLD){
+                Map<String,List<Candidate>> bySample=new HashMap<>();
+                for(Candidate candidate:group){
+                    checkInterrupted();
+                    try{
+                        String sample=sampleHash(candidate,scanBuffer);
+                        bySample.computeIfAbsent(sample,k->new ArrayList<>()).add(candidate);
+                    }catch(IOException|RuntimeException error){
+                        candidate.failed=true;
+                        unreadable.incrementAndGet();
+                        if(candidate.previousHash!=null)toDelete.add(candidate);
+                    }
+                }
+                for(List<Candidate> subGroup:bySample.values()){
+                    if(subGroup.size()>=2){
+                        for(Candidate candidate:subGroup){
+                            if(candidate.hash==null)toHash.add(candidate);
+                            else if(candidate.needsDbUpdate())toUpsert.add(candidate);
+                        }
+                    }else{
+                        Candidate only=subGroup.get(0);
+                        if(only.hash==null){
+                            if(only.previousHash!=null)toDelete.add(only);
+                        }else if(only.needsDbUpdate()){
+                            toUpsert.add(only);
+                        }
+                    }
+                }
+            }else{
+                for(Candidate candidate:group){
+                    if(candidate.hash==null)toHash.add(candidate);
+                    else if(candidate.needsDbUpdate())toUpsert.add(candidate);
+                }
+            }
+        }
+        sameSizeGroups.clear();
+
+        if(!toHash.isEmpty()){
+            int threads=Math.min(MAX_HASH_THREADS,Math.max(1,Math.min(toHash.size(),Runtime.getRuntime().availableProcessors())));
+            if(threads==1){
+                for(Candidate candidate:toHash){
+                    checkInterrupted();
+                    try{
+                        hash(context,candidate,scanBuffer,null);
+                        int done=checked.incrementAndGet();
+                        if(done==1||done%16==0)notifyProgress(progress,progressLock,done);
+                    }catch(IOException|RuntimeException error){
+                        candidate.failed=true;
+                        unreadable.incrementAndGet();
+                    }
+                }
+            }else{
+                AtomicBoolean cancelled=new AtomicBoolean(false);
+                ThreadLocal<byte[]> threadBuffers=ThreadLocal.withInitial(()->new byte[HASH_BUFFER_BYTES]);
+                ExecutorService pool=Executors.newFixedThreadPool(threads);
+                try{
+                    int total=toHash.size();
+                    for(int start=0;start<total;start+=HASH_BATCH_SIZE){
+                        checkInterrupted();
+                        int end=Math.min(start+HASH_BATCH_SIZE,total);
+                        List<Future<Void>> futures=new ArrayList<>(end-start);
+                        for(int i=start;i<end;i++){
+                            Candidate candidate=toHash.get(i);
+                            futures.add(pool.submit(()->{
+                                if(cancelled.get()||Thread.currentThread().isInterrupted()){
+                                    throw new InterruptedException();
+                                }
+                                try{
+                                    hash(context,candidate,threadBuffers.get(),cancelled);
+                                    int done=checked.incrementAndGet();
+                                    if(done==1||done%16==0)notifyProgress(progress,progressLock,done);
+                                }catch(InterruptedException interrupted){
+                                    Thread.currentThread().interrupt();
+                                    throw interrupted;
+                                }catch(IOException|RuntimeException error){
+                                    candidate.failed=true;
+                                    unreadable.incrementAndGet();
+                                }
+                                return null;
+                            }));
+                        }
+                        for(Future<Void> future:futures){
+                            try{
+                                future.get();
+                            }catch(InterruptedException interrupted){
+                                cancelled.set(true);
+                                throw interrupted;
+                            }catch(ExecutionException failed){
+                                Throwable cause=failed.getCause();
+                                if(cause instanceof InterruptedException){
+                                    cancelled.set(true);
+                                    throw (InterruptedException)cause;
+                                }
+                                if(cause instanceof Error)throw (Error)cause;if(cause instanceof Exception)throw (Exception)cause;
+                                throw new RuntimeException(cause);
+                            }
+                        }
+                    }
+                }finally{
+                    cancelled.set(true);
+                    pool.shutdownNow();
+                }
+            }
+            for(Candidate candidate:toHash){
+                if(candidate.failed||candidate.hash==null){
+                    if(candidate.previousHash!=null)toDelete.add(candidate);
+                }else if(candidate.needsDbUpdate()){
+                    toUpsert.add(candidate);
+                }
+            }
+            toHash.clear();
+        }
+
+        int totalUnreadable=unreadable.get();
         synchronized(SidecarManager.LOCK){
             checkInterrupted();
             if(FileJobs.epoch(context)!=epoch)throw new IOException("图库已更新，请重新查找");
             sql.beginTransactionNonExclusive();
-            try(SQLiteStatement insert=sql.compileStatement("INSERT OR REPLACE INTO duplicate_checks"
-                    +"(media_id,uri,indexed_size,modified,hash,verified_size,file_modified) "
-                    +"SELECT id,uri,COALESCE(size,0),COALESCE(date_modified,0),?,?,? FROM media WHERE id=? AND uri=? "
-                    +"AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=? AND "+VISIBLE);
-                SQLiteStatement remove=sql.compileStatement("DELETE FROM duplicate_checks WHERE media_id=? AND uri=? AND indexed_size=? AND modified=?")){
-                for(Candidate candidate:candidates){
-                    checkInterrupted();
-                    if(candidate.failed||candidate.hash==null){
-                        if(candidate.previousHash==null)continue;
-                        remove.bindLong(1,candidate.id);
-                        remove.bindString(2,candidate.uri.toString());
-                        remove.bindLong(3,candidate.indexedSize);
-                        remove.bindLong(4,candidate.modified);
-                        remove.executeUpdateDelete();
-                    }else if(!candidate.hash.equals(candidate.previousHash)||candidate.size!=candidate.previousSize||candidate.mtime!=candidate.previousMtime){
-                        insert.bindString(1,candidate.hash);
-                        insert.bindLong(2,candidate.size);
-                        insert.bindLong(3,candidate.mtime);
-                        insert.bindLong(4,candidate.id);
-                        insert.bindString(5,candidate.uri.toString());
-                        insert.bindLong(6,candidate.indexedSize);
-                        insert.bindLong(7,candidate.modified);
-                        insert.executeInsert();
+            try{
+                if(!toDelete.isEmpty()){
+                    try(SQLiteStatement remove=sql.compileStatement("DELETE FROM duplicate_checks WHERE media_id=? AND uri=? AND indexed_size=? AND modified=?")){
+                        for(Candidate candidate:toDelete){
+                            checkInterrupted();
+                            remove.bindLong(1,candidate.id);
+                            remove.bindString(2,candidate.uri.toString());
+                            remove.bindLong(3,candidate.indexedSize);
+                            remove.bindLong(4,candidate.modified);
+                            remove.executeUpdateDelete();
+                        }
                     }
                 }
-                sql.execSQL("INSERT OR REPLACE INTO duplicate_scan_state(id,unreadable) VALUES(1,?)",new Object[]{unreadable});
+                if(!toUpsert.isEmpty()){
+                    try(SQLiteStatement insert=sql.compileStatement("INSERT OR REPLACE INTO duplicate_checks"
+                            +"(media_id,uri,indexed_size,modified,hash,verified_size,file_modified) "
+                            +"SELECT id,uri,COALESCE(size,0),COALESCE(date_modified,0),?,?,? FROM media WHERE id=? AND uri=? "
+                            +"AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=? AND "+VISIBLE)){
+                        for(Candidate candidate:toUpsert){
+                            checkInterrupted();
+                            insert.bindString(1,candidate.hash);
+                            insert.bindLong(2,candidate.size);
+                            insert.bindLong(3,candidate.mtime);
+                            insert.bindLong(4,candidate.id);
+                            insert.bindString(5,candidate.uri.toString());
+                            insert.bindLong(6,candidate.indexedSize);
+                            insert.bindLong(7,candidate.modified);
+                            insert.executeInsert();
+                        }
+                    }
+                }
+                try(SQLiteStatement state=sql.compileStatement("INSERT OR REPLACE INTO duplicate_scan_state(id,unreadable) VALUES(1,?)")){
+                    state.bindLong(1,totalUnreadable);
+                    state.executeInsert();
+                }
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }
-        return unreadable;
+        return totalUnreadable;
     }
 
-    private static void hash(Context context,Candidate candidate,byte[] buffer)throws Exception{
+    private static void notifyProgress(IntConsumer progress,Object lock,int count){
+        if(progress==null)return;
+        synchronized(lock){progress.accept(count);}
+    }
+
+    private static String sampleHash(Candidate candidate,byte[] buffer)throws Exception{
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(RandomAccessFile raf=new RandomAccessFile(candidate.file,"r")){
+            long len=raf.length();
+            if(len!=candidate.size)throw new IOException("校验期间文件已变化");
+            readExact(raf,buffer,SAMPLE_BYTES,digest);
+            raf.seek(len-SAMPLE_BYTES);
+            readExact(raf,buffer,SAMPLE_BYTES,digest);
+        }
+        if(candidate.file.length()!=candidate.size||candidate.file.lastModified()!=candidate.mtime)
+            throw new IOException("校验期间文件已变化");
+        return FileOperations.hex(digest.digest());
+    }
+
+    private static void readExact(RandomAccessFile raf,byte[] buffer,int length,MessageDigest digest)throws Exception{
+        int remaining=length;
+        while(remaining>0){
+            checkInterrupted();
+            int read=raf.read(buffer,0,Math.min(remaining,buffer.length));
+            if(read<0)throw new IOException("校验期间文件已变化");
+            digest.update(buffer,0,read);
+            remaining-=read;
+        }
+    }
+
+    private static void hash(Context context,Candidate candidate,byte[] buffer,AtomicBoolean cancelled)throws Exception{
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
         long size=0;
         try(InputStream in=candidate.file!=null?new FileInputStream(candidate.file)
@@ -155,16 +356,23 @@ final class DuplicateFiles {
             if(in==null)throw new IOException("无法读取媒体");
             int read;
             while((read=in.read(buffer))!=-1){
-                checkInterrupted();digest.update(buffer,0,read);size+=read;
+                checkInterrupted(cancelled);
+                digest.update(buffer,0,read);
+                size+=read;
             }
         }
         if((candidate.size>=0&&size!=candidate.size)||candidate.file!=null
                 &&(candidate.file.length()!=size||candidate.file.lastModified()!=candidate.mtime))
             throw new IOException("校验期间文件已变化");
-        candidate.size=size;candidate.hash=FileOperations.hex(digest.digest());
+        candidate.size=size;
+        candidate.hash=FileOperations.hex(digest.digest());
     }
 
     private static void checkInterrupted()throws InterruptedException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+    }
+
+    private static void checkInterrupted(AtomicBoolean cancelled)throws InterruptedException{
+        if(Thread.currentThread().isInterrupted()||(cancelled!=null&&cancelled.get()))throw new InterruptedException();
     }
 }

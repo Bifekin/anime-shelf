@@ -17,6 +17,8 @@ import org.bouncycastle.crypto.params.Argon2Parameters;
 final class VaultCrypto {
     static final int CHUNK = 256 * 1024;
     static final int ARGON_MEMORY = 65536, ARGON_ITERATIONS = 3, ARGON_LANES = 4;
+    private static final int IO_BUFFER = 64 * 1024;
+    private static final int GCM_TAG_BYTES = 16;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     static byte[] random(int size) {
@@ -69,14 +71,6 @@ final class VaultCrypto {
                 .doFinal(sealed, 12, sealed.length - 12);
     }
 
-    private static Cipher block(int mode, byte[] key, String scope, long index, int size) throws Exception {
-        byte[] label = scope.getBytes(StandardCharsets.UTF_8);
-        // Each immutable object has a fresh key. A counter is unique within that key.
-        byte[] nonce = ByteBuffer.allocate(12).putInt(1).putLong(index).array();
-        byte[] aad = ByteBuffer.allocate(label.length + 12).put(label).putLong(index).putInt(size).array();
-        return cipher(mode, key, nonce, aad);
-    }
-
     static final class Digest {
         final long length;
         final String sha;
@@ -84,50 +78,103 @@ final class VaultCrypto {
     }
 
     static Digest encrypt(InputStream source, OutputStream target, byte[] key, String scope) throws Exception {
-        DataOutputStream output = new DataOutputStream(target);
+        InputStream bufferedIn = source instanceof BufferedInputStream ? source : new BufferedInputStream(source, IO_BUFFER);
+        BufferedOutputStream bufferedOut = target instanceof BufferedOutputStream
+                ? (BufferedOutputStream) target : new BufferedOutputStream(target, IO_BUFFER);
+        DataOutputStream output = new DataOutputStream(bufferedOut);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        byte[] buffer = new byte[CHUNK];
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        byte[] label = scope.getBytes(StandardCharsets.UTF_8);
+        // Each immutable object has a fresh key. A counter is unique within that key.
+        byte[] nonce = new byte[12];
+        ByteBuffer nonceBuf = ByteBuffer.wrap(nonce);
+        nonceBuf.putInt(0, 1);
+        byte[] aad = new byte[label.length + 12];
+        System.arraycopy(label, 0, aad, 0, label.length);
+        ByteBuffer aadBuf = ByteBuffer.wrap(aad);
+        byte[] inBuf = new byte[CHUNK];
+        byte[] outBuf = new byte[CHUNK + GCM_TAG_BYTES];
         long length = 0;
         try {
             for (long index = 0; ; index++) {
                 int used = 0;
-                while (used < buffer.length) {
-                    int count = source.read(buffer, used, buffer.length - used);
+                while (used < inBuf.length) {
+                    int count = bufferedIn.read(inBuf, used, inBuf.length - used);
                     if (count < 0) break;
                     used += count;
                 }
+                nonceBuf.putLong(4, index);
+                aadBuf.putLong(label.length, index);
+                aadBuf.putInt(label.length + 8, used);
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, new GCMParameterSpec(128, nonce));
+                cipher.updateAAD(aad);
+                int outLen = cipher.doFinal(inBuf, 0, used, outBuf, 0);
                 output.writeInt(used);
-                output.write(block(Cipher.ENCRYPT_MODE, key, scope, index, used).doFinal(buffer, 0, used));
+                output.write(outBuf, 0, outLen);
                 if (used == 0) break;
                 length = Math.addExact(length, used);
-                digest.update(buffer, 0, used);
+                digest.update(inBuf, 0, used);
             }
             output.flush();
             return new Digest(length, digest.digest());
-        } finally { Arrays.fill(buffer, (byte) 0); }
+        } finally {
+            Arrays.fill(inBuf, (byte) 0);
+            Arrays.fill(outBuf, (byte) 0);
+            Arrays.fill(nonce, (byte) 0);
+            Arrays.fill(aad, (byte) 0);
+            Arrays.fill(label, (byte) 0);
+        }
     }
 
     static void decrypt(InputStream source, OutputStream target, byte[] key, String scope,
                         long expectedLength, String expectedHash) throws Exception {
-        DataInputStream input = new DataInputStream(source);
+        InputStream bufferedIn = source instanceof BufferedInputStream ? source : new BufferedInputStream(source, IO_BUFFER);
+        DataInputStream input = new DataInputStream(bufferedIn);
+        OutputStream bufferedOut = target == null ? null
+                : (target instanceof BufferedOutputStream || target instanceof ByteArrayOutputStream
+                        ? target : new BufferedOutputStream(target, IO_BUFFER));
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        byte[] label = scope.getBytes(StandardCharsets.UTF_8);
+        byte[] nonce = new byte[12];
+        ByteBuffer nonceBuf = ByteBuffer.wrap(nonce);
+        nonceBuf.putInt(0, 1);
+        byte[] aad = new byte[label.length + 12];
+        System.arraycopy(label, 0, aad, 0, label.length);
+        ByteBuffer aadBuf = ByteBuffer.wrap(aad);
+        byte[] inBuf = new byte[CHUNK + GCM_TAG_BYTES];
+        byte[] outBuf = new byte[CHUNK + GCM_TAG_BYTES];
         long length = 0;
-        for (long index = 0; ; index++) {
-            int size = input.readInt();
-            if (size < 0 || size > CHUNK || size > expectedLength - length) throw new IOException("密文对象长度不正确");
-            byte[] sealed = new byte[size + 16];
-            input.readFully(sealed);
-            byte[] plain = block(Cipher.DECRYPT_MODE, key, scope, index, size).doFinal(sealed);
-            try {
+        try {
+            for (long index = 0; ; index++) {
+                int size = input.readInt();
+                if (size < 0 || size > CHUNK || size > expectedLength - length) throw new IOException("密文对象长度不正确");
+                int sealedLen = size + GCM_TAG_BYTES;
+                input.readFully(inBuf, 0, sealedLen);
+                nonceBuf.putLong(4, index);
+                aadBuf.putLong(label.length, index);
+                aadBuf.putInt(label.length + 8, size);
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(128, nonce));
+                cipher.updateAAD(aad);
+                int plainLen = cipher.doFinal(inBuf, 0, sealedLen, outBuf, 0);
                 if (size == 0) break;
-                if (target != null) target.write(plain);
-                digest.update(plain);
+                if (bufferedOut != null) bufferedOut.write(outBuf, 0, plainLen);
+                digest.update(outBuf, 0, plainLen);
                 length += size;
-            } finally { Arrays.fill(plain, (byte) 0); }
+            }
+            if (input.read() != -1 || length != expectedLength
+                    || !MessageDigest.isEqual(digest.digest(), decode(expectedHash, 32)))
+                throw new IOException("密文对象不完整或摘要不匹配");
+            if (bufferedOut != null) bufferedOut.flush();
+        } finally {
+            Arrays.fill(inBuf, (byte) 0);
+            Arrays.fill(outBuf, (byte) 0);
+            Arrays.fill(nonce, (byte) 0);
+            Arrays.fill(aad, (byte) 0);
+            Arrays.fill(label, (byte) 0);
         }
-        if (input.read() != -1 || length != expectedLength
-                || !MessageDigest.isEqual(digest.digest(), decode(expectedHash, 32)))
-            throw new IOException("密文对象不完整或摘要不匹配");
     }
 
     private VaultCrypto() {}

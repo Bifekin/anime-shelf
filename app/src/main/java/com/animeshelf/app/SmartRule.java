@@ -116,7 +116,16 @@ public class SmartRule {
         int[] count={0};validateNode(match,conditions,groups,0,count);
         if(bindings(conditions,groups)>900)throw new IllegalArgumentException("条件值过多（最多 900 个），请减少目录或数值列表");
     }
-    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
+    private static String tagCountExistsSql(Condition c){
+        if(!"tagCount".equals(c.field))return null;
+        String op=c.op,v=c.value==null?"":c.value.trim();
+        if(Arrays.asList("between","in","notIn","isEmpty","isNotEmpty").contains(op))return null;
+        double n;try{n=number(v);}catch(IllegalArgumentException e){return null;}
+        if(("eq".equals(op)||"lte".equals(op))&&n==0)return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+        if((("gt".equals(op)||"neq".equals(op))&&n==0)||("gte".equals(op)&&n==1))return "EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+        return null;
+    }
+    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if(tagCountExistsSql(c)!=null)continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else if(c.field.startsWith("date")&&c.value!=null&&c.value.trim().matches("\\d{4}-\\d{2}-\\d{2}")&&("eq".equals(c.op)||"neq".equals(c.op)))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
     private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
         if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
         if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
@@ -248,11 +257,13 @@ public class SmartRule {
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
             boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
-            String q;
-            if("tagId".equals(f)){a.add(v);q="mt.tag_id=?";}
-            else if(Arrays.asList("contains","startsWith","endsWith","notContains","notStartsWith","notEndsWith").contains(op))q=text("t.name",op.replace("notContains","contains").replace("notStartsWith","startsWith").replace("notEndsWith","endsWith"),v,a);
-            else{a.add(v);a.add(v);q="(t.name=? OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias=?))";}
-            return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";
+            if("tagId".equals(f)){a.add(v);return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)";}
+            if(Arrays.asList("contains","startsWith","endsWith","notContains","notStartsWith","notEndsWith").contains(op)){
+                String q=text("t.name",op.replace("notContains","contains").replace("notStartsWith","startsWith").replace("notEndsWith","endsWith"),v,a);
+                return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";
+            }
+            a.add(v);a.add(v);
+            return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN (SELECT id FROM tags WHERE name=? UNION SELECT tag_id FROM tag_aliases WHERE alias=?))";
         }
         if("albumId".equals(f)){a.add(v);return ("neq".equals(op)?"NOT ":"")+"EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";}
         if("orientation".equals(f)){
@@ -264,13 +275,6 @@ public class SmartRule {
             if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+column+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
             return text(column,op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
         }
-        if("extension".equals(f)){
-            String ext=v.startsWith(".")?v.substring(1):v;
-            if(Arrays.asList("isEmpty","isNotEmpty").contains(op))return "m.name "+("isEmpty".equals(op)?"NOT ":"")+"LIKE '%.%'";
-            String escaped=LibraryQuery.escape(ext.toLowerCase(Locale.ROOT));
-            a.add("%. " .replace(" ","")+escaped);
-            return "LOWER(m.name) "+("neq".equals(op)||"notContains".equals(op)?"NOT ":"")+"LIKE ? ESCAPE '\\'";
-        }
         if("hasGps".equals(f)){if("isEmpty".equals(op)||"isNotEmpty".equals(op))return "m.gps_present"+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");return "m.gps_present"+("neq".equals(op)?"<>":"=")+"CAST(? AS INTEGER)";}
         if(Arrays.asList("favorite","video","offline").contains(f)){
             expr="video".equals(f)?"m.is_video":"m."+f;a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");
@@ -280,11 +284,24 @@ public class SmartRule {
         if(op.startsWith("last")){long amount=Long.parseLong(v);java.time.ZonedDateTime now=java.time.ZonedDateTime.now();java.time.ZonedDateTime start="lastDays".equals(op)?now.minusDays(amount):"lastMonths".equals(op)?now.minusMonths(amount):now.minusYears(amount);a.add(""+start.toInstant().toEpochMilli());a.add(""+now.toInstant().toEpochMilli());return "("+expr+">0 AND "+expr+" BETWEEN CAST(? AS NUMERIC) AND CAST(? AS NUMERIC))";}
 
         if("isEmpty".equals(op)||"isNotEmpty".equals(op))return expr+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");
+        String tagCountSql=tagCountExistsSql(c);
+        if(tagCountSql!=null)return tagCountSql;
         boolean calendarDate=c.field.startsWith("date")&&v.matches("\\d{4}-\\d{2}-\\d{2}");
-        if(calendarDate)expr="date("+expr+"/1000,'unixepoch','localtime')";
+        if(calendarDate){
+            java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+            java.time.LocalDate day=java.time.LocalDate.parse(v);
+            long startMs=day.atStartOfDay(zone).toInstant().toEpochMilli();
+            long nextDayStartMs=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+            if("eq".equals(op)){a.add(Long.toString(startMs));a.add(Long.toString(nextDayStartMs));return "("+expr+">=CAST(? AS INTEGER) AND "+expr+"<CAST(? AS INTEGER))";}
+            if("neq".equals(op)){a.add(Long.toString(startMs));a.add(Long.toString(nextDayStartMs));return "("+expr+"<CAST(? AS INTEGER) OR "+expr+">=CAST(? AS INTEGER))";}
+            if("gt".equals(op)){a.add(Long.toString(nextDayStartMs));return expr+">=CAST(? AS INTEGER)";}
+            if("gte".equals(op)){a.add(Long.toString(startMs));return expr+">=CAST(? AS INTEGER)";}
+            if("lt".equals(op)){a.add(Long.toString(startMs));return expr+"<CAST(? AS INTEGER)";}
+            if("lte".equals(op)){a.add(Long.toString(nextDayStartMs));return expr+"<CAST(? AS INTEGER)";}
+        }
         // rawQuery binds selectionArgs as text; computed SQLite expressions have
         // no column affinity. Cast parameters, including lists and ranges.
-        String parameter=calendarDate?"?":"CAST(? AS NUMERIC)";
+        String parameter="CAST(? AS NUMERIC)";
         if(Arrays.asList("between","in","notIn").contains(op)){
             try{
                 JSONArray list=new JSONArray(v);

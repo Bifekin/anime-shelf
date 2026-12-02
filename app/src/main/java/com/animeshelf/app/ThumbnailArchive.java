@@ -16,6 +16,7 @@ final class ThumbnailArchive {
         ThumbnailLoader loader=ThumbnailLoader.get(c);
         Set<String> written=new HashSet<>();
         long total=0;
+        byte[] copyBuf=new byte[65536];
         synchronized(loader.diskLock){
             File[] files=loader.disk.listFiles();
             if(files!=null)for(File file:files){
@@ -24,7 +25,9 @@ final class ThumbnailArchive {
                 if(!valid(name)||!file.isFile()||!allowed.contains(name.substring(0,64)))continue;
                 total=checkSize(total,file.length());
                 zip.putNextEntry(new ZipEntry("thumbnails/"+name));
-                Files.copy(file.toPath(),zip);
+                try(InputStream in=new FileInputStream(file)){
+                    for(int n;(n=in.read(copyBuf))!=-1;)zip.write(copyBuf,0,n);
+                }
                 zip.closeEntry();
                 written.add(name);
             }
@@ -68,7 +71,7 @@ final class ThumbnailArchive {
     static final class Staging {
         final File directory;
         final Set<String> seen=new HashSet<>();
-        final byte[] buffer=new byte[32768];
+        final byte[] buffer=new byte[131072];
         int count;
         long total;
         Staging(File db) { directory=new File(db.getPath()+".thumbs"); }

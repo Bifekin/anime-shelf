@@ -27,15 +27,15 @@ final class VectorSimd {
     }
 
     static float cosineJava(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
-        int sum = 0, normA = 0, normB = 0;
+        long sum = 0L, normA = 0L, normB = 0L;
         for (int i = 0; i < count; i++) {
-            int x = a[aOffset + i];
-            int y = b[bOffset + i];
+            long x = a[aOffset + i];
+            long y = b[bOffset + i];
             sum += x * y;
             normA += x * x;
             normB += y * y;
         }
-        return normA == 0 || normB == 0 ? 0f : sum / (float) Math.sqrt((double) normA * normB);
+        return normA == 0L || normB == 0L ? 0f : (float) ((double) sum / Math.sqrt((double) normA * (double) normB));
     }
 
     private static native float cosineInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count);

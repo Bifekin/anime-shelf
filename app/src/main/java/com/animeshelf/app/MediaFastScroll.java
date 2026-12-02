@@ -1,71 +1,169 @@
 package com.animeshelf.app;
 
 import android.graphics.*;
+import android.os.SystemClock;
 import android.text.*;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
-/** Draws the handle and its drag preview above the media rows. */
+/** Draws the handle and its floating rounded-capsule drag preview above the media rows. */
 final class MediaFastScroll {
+    public interface SectionLabelProvider {
+        String sectionLabel();
+    }
+
+    private static final long BUBBLE_FADE_IN_MS = 110L;
+    private static final long BUBBLE_FADE_OUT_MS = 220L;
+    private static final int HANDLE_COLOR_IDLE = 0xa69097bd;
+    private static final int HANDLE_COLOR_DRAG = 0xffa5b9ff;
+    private static final int BUBBLE_FILL_COLOR = 0xeb222a44;
+    private static final int BUBBLE_BORDER_COLOR = 0x55a5b9ff;
+    private static final int BUBBLE_SHADOW_COLOR = 0x38000000;
+    private static final int BUBBLE_TEXT_COLOR = 0xfff1f5f9;
+
     private final MediaGridView grid;
     private final PagedGrid pager;
-    private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint text=new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Path pointer=new Path();
-    private final int handleHeight,trackInset,hitWidth,hitPadding,touchSlop;
-    private int activePointer=-1;
-    private float grabOffset,dragFraction;
-    private String preview="";
-    private boolean scheduled,moved,armed;
+    private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bubbleBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bubbleShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF handleRect = new RectF();
+    private final RectF bubbleRect = new RectF();
+    private final RectF shadowRect = new RectF();
+    private final int handleHeight, trackInset, hitWidth, hitPadding, touchSlop;
+    private final float handleWidthIdle, handleWidthDrag, handleMarginRight, handleRadius;
+    private final float bubbleMarginRight, bubblePadH, bubblePadV, bubbleMinHeight, bubbleMaxRadius;
+    private final float bubbleEdgeMargin, bubbleMaxWidthSingle, bubbleMaxWidthPath, bubbleSlideOffset;
+    private final float shadowExpand, shadowOffsetY;
+    private final int bubbleMinWidth, bubbleTextPadH, bubbleTextPadV, lineStepHeight;
+
+    private SectionLabelProvider sectionLabelProvider;
+    private int activePointer = -1;
+    private float grabOffset, dragFraction;
+    private String preview = "";
+    private boolean scheduled, moved, armed;
     private MotionEvent pressed;
-    private final Runnable move=()->{scheduled=false;seek(false);};
-    private final Runnable hold=this::arm;
 
-    MediaFastScroll(MediaGridView grid,PagedGrid pager){
-        this.grid=grid;this.pager=pager;
-        handleHeight=dp(44);trackInset=dp(8);hitWidth=dp(48);hitPadding=dp(10);
-        touchSlop=ViewConfiguration.get(grid.getContext()).getScaledTouchSlop();
-        text.setColor(Color.WHITE);
-        text.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,14,
+    private float bubbleAlpha;
+    private float fadeStartAlpha;
+    private long fadeStartTime;
+    private boolean fadingIn, fadingOut;
+    private float lastBubbleMiddle = -1f;
+
+    private StaticLayout cachedLayout;
+    private String cachedPreview = "";
+    private int cachedContentWidth = -1;
+    private int cachedMaxLines = -1;
+
+    private final Runnable move = () -> { scheduled = false; seek(false); };
+    private final Runnable hold = this::arm;
+
+    MediaFastScroll(MediaGridView grid, PagedGrid pager) {
+        this.grid = grid;
+        this.pager = pager;
+        handleHeight = dp(44);
+        trackInset = dp(8);
+        hitWidth = dp(48);
+        hitPadding = dp(10);
+        touchSlop = ViewConfiguration.get(grid.getContext()).getScaledTouchSlop();
+
+        handleWidthIdle = dp(5);
+        handleWidthDrag = dp(8);
+        handleMarginRight = dp(3);
+        handleRadius = dp(4);
+        bubbleMarginRight = dp(12);
+        bubblePadH = dp(14);
+        bubblePadV = dp(9);
+        bubbleMinHeight = dp(38);
+        bubbleMaxRadius = dp(19);
+        bubbleEdgeMargin = dp(8);
+        bubbleMaxWidthSingle = dp(240);
+        bubbleMaxWidthPath = dp(480);
+        bubbleSlideOffset = dp(6);
+        shadowExpand = dp(2);
+        shadowOffsetY = dp(2);
+        bubbleMinWidth = dp(28);
+        bubbleTextPadH = dp(28);
+        bubbleTextPadV = dp(18);
+
+        handlePaint.setStyle(Paint.Style.FILL);
+        bubblePaint.setStyle(Paint.Style.FILL);
+        bubblePaint.setColor(BUBBLE_FILL_COLOR);
+        bubbleBorderPaint.setStyle(Paint.Style.STROKE);
+        bubbleBorderPaint.setStrokeWidth(Math.max(1f, dp(1)));
+        bubbleBorderPaint.setColor(BUBBLE_BORDER_COLOR);
+        bubbleShadowPaint.setStyle(Paint.Style.FILL);
+        bubbleShadowPaint.setColor(BUBBLE_SHADOW_COLOR);
+
+        text.setColor(BUBBLE_TEXT_COLOR);
+        text.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 14,
                 grid.getResources().getDisplayMetrics()));
-        text.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        lineStepHeight = Math.max(1, (int) Math.ceil(text.getFontSpacing()));
     }
 
-    private int dp(int value){return Ui.dp(grid.getContext(),value);}
-    boolean dragging(){return armed;}
-    private boolean visible(){
-        return pager.total>0&&grid.getHeight()>2*trackInset+handleHeight
-                &&(pager.total>pager.adapter.getCount()||grid.canScrollVertically(-1)||grid.canScrollVertically(1));
-    }
-    private int range(){return Math.max(1,grid.getHeight()-2*trackInset-handleHeight);}
-    private float handleTop(){
-        float fraction=dragging()?dragFraction:pager.scrollFraction();
-        return trackInset+fraction*range();
+    public void setSectionLabelProvider(SectionLabelProvider provider) {
+        sectionLabelProvider = provider;
     }
 
-    boolean touch(MotionEvent event){
-        int action=event.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN){
-            float top=handleTop();
-            if(!visible()||event.getX()<grid.getWidth()-hitWidth||event.getY()<top-hitPadding||event.getY()>top+handleHeight+hitPadding)
+    boolean hasSectionLabelProvider() {
+        return sectionLabelProvider != null;
+    }
+
+    private int dp(int value) { return Ui.dp(grid.getContext(), value); }
+    boolean dragging() { return armed; }
+
+    private boolean visible() {
+        return pager != null && pager.total > 0 && grid.getHeight() > 2 * trackInset + handleHeight
+                && (pager.total > pager.adapter.getCount() || grid.canScrollVertically(-1) || grid.canScrollVertically(1));
+    }
+
+    private int range() { return Math.max(1, grid.getHeight() - 2 * trackInset - handleHeight); }
+
+    private float handleTop() {
+        float fraction = dragging() ? dragFraction : (pager != null ? pager.scrollFraction() : 0f);
+        return trackInset + fraction * range();
+    }
+
+    private String resolvePreview(int targetIndex, boolean seeking) {
+        if (sectionLabelProvider == null) {
+            if (pager == null) return "";
+            String fallback = pager.label(targetIndex);
+            return fallback == null ? "" : fallback;
+        }
+        if (seeking && pager != null) {
+            String targetLabel = pager.label(targetIndex);
+            return targetLabel == null ? "" : targetLabel;
+        }
+        String label = sectionLabelProvider.sectionLabel();
+        return label == null ? "" : label;
+    }
+
+    boolean touch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            float top = handleTop();
+            if (!visible() || event.getX() < grid.getWidth() - hitWidth || event.getY() < top - hitPadding || event.getY() > top + handleHeight + hitPadding)
                 return false;
-            activePointer=event.getPointerId(0);
-            moved=false;
-            grabOffset=event.getY()-top;
-            dragFraction=(top-trackInset)/range();
-            pressed=MotionEvent.obtain(event);
-            grid.postDelayed(hold,ViewConfiguration.getLongPressTimeout());
-            if(grid.getParent()!=null)grid.getParent().requestDisallowInterceptTouchEvent(true);
+            activePointer = event.getPointerId(0);
+            moved = false;
+            grabOffset = event.getY() - top;
+            dragFraction = (top - trackInset) / range();
+            pressed = MotionEvent.obtain(event);
+            grid.postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+            if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
             grid.invalidate();
             return true;
         }
-        if(activePointer==-1)return false;
-        int index=event.findPointerIndex(activePointer);
-        if(action==MotionEvent.ACTION_MOVE&&index>=0){
-            if(!armed){
-                if(pressed!=null&&Math.hypot(event.getX(index)-pressed.getX(),event.getY(index)-pressed.getY())>touchSlop){
-                    MotionEvent down=pressed;
-                    pressed=null;
+        if (activePointer == -1) return false;
+        int index = event.findPointerIndex(activePointer);
+        if (action == MotionEvent.ACTION_MOVE && index >= 0) {
+            if (!armed) {
+                if (pressed != null && Math.hypot(event.getX(index) - pressed.getX(), event.getY(index) - pressed.getY()) > touchSlop) {
+                    MotionEvent down = pressed;
+                    pressed = null;
                     reset();
                     grid.startRegularScroll(down);
                     down.recycle();
@@ -74,83 +172,196 @@ final class MediaFastScroll {
                 return true;
             }
             update(event.getY(index));
-            if(moved&&!scheduled){scheduled=true;grid.postDelayed(move,48);}
-        }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL
-                ||action==MotionEvent.ACTION_POINTER_UP&&event.getPointerId(event.getActionIndex())==activePointer){
-            grid.removeCallbacks(move);scheduled=false;
-            if(armed&&action!=MotionEvent.ACTION_CANCEL&&index>=0){
+            if (moved && !scheduled) { scheduled = true; grid.postDelayed(move, 48); }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == activePointer) {
+            grid.removeCallbacks(move);
+            scheduled = false;
+            boolean wasArmed = armed;
+            if (wasArmed && action != MotionEvent.ACTION_CANCEL && index >= 0) {
                 update(event.getY(index));
-                if(moved)seek(true);
+                if (moved) seek(true);
             }
-            reset();
+            finishDrag(wasArmed);
         }
         return true;
     }
-    private void arm(){
-        if(activePointer==-1||!visible()){reset();return;}
-        armed=true;
-        preview=pager.label(pager.firstVisibleIndex());
-        grid.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+
+    private void arm() {
+        if (activePointer == -1 || !visible()) { reset(); return; }
+        armed = true;
+        preview = resolvePreview(pager.firstVisibleIndex(), false);
+        fadingOut = false;
+        if (!preview.isEmpty()) {
+            fadingIn = true;
+            fadeStartAlpha = bubbleAlpha;
+            fadeStartTime = SystemClock.uptimeMillis();
+        } else {
+            fadingIn = false;
+            bubbleAlpha = 0f;
+        }
+        try {
+            grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        } catch (RuntimeException ignored) {}
         grid.invalidate();
     }
 
-    private void update(float y){
-        float fraction=Math.max(0,Math.min(1,(y-grabOffset-trackInset)/range()));
-        moved|=Math.abs(fraction-dragFraction)*range()>=1;
-        dragFraction=fraction;
+    private void update(float y) {
+        float fraction = Math.max(0, Math.min(1, (y - grabOffset - trackInset) / range()));
+        moved |= Math.abs(fraction - dragFraction) * range() >= 1;
+        dragFraction = fraction;
         grid.invalidate();
     }
 
-    private void seek(boolean release){
-        if(!dragging())return;
-        int target=Math.round(dragFraction*Math.max(0,pager.total-1));
-        preview=pager.label(pager.seek(target));
-        if(!release)grid.invalidate();
+    private void seek(boolean release) {
+        if (!dragging()) return;
+        int target = Math.round(dragFraction * Math.max(0, pager.total - 1));
+        int landed = pager.seek(target);
+        preview = resolvePreview(landed, pager.waitingForSeek());
+        if (!release) grid.invalidate();
     }
 
-    void scrolled(){
-        if(dragging()&&!scheduled&&!pager.waitingForSeek())preview=pager.label(pager.firstVisibleIndex());
-        grid.invalidate();
-    }
-    void reset(){
-        grid.removeCallbacks(move);grid.removeCallbacks(hold);
-        scheduled=false;
-        if(activePointer!=-1&&grid.getParent()!=null)grid.getParent().requestDisallowInterceptTouchEvent(false);
-        if(pressed!=null){pressed.recycle();pressed=null;}
-        activePointer=-1;
-        armed=false;
+    void scrolled() {
+        if (dragging() && !scheduled && !pager.waitingForSeek()) {
+            preview = resolvePreview(pager.firstVisibleIndex(), false);
+        }
         grid.invalidate();
     }
 
-    void draw(Canvas canvas){
-        if(!visible())return;
-        float right=grid.getWidth()-dp(3),top=handleTop(),width=dp(dragging()?8:5);
-        paint.setColor(dragging()?0xffa6b3ff:0xa09097bd);
-        canvas.drawRoundRect(right-width,top,right,top+handleHeight,dp(4),dp(4),paint);
-        if(!dragging()||preview.isEmpty())return;
-        float middle=top+handleHeight*.5f;
-        float bubbleRight=right-width-dp(11);
-        boolean path=pager.showsFullPath();
-        float maxWidth=Math.min(dp(path?480:240),bubbleRight-dp(12));
-        if(maxWidth<dp(28))return;
-        int contentWidth=Math.max(1,(int)Math.min(maxWidth-dp(20),Math.ceil(text.measureText(preview))));
-        int maxLines=path?Math.max(1,(grid.getHeight()-dp(32))/Math.max(1,(int)Math.ceil(text.getFontSpacing()))):1;
-        StaticLayout label=StaticLayout.Builder.obtain(preview,0,preview.length(),text,contentWidth)
-                .setIncludePad(false).setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END).build();
-        float bubbleLeft=bubbleRight-contentWidth-dp(20);
-        float bubbleHeight=Math.max(dp(38),label.getHeight()+dp(18));
-        float bubbleTop=Math.max(dp(4),Math.min(grid.getHeight()-bubbleHeight-dp(4),middle-bubbleHeight/2));
-        middle=Math.max(bubbleTop+dp(9),Math.min(bubbleTop+bubbleHeight-dp(9),middle));
-        paint.setColor(0xff343f77);
-        canvas.drawRoundRect(bubbleLeft,bubbleTop,bubbleRight,bubbleTop+bubbleHeight,dp(12),dp(12),paint);
-        pointer.reset();
-        pointer.moveTo(bubbleRight-dp(2),middle-dp(5));
-        pointer.lineTo(bubbleRight+dp(7),middle);
-        pointer.lineTo(bubbleRight-dp(2),middle+dp(5));
-        pointer.close();
-        canvas.drawPath(pointer,paint);
-        int save=canvas.save();
-        canvas.translate(bubbleLeft+dp(10),bubbleTop+(bubbleHeight-label.getHeight())/2);
+    private void finishDrag(boolean wasArmed) {
+        grid.removeCallbacks(move);
+        grid.removeCallbacks(hold);
+        scheduled = false;
+        if (activePointer != -1 && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
+        if (pressed != null) { pressed.recycle(); pressed = null; }
+        activePointer = -1;
+        armed = false;
+        if (wasArmed && !preview.isEmpty() && bubbleAlpha > 0.01f) {
+            fadingIn = false;
+            fadingOut = true;
+            fadeStartAlpha = bubbleAlpha;
+            fadeStartTime = SystemClock.uptimeMillis();
+            grid.postInvalidateOnAnimation();
+        } else {
+            fadingIn = false;
+            fadingOut = false;
+            bubbleAlpha = 0f;
+            preview = "";
+            grid.invalidate();
+        }
+    }
+
+    void reset() {
+        grid.removeCallbacks(move);
+        grid.removeCallbacks(hold);
+        scheduled = false;
+        if (activePointer != -1 && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
+        if (pressed != null) { pressed.recycle(); pressed = null; }
+        activePointer = -1;
+        armed = false;
+        fadingIn = false;
+        fadingOut = false;
+        bubbleAlpha = 0f;
+        preview = "";
+        grid.invalidate();
+    }
+
+    private void stepBubbleAlpha() {
+        long now = SystemClock.uptimeMillis();
+        if (dragging()) {
+            if (preview.isEmpty()) {
+                bubbleAlpha = 0f;
+                fadingIn = false;
+                return;
+            }
+            if (fadingIn) {
+                float t = Math.max(0f, Math.min(1f, (now - fadeStartTime) / (float) BUBBLE_FADE_IN_MS));
+                float ease = 1f - (1f - t) * (1f - t);
+                bubbleAlpha = fadeStartAlpha + (1f - fadeStartAlpha) * ease;
+                if (t >= 1f) {
+                    bubbleAlpha = 1f;
+                    fadingIn = false;
+                } else {
+                    grid.postInvalidateOnAnimation();
+                }
+            } else {
+                bubbleAlpha = 1f;
+            }
+        } else if (fadingOut) {
+            float t = Math.max(0f, Math.min(1f, (now - fadeStartTime) / (float) BUBBLE_FADE_OUT_MS));
+            float ease = (1f - t) * (1f - t);
+            bubbleAlpha = fadeStartAlpha * ease;
+            if (t >= 1f || bubbleAlpha <= 0.01f) {
+                bubbleAlpha = 0f;
+                fadingOut = false;
+                preview = "";
+            } else {
+                grid.postInvalidateOnAnimation();
+            }
+        } else {
+            bubbleAlpha = 0f;
+        }
+    }
+
+    private StaticLayout obtainLayout(String labelText, int contentWidth, int maxLines) {
+        if (cachedLayout != null && contentWidth == cachedContentWidth && maxLines == cachedMaxLines && labelText.equals(cachedPreview)) {
+            return cachedLayout;
+        }
+        cachedPreview = labelText;
+        cachedContentWidth = contentWidth;
+        cachedMaxLines = maxLines;
+        cachedLayout = StaticLayout.Builder.obtain(labelText, 0, labelText.length(), text, contentWidth)
+                .setIncludePad(false)
+                .setMaxLines(maxLines)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build();
+        return cachedLayout;
+    }
+
+    void draw(Canvas canvas) {
+        if (!visible()) return;
+        float right = grid.getWidth() - handleMarginRight;
+        float top = handleTop();
+        float width = dragging() ? handleWidthDrag : handleWidthIdle;
+        handlePaint.setColor(dragging() ? HANDLE_COLOR_DRAG : HANDLE_COLOR_IDLE);
+        handleRect.set(right - width, top, right, top + handleHeight);
+        canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handlePaint);
+
+        stepBubbleAlpha();
+        if (bubbleAlpha <= 0.01f || preview.isEmpty()) return;
+
+        float middle = dragging() ? (top + handleHeight * 0.5f) : (lastBubbleMiddle >= 0f ? lastBubbleMiddle : top + handleHeight * 0.5f);
+        if (dragging()) lastBubbleMiddle = middle;
+
+        float slideX = (1f - bubbleAlpha) * bubbleSlideOffset;
+        float bubbleRight = right - handleWidthDrag - bubbleMarginRight + slideX;
+        boolean path = pager != null && pager.showsFullPath();
+        float maxWidth = Math.min(path ? bubbleMaxWidthPath : bubbleMaxWidthSingle, bubbleRight - bubbleMarginRight);
+        if (maxWidth < bubbleMinWidth) return;
+
+        int contentWidth = Math.max(1, (int) Math.min(maxWidth - bubbleTextPadH, Math.ceil(text.measureText(preview))));
+        int maxLines = path ? Math.max(1, (grid.getHeight() - bubbleTextPadV) / lineStepHeight) : 1;
+        StaticLayout label = obtainLayout(preview, contentWidth, maxLines);
+
+        float bubbleLeft = bubbleRight - contentWidth - bubblePadH * 2f;
+        float bubbleHeight = Math.max(bubbleMinHeight, label.getHeight() + bubbleTextPadV);
+        float bubbleTop = Math.max(bubbleEdgeMargin, Math.min(grid.getHeight() - bubbleHeight - bubbleEdgeMargin, middle - bubbleHeight * 0.5f));
+        float radius = Math.min(bubbleMaxRadius, bubbleHeight * 0.5f);
+
+        bubbleShadowPaint.setAlpha((int) (0x38 * bubbleAlpha));
+        shadowRect.set(bubbleLeft - shadowExpand, bubbleTop + shadowOffsetY, bubbleRight + shadowExpand, bubbleTop + bubbleHeight + shadowOffsetY + shadowExpand);
+        canvas.drawRoundRect(shadowRect, radius, radius, bubbleShadowPaint);
+
+        bubblePaint.setAlpha((int) (0xeb * bubbleAlpha));
+        bubbleRect.set(bubbleLeft, bubbleTop, bubbleRight, bubbleTop + bubbleHeight);
+        canvas.drawRoundRect(bubbleRect, radius, radius, bubblePaint);
+
+        bubbleBorderPaint.setAlpha((int) (0x55 * bubbleAlpha));
+        canvas.drawRoundRect(bubbleRect, radius, radius, bubbleBorderPaint);
+
+        text.setAlpha((int) (255 * bubbleAlpha));
+        int save = canvas.save();
+        canvas.translate(bubbleLeft + bubblePadH, bubbleTop + (bubbleHeight - label.getHeight()) * 0.5f);
         label.draw(canvas);
         canvas.restoreToCount(save);
     }

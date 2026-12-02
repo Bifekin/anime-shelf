@@ -24,6 +24,8 @@ public final class MediaGridView extends GridView {
     interface Prefix {int count();View view(int position,View recycled,ViewGroup parent);}
     private Prefix prefix;private boolean prefixVisible=true,firstWindow=true;
     MediaFastScroll fastScroll;
+    private MediaFastScroll boundFastScroll;
+    private final MediaFastScroll.SectionLabelProvider sectionLabelProvider=this::currentSectionLabel;
     PagedGrid pagedGrid;
     private int touchRow=INVALID_POSITION,touchOffset;
     private boolean touchAtEnd;
@@ -54,13 +56,46 @@ public final class MediaGridView extends GridView {
         });
     }
     private void stepPinchColumns(int next){
+        int clamped=Math.max(2,Math.min(6,next));
+        if(clamped==columns)return;
         long[] anchor=scrollAnchor();
-        columns=next;
-        getContext().getSharedPreferences("display",0).edit().putInt("columns",next).apply();
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        columns=clamped;
+        getContext().getSharedPreferences("display",0).edit().putInt("columns",clamped).apply();
+        triggerColumnHaptic();
         if(media!=null)media.refreshDisplayPrefs();
         rebuild();
         restoreAnchor(anchor);
+    }
+    private void triggerColumnHaptic(){
+        try{
+            if(!performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)){
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            }
+        }catch(RuntimeException ignored){}
+    }
+    void bindFastScrollSectionProvider(){
+        if(fastScroll!=null&&boundFastScroll!=fastScroll){
+            boundFastScroll=fastScroll;
+            if(!fastScroll.hasSectionLabelProvider()){
+                fastScroll.setSectionLabelProvider(sectionLabelProvider);
+            }
+        }
+    }
+    String currentSectionLabel(){
+        if(!rows.isEmpty()){
+            int first=Math.max(0,getFirstVisiblePosition()-prefixCount());
+            int start=Math.min(first,rows.size()-1);
+            for(int i=start;i>=0;i--){
+                MediaSections.Row row=rows.get(i);
+                if(row.header){
+                    if(MediaSections.SIMILAR_GROUPS.equals(sort)){
+                        return String.format(Locale.getDefault(),"%d",groupNumbers.getOrDefault(row.key,1));
+                    }
+                    return row.label!=null?row.label:"";
+                }
+            }
+        }
+        return pagedGrid!=null?pagedGrid.label(pagedGrid.firstVisibleIndex()):"";
     }
     final DataSetObserver observer=new DataSetObserver(){@Override public void onChanged(){if(media!=null&&version!=media.dataVersion){version=media.dataVersion;rebuild();}else refreshSelection();}};
     public void setMediaAdapter(MediaAdapter value){if(media!=null)media.unregisterDataSetObserver(observer);media=value;media.registerDataSetObserver(observer);super.setAdapter(adapter);rebuild();}
@@ -189,9 +224,13 @@ public final class MediaGridView extends GridView {
     }
     @Override protected void dispatchDraw(android.graphics.Canvas canvas){
         super.dispatchDraw(canvas);
-        if(fastScroll!=null)fastScroll.draw(canvas);
+        if(fastScroll!=null){
+            bindFastScrollSectionProvider();
+            fastScroll.draw(canvas);
+        }
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event){
+        bindFastScrollSectionProvider();
         int action=event.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
             GroupHeader header=groupAction==null?null:groupHeaderAt(event);

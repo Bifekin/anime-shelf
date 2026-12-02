@@ -9,6 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -23,11 +24,16 @@ final class ImageSearchVectorCache {
     static final int SSCD_BYTES = ImageSearchIndex.SSCD_DIMS;  // 512
     static final int RECORD_BYTES = 8 + 8 + SUMMARY_BYTES + DINO_BYTES + SSCD_BYTES; // 1056
 
-    private static volatile boolean dirty = true;
+    private static final AtomicLong version = new AtomicLong(1L);
+    private static volatile long builtVersion = 0L;
+    private static long builtEpoch = Long.MIN_VALUE;
+    private static String builtSignature = null;
+    private static String builtPath = null;
+    private static MappedByteBuffer cachedBuffer = null;
     private static final Object SYNC_LOCK = new Object();
 
     static void markDirty() {
-        dirty = true;
+        version.incrementAndGet();
     }
 
     static File cacheFile(Context context) {
@@ -44,27 +50,68 @@ final class ImageSearchVectorCache {
 
     static MappedByteBuffer openReady(Context context, ImageSearchIndex index, BooleanSupplier stop) {
         File file = cacheFile(context);
+        String path = file.getAbsolutePath();
+        long expectedEpoch = FileJobs.epoch(context);
+        String expectedSignature = index.activeVectorSignature();
+        if (expectedSignature == null) return null;
         synchronized (SYNC_LOCK) {
-            if (dirty || !file.isFile() || file.length() < HEADER_BYTES) {
-                if (!rebuild(context, index, file, stop)) return null;
+            long targetVersion = version.get();
+            boolean cacheHit = cachedBuffer != null
+                    && builtVersion == targetVersion
+                    && builtEpoch == expectedEpoch
+                    && expectedSignature.equals(builtSignature)
+                    && path.equals(builtPath)
+                    && file.isFile() && file.length() >= HEADER_BYTES;
+            if (cacheHit && version.get() == targetVersion && expectedEpoch == FileJobs.epoch(context)) {
+                return duplicateLittleEndian(cachedBuffer);
             }
-            try (RandomAccessFile raf = new RandomAccessFile(file, "r");
-                 FileChannel channel = raf.getChannel()) {
-                long len = channel.size();
-                if (len < HEADER_BYTES) return null;
-                MappedByteBuffer buf = channel.map(FileChannel.MapMode.READ_ONLY, 0, len);
-                buf.order(ByteOrder.LITTLE_ENDIAN);
-                if (buf.getInt(0) != MAGIC) return null;
-                int count = buf.getInt(4);
-                if (len < HEADER_BYTES + (long) count * RECORD_BYTES) return null;
-                return buf;
-            } catch (Exception ignored) {
-                return null;
-            }
+            cachedBuffer = null;
+            builtSignature = null;
+            long buildStartVersion = version.get();
+            long buildEpoch = FileJobs.epoch(context);
+            String buildSignature = index.activeVectorSignature();
+            if (buildSignature == null) return null;
+            if (!rebuild(index, file, stop, buildStartVersion, buildEpoch)) return null;
+            if (version.get() != buildStartVersion) return null;
+            long afterEpoch = FileJobs.epoch(context);
+            String afterSignature = index.activeVectorSignature();
+            if (afterEpoch != buildEpoch || !buildSignature.equals(afterSignature)) return null;
+            MappedByteBuffer mapped = mapIfValid(file, buildEpoch);
+            if (mapped == null) return null;
+            builtVersion = buildStartVersion;
+            builtEpoch = buildEpoch;
+            builtSignature = buildSignature;
+            builtPath = path;
+            cachedBuffer = mapped;
+            return duplicateLittleEndian(cachedBuffer);
         }
     }
 
-    private static boolean rebuild(Context context, ImageSearchIndex index, File target, BooleanSupplier stop) {
+    private static MappedByteBuffer duplicateLittleEndian(MappedByteBuffer buf) {
+        ByteBuffer dup = ((ByteBuffer) buf).duplicate();
+        dup.order(ByteOrder.LITTLE_ENDIAN);
+        return dup instanceof MappedByteBuffer ? (MappedByteBuffer) dup : buf;
+    }
+
+    private static MappedByteBuffer mapIfValid(File file, long expectedEpoch) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r");
+             FileChannel channel = raf.getChannel()) {
+            long len = channel.size();
+            if (len < HEADER_BYTES) return null;
+            MappedByteBuffer buf = channel.map(FileChannel.MapMode.READ_ONLY, 0, len);
+            buf.order(ByteOrder.LITTLE_ENDIAN);
+            if (buf.getInt(0) != MAGIC) return null;
+            int count = buf.getInt(4);
+            if (count < 0 || len < HEADER_BYTES + (long) count * RECORD_BYTES) return null;
+            if (buf.getLong(8) != expectedEpoch) return null;
+            return buf;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean rebuild(ImageSearchIndex index, File target, BooleanSupplier stop,
+                                   long buildStartVersion, long epoch) {
         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
         try {
             File parent = target.getParentFile();
@@ -103,13 +150,15 @@ final class ImageSearchVectorCache {
                 ByteBuffer hdr = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
                 hdr.putInt(MAGIC);
                 hdr.putInt(count);
-                hdr.putLong(FileJobs.epoch(context));
+                hdr.putLong(epoch);
                 raf.write(hdr.array());
                 raf.getFD().sync();
             }
             if (target.exists() && !target.delete()) return false;
             if (!tmp.renameTo(target)) return false;
-            dirty = false;
+            if (version.get() == buildStartVersion) {
+                builtVersion = buildStartVersion;
+            }
             return true;
         } catch (Exception ignored) {
             return false;

@@ -51,6 +51,12 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     @Override
+    public synchronized void close() {
+        openedOnce = false;
+        super.close();
+    }
+
+    @Override
     public void onOpen(SQLiteDatabase db){
         super.onOpen(db);
         if(!db.isReadOnly() && !openedOnce){

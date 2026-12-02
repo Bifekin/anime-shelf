@@ -107,7 +107,20 @@ final class AssistRank {
         final Map<Long,Integer> scores=new LinkedHashMap<>();
         Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
         void add(long id,int score){scores.merge(id,score,Math::max);}
-        String key(){if(feature!=null&&(artist(feature)||ratingCandidate(feature)))return feature.key();return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);}
+        String key(){return rowKey(tag,feature);}
+    }
+    private static String rowKey(long tag,Feature feature){
+        if(feature!=null&&(artist(feature)||ratingCandidate(feature)))return feature.key();
+        return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);
+    }
+    private static void addRow(Map<String,Row> rows,long tag,Feature feature,String title,long imageId,int score){
+        String key=rowKey(tag,feature);
+        Row row=rows.get(key);
+        if(row==null){
+            row=new Row(tag,feature,title);
+            rows.put(key,row);
+        }
+        row.add(imageId,score);
     }
     static final class Result {
         final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>(),ratings=new ArrayList<>();
@@ -319,7 +332,7 @@ final class AssistRank {
                         if("JK".equalsIgnoreCase(name)&&(!preferences.getOrDefault(id,true)||s==null||s.positive.isEmpty()||fit<.59f))continue;
                         int score=value(raw,f.id)+(s==null?0:Math.round((fit-.35f)*48));
                         if(score<generalThreshold)continue;
-                        Row row=new Row(id,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,score);
+                        addRow(rows,id,f,name,image.id,score);
                     }
                     characters.clear();
                     for(int featureId:characterIds)if((raw[featureId]&255)>=roleThreshold){
@@ -332,14 +345,14 @@ final class AssistRank {
                     for(Feature f:characters){
                         long tag=links.getOrDefault(f.key(),0L);String name=tag==0?f.label:tags.label(tag);
                         if(name==null)continue;
-                        Row row=new Row(tag,f,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,f.id));
+                        addRow(rows,tag,f,name,image.id,value(raw,f.id));
                     }
                     int authorId=Collections.disjoint(have,authors)?artistIndex(store.engine,raw,artistIds):-1;
                     Feature author=authorId<0?null:byId[authorId];
                     if(author!=null&&!ignoredFeatures.contains(author.key())&&!rejected.contains(author.key())){
                         long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
                         if(name!=null&&!reservedRating(name)&&(tag==0||!ignoredTags.contains(tag)&&!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
-                            Row row=new Row(tag,author,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,value(raw,author.id));
+                            addRow(rows,tag,author,name,image.id,value(raw,author.id));
                         }
                     }
                     Map<Long,Integer> personal=new HashMap<>();
@@ -350,7 +363,7 @@ final class AssistRank {
                     }
                     personal.entrySet().stream().sorted(Map.Entry.<Long,Integer>comparingByValue().reversed()).limit(4).forEach(e->{
                         String name=tags.label(e.getKey());if(name==null)return;
-                        Row row=new Row(e.getKey(),null,name);rows.computeIfAbsent(row.key(),k->row).add(image.id,e.getValue());
+                        addRow(rows,e.getKey(),null,name,image.id,e.getValue());
                     });
                     addRatings(rows,image.id,raw,ratingFeatures,r16,r18,have,excluded,rejected,ignoredTags,ignoredFeatures);
                 }
@@ -401,7 +414,7 @@ final class AssistRank {
                                   Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
         String key=level.key();
         if(have.contains(tag)||excluded.contains(tag)||ignoredTags.contains(tag)||rejected.contains(key)||ignoredFeatures.contains(key))return;
-        rows.computeIfAbsent(key,k->new Row(tag,level,level.key)).add(image,score);
+        addRow(rows,tag,level,level.key,image,score);
     }
     static List<Feature> featuresFor(AssistStore store,List<Feature> features,long tag){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());

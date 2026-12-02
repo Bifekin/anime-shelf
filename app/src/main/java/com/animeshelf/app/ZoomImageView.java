@@ -1,5 +1,8 @@
 package com.animeshelf.app;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Matrix;
 import android.graphics.drawable.Drawable;
@@ -7,6 +10,7 @@ import android.util.AttributeSet;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
 
 public class ZoomImageView extends ImageView {
@@ -16,12 +20,16 @@ public class ZoomImageView extends ImageView {
         void onSwipeRight();
     }
 
+    private static final float DOUBLE_TAP_ZOOM = 2.5f;
+    private static final long DOUBLE_TAP_ANIM_MS = 220L;
+
     private final Matrix matrix = new Matrix();
     private final float[] values = new float[9];
     private float baseScale = 1f;
     private float minScale = 1f;
     private float maxScale = 5f;
     private boolean ready;
+    private ValueAnimator zoomAnimator;
     private ScaleGestureDetector scaleDetector;
     private GestureDetector gestureDetector;
     private OnSwipeListener swipeListener;
@@ -52,9 +60,60 @@ public class ZoomImageView extends ImageView {
         init(context);
     }
 
+    private void cancelZoomAnimation() {
+        if (zoomAnimator != null) {
+            zoomAnimator.cancel();
+            zoomAnimator = null;
+        }
+    }
+
+    private void animateZoomTo(float targetScale, float focusX, float focusY) {
+        cancelZoomAnimation();
+        float startScale = getScale();
+        if (startScale <= 0f || !Float.isFinite(startScale) || !Float.isFinite(targetScale)) return;
+        float clampedTarget = Math.min(maxScale, Math.max(minScale, targetScale));
+        if (Math.abs(clampedTarget - startScale) < 0.005f) return;
+        Matrix startMatrix = new Matrix(matrix);
+        ValueAnimator animator = ValueAnimator.ofFloat(startScale, clampedTarget);
+        animator.setDuration(DOUBLE_TAP_ANIM_MS);
+        animator.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+        animator.addUpdateListener(anim -> {
+            if (!ready || getDrawable() == null) {
+                anim.cancel();
+                return;
+            }
+            float currentScale = (float) anim.getAnimatedValue();
+            float ratio = currentScale / startScale;
+            matrix.set(startMatrix);
+            matrix.postScale(ratio, ratio, focusX, focusY);
+            setImageMatrix(matrix);
+            constrain();
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (zoomAnimator == animation) zoomAnimator = null;
+                if (!cancelled) remember();
+            }
+        });
+        zoomAnimator = animator;
+        animator.start();
+    }
+
     private void init(Context context) {
         setScaleType(ScaleType.MATRIX);
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScaleBegin(ScaleGestureDetector detector) {
+                cancelZoomAnimation();
+                return true;
+            }
+
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
                 float factor = detector.getScaleFactor();
@@ -80,6 +139,7 @@ public class ZoomImageView extends ImageView {
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (e2.getPointerCount() > 1 || scaleDetector.isInProgress()) return false;
+                cancelZoomAnimation();
                 matrix.postTranslate(-dx, -dy);
                 setImageMatrix(matrix);
                 constrain();
@@ -88,13 +148,14 @@ public class ZoomImageView extends ImageView {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
+                Drawable d = getDrawable();
+                if (!ready || d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0) return false;
                 matrix.getValues(values);
                 float current = values[Matrix.MSCALE_X];
-                float target = current > baseScale * 1.3f ? baseScale : Math.min(maxScale,Math.max(baseScale * 2.6f,(float)getWidth()/getDrawable().getIntrinsicWidth()));
-                float factor = target / current;
-                matrix.postScale(factor, factor, e.getX(), e.getY());
-                setImageMatrix(matrix);
-                constrain();
+                float target = current > baseScale * 1.3f
+                        ? baseScale
+                        : Math.min(maxScale, Math.max(baseScale * DOUBLE_TAP_ZOOM, (float) getWidth() / d.getIntrinsicWidth()));
+                animateZoomTo(target, e.getX(), e.getY());
                 return true;
             }
 
@@ -143,6 +204,7 @@ public class ZoomImageView extends ImageView {
 
     /** Upgrade a preview without resetting a zoom or pan made while decoding. */
     public void replaceDrawablePreservingViewport(Drawable drawable){
+        cancelZoomAnimation();
         float zoom=1,x=.5f,y=.5f;boolean preserve=ready&&getDrawable()!=null;
         if(preserve){
             Matrix inverse=new Matrix();preserve=matrix.invert(inverse);
@@ -161,7 +223,14 @@ public class ZoomImageView extends ImageView {
         resetMatrix();
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelZoomAnimation();
+        super.onDetachedFromWindow();
+    }
+
     public void resetMatrix() {
+        cancelZoomAnimation();
         ready = false;
         Drawable d = getDrawable();
         if (d == null || getWidth() == 0 || getHeight() == 0) return;
@@ -226,7 +295,7 @@ public class ZoomImageView extends ImageView {
         if(event.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)gestureDetector.setIsLongpressEnabled(false);
         scaleDetector.onTouchEvent(event);
         gestureDetector.onTouchEvent(event);
-        if(event.getActionMasked()==MotionEvent.ACTION_UP)remember();
+        if(event.getActionMasked()==MotionEvent.ACTION_UP&&zoomAnimator==null)remember();
         return true;
     }
 

@@ -159,8 +159,12 @@ public final class TiledDrawable extends Drawable implements AutoCloseable {
 
     @Override public void close(){
         closed=true;main.removeCallbacksAndMessages(this);if(future!=null){future.cancel(false);workers.remove((Runnable)future);}
-        Bitmap oldTile=tile;tile=null;tileRect=null;
-        if(oldTile!=null&&!oldTile.isRecycled())oldTile.recycle();
+        Runnable recycleTile=()->{
+            Bitmap oldTile=tile;tile=null;tileRect=null;
+            if(oldTile!=null&&!oldTile.isRecycled())oldTile.recycle();
+        };
+        if(Looper.myLooper()==Looper.getMainLooper())recycleTile.run();
+        else main.post(recycleTile);
         workers.execute(()->{synchronized(decoder){if(!decoder.isRecycled())decoder.recycle();try{descriptor.close();}catch(Exception ignored){}}});
     }
 }

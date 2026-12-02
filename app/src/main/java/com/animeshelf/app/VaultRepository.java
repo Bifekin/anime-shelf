@@ -158,6 +158,24 @@ final class VaultRepository implements AutoCloseable {
         return assets;
     }
 
+    synchronized List<JSONObject> assetsView() throws Exception {
+        requireOpen();
+        JSONArray rows = index.getJSONArray("assets");
+        List<JSONObject> view = new ArrayList<>(rows.length());
+        for (int i = 0; i < rows.length(); i++) view.add(shallowCopy(rows.getJSONObject(i)));
+        return Collections.unmodifiableList(view);
+    }
+
+    private static JSONObject shallowCopy(JSONObject source) throws JSONException {
+        JSONObject copy = new JSONObject();
+        Iterator<String> keys = source.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            copy.put(key, source.get(key));
+        }
+        return copy;
+    }
+
     boolean fallback() { return fallback; }
 
     synchronized VaultRepository reopenCopy(VaultFiles copy) throws Exception {
@@ -238,6 +256,7 @@ final class VaultRepository implements AutoCloseable {
                     prior.put(movesForAsset.getString(i),asset);
                 locations.computeIfAbsent(VaultMove.location(asset),key->new ArrayList<>()).add(asset);
             }
+            VaultMove.DirectoryIndex directoryIndex=new VaultMove.DirectoryIndex();
             Map<String,String> verified=new LinkedHashMap<>();
             boolean changed=false;
             long addedAt=System.currentTimeMillis();
@@ -247,7 +266,7 @@ final class VaultRepository implements AutoCloseable {
                 try{
                     JSONObject asset=prior.get(entry.id());
                     if(asset==null){
-                        asset=VaultMove.prepare(context,entry.source(),locations.get(VaultMove.location(entry.source())));
+                        asset=VaultMove.prepare(context,entry.source(),locations.get(VaultMove.location(entry.source())),directoryIndex);
                         if(asset==null){
                             asset=storeAsset(entry.source(),addedAt);
                             rows.add(asset);
@@ -427,7 +446,7 @@ final class VaultRepository implements AutoCloseable {
 
     synchronized Set<String> snapshotFiles() throws Exception {
         Set<String> names = new LinkedHashSet<>();
-        for (JSONObject asset : assets()) {
+        for (JSONObject asset : assetsView()) {
             String assetId = asset.getString("id");
             JSONObject primary = asset.getJSONObject("primary");
             readObject(assetId, "primary", primary, null);
@@ -453,7 +472,7 @@ final class VaultRepository implements AutoCloseable {
 
     synchronized String health() throws Exception {
         int complete = 0, xmp = 0, absent = 0, unverified = 0, orphan = 0, damaged = 0;
-        List<JSONObject> assets = assets();
+        List<JSONObject> assets = assetsView();
         for (JSONObject asset : assets) {
             String state = asset.getString("status");
             if ("ORPHAN".equals(state)) orphan++;

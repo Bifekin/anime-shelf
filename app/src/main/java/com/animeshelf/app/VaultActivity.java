@@ -19,11 +19,15 @@ import org.json.*;
 /** Secure UI for the external vault.  */
 public final class VaultActivity extends BaseGalleryActivity {
     private static final int IMPORT_PAGE_SIZE = 40;
+    private static final long MEMORY_PREVIEW_LIMIT = 16L * 1024 * 1024;
+    private static final int ASYNC_VIEW_THRESHOLD = 200;
     private static final int CREATE=101, OPEN=102, FOLDER=103, BACKUP=106,
             ARCHIVE=107, ARCHIVE_TARGET=108, EXPORT=109, ORIGINAL=112;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private final ThreadPoolExecutor previews = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(24), new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ExecutorService viewSorter = Executors.newSingleThreadExecutor();
+    private volatile long viewGeneration;
     private final LruCache<String,Bitmap> thumbnails = new LruCache<String,Bitmap>(12*1024*1024) {
         @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
     };
@@ -37,10 +41,21 @@ public final class VaultActivity extends BaseGalleryActivity {
     private boolean groupedByAdded;
     private String resumeMove,shownMove;
     private TextView moveStatus;
+    private TextView progressNote;
+    private String progressText="";
     private final android.os.Handler moveHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable movePoll=new Runnable(){public void run(){
         if(foreground&&!isFinishing()){showMoveProgress();moveHandler.postDelayed(this,1000);}
     }};
+    private boolean screenOffRegistered;
+    private final BroadcastReceiver screenOffReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(!Intent.ACTION_SCREEN_OFF.equals(intent==null?null:intent.getAction()))return;
+            picker=0;
+            if(busy)lockAfterWork=true;
+            lock();
+        }
+    };
     private TextView empty;
     private View sort;
     private MediaBrowseUi browse;
@@ -57,6 +72,19 @@ public final class VaultActivity extends BaseGalleryActivity {
     private List<JSONObject> assets=Collections.emptyList(), rows = Collections.emptyList(), exporting = Collections.emptyList();
     private final Set<String> selected = new LinkedHashSet<>();
 
+    private interface ProgressJob<T> { T run(Consumer<String> progress) throws Exception; }
+    private record SortEntry(JSONObject asset, String id, String name, long added, long modified, long size) {}
+
+    private static final class WipeableByteArrayOutputStream extends ByteArrayOutputStream {
+        WipeableByteArrayOutputStream(int size) { super(size); }
+        byte[] rawBuffer() { return buf; }
+        int rawCount() { return count; }
+        void wipe() {
+            Arrays.fill(buf, (byte) 0);
+            count = 0;
+        }
+    }
+
     static void fromGallery(Activity activity, List<Long> ids) {
         if (!ids.isEmpty()) activity.startActivity(new Intent(activity, VaultActivity.class)
                 .putExtra("selection", SelectionStore.save(activity, ids)));
@@ -66,6 +94,10 @@ public final class VaultActivity extends BaseGalleryActivity {
         Ui.prepare(this);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        IntentFilter screenOffFilter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(screenOffReceiver,screenOffFilter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOffReceiver,screenOffFilter);
+        screenOffRegistered=true;
         gallerySelection = state == null ? getIntent().getStringExtra("selection") : state.getString("selection");
         picker = state == null ? 0 : state.getInt("picker");
         resumeMove=state==null?getIntent().getStringExtra(VaultMoveJobs.EXTRA):state.getString(VaultMoveJobs.EXTRA);
@@ -102,7 +134,16 @@ public final class VaultActivity extends BaseGalleryActivity {
         }
         super.onStop();
     }
-    @Override protected void onDestroy() { lock(); previews.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if(screenOffRegistered){
+            try{unregisterReceiver(screenOffReceiver);}catch(IllegalArgumentException ignored){}
+            screenOffRegistered=false;
+        }
+        lock();
+        previews.shutdownNow();
+        viewSorter.shutdownNow();
+        super.onDestroy();
+    }
     @Override public void onBackPressed() {
         if (!selected.isEmpty()) clearSelection();
         else if(browse!=null&&browse.expanded())browse.toggle();
@@ -110,6 +151,7 @@ public final class VaultActivity extends BaseGalleryActivity {
     }
 
     private void lock() {
+        viewGeneration++;
         VaultRepository old = vault;
         vault = null;
         assets = Collections.emptyList();
@@ -118,6 +160,8 @@ public final class VaultActivity extends BaseGalleryActivity {
         rowIds=Collections.emptyList();
         filename="";
         searchExpanded=false;
+        progressText="";
+        progressNote=null;
         exporting = Collections.emptyList();
         selected.clear();
         restoring = null;
@@ -135,6 +179,7 @@ public final class VaultActivity extends BaseGalleryActivity {
         page.removeAllViews();
         grid = null;
         sort=null;
+        progressNote=null;
         LinearLayout bar = SettingsUi.toolbar(this, "加密保险箱");
         back = (ImageButton)bar.getChildAt(0);
         back.setOnClickListener(v -> onBackPressed());
@@ -147,7 +192,8 @@ public final class VaultActivity extends BaseGalleryActivity {
         showMoveProgress();
         updateSelection();
         if (busy) {
-            page.addView(SettingsUi.note(this, "正在处理并验证数据…"));
+            progressNote = SettingsUi.note(this, progressText.isEmpty() ? "正在处理并验证数据…" : progressText);
+            page.addView(progressNote);
             return;
         }
         ImageButton more=ToolbarIcons.button(this,"more","保险箱操作",()->{});
@@ -615,21 +661,23 @@ public final class VaultActivity extends BaseGalleryActivity {
         show(new AlertDialog.Builder(this).setTitle("永久清理源文件")
                 .setMessage("将再次用恢复凭证独立打开保险箱，并核对这些源文件的原始内容。只有校验通过且关联明确的 "
                         +sources.size()+" 张图片及随行 XMP 才会从源目录删除。此操作不清除其他设备或云端的副本。")
-                .setPositiveButton("验证并清理",(dialog,which)->credentials("验证恢复凭证",(secret,code)->work(()->{
+                .setPositiveButton("验证并清理",(dialog,which)->credentials("验证恢复凭证",(secret,code)->work(progress->{
                     try(VaultRepository recovered=VaultRepository.open(current.files,secret,code)){
                         if(recovered.fallback())throw new IOException("保险箱已回退，未删除源文件");
                         Map<String,JSONObject> assets=new HashMap<>();
-                        for(JSONObject row:recovered.assets())assets.put(row.getString("id"),row);
-                        int done=0;
+                        for(JSONObject row:recovered.assetsView())assets.put(row.getString("id"),row);
+                        int done=0,processed=0,total=sources.size();
                         List<String> problems=new ArrayList<>();
+                        progress.accept("已处理 0 / "+total);
                         for(VaultRepository.Source source:sources){
                             try{
                                 JSONObject asset=assets.get(source.committedAsset);
                                 if(asset==null)throw new IOException("未找到已提交资产，未删除");
                                 VaultSources.cleanVerifiedOriginal(this,recovered,source,asset);done++;
                             }catch(Exception error){if(problems.size()<8)problems.add(source.name+" · "+SidecarManager.message(error));}
+                            progress.accept("已处理 "+(++processed)+" / "+total);
                         }
-                        return "已清理 "+done+" / "+sources.size()+" 组。"+(problems.isEmpty()?"":"\n\n"+String.join("\n",problems));
+                        return "已清理 "+done+" / "+total+" 组。"+(problems.isEmpty()?"":"\n\n"+String.join("\n",problems));
                     }finally{Arrays.fill(secret,'\0');}
                 },report->{cleanupSources=Collections.emptyList();message("源文件清理结果",report);})))
                 .setNegativeButton("取消",null));
@@ -697,14 +745,17 @@ public final class VaultActivity extends BaseGalleryActivity {
         List<JSONObject> assets = exporting;
         exporting = Collections.emptyList();
         if (current == null || assets.isEmpty()) throw new IOException("请重新选择要导出的图片");
-        work(() -> {
-            int ok = 0;
+        work(progress -> {
+            VaultExport.Session session = VaultExport.session(current, directory);
+            int ok = 0, processed = 0, total = assets.size();
             List<String> problems = new ArrayList<>();
+            progress.accept("已处理 0 / " + total);
             for (JSONObject asset : assets) {
-                try { VaultExport.write(current, asset, directory); ok++; }
+                try { session.write(asset); ok++; }
                 catch (Exception error) { if (problems.size() < 8) problems.add(asset.optString("name") + " · " + SidecarManager.message(error)); }
+                progress.accept("已处理 " + (++processed) + " / " + total);
             }
-            return "已校验 " + ok + " / " + assets.size() + " 项" + (problems.isEmpty() ? "" : "\n\n" + String.join("\n", problems));
+            return "已校验 " + ok + " / " + total + " 项" + (problems.isEmpty() ? "" : "\n\n" + String.join("\n", problems));
         }, report -> message("导出结果", report));
     }
 
@@ -795,9 +846,25 @@ public final class VaultActivity extends BaseGalleryActivity {
 
     private Bitmap decode(VaultRepository current, JSONObject asset, int bound) {
         File file = null;
+        WipeableByteArrayOutputStream memoryBuffer = null;
         try {
             JSONObject reference = asset.getJSONObject("primary");
-            if ("ORPHAN".equals(asset.optString("status")) || reference.getLong("length") > 96L * 1024 * 1024) return null;
+            long length = reference.getLong("length");
+            if ("ORPHAN".equals(asset.optString("status")) || length > 96L * 1024 * 1024) return null;
+            if (length <= MEMORY_PREVIEW_LIMIT) {
+                memoryBuffer = new WipeableByteArrayOutputStream((int) Math.max(0L, length));
+                current.readObject(asset.getString("id"), "primary", reference, memoryBuffer);
+                byte[] plain = memoryBuffer.rawBuffer();
+                int plainLen = memoryBuffer.rawCount();
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(plain, 0, plainLen, options);
+                if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+                options.inSampleSize = 1;
+                while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > bound * 2) options.inSampleSize *= 2;
+                options.inJustDecodeBounds = false;
+                return BitmapFactory.decodeByteArray(plain, 0, plainLen, options);
+            }
             file = File.createTempFile("vault-preview-", ".tmp", getCacheDir());
             try (OutputStream out = new FileOutputStream(file)) { current.readObject(asset.getString("id"), "primary", reference, out); }
             BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
@@ -808,7 +875,10 @@ public final class VaultActivity extends BaseGalleryActivity {
             options.inJustDecodeBounds = false;
             return BitmapFactory.decodeFile(file.getPath(), options);
         } catch (Exception | OutOfMemoryError unavailable) { return null; }
-        finally { if (file != null) file.delete(); }
+        finally {
+            if (memoryBuffer != null) memoryBuffer.wipe();
+            if (file != null) file.delete();
+        }
     }
 
     private final class VaultGrid extends ListView {
@@ -992,7 +1062,7 @@ public final class VaultActivity extends BaseGalleryActivity {
     }
 
     private void refresh() {
-        try { assets = vault == null ? Collections.emptyList() : vault.assets(); }
+        try { assets = vault == null ? Collections.emptyList() : vault.assetsView(); }
         catch (Exception unavailable) { assets = Collections.emptyList(); }
         render();
     }
@@ -1019,20 +1089,99 @@ public final class VaultActivity extends BaseGalleryActivity {
         grid.finishRange();
         SharedPreferences prefs=getSharedPreferences("display",0);
         String sort=prefs.getString("vaultSort","added");
-        rows=filterAndSort(assets,filename,sort,prefs.getBoolean("vaultAscending",false));
-        rowIds=new ArrayList<>(rows.size());
-        for(JSONObject asset:rows)rowIds.add(asset.optString("id"));
+        boolean ascending=prefs.getBoolean("vaultAscending",false);
+        int cols=columns();
+        TimeZone zone=TimeZone.getDefault();
+        String query=filename;
+        List<JSONObject> snapshot=assets;
+        VaultRepository current=vault;
+        long generation=++viewGeneration;
+        if(snapshot.size()<=ASYNC_VIEW_THRESHOLD){
+            List<JSONObject> sorted=filterAndSort(snapshot,query,sort,ascending);
+            List<String> ids=new ArrayList<>(sorted.size());
+            for(JSONObject asset:sorted)ids.add(asset.optString("id"));
+            List<MediaSections.Row> builtRows=sections(sorted,sort,cols,zone);
+            commitView(generation,current,snapshot,sort,sorted,ids,builtRows);
+            return;
+        }
+        if(viewSorter.isShutdown()||isDestroyed())return;
+        List<SortEntry> entries=new ArrayList<>(snapshot.size());
+        for(JSONObject asset:snapshot){
+            JSONObject primary=asset.optJSONObject("primary");
+            entries.add(new SortEntry(
+                    asset,
+                    asset.optString("id"),
+                    asset.optString("name"),
+                    asset.optLong("added"),
+                    asset.optLong("modified"),
+                    primary==null?0L:primary.optLong("length")));
+        }
+        viewSorter.execute(()->{
+            if(generation!=viewGeneration)return;
+            List<SortEntry> ordered=filterAndSortEntries(entries,query,sort,ascending);
+            if(generation!=viewGeneration)return;
+            List<JSONObject> sorted=new ArrayList<>(ordered.size());
+            List<String> ids=new ArrayList<>(ordered.size());
+            List<Models.MediaItem> display=new ArrayList<>(ordered.size());
+            boolean byAdded="added".equals(sort);
+            for(SortEntry entry:ordered){
+                sorted.add(entry.asset);
+                ids.add(entry.id);
+                Models.MediaItem item=new Models.MediaItem();
+                item.name=entry.name;
+                item.dateModified=byAdded?entry.added:entry.modified;
+                item.size=entry.size;
+                display.add(item);
+            }
+            String groupingSort="name".equals(sort)||"size".equals(sort)?sort:"modified";
+            List<MediaSections.Row> builtRows=MediaSections.rows(display,cols,"day",groupingSort,1,Collections.emptyMap(),zone);
+            if(generation!=viewGeneration)return;
+            runOnUiThread(()->commitView(generation,current,snapshot,sort,sorted,ids,builtRows));
+        });
+    }
+
+    private void commitView(long generation,VaultRepository current,List<JSONObject> snapshot,String sort,
+                            List<JSONObject> sorted,List<String> ids,List<MediaSections.Row> builtRows){
+        if(generation!=viewGeneration||grid==null||vault!=current||isDestroyed()||isFinishing())return;
+        rows=sorted;
+        rowIds=ids;
         groupedByAdded="added".equals(sort);
-        gridRows=sections(rows,sort,columns(),TimeZone.getDefault());
-        if (!selected.isEmpty()) {
-            Set<String> present = new HashSet<>();
-            for (JSONObject row : rows) present.add(row.optString("id"));
+        gridRows=builtRows;
+        if(!selected.isEmpty()){
+            Set<String> present=new HashSet<>(ids);
             selected.retainAll(present);
         }
-        empty.setText(assets.isEmpty()?"":"没有匹配的媒体");
+        empty.setText(snapshot.isEmpty()?"":"没有匹配的媒体");
         empty.setVisibility(rows.isEmpty()?View.VISIBLE:View.GONE);
         ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
         updateSelection();
+    }
+
+    private static List<SortEntry> filterAndSortEntries(List<SortEntry> entries,String filename,String field,boolean ascending){
+        String search=filename.trim().toLowerCase(Locale.ROOT);
+        List<SortEntry> result=new ArrayList<>();
+        Map<SortEntry,String> names=new IdentityHashMap<>();
+        for(SortEntry entry:entries){
+            if(entry.name.toLowerCase(Locale.ROOT).contains(search)){
+                result.add(entry);
+                names.put(entry,NaturalNames.key(entry.name));
+            }
+        }
+        Comparator<SortEntry> name=Comparator.comparing(names::get);
+        Comparator<SortEntry> order;
+        switch(field){
+            case "added":order=Comparator.comparingLong(entry->entry.added);break;
+            case "name":order=Comparator.<SortEntry,String>comparing(entry->MediaSections.prefix(entry.name,1)).thenComparing(name);break;
+            case "size":order=Comparator.comparingLong(entry->entry.size);break;
+            default:order=Comparator.comparingLong(entry->entry.modified);break;
+        }
+        if(!ascending)order=order.reversed();
+        if("modified".equals(field)||"added".equals(field)){
+            boolean byAdded="added".equals(field);
+            order=Comparator.<SortEntry,Boolean>comparing(entry->(byAdded?entry.added:entry.modified)<=0).thenComparing(order);
+        }
+        result.sort(order.thenComparing(name).thenComparing(entry->entry.id));
+        return result;
     }
 
     static List<JSONObject> filterAndSort(List<JSONObject> assets,String filename,String field,boolean ascending){
@@ -1062,16 +1211,28 @@ public final class VaultActivity extends BaseGalleryActivity {
     }
 
     private <T> void work(TaskUi.Load<T> job, Consumer<T> done) {
+        work(progress -> job.run(), done);
+    }
+
+    private <T> void work(ProgressJob<T> job, Consumer<T> done) {
         if (busy) return;
-        busy = true; render();
+        busy = true;
+        progressText = "";
+        render();
         WORK.execute(() -> {
             T result = null;
             Exception failure = null;
-            try { result = job.run(); } catch (Exception error) { failure = error; }
+            Consumer<String> reporter = text -> runOnUiThread(() -> {
+                if (!busy || isDestroyed() || isFinishing()) return;
+                progressText = text == null ? "" : text;
+                if (progressNote != null) progressNote.setText(progressText.isEmpty() ? "正在处理并验证数据…" : progressText);
+            });
+            try { result = job.run(reporter); } catch (Exception error) { failure = error; }
             T value = result;
             Exception error = failure;
             runOnUiThread(() -> {
                 busy = false;
+                progressText = "";
                 if (isDestroyed() || isFinishing() || lockAfterWork) {
                     lockAfterWork = false;
                     if (value instanceof AutoCloseable) WORK.execute(() -> {

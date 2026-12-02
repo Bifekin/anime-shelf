@@ -18,7 +18,7 @@
     <color name="settings_secondary">#94A3B8</color>
     <color name="tag_outline">#64748B</color>
     <color name="tag_state_text">#CBD5E1</color>
-    <color name="tag_partial_fill">#334155</color>
+    <color name="tag_partial_fill">#3E4044</color>
     <color name="tag_selected_fill">#3B4CC0</color>
     <color name="tag_selected_dash">#C7D2FE</color>
 </resources>

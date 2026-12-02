@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.app.*;
+import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -8,6 +9,8 @@ import java.util.function.LongConsumer;
 
 /** Shared thumbnail surface for previewing, confirming, rejecting and undoing labels. */
 final class AssistImageSheet {
+    private static final int HIGH_CONFIDENCE=204;
+    private static final int FILTER_ALL=0, FILTER_UNLABELED=1, FILTER_SELECTED=2;
     final Activity activity;
     final List<Models.MediaItem> images;
     final Set<Long> checked;
@@ -22,20 +25,32 @@ final class AssistImageSheet {
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
+    private final List<Models.MediaItem> visible=new ArrayList<>();
+    private final HorizontalScrollView quickBar;
+    private final LinearLayout quickActions;
+    private int filterMode=FILTER_ALL;
+    private boolean quickBuilt;
+    private TextView filterUnlabeledButton,filterSelectedButton;
     AssistImageSheet(Activity activity,String title,List<Models.MediaItem> images,Set<Long> checked,LongConsumer preview){
         this.activity=activity;this.images=images;this.checked=checked;
+        this.visible.addAll(images);
         if(checked!=null){Set<Long> valid=new HashSet<>();for(Models.MediaItem image:images)valid.add(image.id);checked.retainAll(valid);}
         body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8));
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading=Ui.title(activity,title,18);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton close=ToolbarIcons.button(activity,"close","关闭核对窗口",()->{});header.addView(close);body.addView(header);
         count=Ui.muted(activity,"");count.setPadding(0,Ui.dp(activity,4),0,Ui.dp(activity,8));body.addView(count);
+        quickBar=new HorizontalScrollView(activity);quickBar.setHorizontalScrollBarEnabled(false);quickBar.setVisibility(View.GONE);
+        quickBar.setPadding(0,0,0,Ui.dp(activity,6));
+        quickActions=new LinearLayout(activity);quickActions.setOrientation(LinearLayout.HORIZONTAL);quickActions.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.addView(quickActions,new FrameLayout.LayoutParams(-2,-2));
+        body.addView(quickBar,new LinearLayout.LayoutParams(-1,-2));
         grid=new GridView(activity);grid.setNumColumns(3);grid.setHorizontalSpacing(Ui.dp(activity,3));grid.setVerticalSpacing(Ui.dp(activity,3));
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);body.addView(actions);
         dialog=new AlertDialog.Builder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
         BaseAdapter adapter=new BaseAdapter(){
-            public int getCount(){return images.size();}public Models.MediaItem getItem(int position){return images.get(position);}public long getItemId(int position){return getItem(position).id;}
+            public int getCount(){return visible.size();}public Models.MediaItem getItem(int position){return visible.get(position);}public long getItemId(int position){return getItem(position).id;}
             public View getView(int position,View recycled,ViewGroup parent){
                 FrameLayout tile=(FrameLayout)recycled;
                 if(tile==null){
@@ -84,12 +99,110 @@ final class AssistImageSheet {
         checked.clear();
         Set<Long> ids=new HashSet<>(selected);
         for(Models.MediaItem item:images)if(ids.contains(item.id))checked.add(item.id);
+        if(filterMode==FILTER_SELECTED)applyFilter();
         updateChecks();
     }
 
     private void updateChecks(){
         ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
         sync();
+    }
+
+    private boolean hasHighConfidence(){
+        if(scores.isEmpty())return false;
+        for(Models.MediaItem item:images){
+            Integer raw=scores.get(item.id);
+            if(raw!=null&&raw>=HIGH_CONFIDENCE)return true;
+        }
+        return false;
+    }
+
+    private void buildQuickActions(){
+        if(quickBuilt)return;
+        quickBuilt=true;
+        if(checked==null||images.size()<=1){
+            quickBar.setVisibility(View.GONE);
+            return;
+        }
+        quickBar.setVisibility(View.VISIBLE);
+        quickChip("全选",()->selectVisible(true));
+        quickChip("清空",()->selectVisible(false));
+        if(hasHighConfidence())quickChip("高置信",this::selectHighConfidence);
+        if(!existing.isEmpty())filterUnlabeledButton=quickChip("仅未标",()->toggleFilter(FILTER_UNLABELED));
+        filterSelectedButton=quickChip("仅已选",()->toggleFilter(FILTER_SELECTED));
+        updateFilterChips();
+    }
+
+    private TextView quickChip(String label,Runnable onClick){
+        TextView chip=new TextView(activity);
+        chip.setText(label);
+        chip.setTextSize(12);
+        chip.setSingleLine(true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setContentDescription(label);
+        chip.setMinHeight(Ui.dp(activity,32));
+        chip.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
+        styleChip(chip,false);
+        chip.setOnClickListener(v->onClick.run());
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2);
+        params.rightMargin=Ui.dp(activity,6);
+        quickActions.addView(chip,params);
+        return chip;
+    }
+
+    private void styleChip(TextView chip,boolean active){
+        GradientDrawable bg=new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(activity,14));
+        bg.setColor(activity.getColor(active?R.color.toolbar:R.color.surface2));
+        chip.setBackground(bg);
+        chip.setTextColor(active?0xffffffff:activity.getColor(R.color.dialog_action));
+    }
+
+    private void selectVisible(boolean selectAll){
+        if(checked==null)return;
+        if(selectAll){
+            for(Models.MediaItem item:visible)checked.add(item.id);
+        }else if(filterMode==FILTER_ALL){
+            checked.clear();
+        }else{
+            for(Models.MediaItem item:visible)checked.remove(item.id);
+        }
+        if(filterMode==FILTER_SELECTED)applyFilter();
+        updateChecks();
+    }
+
+    private void selectHighConfidence(){
+        if(checked==null||scores.isEmpty())return;
+        checked.clear();
+        for(Models.MediaItem item:images){
+            Integer raw=scores.get(item.id);
+            if(raw!=null&&raw>=HIGH_CONFIDENCE)checked.add(item.id);
+        }
+        if(filterMode!=FILTER_ALL)applyFilter();
+        updateChecks();
+    }
+
+    private void toggleFilter(int mode){
+        filterMode=filterMode==mode?FILTER_ALL:mode;
+        applyFilter();
+        updateFilterChips();
+        updateChecks();
+    }
+
+    private void applyFilter(){
+        visible.clear();
+        for(Models.MediaItem item:images){
+            if(filterMode==FILTER_UNLABELED&&existing.contains(item.id))continue;
+            if(filterMode==FILTER_SELECTED&&(checked==null||!checked.contains(item.id)))continue;
+            visible.add(item);
+        }
+    }
+
+    private void updateFilterChips(){
+        if(filterUnlabeledButton!=null)styleChip(filterUnlabeledButton,filterMode==FILTER_UNLABELED);
+        if(filterSelectedButton!=null)styleChip(filterSelectedButton,filterMode==FILTER_SELECTED);
     }
 
     AssistImageSheet editInViewer(LongConsumer open){
@@ -102,7 +215,9 @@ final class AssistImageSheet {
     AssistImageSheet popup(String label,java.util.function.Consumer<View> callback){attached.add(labels.size());labels.add(label);callbacks.add(callback);return this;}
     AssistImageSheet details(String text){
         ScrollView scroll=new ScrollView(activity);TextView description=Ui.muted(activity,text);scroll.addView(description);
-        int height=Math.min(110,Math.max(44,text.split("\n").length*18));body.addView(scroll,2,new LinearLayout.LayoutParams(-1,Ui.dp(activity,height)));return this;
+        int height=Math.min(110,Math.max(44,text.split("\n").length*18));
+        int insertAt=body.indexOfChild(quickBar);
+        body.addView(scroll,insertAt>=0?insertAt:2,new LinearLayout.LayoutParams(-1,Ui.dp(activity,height)));return this;
     }
     List<Models.MediaItem> picked(){return picked(false);}
     List<Models.MediaItem> pickedNew(){return picked(true);}
@@ -112,12 +227,17 @@ final class AssistImageSheet {
             if((checked==null||checked.contains(image.id))&&(!onlyNew||!existing.contains(image.id)))selected.add(image);
         return selected;
     }
-    void sync(){count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
-            +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
-            +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));}
+    void sync(){
+        String filtered=filterMode==FILTER_ALL?"":" · 显示 "+visible.size()+" 张";
+        count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
+                +filtered
+                +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
+                +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));
+    }
     AlertDialog show(){return show(navigation);}
     AlertDialog show(AssistDialogs.Navigator parent){
         navigation=parent;
+        buildQuickActions();
         for(int i=0;i<labels.size();i++){int index=i;Button button=AssistDialogs.button(activity,labels.get(i));
             actions.addView(button,new LinearLayout.LayoutParams(0,-2,1));
             button.setOnClickListener(v->{if(!attached.contains(index))dialog.dismiss();callbacks.get(index).accept(v);});

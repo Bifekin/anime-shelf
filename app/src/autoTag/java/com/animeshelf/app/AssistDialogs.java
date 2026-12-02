@@ -35,8 +35,18 @@ final class AssistDialogs {
         int width=Ui.dp(activity,Math.min(activity.getResources().getConfiguration().screenWidthDp-72,592));
         int cap=Ui.dp(activity,Math.round(activity.getResources().getConfiguration().screenHeightDp*maximum)),height=0;
         ListAdapter adapter=list.getAdapter();View recycled=null;
-        if(adapter!=null)for(int n=0;n<adapter.getCount()&&height<cap;n++){
-            recycled=adapter.getView(n,recycled,list);recycled.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));height+=recycled.getMeasuredHeight()+list.getDividerHeight();
+        if(adapter!=null){
+            int total=adapter.getCount();
+            int sample=Math.min(total,12);
+            for(int n=0;n<sample&&height<cap;n++){
+                recycled=adapter.getView(n,recycled,list);
+                recycled.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+                height+=recycled.getMeasuredHeight()+list.getDividerHeight();
+            }
+            if(total>sample&&sample>0&&height<cap){
+                int avg=Math.max(1,height/sample);
+                height=Math.min(cap,avg*total);
+            }
         }
         fit(activity,dialog,list,Math.max(Ui.dp(activity,48),height),maximum);
     }
@@ -71,25 +81,77 @@ final class AssistDialogs {
         nav.push(dialog);dialog.getButton(-1).setOnClickListener(v->{String name=input.getText().toString().trim();if(name.isEmpty()){input.setError("请输入标签名称");return;}saved.accept(dialog,name);});
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
+
+    private static final class SearchListAdapter extends BaseAdapter {
+        private final LayoutInflater inflater;
+        private List<String> items=Collections.emptyList();
+        SearchListAdapter(Activity activity){inflater=LayoutInflater.from(activity);}
+        void submit(List<String> labels){items=labels;notifyDataSetChanged();}
+        @Override public int getCount(){return items.size();}
+        @Override public String getItem(int position){return items.get(position);}
+        @Override public long getItemId(int position){return position;}
+        @Override public View getView(int position,View convertView,ViewGroup parent){
+            TextView tv=(TextView)(convertView!=null?convertView:inflater.inflate(android.R.layout.simple_list_item_1,parent,false));
+            tv.setText(items.get(position));
+            return tv;
+        }
+    }
+
     static <T> AlertDialog search(Activity activity,Navigator nav,String title,String hint,List<T> values,Function<T,String> name,Consumer<T> picked){
         if(!nav.active())return null;
         LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,16),0,Ui.dp(activity,16),Ui.dp(activity,4));
         if(hint!=null&&!hint.isEmpty()){TextView note=Ui.muted(activity,hint);note.setPadding(0,0,0,Ui.dp(activity,8));body.addView(note);}
         EditText query=TagUi.field(activity,"搜索");body.addView(query);
-        ListView list=new ListView(activity);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        TextView countLabel=Ui.muted(activity,"");
+        countLabel.setPadding(Ui.dp(activity,4),Ui.dp(activity,2),Ui.dp(activity,4),Ui.dp(activity,4));
+        body.addView(countLabel);
+        ListView list=new ListView(activity);
+        list.setFastScrollEnabled(true);
+        SearchListAdapter adapter=new SearchListAdapter(activity);
+        list.setAdapter(adapter);
+        body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(title).setView(body).setNegativeButton("取消",null).create();
         List<T> visible=new ArrayList<>();java.util.concurrent.atomic.AtomicInteger generation=new java.util.concurrent.atomic.AtomicInteger();
         Runnable filter=()->{
             String text=query.getText().toString().trim().toLowerCase(Locale.ROOT);int request=generation.incrementAndGet();
             Runnable collect=()->{
-                List<T> found=new ArrayList<>();List<String> labels=new ArrayList<>();
-                for(T value:values){if(request!=generation.get())return;String label=name.apply(value);if(label.toLowerCase(Locale.ROOT).contains(text)){found.add(value);labels.add(label);if(found.size()>=160)break;}}
-                activity.runOnUiThread(()->{if(dialog.isShowing()&&request==generation.get()){visible.clear();visible.addAll(found);list.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,labels));fitList(activity,dialog,list,.78f);}});
+                List<T> exact=new ArrayList<>(),prefix=new ArrayList<>(),partial=new ArrayList<>();
+                List<String> exactLbl=new ArrayList<>(),prefixLbl=new ArrayList<>(),partialLbl=new ArrayList<>();
+                for(T value:values){
+                    if(request!=generation.get())return;
+                    String label=name.apply(value);
+                    String lower=label.toLowerCase(Locale.ROOT);
+                    if(text.isEmpty()){
+                        partial.add(value);partialLbl.add(label);
+                    }else if(lower.equals(text)){
+                        exact.add(value);exactLbl.add(label);
+                    }else if(lower.startsWith(text)){
+                        prefix.add(value);prefixLbl.add(label);
+                    }else if(lower.contains(text)){
+                        partial.add(value);partialLbl.add(label);
+                    }
+                }
+                List<T> found=new ArrayList<>(exact.size()+prefix.size()+partial.size());
+                List<String> labels=new ArrayList<>(found.size());
+                found.addAll(exact);labels.addAll(exactLbl);
+                found.addAll(prefix);labels.addAll(prefixLbl);
+                found.addAll(partial);labels.addAll(partialLbl);
+                activity.runOnUiThread(()->{
+                    if(dialog.isShowing()&&request==generation.get()){
+                        visible.clear();visible.addAll(found);
+                        adapter.submit(labels);
+                        countLabel.setText(text.isEmpty()?"共 "+found.size()+" 项（可滑动或搜索）":"匹配 "+found.size()+" / "+values.size()+" 项");
+                        fitList(activity,dialog,list,.78f);
+                    }
+                });
             };
-            if(values.size()>1500&&!text.isEmpty()){visible.clear();list.setAdapter(null);TaskUi.worker.execute(collect);}else collect.run();
+            if(values.size()>300){
+                countLabel.setText("正在筛选…");
+                TaskUi.worker.execute(collect);
+            }else collect.run();
         };
         query.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){filter.run();}public void afterTextChanged(android.text.Editable e){}});
-        list.setOnItemClickListener((p,v,pos,id)->picked.accept(visible.get(pos)));
+        list.setOnItemClickListener((p,v,pos,id)->{if(pos>=0&&pos<visible.size())picked.accept(visible.get(pos));});
         nav.push(dialog);filter.run();return dialog;
     }
 }

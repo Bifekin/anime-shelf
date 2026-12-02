@@ -16,11 +16,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -28,11 +30,15 @@ import android.widget.VideoView;
 import java.util.Locale;
 import java.util.function.IntConsumer;
 
-/** Owns the in-window player, audio focus, and the current clip's foreground lifetime. */
+/** Owns the in-window player, audio focus, position memory, and the current clip's foreground lifetime. */
 final class VideoPlayer {
     private static final float[] SPEEDS={.5f,.75f,1f,1.25f,1.5f,2f,2.5f,3f};
+    private static final float[] CYCLE_SPEEDS={.5f,1f,1.5f,2f};
     private static final int TIMELINE_STEPS=1000;
     private static final long CONTROLS_TIMEOUT_MS=3500;
+    private static final int POSITION_CACHE_CAPACITY=64;
+    private static final int RESUME_END_THRESHOLD_MS=3000;
+    private static final LruCache<String,Integer> POSITION_CACHE=new LruCache<>(POSITION_CACHE_CAPACITY);
 
     private final Activity owner;
     final VideoStage stage;
@@ -40,6 +46,7 @@ final class VideoPlayer {
     final ViewerButton center,toggle;
     final LinearLayout controls;
     final TextView speedControl;
+    private PopupMenu speedMenu;
     private float speed=1f,appliedSpeed=1f;
     private final SeekBar seek;
     private final TextView elapsed,duration;
@@ -131,6 +138,7 @@ final class VideoPlayer {
         speedControl.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x40ffffff),null,new android.graphics.drawable.ColorDrawable(Color.WHITE)));
         speedControl.setOnClickListener(v->showSpeeds());
+        speedControl.setOnLongClickListener(v->{cycleSpeed();return true;});
         updateSpeedControl();
         controls.addView(speedControl,new LinearLayout.LayoutParams(Ui.dp(activity,52),Ui.dp(activity,48)));
         stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
@@ -193,6 +201,31 @@ final class VideoPlayer {
         label.setText(format(position));
     }
 
+    static int rememberedPosition(Uri uri){
+        if(uri==null)return 0;
+        Integer saved=POSITION_CACHE.get(uri.toString());
+        return saved==null?0:Math.max(0,saved);
+    }
+
+    static void clearPositionCache(){
+        POSITION_CACHE.evictAll();
+    }
+
+    private static void clearRememberedPosition(Uri uri){
+        if(uri!=null)POSITION_CACHE.remove(uri.toString());
+    }
+
+    private void rememberPosition(){
+        if(source==null)return;
+        String key=source.toString();
+        int current=position();
+        if(ended||current<=0||(length>0&&length-current<=RESUME_END_THRESHOLD_MS)){
+            POSITION_CACHE.remove(key);
+        }else{
+            POSITION_CACHE.put(key,current);
+        }
+    }
+
     void insets(){
         if(stage.getVisibility()!=View.VISIBLE)return;
         View top=owner.findViewById(R.id.viewerToolbar),bottom=owner.findViewById(R.id.viewerBottom);
@@ -207,6 +240,7 @@ final class VideoPlayer {
     }
 
     void bind(Models.MediaItem item,int position,boolean play,Drawable poster){
+        rememberPosition();
         seekPreview.reset(item.width,item.height);
         stage.bindPoster(poster);
         releaseDecoder();
@@ -216,7 +250,8 @@ final class VideoPlayer {
         wantsPlayback=source!=null&&play;
         dragging=failed=ended=false;
         length=0;
-        resumePosition=Math.max(0,position);
+        int restored=position>0?position:rememberedPosition(source);
+        resumePosition=Math.max(0,restored);
         hasStarted=resumePosition>1;
         setControls(source!=null);
         if(source!=null&&foreground)openSource();
@@ -236,6 +271,11 @@ final class VideoPlayer {
             preparedPlayer=player;
             seekTarget=seekInFlight=-1;
             length=Math.max(0,video.getDuration());
+            if(length>0&&resumePosition>0&&length-resumePosition<=RESUME_END_THRESHOLD_MS){
+                resumePosition=0;
+                hasStarted=false;
+                clearRememberedPosition(source);
+            }
             player.setOnSeekCompleteListener(mp->{
                 if(current(token)&&mp==preparedPlayer)completeSeek(token);
             });
@@ -251,6 +291,7 @@ final class VideoPlayer {
             ended=true;
             seekTarget=seekInFlight=-1;
             resumePosition=length;
+            clearRememberedPosition(source);
             wantsPlayback=false;
             releaseFocus();
             setLoading(false);
@@ -270,6 +311,7 @@ final class VideoPlayer {
         video.setOnErrorListener((player,what,extra)->{
             if(!current(token))return true;
             resumePosition=position();
+            rememberPosition();
             wantsPlayback=false;
             failed=true;
             releaseDecoder();
@@ -328,17 +370,19 @@ final class VideoPlayer {
     private void startPlayback(){
         if(!foreground||!prepared){wantsPlayback=false;updateButtons();return;}
         if(!focusHeld){
-            focusHeld=audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            focusHeld=audio==null||audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             if(!focusHeld){
                 wantsPlayback=false;
                 updateButtons();
                 Ui.toast(owner,"暂时无法播放声音，请稍后重试");
                 return;
             }
-            IntentFilter filter=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
-            if(Build.VERSION.SDK_INT>=33)owner.registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);
-            else owner.registerReceiver(noisy,filter);
-            noisyRegistered=true;
+            if(!noisyRegistered){
+                IntentFilter filter=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+                if(Build.VERSION.SDK_INT>=33)owner.registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);
+                else owner.registerReceiver(noisy,filter);
+                noisyRegistered=true;
+            }
         }
         int start=!frameRendered&&seekTarget<0?resumePosition:position();
         if(ended||length>0&&start>=length)seekTo(0);
@@ -347,7 +391,7 @@ final class VideoPlayer {
         hasStarted=true;
         applySpeed();
         if(frameRendered)revealVideo(generation);
-        owner.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(owner.getWindow()!=null)owner.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setControls(true);
     }
 
@@ -360,18 +404,39 @@ final class VideoPlayer {
         speedControl.setContentDescription("播放倍速 "+speedText(speed));
     }
 
+    private void dismissSpeedMenu(){
+        if(speedMenu!=null){
+            speedMenu.dismiss();
+            speedMenu=null;
+        }
+    }
+
     private void showSpeeds(){
-        android.widget.PopupMenu menu=new android.widget.PopupMenu(owner,speedControl);
+        dismissSpeedMenu();
+        PopupMenu menu=new PopupMenu(owner,speedControl);
         for(int i=0;i<SPEEDS.length;i++)
             menu.getMenu().add(0,i,i,speedText(SPEEDS[i])).setCheckable(true).setChecked(SPEEDS[i]==speed);
         menu.getMenu().setGroupCheckable(0,true,true);
         menu.setOnMenuItemClickListener(item->{setSpeed(SPEEDS[item.getItemId()]);return true;});
         handler.removeCallbacks(hideControls);
-        menu.setOnDismissListener(popup->refreshTimers());
+        menu.setOnDismissListener(popup->{if(speedMenu==popup)speedMenu=null;refreshTimers();});
+        speedMenu=menu;
         menu.show();
     }
 
     float speed(){return speed;}
+
+    float cycleSpeed(){
+        float next=CYCLE_SPEEDS[0];
+        for(float option:CYCLE_SPEEDS){
+            if(option>speed+0.001f){
+                next=option;
+                break;
+            }
+        }
+        setSpeed(next);
+        return speed;
+    }
 
     void setSpeed(float requested){
         for(float option:SPEEDS)if(requested==option){
@@ -383,11 +448,11 @@ final class VideoPlayer {
     }
 
     private void applySpeed(){
-        if(preparedPlayer==null||speed==appliedSpeed)return;
+        if(preparedPlayer==null||speed==appliedSpeed||!Float.isFinite(speed)||speed<=0f)return;
         try{
             preparedPlayer.setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(speed).setPitch(1f));
             appliedSpeed=speed;
-        }catch(IllegalStateException|IllegalArgumentException unsupported){
+        }catch(RuntimeException unsupported){
             speed=appliedSpeed;
             updateSpeedControl();
             Ui.toast(owner,"当前视频无法使用该倍速");
@@ -484,15 +549,24 @@ final class VideoPlayer {
     }
 
     private void releaseFocus(){
-        if(focusHeld)owner.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if(noisyRegistered){owner.unregisterReceiver(noisy);noisyRegistered=false;}
-        if(focusHeld){focusHeld=false;audio.abandonAudioFocusRequest(focus);}
+        if(focusHeld&&owner.getWindow()!=null)owner.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(noisyRegistered){
+            try{owner.unregisterReceiver(noisy);}catch(IllegalArgumentException ignored){}
+            finally{noisyRegistered=false;}
+        }
+        if(focusHeld){
+            focusHeld=false;
+            if(audio!=null)audio.abandonAudioFocusRequest(focus);
+        }
     }
 
     private void pause(){
         resumePosition=position();
+        rememberPosition();
         wantsPlayback=false;
-        if(prepared)video.pause();
+        if(prepared){
+            try{video.pause();}catch(IllegalStateException ignored){}
+        }
         releaseFocus();
         if(buffering&&prepared)setLoading(false);
         setControls(true);
@@ -506,29 +580,43 @@ final class VideoPlayer {
     void onPause(){
         finishScrub();
         if(source!=null)pause();
+        else releaseFocus();
         foreground=false;
     }
 
     void onStop(){
         stage.cancelPaging();
-        if(source!=null)releaseDecoder();
+        if(source!=null){
+            rememberPosition();
+            releaseDecoder();
+        }else{
+            releaseFocus();
+        }
     }
 
     private void releaseDecoder(){
+        dismissSpeedMenu();
         finishScrub();
         seekPreview.cancelStill();
         releaseFocus();
         handler.removeCallbacks(tick);
         handler.removeCallbacks(hideControls);
+        if(preparedPlayer!=null){
+            try{preparedPlayer.setOnSeekCompleteListener(null);}catch(IllegalStateException ignored){}
+            preparedPlayer=null;
+        }
         prepared=frameRendered=previewSeek=false;
-        preparedPlayer=null;
         appliedSpeed=1f;
         stage.coverVideo();
         seekTarget=seekInFlight=-1;
         if(opened){
             opened=false;
             generation++;
-            video.pause();
+            video.setOnPreparedListener(null);
+            video.setOnCompletionListener(null);
+            video.setOnInfoListener(null);
+            video.setOnErrorListener(null);
+            try{video.pause();}catch(IllegalStateException ignored){}
             video.suspend();
             video.setVideoURI(null);
         }
@@ -537,6 +625,7 @@ final class VideoPlayer {
 
     void hide(){
         if(stage.getVisibility()==View.GONE)return;
+        rememberPosition();
         source=null;
         wantsPlayback=false;
         stage.bindPoster(null);
@@ -547,7 +636,9 @@ final class VideoPlayer {
     }
 
     void close(){
+        rememberPosition();
         hide();
+        releaseDecoder();
         seekPreview.close();
         handler.removeCallbacksAndMessages(null);
     }

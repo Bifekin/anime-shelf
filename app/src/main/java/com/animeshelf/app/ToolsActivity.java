@@ -62,39 +62,87 @@ public class ToolsActivity extends BaseGalleryActivity {
         java.io.File dir=new java.io.File(getFilesDir(),"crashes");
         java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
         int count=logs==null?0:logs.length;
-        return count==0?"暂无异常或卡顿记录":"已记录 "+count+" 份离线崩溃/卡顿诊断日志";
+        return count==0?"查看诊断摘要，暂无异常或卡顿记录":"已记录 "+count+" 份离线崩溃/卡顿诊断日志";
+    }
+    private long queryCount(android.database.sqlite.SQLiteDatabase sql,String query){
+        try{return android.database.DatabaseUtils.longForQuery(sql,query,null);}
+        catch(Exception ignored){return -1L;}
+    }
+    private long[] thumbnailCacheStats(){
+        long bytes=0L,files=0L;
+        try{
+            java.io.File[] entries=ThumbnailLoader.get(this).disk.listFiles();
+            if(entries!=null){
+                for(java.io.File entry:entries){
+                    if(entry.isFile()){bytes+=entry.length();files++;}
+                }
+            }
+        }catch(Exception ignored){}
+        return new long[]{bytes,files};
+    }
+    String buildDiagnosticSummary(java.io.File[] logs){
+        android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
+        long media=queryCount(sql,"SELECT COUNT(*) FROM media WHERE deleted=0");
+        long trashed=queryCount(sql,"SELECT COUNT(*) FROM media WHERE deleted=1");
+        long tags=queryCount(sql,"SELECT COUNT(*) FROM tags");
+        long albums=queryCount(sql,"SELECT COUNT(*) FROM albums");
+        String vaultTree=getSharedPreferences("vault",0).getString("tree","");
+        String vaultStatus=(vaultTree==null||vaultTree.trim().isEmpty())?"未配置":"已配置（加密锁定）";
+        long[] thumb=thumbnailCacheStats();
+        int logCount=logs==null?0:logs.length;
+        StringBuilder sb=new StringBuilder();
+        sb.append("应用版本：").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
+        sb.append("Schema 版本：").append(AppDatabase.DB_VERSION).append('\n');
+        sb.append("系统环境：Android SDK ").append(Build.VERSION.SDK_INT).append(" (").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(")\n");
+        sb.append("媒体计数：").append(media>=0?media:"未知");
+        if(trashed>0)sb.append("（回收站 ").append(trashed).append("）");
+        sb.append('\n');
+        sb.append("标签 / 相册：").append(tags>=0?tags:"未知").append(" / ").append(albums>=0?albums:"未知").append('\n');
+        sb.append("保险箱：").append(vaultStatus).append('\n');
+        sb.append("缩略图缓存：").append(Ui.size(thumb[0])).append("（").append(thumb[1]).append(" 项）\n");
+        sb.append("崩溃/ANR 日志：").append(logCount).append(" 份");
+        if(logCount>0){
+            sb.append("\n\n最近诊断日志 (").append(logs[0].getName()).append(")：\n");
+            try{
+                byte[] raw=java.nio.file.Files.readAllBytes(logs[0].toPath());
+                String text=GalleryApplication.sanitizeDiagnosticText(new String(raw,java.nio.charset.StandardCharsets.UTF_8));
+                sb.append(text.length()>1400?text.substring(0,1400)+"\n…":text);
+            }catch(Exception e){
+                sb.append("无法读取日志: ").append(e.getMessage());
+            }
+        }
+        return GalleryApplication.sanitizeDiagnosticText(sb.toString());
     }
     private void showDiagnostics(){
-        java.io.File dir=new java.io.File(getFilesDir(),"crashes");
-        java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
-        if(logs==null||logs.length==0){
-            Ui.toast(this,"当前没有异常或 ANR 日志");
-            return;
-        }
-        java.util.Arrays.sort(logs,java.util.Comparator.comparingLong(java.io.File::lastModified).reversed());
-        StringBuilder preview=new StringBuilder();
-        try{
-            byte[] raw=java.nio.file.Files.readAllBytes(logs[0].toPath());
-            String text=new String(raw,java.nio.charset.StandardCharsets.UTF_8);
-            preview.append(text.length()>1800?text.substring(0,1800)+"\n…":text);
-        }catch(Exception e){
-            preview.append("无法读取日志: ").append(e.getMessage());
-        }
-        DisplayOptions.plain(new AlertDialog.Builder(this)
-                .setTitle("最近诊断日志 ("+logs[0].getName()+")")
-                .setMessage(preview.toString())
-                .setPositiveButton("复制日志",(d,w)->{
-                    android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-                    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",preview.toString()));
-                    Ui.toast(this,"已复制到剪贴板");
-                })
-                .setNeutralButton("清空",(d,w)->{
-                    for(java.io.File f:logs)f.delete();
-                    Ui.toast(this,"已清空诊断日志");
-                    home();
-                })
-                .setNegativeButton("关闭",null)
-                .show());
+        TaskUi.worker.execute(()->{
+            java.io.File dir=new java.io.File(getFilesDir(),"crashes");
+            java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
+            boolean hasLogs=logs!=null&&logs.length>0;
+            if(hasLogs){
+                java.util.Arrays.sort(logs,java.util.Comparator.comparingLong(java.io.File::lastModified).reversed());
+            }
+            String summary=buildDiagnosticSummary(logs);
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                AlertDialog.Builder dialog=new AlertDialog.Builder(this)
+                        .setTitle(hasLogs?"诊断与崩溃日志 ("+logs[0].getName()+")":"诊断与崩溃日志")
+                        .setMessage(summary)
+                        .setPositiveButton("复制脱敏诊断摘要",(d,w)->{
+                            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                            if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
+                            Ui.toast(this,"已复制脱敏诊断摘要");
+                        })
+                        .setNegativeButton("关闭",null);
+                if(hasLogs){
+                    dialog.setNeutralButton("清空",(d,w)->{
+                        for(java.io.File f:logs)f.delete();
+                        Ui.toast(this,"已清空诊断日志");
+                        home();
+                    });
+                }
+                DisplayOptions.plain(dialog.show());
+            });
+        });
     }
     void backupHome(){backupPage=true;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
