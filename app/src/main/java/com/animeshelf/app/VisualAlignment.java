@@ -14,6 +14,7 @@ public final class VisualAlignment {
     public record Evidence(Box query, Box match, int inliers, float coverage, float agreement, boolean reframed) {}
 
     public static boolean copyEvidence(VisualFingerprint.Similarity fingerprint, Evidence evidence, float copyScore) {
+        if (fingerprint.identical() && copyScore>=.75f) return true;
         if (fingerprint.wholeDistance()<=8 && fingerprint.colors()>.84f && copyScore>=.79f) return true;
         if (evidence==null || evidence.inliers()<10 || evidence.agreement()<.72f) return false;
         // When framing is unchanged, a shared background can provide nearly all of the inliers.

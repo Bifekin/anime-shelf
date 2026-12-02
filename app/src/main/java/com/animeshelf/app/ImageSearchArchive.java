@@ -139,5 +139,6 @@ final class ImageSearchArchive {
                 +" e.digest,e.summary,e.dino_global,e.sscd,e.dino,e.local"
                 +" FROM restored.image_search_features e JOIN media m ON m.id=e.media_id WHERE m.is_video=0",
                 new Object[]{ImageSearchIndex.PENDING});
+        ImageSearchIndex.notifyVectorCacheDirty();
     }
 }

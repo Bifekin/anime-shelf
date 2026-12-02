@@ -516,6 +516,8 @@ public class FileOperations {
                     values.put("date_modified",keepModified);values.put("size",verifiedSize);
                     values.put("deleted",targetState);values.put("trashed_at",targetState==1?System.currentTimeMillis():0);
                     sql.update("media",values,"id=?",new String[]{""+m.id});
+                    if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
+                        ImageSearchIndex.relocateFeatures(sql,m,next,true,keepModified,verifiedSize);
                     if(BuildConfig.AUTO_TAG&&archive&&!m.video)
                         AssistStore.relocateTrashScores(sql,m,next,sourceModified,scoreDigest,legacyTrashUri);
                 }else{
@@ -524,6 +526,8 @@ public class FileOperations {
                     ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");
                     cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
                     try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
+                    if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
+                        ImageSearchIndex.relocateFeatures(sql,m,next,false,keepModified,verifiedSize);
                     sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
                     sql.execSQL("INSERT INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT ?,tag_id,source,confidence,confirmed FROM media_tags WHERE media_id=?",new Object[]{next.id,m.id});
                     sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
@@ -634,6 +638,7 @@ public class FileOperations {
         if(sameVersion)sql.execSQL("UPDATE duplicate_checks SET file_modified=?,modified=? WHERE media_id=? AND uri=?"
                         +" AND indexed_size=? AND verified_size=indexed_size AND modified=? AND file_modified=modified",
                 new Object[]{modified,modified,item.id,item.uri,item.size,item.dateModified});
+        if(BuildConfig.IMAGE_SEARCH)ImageSearchIndex.notifyVectorCacheDirty();
     }
     Models.MediaItem location(Models.MediaItem original,StorageAccess.Ref dir,StorageAccess.Ref image,String name)throws Exception{
         Models.MediaItem m=new Models.MediaItem();m.uri=image.file==null?image.uri.toString():Uri.fromFile(image.file).toString();m.name=name;
