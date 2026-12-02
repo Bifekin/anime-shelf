@@ -247,6 +247,42 @@ public class ImageSearchFlowTest {
         assertFalse(hits.get(1).same());
     }
 
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void similaritySettingChangesResultsAndSurvivesRecreation() throws Exception {
+        Models.MediaItem query=readableImage("threshold-query");
+        Models.MediaItem loose=image("loose","Pictures/B/"),balanced=image("balanced","Pictures/B/");
+        assertTrue(index.save(query,features("source-sha",0)));
+        assertTrue(index.save(loose,features("loose-sha",0xffaabbcc,90,85)));
+        assertTrue(index.save(balanced,features("balanced-sha",0xffaabbcc,105,65)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            ImageSearchGrid grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(1,grid.images.getCount());
+            selectSimilarity(activity,ImageSearchEngine.SimilarityLevel.MEDIUM,ImageSearchEngine.SimilarityLevel.LOW);
+            assertEquals(2,grid.images.getCount());
+
+            host.recreate();
+            activity=host.get();
+            settleSearch(activity);
+            grid=ReflectionHelpers.getField(activity,"grid");
+            assertEquals(2,grid.images.getCount());
+            selectSimilarity(activity,ImageSearchEngine.SimilarityLevel.LOW,ImageSearchEngine.SimilarityLevel.HIGH);
+            assertEquals(0,grid.images.getCount());
+        }
+    }
+
+    private static void selectSimilarity(ImageSearchActivity activity,ImageSearchEngine.SimilarityLevel current,
+                                         ImageSearchEngine.SimilarityLevel next) throws Exception {
+        var menu=activity.showMenu().getMenu();
+        menu.performIdentifierAction(AssistNavigationTest.item(menu,"相似度").getItemId(),0);
+        AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+        assertEquals(current.ordinal(),dialog.getListView().getCheckedItemPosition());
+        dialog.getListView().performItemClick(null,next.ordinal(),next.ordinal());
+        settleSearch(activity);
+    }
+
     @Test public void uncorroboratedWeakScoresAndHashDoNotQualify() {
         VisualFingerprint.Similarity weak=new VisualFingerprint.Similarity(false,13,7,.9f,.1f);
         assertFalse(ImageSearchEngine.hasDisplayEvidence(false,weak,null,.51f,.54f));
@@ -403,7 +439,7 @@ public class ImageSearchFlowTest {
     }
 
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void compactResultTabsOpenGalleryWithQueryImage() throws Exception {
+    public void fullWidthResultTabsOpenGalleryWithQueryImage() throws Exception {
         Models.MediaItem query=readableImage("lp-query","Pictures/原图/"),
                 copy=readableImage("lp-copy","Download/副本/"),
                 similar=readableImage("lp-similar","Pictures/相似/");
@@ -417,18 +453,14 @@ public class ImageSearchFlowTest {
             android.widget.Button similarButton=ReflectionHelpers.getField(activity,"similarButton");
             android.widget.Button copiesButton=ReflectionHelpers.getField(activity,"copiesButton");
             ImageSearchPreview originalPreview=ReflectionHelpers.getField(activity,"queryPreview");
-            assertEquals(Ui.dp(activity,112),originalPreview.getLayoutParams().width);
-            assertEquals(Ui.dp(activity,48),similarButton.getLayoutParams().height);
-            assertEquals(Ui.dp(activity,48),copiesButton.getLayoutParams().height);
-
+            assertEquals(Ui.dp(activity,82),originalPreview.getLayoutParams().width);
+            assertEquals(1f,((android.widget.LinearLayout.LayoutParams)similarButton.getLayoutParams()).weight,0f);
+            assertEquals(1f,((android.widget.LinearLayout.LayoutParams)copiesButton.getLayoutParams()).weight,0f);
+            assertTrue(originalPreview.performClick());
+            Intent original=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertEquals(ViewerActivity.class.getName(),original.getComponent().getClassName());
+            assertArrayEquals(new long[]{query.id},original.getLongArrayExtra("ids"));
             ExecutorService compWorker=ReflectionHelpers.getField(activity,"comparisonWorker");
-            View analyze=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"分析结果");
-            assertTrue(analyze.performClick());
-            AlertDialog analysis=ShadowAlertDialog.getLatestAlertDialog();
-            String summary=Shadows.shadowOf(analysis).getMessage().toString();
-            assertTrue(summary,summary.contains("文件内容一致 · 1 张"));
-            analysis.dismiss();
-
             assertTrue(similarButton.performLongClick());
             compWorker.submit(()->{}).get(5,TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -494,7 +526,8 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
-            assertTrue(popup.getMenu().getItem(0).getTitle().toString().startsWith("范围"));
+            assertEquals(2,popup.getMenu().size());
+            assertNotNull(AssistNavigationTest.item(popup.getMenu(),"相似度"));
             var toggle=AssistNavigationTest.item(popup.getMenu(),"显示文件名");
             assertNotNull(toggle);
             assertFalse(toggle.isChecked());

@@ -41,6 +41,7 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import java.util.Locale;
 import java.util.function.IntConsumer;
+import java.util.function.BooleanSupplier;
 
 /**
  * Owns the Media3 ExoPlayer instance, audio focus, position memory,
@@ -85,6 +86,7 @@ final class VideoPlayer {
     private static final LruCache<String, Integer> POSITION_CACHE = new LruCache<>(POSITION_CACHE_CAPACITY);
 
     private final Activity owner;
+    private final BooleanSupplier fullscreen;
     final VideoStage stage;
     final VideoSurfaceView video;
     final ViewerButton center, toggle;
@@ -125,8 +127,9 @@ final class VideoPlayer {
         }
     };
 
-    VideoPlayer(Activity activity, IntConsumer page, Runnable tap, Runnable longPress) {
+    VideoPlayer(Activity activity, IntConsumer page, Runnable tap, Runnable longPress, BooleanSupplier fullscreen) {
         owner = activity;
+        this.fullscreen = fullscreen;
         stage = activity.findViewById(R.id.videoStage);
         video = activity.findViewById(R.id.video);
         audio = activity.getSystemService(AudioManager.class);
@@ -457,7 +460,7 @@ final class VideoPlayer {
         handler.removeCallbacks(hideControls);
         if (wantsPlayback && prepared && controlsVisible()) {
             handler.postDelayed(tick, 500);
-            if (!dragging) handler.postDelayed(hideControls, CONTROLS_TIMEOUT_MS);
+            if (!dragging && fullscreen.getAsBoolean()) handler.postDelayed(hideControls, CONTROLS_TIMEOUT_MS);
         }
     }
 

@@ -114,6 +114,19 @@ public class VideoPlayerExoTest {
             fake.prepareReady(15000);
             player.center.performClick();
             assertTrue(player.isPlaying());
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5));
+            assertTrue(player.controlsVisible());
+            player.stage.performClick();
+            assertFalse(player.controlsVisible());
+            boolean info=host.get().informationVisible;
+            player.video.performLongClick();
+            assertEquals(!info,host.get().informationVisible);
+            assertFalse(player.controlsVisible());
+            player.setControls(true);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5));
+            assertFalse(player.controlsVisible());
+            player.video.performClick();
+            assertTrue(player.controlsVisible());
             // Long-press speed cycle moves 1.0x -> 1.5x -> 2.0x -> 0.5x
             assertTrue(player.speedControl.performLongClick());
             assertEquals(1.5f, player.speed(), 0.001f);
