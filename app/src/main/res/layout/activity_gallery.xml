@@ -7,12 +7,12 @@
     android:orientation="vertical">
 
     <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="@color/toolbar">
-        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_back" android:contentDescription="@string/common_back"/>
+        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="48dp" android:padding="0dp" android:minWidth="0dp" android:minHeight="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_back" android:contentDescription="@string/common_back"/>
         <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="18sp" android:ellipsize="end" android:singleLine="true"/>
         <TextView android:id="@+id/subtitle" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"/>
         <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_search_filename"/>
         <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_sort"/>
-        <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_more" android:contentDescription="@string/common_more_actions"/>
+        <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="48dp" android:padding="0dp" android:minWidth="0dp" android:minHeight="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_more" android:contentDescription="@string/common_more_actions"/>
     </LinearLayout>
 
     <HorizontalScrollView

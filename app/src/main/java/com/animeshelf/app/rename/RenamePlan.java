@@ -54,6 +54,35 @@ public final class RenamePlan {
                 + parent;
     }
 
+    private static Map<Long, List<String>> loadTagsByMediaIds(AppDatabase db, List<Long> ids) {
+        Map<Long, List<String>> out = new HashMap<>(ids.size());
+        int total = ids.size();
+        for (int start = 0; start < total; start += LOAD_BATCH_SIZE) {
+            int end = Math.min(start + LOAD_BATCH_SIZE, total);
+            int count = end - start;
+            StringBuilder marks = new StringBuilder(count * 2);
+            String[] args = new String[count];
+            for (int i = 0; i < count; i++) {
+                if (i > 0) marks.append(',');
+                marks.append('?');
+                args[i] = Long.toString(ids.get(start + i));
+            }
+            try (android.database.Cursor c = db.getReadableDatabase().rawQuery(
+                    "SELECT mt.media_id, t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id "
+                            + "WHERE mt.media_id IN(" + marks + ") ORDER BY mt.media_id, t.name COLLATE NOCASE",
+                    args)) {
+                while (c.moveToNext()) {
+                    long mediaId = c.getLong(0);
+                    String tagName = c.getString(1);
+                    if (tagName != null && !tagName.trim().isEmpty()) {
+                        out.computeIfAbsent(mediaId, k -> new ArrayList<>()).add(tagName.trim());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     public static RenamePlan preview(Context c, List<Long> ids, RenameSpec spec) throws Exception {
         RenamePlan plan = new RenamePlan();
         if (ids == null || ids.isEmpty()) return plan;
@@ -62,6 +91,7 @@ public final class RenamePlan {
         StorageAccess storage = files.storage;
         List<Long> orderedIds = new ArrayList<>(new LinkedHashSet<>(ids));
         Map<Long, Models.MediaItem> mediaById = loadMediaByIds(db, orderedIds);
+        Map<Long, List<String>> tagsById = spec.usesTags() ? loadTagsByMediaIds(db, orderedIds) : Collections.emptyMap();
         Map<String, StorageAccess.Ref> dirCache = new HashMap<>();
         Map<String, Set<String>> occupied = new HashMap<>();
         Set<String> seen = new HashSet<>(orderedIds.size() * 2);
@@ -76,7 +106,7 @@ public final class RenamePlan {
             row.before = m.name;
             row.uri = m.uri;
             row.path = m.path;
-            row.after = spec.name(m, index++);
+            row.after = spec.name(m, index++, tagsById.get(id));
             String dirKey = directoryCacheKey(m);
             StorageAccess.Ref dir = dirCache.get(dirKey);
             if (dir == null) {

@@ -2,18 +2,36 @@ package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
 import android.database.Cursor;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
+import android.view.Gravity;
 import android.widget.*;
-import org.json.*;
 import java.util.*;
 
 public class ToolsActivity extends BaseGalleryActivity {
     AppDatabase db;StorageAccess storage;LinearLayout body;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
     String restoreUri,restoreName;AlertDialog restoreDialog;Button restoreFileButton;
+
+    static final class CacheStats {
+        final long thumbBytes, thumbCount;
+        final long modelBytes, modelCount;
+        final long imageSearchDbBytes, imageSearchCount, imageSearchMmapBytes;
+        CacheStats(long thumbBytes, long thumbCount, long modelBytes, long modelCount,
+                   long imageSearchDbBytes, long imageSearchCount, long imageSearchMmapBytes) {
+            this.thumbBytes = thumbBytes;
+            this.thumbCount = thumbCount;
+            this.modelBytes = modelBytes;
+            this.modelCount = modelCount;
+            this.imageSearchDbBytes = imageSearchDbBytes;
+            this.imageSearchCount = imageSearchCount;
+            this.imageSearchMmapBytes = imageSearchMmapBytes;
+        }
+    }
+
     @Override public void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);storage=new StorageAccess(this);backupThumbnails=saved!=null&&saved.getBoolean("backupThumbnails");backupModels=saved!=null&&saved.getBoolean("backupModels");backupIndex=saved!=null&&saved.getBoolean("backupIndex");home();if(saved!=null){restoreMigrate=saved.getBoolean("restoreMigrate");restoreUri=saved.getString("restoreUri");restoreName=saved.getString("restoreName");if(saved.getBoolean("backupPage"))backupHome();if(saved.getBoolean("restoreOpen"))showRestore();}if(getIntent().hasExtra("resolveMetadata")){long id=getIntent().getLongExtra("resolveMetadata",0);Models.MediaItem m=db.getMedia(id);if(m!=null)resolve(id,m.name);}}
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
-    void button(String text,String hint,Runnable action){body.addView(SettingsUi.row(this,text,hint,action));}
+    LinearLayout button(String text,String hint,Runnable action){LinearLayout row=SettingsUi.row(this,text,hint,action);body.addView(row);return row;}
     void home(){backupPage=false;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);page.addView(SettingsUi.toolbar(this,getString(R.string.settings_title)));
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -27,7 +45,8 @@ public class ToolsActivity extends BaseGalleryActivity {
         if(BuildConfig.IMAGE_SEARCH)button(getString(R.string.settings_similar),getString(R.string.settings_similar_hint),
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
         button(getString(R.string.settings_large_files),getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
-        section(getString(R.string.settings_section_backup));button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
+        section(getString(R.string.settings_section_backup));
+        LinearLayout backupRow=button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
         section(getString(R.string.settings_section_display));
         button(getString(R.string.settings_startup_view),StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
@@ -36,12 +55,38 @@ public class ToolsActivity extends BaseGalleryActivity {
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
         button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
+        String currentLang=LocaleFormat.selectedLanguage(this);
+        String[] langLabels={
+                getString(R.string.settings_language_system),
+                getString(R.string.settings_language_zh),
+                getString(R.string.settings_language_en),
+                getString(R.string.settings_language_ja)
+        };
+        button(getString(R.string.settings_language),LocaleFormat.languageLabel(this,currentLang),()->new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.settings_language))
+                .setItems(langLabels,(d,n)->{
+                    LocaleFormat.saveLanguage(this,LocaleFormat.LANGUAGE_CODES[n]);
+                    recreate();
+                }).show());
         button(getString(R.string.settings_clear_thumb_cache),getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
         section(getString(R.string.settings_section_help));
         button(getString(R.string.settings_app_guide),getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
         button(getString(R.string.settings_diagnostics),diagnosticsSummary(),this::showDiagnostics);
         body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
+
+        TaskUi.worker.execute(()->{
+            CacheStats stats=computeCacheStats();
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||backupPage)return;
+                if(backupRow.getChildCount()>1&&backupRow.getChildAt(1) instanceof TextView){
+                    String summary="缩略图 "+Ui.size(stats.thumbBytes)
+                            +" · 模型推荐 "+Ui.size(stats.modelBytes)
+                            +" · 以图识图 "+Ui.size(stats.imageSearchDbBytes);
+                    ((TextView)backupRow.getChildAt(1)).setText(summary);
+                }
+            });
+        });
     }
     private void displayToggle(String label,String hint,String key){
         android.content.SharedPreferences settings=getSharedPreferences("display",0);
@@ -76,6 +121,13 @@ public class ToolsActivity extends BaseGalleryActivity {
             return new long[]{0L,0L};
         }
     }
+    CacheStats computeCacheStats(){
+        long[] thumb=thumbnailCacheStats();
+        android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
+        long[] models=ModelRecommendationArchive.cacheStats(sql);
+        long[] imageSearch=ImageSearchArchive.cacheStats(this,sql);
+        return new CacheStats(thumb[0],thumb[1],models[0],models[1],imageSearch[0],imageSearch[1],imageSearch[2]);
+    }
     String buildDiagnosticSummary(java.io.File[] logs){
         android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
         long media=queryCount(sql,"SELECT COUNT(*) FROM media WHERE deleted=0");
@@ -84,7 +136,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         long albums=queryCount(sql,"SELECT COUNT(*) FROM albums");
         String vaultTree=getSharedPreferences("vault",0).getString("tree","");
         String vaultStatus=(vaultTree==null||vaultTree.trim().isEmpty())?"未配置":"已配置（加密锁定）";
-        long[] thumb=thumbnailCacheStats();
+        CacheStats stats=computeCacheStats();
         int logCount=logs==null?0:logs.length;
         StringBuilder sb=new StringBuilder();
         sb.append("应用版本：").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
@@ -95,7 +147,13 @@ public class ToolsActivity extends BaseGalleryActivity {
         sb.append('\n');
         sb.append("标签 / 相册：").append(tags>=0?tags:"未知").append(" / ").append(albums>=0?albums:"未知").append('\n');
         sb.append("保险箱：").append(vaultStatus).append('\n');
-        sb.append("缩略图缓存：").append(Ui.size(thumb[0])).append("（").append(thumb[1]).append(" 项）\n");
+        sb.append("缩略图缓存：").append(Ui.size(stats.thumbBytes)).append("（").append(stats.thumbCount).append(" 项）\n");
+        sb.append("模型推荐数据缓存：").append(Ui.size(stats.modelBytes)).append("（").append(stats.modelCount).append(" 项）\n");
+        sb.append("以图识图数据缓存：").append(Ui.size(stats.imageSearchDbBytes)).append("（").append(stats.imageSearchCount).append(" 项");
+        if(stats.imageSearchMmapBytes>0){
+            sb.append("，本地加速缓存 ").append(Ui.size(stats.imageSearchMmapBytes));
+        }
+        sb.append("）\n");
         sb.append("崩溃/ANR 日志：").append(logCount).append(" 份");
         if(logCount>0){
             sb.append("\n\n最近诊断日志 (").append(logs[0].getName()).append(")：\n");
@@ -109,7 +167,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         }
         return GalleryApplication.sanitizeDiagnosticText(sb.toString());
     }
-    private void showDiagnostics(){
+    void showDiagnostics(){
         TaskUi.worker.execute(()->{
             java.io.File dir=new java.io.File(getFilesDir(),"crashes");
             java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
@@ -122,34 +180,63 @@ public class ToolsActivity extends BaseGalleryActivity {
                 if(isFinishing()||isDestroyed())return;
                 LinearLayout view=TagUi.column(this);
                 int pad=Ui.dp(this,20);
-                view.setPadding(pad,Ui.dp(this,12),pad,Ui.dp(this,4));
-                ScrollView scroller=new ScrollView(this);
+                view.setPadding(pad,Ui.dp(this,8),pad,Ui.dp(this,4));
+
+                if(hasLogs){
+                    TextView logSubtitle=Ui.muted(this,logs[0].getName());
+                    logSubtitle.setTextSize(12);
+                    logSubtitle.setSingleLine(true);
+                    logSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                    logSubtitle.setPadding(0,0,0,Ui.dp(this,8));
+                    view.addView(logSubtitle);
+                }
+
+                int maxScrollHeight=Math.min(Ui.dp(this,320),
+                        Math.max(Ui.dp(this,180),getResources().getDisplayMetrics().heightPixels*45/100));
+                MaxHeightScrollView scroller=new MaxHeightScrollView(this,maxScrollHeight);
+                GradientDrawable cardBg=new GradientDrawable();
+                cardBg.setColor(getColor(R.color.surface));
+                cardBg.setCornerRadius(Ui.dp(this,10));
+                cardBg.setStroke(Ui.dp(this,1),getColor(R.color.line));
+                scroller.setBackground(cardBg);
+
                 TextView msg=new TextView(this);
                 msg.setText(summary);
                 msg.setTextColor(getColor(R.color.text));
                 msg.setTextSize(13);
+                msg.setLineSpacing(Ui.dp(this,3),1f);
+                msg.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
                 msg.setTextIsSelectable(true);
-                scroller.addView(msg);
-                view.addView(scroller,new LinearLayout.LayoutParams(-1,Ui.dp(this,260)));
+                scroller.addView(msg,new FrameLayout.LayoutParams(-1,-2));
+                view.addView(scroller,new LinearLayout.LayoutParams(-1,-2));
 
-                Button exportBtn=Ui.button(this,getString(R.string.settings_diagnostics_export));
-                exportBtn.setTextColor(getColor(R.color.accent));
+                LinearLayout actionRow=new LinearLayout(this);
+                actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionRow.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-1,-2);
+                rowLp.topMargin=Ui.dp(this,12);
+
+                Button copyBtn=dialogActionButton(getString(R.string.settings_diagnostics_copy_short),false);
+                copyBtn.setOnClickListener(v->{
+                    android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
+                    Ui.toast(this,getString(R.string.settings_diagnostics_copied));
+                });
+                actionRow.addView(copyBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+
+                Button exportBtn=dialogActionButton(getString(R.string.settings_diagnostics_export),true);
                 exportBtn.setOnClickListener(v->exportDiagnosticsBundle(summary));
-                LinearLayout.LayoutParams btnLp=new LinearLayout.LayoutParams(-2,Ui.dp(this,40));
-                btnLp.topMargin=Ui.dp(this,8);
-                view.addView(exportBtn,btnLp);
+                LinearLayout.LayoutParams exportLp=new LinearLayout.LayoutParams(0,Ui.dp(this,40),1);
+                exportLp.leftMargin=Ui.dp(this,8);
+                actionRow.addView(exportBtn,exportLp);
+                view.addView(actionRow,rowLp);
 
                 AlertDialog.Builder dialog=new AlertDialog.Builder(this)
-                        .setTitle(hasLogs?getString(R.string.settings_diagnostics_with_file,logs[0].getName()):getString(R.string.settings_diagnostics))
+                        .setTitle(getString(R.string.settings_diagnostics))
                         .setView(view)
-                        .setPositiveButton(getString(R.string.settings_diagnostics_copy),(d,w)->{
-                            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-                            if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
-                            Ui.toast(this,getString(R.string.settings_diagnostics_copied));
-                        })
-                        .setNegativeButton(getString(R.string.common_close),null);
+                        .setPositiveButton(getString(R.string.common_close),null);
                 if(hasLogs){
-                    dialog.setNeutralButton(getString(R.string.common_clear),(d,w)->{
+                    dialog.setNeutralButton(getString(R.string.settings_diagnostics_clear_short),(d,w)->{
                         for(java.io.File f:logs)f.delete();
                         Ui.toast(this,getString(R.string.settings_diagnostics_cleared));
                         home();
@@ -158,6 +245,31 @@ public class ToolsActivity extends BaseGalleryActivity {
                 DisplayOptions.plain(dialog.show());
             });
         });
+    }
+    private Button dialogActionButton(String label,boolean accent){
+        Button b=Ui.button(this,label);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setGravity(Gravity.CENTER);
+        b.setTextSize(13);
+        b.setTextColor(getColor(accent?R.color.accent:R.color.text));
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(getColor(R.color.surface2));
+        bg.setCornerRadius(Ui.dp(this,8));
+        bg.setStroke(Ui.dp(this,1),getColor(accent?R.color.accent:R.color.line));
+        b.setBackground(bg);
+        return b;
+    }
+    private static final class MaxHeightScrollView extends ScrollView {
+        private final int maxHeight;
+        MaxHeightScrollView(Context context,int maxHeight){
+            super(context);
+            this.maxHeight=maxHeight;
+        }
+        @Override protected void onMeasure(int widthMeasureSpec,int heightMeasureSpec){
+            int constrained=MeasureSpec.makeMeasureSpec(maxHeight,MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec,constrained);
+        }
     }
     private void exportDiagnosticsBundle(String summary){
         TaskUi.worker.execute(()->{
@@ -176,10 +288,65 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     void backupHome(){backupPage=true;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         section("备份");button("备份","图库数据、元数据、标签组、相册、封面、排序和显示设置",this::backupDialog);
+
+        LinearLayout cacheCard=new LinearLayout(this);
+        cacheCard.setOrientation(LinearLayout.VERTICAL);
+        cacheCard.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
+        GradientDrawable cacheBg=new GradientDrawable();
+        cacheBg.setColor(getColor(R.color.surface));
+        cacheBg.setCornerRadius(Ui.dp(this,10));
+        cacheBg.setStroke(Ui.dp(this,1),getColor(R.color.line));
+        cacheCard.setBackground(cacheBg);
+        TextView cacheTitle=Ui.title(this,getString(R.string.backup_cache_title),13);
+        cacheTitle.setTextColor(getColor(R.color.accent));
+        cacheCard.addView(cacheTitle);
+        TextView cacheBody=Ui.muted(this,getString(R.string.backup_cache_calculating));
+        cacheBody.setTextColor(getColor(R.color.text));
+        cacheBody.setTextSize(13);
+        cacheBody.setLineSpacing(Ui.dp(this,4),1f);
+        cacheBody.setPadding(0,Ui.dp(this,6),0,0);
+        cacheCard.addView(cacheBody);
+        LinearLayout.LayoutParams cacheLp=new LinearLayout.LayoutParams(-1,-2);
+        cacheLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,12));
+        body.addView(cacheCard,cacheLp);
+
         section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->TaskUi.run(this,"准备文件夹",p->FolderMigration.prepare(this,p),null)).setNegativeButton("取消",null).show()));
         section("还原");button("还原","自动还原备份中的数据，可使用目录记录加快匹配",()->showRestore());setContentView(page);SettingsUi.chrome(this,page);
+
+        TaskUi.worker.execute(()->{
+            CacheStats stats=computeCacheStats();
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||!backupPage)return;
+                cacheBody.setText(formatCacheBreakdown(stats));
+            });
+        });
+    }
+    private String formatCacheBreakdown(CacheStats stats){
+        String thumbLine=getString(R.string.backup_cache_thumbs,
+                LocaleFormat.fileSize(this,stats.thumbBytes),LocaleFormat.integer(this,stats.thumbCount));
+        String modelLine=BuildConfig.AUTO_TAG
+                ?getString(R.string.backup_cache_models,
+                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount))
+                :getString(R.string.backup_cache_models,
+                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount))
+                        +"（"+getString(R.string.backup_cache_disabled)+"）";
+        String searchLine;
+        if(stats.imageSearchMmapBytes>0){
+            searchLine=getString(R.string.backup_cache_image_search_with_mmap,
+                    LocaleFormat.fileSize(this,stats.imageSearchDbBytes),
+                    LocaleFormat.integer(this,stats.imageSearchCount),
+                    LocaleFormat.fileSize(this,stats.imageSearchMmapBytes));
+        }else{
+            searchLine=getString(R.string.backup_cache_image_search,
+                    LocaleFormat.fileSize(this,stats.imageSearchDbBytes),
+                    LocaleFormat.integer(this,stats.imageSearchCount));
+        }
+        if(!BuildConfig.IMAGE_SEARCH){
+            searchLine+="（"+getString(R.string.backup_cache_disabled)+"）";
+        }
+        return thumbLine+"\n"+modelLine+"\n"+searchLine;
     }
     void backupDialog(){
         LinearLayout form=TagUi.column(this);
@@ -189,20 +356,37 @@ public class ToolsActivity extends BaseGalleryActivity {
         name.setText(new java.text.SimpleDateFormat("yyyy-MM-dd_HH_mm_ss",Locale.ROOT).format(new Date()));
         form.addView(name);
         CheckBox thumbs=new CheckBox(this);
-        thumbs.setText("备份缩略图");thumbs.setChecked(backupThumbnails);form.addView(thumbs);
+        thumbs.setText("备份缩略图（计算中…）");thumbs.setChecked(backupThumbnails);form.addView(thumbs);
         CheckBox models=new CheckBox(this);
-        models.setText("备份模型推荐标签");models.setChecked(backupModels);models.setEnabled(BuildConfig.AUTO_TAG);form.addView(models);
+        models.setText(BuildConfig.AUTO_TAG?"备份模型推荐标签（计算中…）":"备份模型推荐标签（"+getString(R.string.backup_cache_disabled)+"）");
+        models.setChecked(backupModels);models.setEnabled(BuildConfig.AUTO_TAG);form.addView(models);
         CheckBox index=new CheckBox(this);
-        index.setText("备份以图搜图索引");index.setChecked(backupIndex);index.setEnabled(BuildConfig.IMAGE_SEARCH);form.addView(index);
-        DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("备份")
+        index.setText(BuildConfig.IMAGE_SEARCH?"备份以图搜图索引（计算中…）":"备份以图搜图索引（"+getString(R.string.backup_cache_disabled)+"）");
+        index.setChecked(backupIndex);index.setEnabled(BuildConfig.IMAGE_SEARCH);form.addView(index);
+        AlertDialog dialog=DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("备份")
                 .setMessage("图库数据和设置会随包保存。勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
-                .setView(form).setPositiveButton("确定",(dialog,which)->{
+                .setView(form).setPositiveButton("确定",(d,which)->{
                     backupThumbnails=thumbs.isChecked();backupModels=BuildConfig.AUTO_TAG&&models.isChecked();backupIndex=BuildConfig.IMAGE_SEARCH&&index.isChecked();
                     String filename=name.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|]","_");
                     if(filename.isEmpty())filename="次元相册-图库备份";
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                             .putExtra(Intent.EXTRA_TITLE,filename+".zip"),3);
                 }).setNegativeButton("取消",null).show());
+        TaskUi.worker.execute(()->{
+            CacheStats stats=computeCacheStats();
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||!dialog.isShowing())return;
+                thumbs.setText("备份缩略图（"+LocaleFormat.fileSize(this,stats.thumbBytes)+" · "+LocaleFormat.integer(this,stats.thumbCount)+" 项）");
+                String modelDetail=LocaleFormat.fileSize(this,stats.modelBytes)+" · "+LocaleFormat.integer(this,stats.modelCount)+" 项";
+                models.setText(BuildConfig.AUTO_TAG
+                        ?"备份模型推荐标签（"+modelDetail+"）"
+                        :"备份模型推荐标签（"+modelDetail+" · "+getString(R.string.backup_cache_disabled)+"）");
+                String indexDetail=LocaleFormat.fileSize(this,stats.imageSearchDbBytes)+" · "+LocaleFormat.integer(this,stats.imageSearchCount)+" 项";
+                index.setText(BuildConfig.IMAGE_SEARCH
+                        ?"备份以图搜图索引（"+indexDetail+"）"
+                        :"备份以图搜图索引（"+indexDetail+" · "+getString(R.string.backup_cache_disabled)+"）");
+            });
+        });
     }
     void showRestore(){
         if(restoreDialog!=null&&restoreDialog.isShowing())return;restoreOpen=true;

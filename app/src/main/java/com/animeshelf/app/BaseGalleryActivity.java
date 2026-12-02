@@ -8,6 +8,7 @@ import com.animeshelf.app.security.AppLockManager;
 /** Apply resource configuration before Activity creation can touch theme resources. */
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme;
+    private String appliedLanguage;
     private boolean filesRegistered;
     private final android.content.BroadcastReceiver filesReceiver=new android.content.BroadcastReceiver(){@Override public void onReceive(Context context,android.content.Intent intent){if(!isFinishing()&&!isDestroyed()){
         onFilesChanged();
@@ -63,16 +64,25 @@ public abstract class BaseGalleryActivity extends Activity {
         Configuration configuration=new Configuration(base.getResources().getConfiguration());
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
         appliedTheme=mode;
+        appliedLanguage=LocaleFormat.selectedLanguage(base);
         int night=configuration.uiMode&Configuration.UI_MODE_NIGHT_MASK;
         if(this instanceof ViewerActivity||"dark".equals(mode))night=Configuration.UI_MODE_NIGHT_YES;
         else if("light".equals(mode))night=Configuration.UI_MODE_NIGHT_NO;
         configuration.uiMode=(configuration.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|night;
+        LocaleFormat.applyLanguage(base,configuration);
         super.attachBaseContext(base.createConfigurationContext(configuration));
     }
     @Override protected void onResume(){
         super.onResume();
         if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
-        if(!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode)&&!isFinishing()){appliedTheme=mode;recreate();}
+        String lang=LocaleFormat.selectedLanguage(this);
+        boolean themeChanged=!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode);
+        boolean languageChanged=!java.util.Objects.equals(appliedLanguage,lang);
+        if((themeChanged||languageChanged)&&!isFinishing()){
+            appliedTheme=mode;
+            appliedLanguage=lang;
+            recreate();
+        }
     }
 }

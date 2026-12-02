@@ -29,6 +29,38 @@ final class ImageSearchArchive {
         }
     }
 
+    /** Returns {dbFeatureBytes, recordCount, localMmapBytes} for image search cache sizing. */
+    static long[] cacheStats(android.content.Context context, SQLiteDatabase db) {
+        long dbBytes = 0L;
+        long count = 0L;
+        long mmapBytes = 0L;
+        if (db != null && available(db)) {
+            try (Cursor row = db.rawQuery(
+                    "SELECT COUNT(*),COALESCE(SUM("
+                            + "COALESCE(length(summary),0)+COALESCE(length(dino_global),0)"
+                            + "+COALESCE(length(sscd),0)+COALESCE(length(dino),0)"
+                            + "+COALESCE(length(local),0)+COALESCE(length(digest),0)),0)"
+                            + " FROM image_search_features", null)) {
+                if (row.moveToFirst()) {
+                    count = row.getLong(0);
+                    dbBytes = row.getLong(1);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (context != null) {
+            try {
+                java.io.File dir = context.getNoBackupFilesDir();
+                java.io.File[] files = dir == null ? null : dir.listFiles((d, name) -> name.startsWith("image-search-vectors"));
+                if (files != null) {
+                    for (java.io.File f : files) {
+                        if (f.isFile()) mmapBytes += f.length();
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return new long[]{dbBytes, count, mmapBytes};
+    }
+
     static void write(SQLiteDatabase db,ZipOutputStream zip,TaskUi.Progress progress) throws Exception {
         zip.putNextEntry(new ZipEntry(ENTRY));
         BufferedOutputStream buffered=new BufferedOutputStream(zip,STREAM_BUFFER_BYTES);

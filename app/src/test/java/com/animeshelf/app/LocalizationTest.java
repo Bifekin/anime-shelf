@@ -198,7 +198,7 @@ public class LocalizationTest {
             ToolsActivity tools = toolsHost.get();
             assertNotNull(findText(tools.findViewById(android.R.id.content), expectedSettingsTitle));
             assertNotNull(findText(tools.body, expectedAllFilesRow));
-            assertEquals(BuildConfig.IMAGE_SEARCH ? 14 : 13, clickableRows(tools.body).size());
+            assertEquals(BuildConfig.IMAGE_SEARCH ? 15 : 14, clickableRows(tools.body).size());
         }
 
         try (ActivityController<GalleryActivity> galleryHost = Robolectric.buildActivity(GalleryActivity.class).setup()) {
