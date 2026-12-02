@@ -18,6 +18,12 @@ public abstract class BaseGalleryActivity extends Activity {
     boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){
         super.onStart();
+        if(!(this instanceof VaultActivity)&&!(this instanceof AppLockActivity)){
+            if(AppLockManager.isSecureScreenEnabled(this))
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            else
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
         android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");
         String publisherPermission=getPackageName()+".permission.LIBRARY_EVENTS";
         if(android.os.Build.VERSION.SDK_INT>=33)
@@ -25,8 +31,11 @@ public abstract class BaseGalleryActivity extends Activity {
         else
             registerReceiver(filesReceiver,filter,publisherPermission,null);
         filesRegistered=true;
+        if(AppLockManager.onActivityStarted(this)){
+            AppLockActivity.launch(this);
+        }
     }
-    @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}super.onStop();}
+    @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}AppLockManager.onActivityStopped(this);super.onStop();}
     @Override protected void onPause(){AutoScan.pause(this);super.onPause();}
     private static final int PULL_SCAN_PERMISSION=7311;
     String pullScanFolder(){return null;}
