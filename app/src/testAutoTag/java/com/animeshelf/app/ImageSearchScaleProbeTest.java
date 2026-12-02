@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import com.animeshelf.app.imagesearch.*;
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.Arrays;

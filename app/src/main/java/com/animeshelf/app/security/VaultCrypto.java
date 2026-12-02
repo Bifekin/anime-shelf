@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.security;
 
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -14,21 +14,22 @@ import javax.crypto.spec.SecretKeySpec;
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator;
 import org.bouncycastle.crypto.params.Argon2Parameters;
 
-final class VaultCrypto {
-    static final int CHUNK = 256 * 1024;
-    static final int ARGON_MEMORY = 65536, ARGON_ITERATIONS = 3, ARGON_LANES = 4;
+public final class VaultCrypto {
+    public static final int CHUNK = 256 * 1024;
+    public static final int ARGON_MEMORY = 65536, ARGON_ITERATIONS = 3, ARGON_LANES = 4;
     private static final int IO_BUFFER = 64 * 1024;
     private static final int GCM_TAG_BYTES = 16;
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    static byte[] random(int size) {
+    public static byte[] random(int size) {
         byte[] bytes = new byte[size];
         RANDOM.nextBytes(bytes);
         return bytes;
     }
 
-    static String encode(byte[] bytes) { return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes); }
-    static byte[] decode(String value, int size) throws IOException {
+    public static String encode(byte[] bytes) { return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes); }
+
+    public static byte[] decode(String value, int size) throws IOException {
         try {
             byte[] bytes = Base64.getUrlDecoder().decode(value);
             if (bytes.length != size || !encode(bytes).equals(value)) throw new IOException("保险箱字段格式不正确");
@@ -36,7 +37,7 @@ final class VaultCrypto {
         } catch (IllegalArgumentException invalid) { throw new IOException("保险箱字段格式不正确", invalid); }
     }
 
-    static byte[] passwordKey(char[] password, byte[] salt) {
+    public static byte[] passwordKey(char[] password, byte[] salt) {
         Argon2BytesGenerator generator = new Argon2BytesGenerator();
         generator.init(new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
                 .withVersion(Argon2Parameters.ARGON2_VERSION_13).withSalt(salt)
@@ -46,7 +47,7 @@ final class VaultCrypto {
         return key;
     }
 
-    static byte[] subkey(byte[] key, String purpose) throws Exception {
+    public static byte[] subkey(byte[] key, String purpose) throws Exception {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(key, "HmacSHA256"));
         return mac.doFinal(purpose.getBytes(StandardCharsets.UTF_8));
@@ -59,25 +60,25 @@ final class VaultCrypto {
         return cipher;
     }
 
-    static byte[] seal(byte[] key, String scope, byte[] plain) throws Exception {
+    public static byte[] seal(byte[] key, String scope, byte[] plain) throws Exception {
         byte[] nonce = random(12);
         byte[] body = cipher(Cipher.ENCRYPT_MODE, key, nonce, scope.getBytes(StandardCharsets.UTF_8)).doFinal(plain);
         return ByteBuffer.allocate(nonce.length + body.length).put(nonce).put(body).array();
     }
 
-    static byte[] open(byte[] key, String scope, byte[] sealed) throws Exception {
+    public static byte[] open(byte[] key, String scope, byte[] sealed) throws Exception {
         if (sealed.length < 28) throw new IOException("加密记录不完整");
         return cipher(Cipher.DECRYPT_MODE, key, Arrays.copyOf(sealed, 12), scope.getBytes(StandardCharsets.UTF_8))
                 .doFinal(sealed, 12, sealed.length - 12);
     }
 
-    static final class Digest {
-        final long length;
-        final String sha;
-        Digest(long length, byte[] sha) { this.length = length; this.sha = encode(sha); }
+    public static final class Digest {
+        public final long length;
+        public final String sha;
+        public Digest(long length, byte[] sha) { this.length = length; this.sha = encode(sha); }
     }
 
-    static Digest encrypt(InputStream source, OutputStream target, byte[] key, String scope) throws Exception {
+    public static Digest encrypt(InputStream source, OutputStream target, byte[] key, String scope) throws Exception {
         InputStream bufferedIn = source instanceof BufferedInputStream ? source : new BufferedInputStream(source, IO_BUFFER);
         BufferedOutputStream bufferedOut = target instanceof BufferedOutputStream
                 ? (BufferedOutputStream) target : new BufferedOutputStream(target, IO_BUFFER);
@@ -127,8 +128,8 @@ final class VaultCrypto {
         }
     }
 
-    static void decrypt(InputStream source, OutputStream target, byte[] key, String scope,
-                        long expectedLength, String expectedHash) throws Exception {
+    public static void decrypt(InputStream source, OutputStream target, byte[] key, String scope,
+                               long expectedLength, String expectedHash) throws Exception {
         InputStream bufferedIn = source instanceof BufferedInputStream ? source : new BufferedInputStream(source, IO_BUFFER);
         DataInputStream input = new DataInputStream(bufferedIn);
         OutputStream bufferedOut = target == null ? null

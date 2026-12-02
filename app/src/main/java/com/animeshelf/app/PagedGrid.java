@@ -316,8 +316,8 @@ public final class PagedGrid implements AutoCloseable {
         else if(initialized)reload(query,anchor);
     }
 
-    boolean ready(){return initialized;}
-    void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
+    public boolean ready(){return initialized;}
+    public void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
 
     Position position(){
         if(!initialized||grid.getChildCount()==0)return null;

@@ -15,7 +15,7 @@ final class SelectionActions {
             Models.MediaItem image=ids.size()==1?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
             popup.getMenu().add(0,11,12,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
                 if (image==null) return false;
-                a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.ImageSearchActivity")
+                a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.imagesearch.ImageSearchActivity")
                         .putExtra("imageSearchSource",image.id).putExtra("imageSearchScope",q.json()));
                 return true;
             });

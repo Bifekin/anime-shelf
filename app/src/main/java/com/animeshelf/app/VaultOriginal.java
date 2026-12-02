@@ -6,6 +6,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import com.animeshelf.app.security.VaultCrypto;
 import org.json.JSONObject;
 
 /** Publish an authenticated asset to its local original directory without overwriting files. */

@@ -13,7 +13,7 @@ public final class TaskUi {
             catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new AlertDialog.Builder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}
         });
     }
-    static final ExecutorService worker=Executors.newSingleThreadExecutor();
+    public static final ExecutorService worker=Executors.newSingleThreadExecutor();
     static final ExecutorService recommendationWorker=Executors.newSingleThreadExecutor();
     static final ExecutorService associationWorker=Executors.newSingleThreadExecutor();
     static final ExecutorService annotationWorker=Executors.newSingleThreadExecutor();

@@ -9,10 +9,10 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /** Full-width section heading used by media thumbnail grids. */
-class MediaGroupHeader extends LinearLayout {
+public class MediaGroupHeader extends LinearLayout {
     private final TextView title,count;
 
-    MediaGroupHeader(Context context){
+    public MediaGroupHeader(Context context){
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
         setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
@@ -29,7 +29,7 @@ class MediaGroupHeader extends LinearLayout {
         addView(count);
     }
 
-    void bind(String heading,int total,String action){
+    public void bind(String heading,int total,String action){
         title.setText(heading);
         count.setText(String.format(Locale.getDefault(),"%d",total));
         setContentDescription(heading+"，"+total+" 项"+action);

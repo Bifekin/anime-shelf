@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.security.MessageDigest;
 import java.util.*;
+import com.animeshelf.app.security.VaultCrypto;
 import org.json.JSONObject;
 
 /** Publish a durable encrypted copy before removing the verified source files. */

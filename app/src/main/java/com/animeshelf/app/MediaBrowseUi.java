@@ -12,7 +12,7 @@ import android.widget.*;
 import java.util.function.Consumer;
 
 /** Shared controls for actual media results, independent of their category. */
-final class MediaBrowseUi {
+public final class MediaBrowseUi {
     final Activity activity;
     final TextView title;
     final ImageButton button;
@@ -20,12 +20,12 @@ final class MediaBrowseUi {
     private final String subject;
     private boolean expanded, selecting;
 
-    MediaBrowseUi(Activity a, TextView title, ImageButton button, String value, boolean expanded, Consumer<String> changed) {
+    public MediaBrowseUi(Activity a, TextView title, ImageButton button, String value, boolean expanded, Consumer<String> changed) {
         this(a,title,button,value,expanded,"文件名","按文件名实时搜索",changed);
         input.setId(R.id.mediaFilenameFilter);
     }
 
-    MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,String subject,
+    public MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,String subject,
                   String description,Consumer<String> changed) {
         this.activity=a;this.title=title;this.button=button;this.expanded=expanded;
         this.subject=subject;input=searchInput(a,subject,description,value);
@@ -51,8 +51,8 @@ final class MediaBrowseUi {
         return input;
     }
 
-    boolean expanded(){return expanded;}
-    void toggle(){
+    public boolean expanded(){return expanded;}
+    public void toggle(){
         if(selecting)return;
         expanded=!expanded;
         if(!expanded){hideKeyboard();input.setText("");input.clearFocus();}
@@ -68,7 +68,7 @@ final class MediaBrowseUi {
         button.setVisibility(selecting?View.GONE:View.VISIBLE);
         ToolbarIcons.searchToggle(button,expanded,subject);
     }
-    void close(){hideKeyboard();title.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
+    public void close(){hideKeyboard();title.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
 
     static void saveAction(Activity a,boolean visible){
         ImageButton save=a.findViewById(R.id.btnSaveMetadata);

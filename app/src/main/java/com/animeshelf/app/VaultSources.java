@@ -6,6 +6,7 @@ import android.provider.DocumentsContract;
 import java.io.*;
 import java.text.Normalizer;
 import java.util.*;
+import com.animeshelf.app.security.VaultCrypto;
 import org.json.JSONObject;
 
 final class VaultSources {

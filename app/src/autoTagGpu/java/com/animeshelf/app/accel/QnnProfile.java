@@ -1,11 +1,11 @@
-package com.animeshelf.app;
+package com.animeshelf.app.accel;
 
 import android.util.JsonReader;
 import java.io.*;
 
 /** Read actual kernel placement. Merely loading the QNN library proves nothing. */
-final class QnnProfile {
-    static boolean used(Reader input)throws IOException{
+public final class QnnProfile {
+    public static boolean used(Reader input)throws IOException{
         try(JsonReader r=new JsonReader(input)){
             r.beginArray();boolean used=false;
             while(r.hasNext()){

@@ -4,7 +4,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 public final class SidecarManager {
-    static final Object LOCK=new Object();
+    public static final Object LOCK=new Object();
     static long locationGeneration;private long knownLocationGeneration=-1;
     private void refreshLocations(){if(knownLocationGeneration!=locationGeneration){listing.clear();listedAt.clear();scanDirectories.clear();tokenDirectory=null;directoryToken=null;knownLocationGeneration=locationGeneration;}}
 

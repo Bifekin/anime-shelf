@@ -1,14 +1,16 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Context;
 import android.view.View;
 import android.widget.GridView;
+import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.Ui;
 
 /** One real grid item per image so Android dispatches taps and accessibility actions directly. */
-final class ImageSearchGrid extends GridView {
-    final MediaAdapter images;
+public final class ImageSearchGrid extends GridView {
+    public final MediaAdapter images;
 
-    ImageSearchGrid(Context context) {
+    public ImageSearchGrid(Context context) {
         super(context);
         setId(View.generateViewId());
         setNumColumns(Math.max(1,context.getSharedPreferences("display",0).getInt("columns",3)));

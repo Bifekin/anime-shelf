@@ -1,6 +1,10 @@
 package com.animeshelf.app;
 
 import android.content.*;
+import com.animeshelf.app.accel.AccelerationPolicy;
+import com.animeshelf.app.accel.AcceleratorService;
+import com.animeshelf.app.accel.HarukaGraph;
+import com.animeshelf.app.accel.QnnProfile;
 import java.io.*;
 import java.util.*;
 import org.junit.*;

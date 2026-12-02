@@ -4,16 +4,17 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import com.animeshelf.app.security.VaultCrypto;
 import org.json.*;
 
 /** The external authenticated commit is authoritative. No local index is required to reopen it. */
-final class VaultRepository implements AutoCloseable {
+public final class VaultRepository implements AutoCloseable {
     static final String HEADER = "vault.header";
     static final int INDEX_LIMIT = 32 * 1024 * 1024, XMP_LIMIT = 16 * 1024 * 1024;
     private static final String UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
     private static final Object WRITE_LOCK = new Object();
     final VaultFiles files;
-    final String id;
+    public final String id;
     private final byte[] master;
     private JSONObject index;
     private String committed;
@@ -187,7 +188,7 @@ final class VaultRepository implements AutoCloseable {
         catch (Exception error) { duplicate.close(); throw error; }
     }
 
-    synchronized byte[] wrapDevice(javax.crypto.Cipher authenticated) throws Exception {
+    public synchronized byte[] wrapDevice(javax.crypto.Cipher authenticated) throws Exception {
         requireOpen();
         authenticated.updateAAD((id + "/v1/device").getBytes(StandardCharsets.UTF_8));
         return authenticated.doFinal(master);

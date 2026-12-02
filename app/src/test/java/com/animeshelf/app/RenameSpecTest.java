@@ -1,4 +1,5 @@
 package com.animeshelf.app;
+import com.animeshelf.app.rename.RenameSpec;
 import org.junit.*;
 import java.util.*;
 import static org.junit.Assert.*;

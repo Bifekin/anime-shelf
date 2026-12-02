@@ -10,10 +10,10 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 
 /** Confirm background submission separately from the eventual file result. */
-final class FileWorkUi {
+public final class FileWorkUi {
     private static final Set<Activity> submitting=Collections.newSetFromMap(new WeakHashMap<>());
 
-    static void submit(Activity a,String label,TaskUi.Load<String> create,Runnable accepted){
+    public static void submit(Activity a,String label,TaskUi.Load<String> create,Runnable accepted){
         if(!submitting.add(a))return;
         Context app=a.getApplicationContext();
         WeakReference<Activity> owner=new WeakReference<>(a);

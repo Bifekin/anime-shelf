@@ -1,5 +1,7 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.VisualFingerprint;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
@@ -15,16 +17,16 @@ import java.util.PriorityQueue;
 import java.util.Random;
 
 /** A bounded shortlist of group representatives, verified against the original feature vectors. */
-final class SimilarImageMatcher implements Closeable {
-    static final int HEADER=144;
+public final class SimilarImageMatcher implements Closeable {
+    public static final int HEADER=144;
     private static final int DINO=ImageSearchIndex.DINO_DIMS, COPY=ImageSearchIndex.SSCD_DIMS;
     private static final int BITS_PER_BAND=12, BANDS=5, BIN_COUNT=1<<BITS_PER_BAND, PROBES_PER_BIN=8;
-    static final int SHORTLIST=16;
+    public static final int SHORTLIST=16;
     private static final int RECORD=HEADER+DINO+COPY;
     private static final int[][] SEMANTIC_PROJECTIONS=projections(DINO,97013), COPY_PROJECTIONS=projections(COPY,19087);
 
-    record Image(long id,String digest,byte[] header,byte[] semantic,byte[] copy) {}
-    record Leader(long id,String digest) {}
+    public record Image(long id,String digest,byte[] header,byte[] semantic,byte[] copy) {}
+    public record Leader(long id,String digest) {}
     private record Raster(long a,long b,long c,long d) {
         static Raster of(ByteBuffer header){return new Raster(header.getLong(0),header.getLong(8),header.getLong(16),header.getLong(24));}
     }
@@ -79,15 +81,15 @@ final class SimilarImageMatcher implements Closeable {
     private int query;
     private long verified;
 
-    SimilarImageMatcher(File spool)throws IOException{
+    public SimilarImageMatcher(File spool)throws IOException{
         descriptors=new RandomAccessFile(spool,"rw");
         for(int i=0;i<bins.length;i++)bins[i]=new Bin[i<2*BANDS?BIN_COUNT:65536];
     }
 
-    int representatives(){return centers.size();}
-    long verifiedCandidates(){return verified;}
+    public int representatives(){return centers.size();}
+    public long verifiedCandidates(){return verified;}
 
-    Leader classify(Image image)throws IOException{
+    public Leader classify(Image image)throws IOException{
         ByteBuffer header=ByteBuffer.wrap(image.header);
         Raster raster=Raster.of(header);
         Leader result=digests.get(image.digest);

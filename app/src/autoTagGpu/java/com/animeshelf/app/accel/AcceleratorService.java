@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.accel;
 
 import android.app.Service;
 import android.content.*;
@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.os.*;
 import android.system.Os;
 import ai.onnxruntime.*;
+import com.animeshelf.app.AssistEngine;
+import com.animeshelf.app.AssistModel;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;

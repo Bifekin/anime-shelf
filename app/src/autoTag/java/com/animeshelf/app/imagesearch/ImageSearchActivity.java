@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -21,6 +21,25 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.animeshelf.app.AssistActivity;
+import com.animeshelf.app.AutoTagStore;
+import com.animeshelf.app.BaseGalleryActivity;
+import com.animeshelf.app.BuildConfig;
+import com.animeshelf.app.FolderUtils;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.ModelTasks;
+import com.animeshelf.app.ModelTasksActivity;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.R;
+import com.animeshelf.app.SettingsUi;
+import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.StoragePaths;
+import com.animeshelf.app.TagUi;
+import com.animeshelf.app.Ui;
+import com.animeshelf.app.ViewerActivity;
+import com.animeshelf.app.VisualAlignment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -189,7 +208,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         super.onDestroy();
     }
 
-    @Override protected void onSaveInstanceState(Bundle out) {
+    @Override public void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (engine==null) return;
         out.putLong("sourceId",sourceId);
@@ -210,7 +229,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         startActivityForResult(new Intent(this,ImageSearchPickerActivity.class),PICK);
     }
 
-    @Override protected void onActivityResult(int request,int result,Intent data) {
+    @Override public void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if (request==IMPORT_DINO || request==IMPORT_SSCD) {
             LibraryQuery requested=importScope;
@@ -418,7 +437,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         });
     }
 
-    static void prepareModel(Activity activity,LibraryQuery scope,Consumer<ImageSearchModel.Kind> importModel) {
+    public static void prepareModel(Activity activity,LibraryQuery scope,Consumer<ImageSearchModel.Kind> importModel) {
         ImageSearchModel.Kind missing=ImageSearchModel.missing(activity);
         if (missing==null) {
             ImageSearchService.launch(activity,scope,null,null);

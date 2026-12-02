@@ -12,7 +12,7 @@ public final class FolderBrowser extends LinearLayout {
     private List<Models.FolderNode> catalog=Collections.emptyList();
     public FolderBrowser(Activity a,boolean tree){this(a,tree,"");}
     public FolderBrowser(Activity a,boolean tree,String initialSearch){this(a,tree,initialSearch,null);}
-    FolderBrowser(Activity a,boolean tree,String initialSearch,Consumer<Models.FolderNode> folderPicked) {
+    public FolderBrowser(Activity a,boolean tree,String initialSearch,Consumer<Models.FolderNode> folderPicked) {
         super(a);
         this.folderPicked=folderPicked;
         text=initialSearch;activity=a;nested=tree;setOrientation(VERTICAL);
@@ -91,7 +91,7 @@ public final class FolderBrowser extends LinearLayout {
     }
     static boolean matches(Models.FolderNode f,String search,boolean nested){if(f.name.toLowerCase(Locale.ROOT).contains(search)||f.path.toLowerCase(Locale.ROOT).contains(search))return true;if(nested)for(Models.FolderNode child:f.children)if(matches(child,search,true))return true;return false;}
     MediaBrowseUi header;FolderSelection selection;
-    void setSearch(String value){text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);}
+    public void setSearch(String value){text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);}
     void attachHeader(TextView title,boolean expanded){header=new MediaBrowseUi(activity,title,activity.findViewById(R.id.btnSearch),text,expanded,"文件夹","按文件夹名称或路径实时搜索",this::setSearch);selection=new FolderSelection(activity,title,adapter::notifyDataSetChanged,this::reload,nested);adapter.selection=selection;}
     public void search(){if(header!=null)header.toggle();}
     public void sort(){

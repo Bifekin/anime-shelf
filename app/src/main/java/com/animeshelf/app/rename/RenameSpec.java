@@ -1,5 +1,8 @@
-package com.animeshelf.app;
+package com.animeshelf.app.rename;
 
+import com.animeshelf.app.FolderUtils;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.SidecarManager;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;

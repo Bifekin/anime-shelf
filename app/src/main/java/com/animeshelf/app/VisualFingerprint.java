@@ -11,14 +11,14 @@ import java.util.List;
 import java.util.Random;
 
 /** Compact whole-image, overlapping region and multiscale corner descriptors. */
-final class VisualFingerprint {
-    static final int EDGE = 448;
+public final class VisualFingerprint {
+    public static final int EDGE = 448;
     private static final int BANDS = 4, BAND_SIZE = 1 << 16, MAX_POINTS = 360;
     private static final int[] SCALES = {384, 305, 242, 192, 152, 121, 96, 76};
     private static final float[][] DCT = new float[8][32];
     private static final int[][] PAIRS = new int[128][4];
     // Full frame, center, and four overlapping corners. Coordinates are fractions of twelve.
-    static final int[][] REGIONS = {{0,0,12,12}, {2,2,10,10}, {0,0,8,8}, {4,0,12,8}, {0,4,8,12}, {4,4,12,12}};
+    public static final int[][] REGIONS = {{0,0,12,12}, {2,2,10,10}, {0,0,8,8}, {4,0,12,8}, {0,4,8,12}, {4,4,12,12}};
 
     static {
         for (int u = 0; u < 8; u++) for (int x = 0; x < 32; x++)
@@ -28,8 +28,8 @@ final class VisualFingerprint {
             pair[i] = Math.max(-11, Math.min(11, (int) Math.round(random.nextGaussian() * 4.6)));
     }
 
-    record Frame(int width, int height, int[] rgb) {}
-    record Point(float x, float y, long a, long b) {
+    public record Frame(int width, int height, int[] rgb) {}
+    public record Point(float x, float y, long a, long b) {
         int distance(Point other) {
             return Long.bitCount(a ^ other.a) + Long.bitCount(b ^ other.b);
         }
@@ -42,9 +42,9 @@ final class VisualFingerprint {
     final long[] hashes;
     final byte[] palette;
     final byte[] pixels;
-    final List<Point> points;
+    public final List<Point> points;
 
-    VisualFingerprint(byte[] summary, byte[] local) {
+    public VisualFingerprint(byte[] summary, byte[] local) {
         ByteBuffer in=ByteBuffer.wrap(summary);
         pixels=new byte[32];
         in.get(pixels);
@@ -55,7 +55,7 @@ final class VisualFingerprint {
         points=points(local);
     }
 
-    VisualFingerprint(Frame frame) {
+    public VisualFingerprint(Frame frame) {
         int[] gray = new int[frame.rgb.length];
         int[] colors = new int[64];
         ByteBuffer raster = ByteBuffer.allocate(8 + 4 * frame.rgb.length);
@@ -185,7 +185,7 @@ final class VisualFingerprint {
         }
     }
 
-    byte[] summary() {
+    public byte[] summary() {
         int samples=Math.min(144,points.size());
         ByteBuffer out = ByteBuffer.allocate(pixels.length + hashes.length * 8 + palette.length + samples * BANDS * 2);
         out.put(pixels);
@@ -198,13 +198,13 @@ final class VisualFingerprint {
         return out.array();
     }
 
-    byte[] local() {
+    public byte[] local() {
         ByteBuffer out = ByteBuffer.allocate(points.size() * 20);
         for (Point p : points) out.putShort((short) (p.x * 32767)).putShort((short) (p.y * 32767)).putLong(p.a).putLong(p.b);
         return out.array();
     }
 
-    static List<Point> points(byte[] local) {
+    public static List<Point> points(byte[] local) {
         if (local == null || local.length % 20 != 0 || local.length / 20 > MAX_POINTS) return Collections.emptyList();
         ByteBuffer in = ByteBuffer.wrap(local);
         List<Point> result = new ArrayList<>(local.length / 20);
@@ -212,23 +212,27 @@ final class VisualFingerprint {
         return result;
     }
 
-    record Similarity(boolean identical, int wholeDistance, int regionDistance, float colors, float corners) {}
+    public record Similarity(boolean identical, int wholeDistance, int regionDistance, float colors, float corners) {}
 
-    final class Lookup {
+    public final class Lookup {
         private final byte[][] bands = new byte[BANDS][BAND_SIZE];
 
-        Lookup() {
+        public Lookup() {
             for (Point point : points) for (int band = 0; band < BANDS; band++) {
                 int key = point.band(band);
                 if (bands[band][key] < 4) bands[band][key]++;
             }
         }
 
-        Similarity compare(byte[] summary) {
+        public Similarity compare(byte[] summary) {
+            return compare(summary, summary == null ? 0 : summary.length);
+        }
+
+        public Similarity compare(byte[] summary, int length) {
             int header = pixels.length + 8 * hashes.length + palette.length;
-            if (summary == null || summary.length < header || (summary.length - header) % (2 * BANDS) != 0)
+            if (summary == null || length < header || length > summary.length || (length - header) % (2 * BANDS) != 0)
                 return new Similarity(false, 64, 64, 0, 0);
-            ByteBuffer in = ByteBuffer.wrap(summary);
+            ByteBuffer in = ByteBuffer.wrap(summary, 0, length);
             boolean exact = true;
             for (int i = 0; i < pixels.length && exact; i++) exact = pixels[i] == summary[i];
             in.position(pixels.length);
@@ -254,7 +258,7 @@ final class VisualFingerprint {
                 }
                 if (hits > 0) votes += hits == 1 ? 1 : 2.5f * hits;
             }
-            return new Similarity(exact, whole, region, dot / (127f * 127), votes / Math.max(20, Math.min(points.size(), (summary.length - header) / 8)));
+            return new Similarity(exact, whole, region, dot / (127f * 127), votes / Math.max(20, Math.min(points.size(), (length - header) / 8)));
         }
     }
 }

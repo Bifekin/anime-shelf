@@ -5,12 +5,12 @@ import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
 /** Durable task history. A retry changes the attempt token, not the task's identity. */
-final class ModelTasks {
-    static final String RECOGNITION="recognition", VISUAL="visual", CHANGED=".AUTO_TAG_CHANGED";
-    static final String IMAGE_SEARCH="image_search";
+public final class ModelTasks {
+    public static final String RECOGNITION="recognition", VISUAL="visual", CHANGED=".AUTO_TAG_CHANGED";
+    public static final String IMAGE_SEARCH="image_search";
     private static final String COLUMNS="token,scope,state,done,failed,total,message,id,kind,created,updated,preparing";
     final AppDatabase library;
-    ModelTasks(AppDatabase library){this.library=library;}
+    public ModelTasks(AppDatabase library){this.library=library;}
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS model_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,token TEXT NOT NULL UNIQUE,"
                 +"scope TEXT NOT NULL,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,"
@@ -34,7 +34,7 @@ final class ModelTasks {
         db.execSQL("DROP TABLE "+table);
     }
     private SQLiteDatabase db(){return library.getWritableDatabase();}
-    static boolean unfinished(String state){return !"DONE".equals(state);}
+    public static boolean unfinished(String state){return !"DONE".equals(state);}
     int count(){try(Cursor c=db().rawQuery("SELECT COUNT(*) FROM model_tasks WHERE state<>'DONE'",null)){c.moveToFirst();return c.getInt(0);}}
     List<AutoTagStore.Scan> list(boolean unfinished,int offset,int limit){
         List<AutoTagStore.Scan> rows=new ArrayList<>();
@@ -44,15 +44,15 @@ final class ModelTasks {
         }return rows;
     }
     AutoTagStore.Scan get(long id){return one("id=?",new String[]{""+id});}
-    AutoTagStore.Scan attempt(String kind,String token){return one("kind=? AND token=?",new String[]{kind,token});}
-    AutoTagStore.Scan latest(String kind){return one("kind=?",new String[]{kind});}
-    AutoTagStore.Scan latest(String kind,String scope){return one("kind=? AND scope=?",new String[]{kind,scope});}
+    public AutoTagStore.Scan attempt(String kind,String token){return one("kind=? AND token=?",new String[]{kind,token});}
+    public AutoTagStore.Scan latest(String kind){return one("kind=?",new String[]{kind});}
+    public AutoTagStore.Scan latest(String kind,String scope){return one("kind=? AND scope=?",new String[]{kind,scope});}
     private AutoTagStore.Scan one(String where,String[] args){
         try(Cursor c=db().rawQuery("SELECT "+COLUMNS+" FROM model_tasks WHERE "+where+" ORDER BY updated DESC,id DESC LIMIT 1",args)){
             return c.moveToFirst()?new AutoTagStore.Scan(c):null;
         }
     }
-    void start(String kind,String token,String scope){
+    public void start(String kind,String token,String scope){
         SQLiteDatabase sql=db();long now=System.currentTimeMillis();sql.beginTransactionNonExclusive();try{
             // Only one model service can run. A leftover active row belongs to an interrupted attempt.
             sql.execSQL("UPDATE model_tasks SET state='INTERRUPTED',message='上次任务已中断，可继续',preparing=-1 WHERE state IN ('RUNNING','PAUSING')");
@@ -64,19 +64,19 @@ final class ModelTasks {
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }
-    void preparing(String token,int percent){
+    public void preparing(String token,int percent){
         db().execSQL("UPDATE model_tasks SET preparing=? WHERE token=? AND state='RUNNING'",new Object[]{percent,token});
     }
-    void note(String token,String message){
+    public void note(String token,String message){
         db().execSQL("UPDATE model_tasks SET message=?,updated=? WHERE token=? AND state='RUNNING'",
                 new Object[]{message,System.currentTimeMillis(),token});
     }
-    void pause(String token){db().execSQL("UPDATE model_tasks SET state='PAUSING' WHERE token=? AND state='RUNNING'",new Object[]{token});}
-    void progress(String token,int done,int failed,int total){
+    public void pause(String token){db().execSQL("UPDATE model_tasks SET state='PAUSING' WHERE token=? AND state='RUNNING'",new Object[]{token});}
+    public void progress(String token,int done,int failed,int total){
         db().execSQL("UPDATE model_tasks SET done=?,failed=?,total=?,preparing=-1,updated=? WHERE token=? AND state IN ('RUNNING','PAUSING')",
                 new Object[]{done,failed,total,System.currentTimeMillis(),token});
     }
-    void finish(String token,String state,String message){
+    public void finish(String token,String state,String message){
         db().execSQL("UPDATE model_tasks SET state=?,message=?,preparing=-1,updated=? WHERE token=? AND state IN ('RUNNING','PAUSING')",
                 new Object[]{state,message,System.currentTimeMillis(),token});
     }

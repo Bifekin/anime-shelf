@@ -25,7 +25,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         section("文件整理");
         button("查找完全相同的文件","校验文件内容并查看重复图片",this::duplicates);
         if(BuildConfig.IMAGE_SEARCH)button("查找相似图像","按组查看图库中的相似图片",
-                ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.SimilarImagesActivity")));
+                ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
         button("大文件（20MB 以上）","浏览占用空间较大的媒体文件",()->openFilter("large","大文件"));
         section("图库备份");button("备份和还原","保存图库设置、缩略图与识别数据",this::backupHome);
         section("显示与存储");

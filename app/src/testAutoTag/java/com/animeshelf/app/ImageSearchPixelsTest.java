@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import com.animeshelf.app.imagesearch.*;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;

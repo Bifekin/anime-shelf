@@ -3,9 +3,9 @@ import android.view.*;
 import android.widget.ImageView;
 
 /** Animate only the image; grid hit targets and drag coordinates remain unchanged. */
-final class ThumbnailPress {
-    static void reset(ImageView image){image.animate().cancel();image.setScaleX(1);image.setScaleY(1);}
-    static void attach(View cell,ImageView image){
+public final class ThumbnailPress {
+    public static void reset(ImageView image){image.animate().cancel();image.setScaleX(1);image.setScaleY(1);}
+    public static void attach(View cell,ImageView image){
         final float[] down=new float[2];final boolean[] pressed={false};int slop=ViewConfiguration.get(cell.getContext()).getScaledTouchSlop();
         cell.setOnTouchListener((v,e)->{switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:down[0]=e.getX();down[1]=e.getY();pressed[0]=true;image.animate().cancel();image.animate().scaleX(.96f).scaleY(.96f).setDuration(85).start();break;

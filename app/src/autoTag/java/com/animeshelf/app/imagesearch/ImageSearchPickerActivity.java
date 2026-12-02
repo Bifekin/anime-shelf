@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Intent;
 import android.os.Bundle;
@@ -9,12 +9,24 @@ import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.BaseGalleryActivity;
+import com.animeshelf.app.BuildConfig;
+import com.animeshelf.app.DisplayOptions;
+import com.animeshelf.app.FolderBrowser;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.MediaBrowseUi;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.SettingsUi;
+import com.animeshelf.app.TagUi;
+import com.animeshelf.app.ToolbarIcons;
+import com.animeshelf.app.Ui;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ImageSearchPickerActivity extends BaseGalleryActivity {
-    static final String IMAGE_ID="imageSearchSource";
+    public static final String IMAGE_ID="imageSearchSource";
     private static final int PAGE=96;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private FolderBrowser folders;

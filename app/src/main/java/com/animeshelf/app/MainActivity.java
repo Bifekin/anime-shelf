@@ -27,6 +27,7 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.animeshelf.app.rename.BatchRenameActivity;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -160,7 +161,7 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
 
-    @Override boolean allowsAutoScan(){return !recoveringStartup;}
+    @Override protected boolean allowsAutoScan(){return !recoveringStartup;}
 
     @Override
     protected void onResume() {
@@ -473,7 +474,7 @@ public class MainActivity extends BaseGalleryActivity {
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}
         if(index==NavigationMenu.FILE_TASKS){startActivity(new Intent(this,FileJobsActivity.class));return;}
-        if(BuildConfig.IMAGE_SEARCH&&index==NavigationMenu.IMAGE_SEARCH){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ImageSearchActivity"));return;}
+        if(BuildConfig.IMAGE_SEARCH&&index==NavigationMenu.IMAGE_SEARCH){startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity"));return;}
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_TASKS){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelTasksActivity"));return;}
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_RECOMMENDATIONS){showSection(6);return;}
         if(index==NavigationMenu.PROTECTION){startActivity(new Intent(this,VaultActivity.class));return;}

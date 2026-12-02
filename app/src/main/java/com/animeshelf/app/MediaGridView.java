@@ -104,7 +104,7 @@ public final class MediaGridView extends GridView {
     public void refreshPresentation(){long[] anchor=scrollAnchor();columns=getContext().getSharedPreferences("display",0).getInt("columns",3);if(media!=null)media.refreshDisplayPrefs();rebuild();restoreAnchor(anchor);}
     public void setMediaColumns(int value){columns=Math.max(1,value);rebuild();}
     public void setOnMediaClickListener(IntConsumer listener){clicked=listener;}
-    void setOnGroupLongClickListener(BiConsumer<String,View> action){
+    public void setOnGroupLongClickListener(BiConsumer<String,View> action){
         groupAction=action;
         groupGestures=new GestureDetector(getContext(),new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent event){return true;}
@@ -126,7 +126,7 @@ public final class MediaGridView extends GridView {
         }
         rebuild();
     }
-    int sectionCount(){return totals.size();}
+    public int sectionCount(){return totals.size();}
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(w!=oldw&&adapter!=null)post(()->adapter.notifyDataSetChanged());}
     void rebuild(){if(media==null)return;rows=MediaSections.rows(media.getItems(),columns,grouping,sort,namePrefixChars,totals,TimeZone.getDefault());adapter.notifyDataSetChanged();}
     void refreshSelection(){

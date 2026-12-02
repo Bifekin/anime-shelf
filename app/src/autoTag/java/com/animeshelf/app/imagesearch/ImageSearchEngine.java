@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Context;
 import android.database.Cursor;
@@ -8,6 +8,14 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.system.StructStat;
+import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.StorageAccess;
+import com.animeshelf.app.VectorSimd;
+import com.animeshelf.app.VisualAlignment;
+import com.animeshelf.app.VisualFingerprint;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -23,7 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
-final class ImageSearchEngine {
+public final class ImageSearchEngine {
     private static final int LIMIT=60, ALIGN_LIMIT=24;
     static final float WHOLE_MIN_SEMANTIC=.61f, WHOLE_MIN_COPY=.38f;
     private static final VisualAlignment.Box WHOLE=new VisualAlignment.Box(0,0,1,1);
@@ -36,16 +44,16 @@ final class ImageSearchEngine {
     });
     private record RawRow(long id,String digest,byte[] summary,byte[] dino,byte[] sscd) {}
     private final Context context;
-    final ImageSearchIndex index;
+    public final ImageSearchIndex index;
 
-    record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
-               VisualAlignment.Box matchBox, float rank) {}
-    private record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
-                             float copy, float rank) {}
+    public record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
+                      VisualAlignment.Box matchBox, float rank) {}
+    public record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
+                            float copy, float rank) {}
     private record Entry(Candidate candidate, float score) {}
     private record Stamp(long dev,long inode,long bytes,long seconds,long nanos,long changed,long changedNanos) {}
 
-    ImageSearchEngine(Context context) {
+    public ImageSearchEngine(Context context) {
         this.context=context.getApplicationContext();
         index=new ImageSearchIndex(AppDatabase.get(context));
     }
@@ -69,7 +77,7 @@ final class ImageSearchEngine {
                 stat.st_ctim.tv_sec,stat.st_ctim.tv_nsec);
     }
 
-    boolean build(Models.MediaItem item, ImageSearchModel model, String taskToken, byte[] buffer, BooleanSupplier stop) throws Exception {
+    public boolean build(Models.MediaItem item, ImageSearchModel model, String taskToken, byte[] buffer, BooleanSupplier stop) throws Exception {
         Uri uri=Uri.parse(item.uri);
         Stamp before=stamp(uri);
         if (before!=null && item.size>0 && item.size!=before.bytes)
@@ -102,7 +110,7 @@ final class ImageSearchEngine {
         } finally { bitmap.recycle(); }
     }
 
-    List<Hit> search(Uri source, long sourceId, RectF region, LibraryQuery scope, BooleanSupplier stop) throws Exception {
+    public List<Hit> search(Uri source, long sourceId, RectF region, LibraryQuery scope, BooleanSupplier stop) throws Exception {
         Models.MediaItem sourceItem=sourceId==0?null:index.media(sourceId);
         if (sourceId!=0 && sourceItem==null) throw new IOException("查询图已移出普通图库");
         ImageSearchIndex.Features query=sourceId>0&&region==null?index.cached(sourceId):null;
@@ -166,8 +174,8 @@ final class ImageSearchEngine {
         return new ArrayList<>(hits.subList(0,Math.min(LIMIT,hits.size())));
     }
 
-    static boolean hasDisplayEvidence(boolean crop,VisualFingerprint.Similarity fingerprint,
-                                      VisualAlignment.Evidence alignment,float semantic,float copy) {
+    public static boolean hasDisplayEvidence(boolean crop,VisualFingerprint.Similarity fingerprint,
+                                             VisualAlignment.Evidence alignment,float semantic,float copy) {
         if (fingerprint.identical()) return true;
         if (alignment!=null && alignment.inliers()>=8 && alignment.agreement()>=.54f) return true;
         if (alignment!=null && alignment.inliers()>=12 && alignment.agreement()>=.42f && copy>=.42f) return true;
@@ -184,8 +192,8 @@ final class ImageSearchEngine {
         finally { bitmap.recycle(); }
     }
 
-    List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
-                                       long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
+    public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
+                                     long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         if (!crop && ImageSearchVectorCache.isFullLibraryScope(scope)) {
             java.nio.MappedByteBuffer mapped=ImageSearchVectorCache.openReady(context,index,stop);
             if (mapped!=null) return shortlistMapped(mapped,query,fingerprint,sourceId,stop);
@@ -227,7 +235,9 @@ final class ImageSearchEngine {
     private List<Candidate> shortlistMapped(java.nio.MappedByteBuffer mapped,ImageSearchIndex.Features query,
                                             VisualFingerprint fingerprint,long sourceId,BooleanSupplier stop) throws InterruptedException {
         int total=mapped.getInt(4);
-        long queryDigestHash=ImageSearchVectorCache.fnv64(query.digest());
+        long tableOffset=mapped.getLong(16);
+        long queryDigestHi=ImageSearchVectorCache.digestHash1(query.digest());
+        long queryDigestLo=ImageSearchVectorCache.digestHash2(query.digest());
         List<Candidate> identical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
         int workers=total<128?1:Math.min(SEARCH_THREADS,4);
@@ -244,24 +254,27 @@ final class ImageSearchEngine {
                 futures.add(SEARCH_POOL.submit(()->{
                     java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
                     VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
-                    byte[] summary=new byte[ImageSearchVectorCache.SUMMARY_BYTES];
+                    byte[] summary=new byte[ImageSearchVectorCache.MAX_SUMMARY_BYTES];
                     byte[] dino=new byte[ImageSearchVectorCache.DINO_BYTES];
                     byte[] sscd=new byte[ImageSearchVectorCache.SSCD_BYTES];
                     for (int idx=from;idx<to;idx++) {
                         if ((idx&127)==0 && (stop.getAsBoolean()||Thread.currentThread().isInterrupted())) return;
-                        int base=16+idx*ImageSearchVectorCache.RECORD_BYTES;
+                        int base=(int)slice.getLong((int)(tableOffset+(long)idx*8L));
                         long id=slice.getLong(base);
                         if (id==sourceId) continue;
-                        long dHash=slice.getLong(base+8);
-                        if (queryDigestHash!=0L && dHash==queryDigestHash) {
+                        long dHi=slice.getLong(base+8);
+                        long dLo=slice.getLong(base+16);
+                        if (queryDigestHi!=0L && dHi==queryDigestHi && dLo==queryDigestLo) {
                             if (idP[wi].size()<LIMIT) idP[wi].add(new Candidate(id,null,true,1,1,5));
                             continue;
                         }
-                        slice.position(base+16);
-                        slice.get(summary,0,summary.length);
+                        int summaryLen=slice.getInt(base+24);
+                        slice.position(base+28);
                         slice.get(dino,0,dino.length);
                         slice.get(sscd,0,sscd.length);
-                        VisualFingerprint.Similarity f=lookup.compare(summary);
+                        if (summaryLen>summary.length) summary=new byte[summaryLen];
+                        slice.get(summary,0,summaryLen);
+                        VisualFingerprint.Similarity f=lookup.compare(summary,summaryLen);
                         float visual=dino(query.dino(),dino,false), copy=copies(query.sscd(),sscd);
                         float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
                         float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
@@ -356,7 +369,7 @@ final class ImageSearchEngine {
         return new Candidate(row.id,f,false,visual,copy,rank);
     }
 
-    static float dino(byte[] query, byte[] target, boolean crop) {
+    public static float dino(byte[] query, byte[] target, boolean crop) {
         int dim=ImageSearchModel.DIMS;
         if (query==null || target==null || query.length!=ImageSearchModel.DIMS*ImageSearchModel.BLOCKS
                 || (crop?target.length!=query.length:target.length<dim)) return 0;

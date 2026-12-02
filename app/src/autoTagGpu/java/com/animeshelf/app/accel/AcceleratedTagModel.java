@@ -1,13 +1,16 @@
-package com.animeshelf.app;
+package com.animeshelf.app.accel;
 
 import android.content.Context;
 import android.net.Uri;
 import android.os.*;
+import com.animeshelf.app.AssistEngine;
+import com.animeshelf.app.AssistModel;
+import com.animeshelf.app.TagInference;
 import java.util.*;
 import java.util.function.*;
 
 /** Haruka-only warm measurement, result validation and recoverable CPU fallback. */
-final class AcceleratedTagModel implements TagInference {
+public final class AcceleratedTagModel implements TagInference {
     private final Context context;
     private final AssistEngine engine;
     private final int threads,remaining;
@@ -21,7 +24,7 @@ final class AcceleratedTagModel implements TagInference {
     private final List<Uri> examples=new ArrayList<>();
     private final List<byte[]> baseline=new ArrayList<>();
     private long cpuNs;
-    AcceleratedTagModel(Context c,AssistEngine engine,int threads,int remaining,Consumer<String> status)throws Exception{
+    public AcceleratedTagModel(Context c,AssistEngine engine,int threads,int remaining,Consumer<String> status)throws Exception{
         this.context=c.getApplicationContext();this.engine=engine;this.threads=threads;this.remaining=remaining;this.status=status;policy=new AccelerationPolicy(c,engine);
         String pending=policy.pending();
         if(pending!=null){policy.block(pending);status.accept("上次 "+pending+" 初始化或测速被中断，本次跳过；可在加速设置重新比较");}

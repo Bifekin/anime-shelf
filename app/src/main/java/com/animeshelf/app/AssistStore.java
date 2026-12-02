@@ -8,7 +8,7 @@ import java.util.*;
 import java.util.zip.*;
 
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
-final class AssistStore {
+public final class AssistStore {
     static final int READ_PAGE=512;
     final AppDatabase library;
     final AutoTagStore index;
@@ -118,7 +118,7 @@ final class AssistStore {
                     +select+") candidate",new Object[]{tag,level});
         }
     }
-    static byte[] pack(byte[] data){
+    public static byte[] pack(byte[] data){
         Deflater deflater=new Deflater(Deflater.BEST_SPEED);
         try{
             deflater.setInput(data);deflater.finish();
@@ -127,7 +127,7 @@ final class AssistStore {
             out[0]=1;return Arrays.copyOf(out,n+1);
         }finally{deflater.end();}
     }
-    static byte[] unpack(byte[] data,int length){
+    public static byte[] unpack(byte[] data,int length){
         if(data==null||data.length<2)return null;
         if(data[0]==0)return data.length==length+1?Arrays.copyOfRange(data,1,data.length):null;
         if(data[0]!=1)return null;

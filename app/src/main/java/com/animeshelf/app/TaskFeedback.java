@@ -15,7 +15,7 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 
-final class TaskFeedback {
+public final class TaskFeedback {
     private final Context app;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final List<Message> waiting=new ArrayList<>();
@@ -40,7 +40,7 @@ final class TaskFeedback {
                 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;
     }
 
-    static void post(Context context,String task,int id,Notification notification) {
+    public static void post(Context context,String task,int id,Notification notification) {
         if (!allowed(context)) return;
         try {
             context.getSystemService(NotificationManager.class).notify(task,id,notification);
@@ -49,19 +49,19 @@ final class TaskFeedback {
         }
     }
 
-    static void toast(Context context,String message) {
+    public static void toast(Context context,String message) {
         finished(context,null,message);
     }
 
-    static void started(Context context,String task,String message) {
+    public static void started(Context context,String task,String message) {
         queue(context).submit(new Message(task,message,true,Toast.LENGTH_SHORT));
     }
 
-    static void finished(Context context,String task,String message) {
+    public static void finished(Context context,String task,String message) {
         finished(context,task,message,Toast.LENGTH_SHORT);
     }
 
-    static void finished(Context context,String task,String message,int duration) {
+    public static void finished(Context context,String task,String message,int duration) {
         queue(context).submit(new Message(task,message,false,duration));
     }
 
@@ -112,7 +112,7 @@ final class TaskFeedback {
         main.postDelayed(showNext,displayTime);
     }
 
-    static String modelOutcome(String task,String state) {
+    public static String modelOutcome(String task,String state) {
         return switch(state) {
             case "DONE" -> task+"完成";
             case "PARTIAL" -> task+"部分完成";

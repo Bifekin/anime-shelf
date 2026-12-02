@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.security;
 
 import android.app.Activity;
 import android.content.Context;
@@ -238,7 +238,7 @@ public final class AppLockManager {
         }
     }
 
-    static void resetProcessStateForTest() {
+    public static void resetProcessStateForTest() {
         startedActivities = 0;
         sessionUnlocked = false;
         backgroundedAtElapsed = -1L;

@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.rename;
 
 import android.app.*;
 import android.graphics.Color;
@@ -8,23 +8,36 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
+import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.BaseGalleryActivity;
+import com.animeshelf.app.DisplayOptions;
+import com.animeshelf.app.FileJobs;
+import com.animeshelf.app.FileWorkUi;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.R;
+import com.animeshelf.app.SelectionStore;
+import com.animeshelf.app.SettingsUi;
+import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.TaskUi;
+import com.animeshelf.app.ToolbarIcons;
+import com.animeshelf.app.Ui;
 import java.util.*;
 
 public final class BatchRenameActivity extends BaseGalleryActivity {
-    static final int REQUEST = 7294;
-    List<Long> ids;
-    EditText pattern, start, step, digits, find, replace;
-    CheckBox useRegex, ignoreCase;
-    Spinner caseSpinner;
-    TextView livePreview;
+    public static final int REQUEST = 7294;
+    public List<Long> ids;
+    public EditText pattern, start, step, digits, find, replace;
+    public CheckBox useRegex, ignoreCase;
+    public Spinner caseSpinner;
+    public TextView livePreview;
     LinearLayout body;
     Models.MediaItem sampleItem;
     boolean busy;
 
-    static final String[] LABELS = {"原文件名", "计数器", "当前日期", "当前时间", "拍摄日期（缺失用修改日期）", "图片宽度", "图片高度", "所属文件夹", "评分", "扩展名"};
-    static final String[] KEYS = {"{name}", "{n}", "{date}", "{time}", "{takenDate}", "{width}", "{height}", "{folder}", "{rating}", "{ext}"};
-    static final String[] CASE_LABELS = {"保持原大小写", "全小写", "全大写", "词首大写"};
-    static final String[] CASE_VALUES = {RenameSpec.CASE_NONE, RenameSpec.CASE_LOWER, RenameSpec.CASE_UPPER, RenameSpec.CASE_TITLE};
+    public static final String[] LABELS = {"原文件名", "计数器", "当前日期", "当前时间", "拍摄日期（缺失用修改日期）", "图片宽度", "图片高度", "所属文件夹", "评分", "扩展名"};
+    public static final String[] KEYS = {"{name}", "{n}", "{date}", "{time}", "{takenDate}", "{width}", "{height}", "{folder}", "{rating}", "{ext}"};
+    public static final String[] CASE_LABELS = {"保持原大小写", "全小写", "全大写", "词首大写"};
+    public static final String[] CASE_VALUES = {RenameSpec.CASE_NONE, RenameSpec.CASE_LOWER, RenameSpec.CASE_UPPER, RenameSpec.CASE_TITLE};
 
     @Override
     public void onCreate(Bundle state) {
@@ -137,7 +150,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         });
     }
 
-    RenameSpec buildSpec() {
+    public RenameSpec buildSpec() {
         RenameSpec spec = new RenameSpec();
         spec.pattern = pattern.getText().toString();
         try {
@@ -159,7 +172,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         return spec;
     }
 
-    void updateLivePreview() {
+    public void updateLivePreview() {
         if (livePreview == null) return;
         if (sampleItem == null) {
             livePreview.setText("示例预览：等待载入首项…");
@@ -185,7 +198,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         menu.show();
     }
 
-    void preview() {
+    public void preview() {
         if (busy) return;
         RenameSpec spec;
         try {

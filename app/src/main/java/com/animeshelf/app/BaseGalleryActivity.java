@@ -2,6 +2,8 @@ package com.animeshelf.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
+import com.animeshelf.app.security.AppLockActivity;
+import com.animeshelf.app.security.AppLockManager;
 
 /** Apply resource configuration before Activity creation can touch theme resources. */
 public abstract class BaseGalleryActivity extends Activity {
@@ -15,7 +17,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
-    boolean allowsAutoScan(){return true;}
+    protected boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){
         super.onStart();
         if(!(this instanceof VaultActivity)&&!(this instanceof AppLockActivity)){
