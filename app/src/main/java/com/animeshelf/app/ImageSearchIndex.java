@@ -8,24 +8,24 @@ import java.util.Arrays;
 import java.util.List;
 
 /** Derived data tied to a live image revision. Backups use a portable, digest-bound representation. */
-final class ImageSearchIndex {
-    static final int VERSION = 1;
+public final class ImageSearchIndex {
+    public static final int VERSION = 1;
     static final String PENDING = "restored-image-search:";
-    static final int DINO_DIMS = 384, SSCD_DIMS = 512;
+    public static final int DINO_DIMS = 384, SSCD_DIMS = 512;
     // Older unbundled builds could index only DINO. Rebuild those rows but keep complete and skipped rows.
     private static final String HAS_COPY = "length(e.sscd)="+SSCD_DIMS;
-    static final String MATCH = "e.version="+VERSION+" AND e.uri=m.uri AND e.bytes=COALESCE(m.size,0)"
+    public static final String MATCH = "e.version="+VERSION+" AND e.uri=m.uri AND e.bytes=COALESCE(m.size,0)"
             +" AND e.modified=COALESCE(m.date_modified,0) AND e.width=COALESCE(m.width,0) AND e.height=COALESCE(m.height,0)"
             +" AND (e.summary IS NULL OR "+HAS_COPY+")";
     private static final String JOIN = " LEFT JOIN image_search_features e ON e.media_id=m.id AND "+MATCH;
     private static final String FEATURES = "e.digest,e.summary,e.local,e.dino,e.sscd";
 
-    record Features(String digest, byte[] summary, byte[] local, byte[] dino, byte[] sscd) {}
-    record Coverage(int total, int ready) {}
+    public record Features(String digest, byte[] summary, byte[] local, byte[] dino, byte[] sscd) {}
+    public record Coverage(int total, int ready) {}
 
-    final AppDatabase library;
+    public final AppDatabase library;
 
-    ImageSearchIndex(AppDatabase library) { this.library = library; }
+    public ImageSearchIndex(AppDatabase library) { this.library = library; }
 
     static void install(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS image_search_features("
@@ -34,7 +34,7 @@ final class ImageSearchIndex {
                 +"width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,summary BLOB,dino_global BLOB,sscd BLOB,dino BLOB,local BLOB)");
     }
 
-    static final String SIMILAR_RUN="(SELECT active_run FROM similar_image_state WHERE id=1)";
+    public static final String SIMILAR_RUN="(SELECT active_run FROM similar_image_state WHERE id=1)";
     static final String INDEXED_IMAGE="EXISTS(SELECT 1 FROM image_search_features e WHERE e.media_id=m.id AND "
             +MATCH+" AND e.summary IS NOT NULL)";
 
@@ -55,7 +55,7 @@ final class ImageSearchIndex {
         return new SmartRule.Sql("("+base.where+") AND "+AutoTagStore.LIVE, base.args);
     }
 
-    Coverage coverage(LibraryQuery query) {
+    public Coverage coverage(LibraryQuery query) {
         SmartRule.Sql scope = scope(query);
         try (Cursor rows = db().rawQuery("SELECT COUNT(*)-COUNT(e.media_id)+COUNT(e.summary),COUNT(e.summary)"
                 +" FROM media m"+JOIN+" WHERE "+scope.where, AutoTagStore.args(scope))) {
@@ -64,46 +64,46 @@ final class ImageSearchIndex {
         }
     }
 
-    long ceiling() {
+    public long ceiling() {
         try (Cursor rows = db().rawQuery("SELECT COALESCE(MAX(id),0) FROM media", null)) {
             rows.moveToFirst();
             return rows.getLong(0);
         }
     }
 
-    List<Models.MediaItem> pending(LibraryQuery query, long after, long ceiling) {
+    public List<Models.MediaItem> pending(LibraryQuery query, long after, long ceiling) {
         SmartRule.Sql scope = scope(query);
         return library.rawMedia("SELECT m.* FROM media m"+JOIN+" WHERE "+scope.where+
                 " AND e.media_id IS NULL AND m.id>? AND m.id<=? ORDER BY m.id LIMIT 48",
                 AutoTagStore.args(scope, after, ceiling));
     }
 
-    Cursor candidates(LibraryQuery query, long exclude, boolean crop) {
+    public Cursor candidates(LibraryQuery query, long exclude, boolean crop) {
         SmartRule.Sql scope = scope(query);
         return db().rawQuery("SELECT m.id,e.digest,e.summary,"+(crop?"e.dino":"e.dino_global")+",e.sscd FROM media m"+JOIN+
                 " WHERE "+scope.where+" AND e.summary IS NOT NULL AND m.id<>?", AutoTagStore.args(scope, exclude));
     }
 
-    List<Models.MediaItem> media(LibraryQuery query, List<Long> ids) {
+    public List<Models.MediaItem> media(LibraryQuery query, List<Long> ids) {
         if (ids.isEmpty()) return new ArrayList<>();
         SmartRule.Sql scope = scope(query);
         return library.rawMedia("SELECT m.* FROM media m WHERE "+scope.where+" AND m.id IN ("+
                 BulkMetadataEdit.marks(ids.size())+")", AutoTagStore.args(scope, ids.toArray()));
     }
 
-    Models.MediaItem media(long id) {
+    public Models.MediaItem media(long id) {
         List<Models.MediaItem> rows = media(new LibraryQuery(), java.util.Collections.singletonList(id));
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    Features cached(long id) {
+    public Features cached(long id) {
         try (Cursor rows = db().rawQuery("SELECT "+FEATURES+" FROM media m"+JOIN+
                 " WHERE e.summary IS NOT NULL AND "+AutoTagStore.LIVE+" AND m.id=?", new String[]{Long.toString(id)})) {
             return features(rows);
         }
     }
 
-    Features previous(long id, String digest) {
+    public Features previous(long id, String digest) {
         try (Cursor rows = db().rawQuery("SELECT "+FEATURES+" FROM image_search_features e "+
                 "WHERE e.media_id=? AND e.version=? AND e.digest=? AND "+HAS_COPY,
                 new String[]{Long.toString(id),Integer.toString(VERSION),digest})) {
@@ -111,7 +111,7 @@ final class ImageSearchIndex {
         }
     }
 
-    String duplicateDigest(Models.MediaItem item) {
+    public String duplicateDigest(Models.MediaItem item) {
         try (Cursor rows = db().rawQuery("SELECT d.hash FROM "+DuplicateFiles.FROM+" WHERE m.id=? AND "+AutoTagStore.LIVE,
                 new String[]{Long.toString(item.id)})) {
             return rows.moveToFirst() ? rows.getString(0) : null;
@@ -122,11 +122,11 @@ final class ImageSearchIndex {
         return rows.moveToFirst() ? new Features(rows.getString(0), rows.getBlob(1), rows.getBlob(2), rows.getBlob(3), rows.getBlob(4)) : null;
     }
 
-    boolean save(Models.MediaItem item, Features value) {
+    public boolean save(Models.MediaItem item, Features value) {
         return save(item,value,null);
     }
 
-    boolean save(Models.MediaItem item, Features value, String taskToken) {
+    public boolean save(Models.MediaItem item, Features value, String taskToken) {
         try (android.database.sqlite.SQLiteStatement statement = db().compileStatement(
                 "INSERT OR REPLACE INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
                 +" SELECT m.id,?,m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),?,?,?,?,?,?"
@@ -159,23 +159,25 @@ final class ImageSearchIndex {
 
     static void notifyVectorCacheDirty() {
         if (!BuildConfig.AUTO_TAG) return;
-        try { Class.forName("com.animeshelf.app.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
+        try { Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
         catch (Throwable ignored) {}
     }
 
-    String activeVectorSignature() {
+    public String activeVectorSignature() {
         try (Cursor rows = library.getReadableDatabase().rawQuery(
-                "SELECT COUNT(*),COALESCE(MAX(m.id),0),COALESCE(SUM(m.id),0) FROM media m"
+                "SELECT COUNT(*),COALESCE(MAX(m.id),0),COALESCE(SUM(m.id),0),"
+                        + "COALESCE(SUM(e.bytes),0),COALESCE(SUM(e.modified),0) FROM media m"
                         + " JOIN image_search_features e ON e.media_id=m.id AND " + MATCH
                         + " WHERE " + AutoTagStore.LIVE + " AND e.summary IS NOT NULL", null)) {
             if (rows.moveToFirst()) {
-                return rows.getLong(0) + ":" + rows.getLong(1) + ":" + rows.getLong(2);
+                return rows.getLong(0) + ":" + rows.getLong(1) + ":" + rows.getLong(2)
+                        + ":" + rows.getLong(3) + ":" + rows.getLong(4);
             }
         } catch (Exception ignored) {}
         return null;
     }
 
-    static LibraryQuery searchScope(LibraryQuery source) {
+    public static LibraryQuery searchScope(LibraryQuery source) {
         LibraryQuery clean = new LibraryQuery();
         switch (source.mode) {
             case "folder":
@@ -194,7 +196,7 @@ final class ImageSearchIndex {
         return clean;
     }
 
-    static String scopeLabel(AppDatabase library, LibraryQuery scope) {
+    public static String scopeLabel(AppDatabase library, LibraryQuery scope) {
         if ("folder".equals(scope.mode)) return SmartValues.folderLabel(scope.folder)+(scope.descendants?"（含子目录）":"");
         if ("album".equals(scope.mode) || "smart".equals(scope.mode)) {
             Models.Album album = AlbumRules.definition(library, scope.id);

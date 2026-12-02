@@ -6,14 +6,14 @@ import java.util.Comparator;
 import java.util.List;
 
 /** Finds scale and translation supported by distinctive points in both images. */
-final class VisualAlignment {
+public final class VisualAlignment {
     private static final float ERROR = .015f;
     private static final int MIN_MATCHES = 7, MAX_MATCHES = 64;
 
-    record Box(float left, float top, float right, float bottom) {}
-    record Evidence(Box query, Box match, int inliers, float coverage, float agreement, boolean reframed) {}
+    public record Box(float left, float top, float right, float bottom) {}
+    public record Evidence(Box query, Box match, int inliers, float coverage, float agreement, boolean reframed) {}
 
-    static boolean copyEvidence(VisualFingerprint.Similarity fingerprint, Evidence evidence, float copyScore) {
+    public static boolean copyEvidence(VisualFingerprint.Similarity fingerprint, Evidence evidence, float copyScore) {
         if (fingerprint.wholeDistance()<=8 && fingerprint.colors()>.84f && copyScore>=.79f) return true;
         if (evidence==null || evidence.inliers()<10 || evidence.agreement()<.72f) return false;
         // When framing is unchanged, a shared background can provide nearly all of the inliers.
@@ -30,7 +30,7 @@ final class VisualAlignment {
         }
     }
 
-    static Evidence verify(VisualFingerprint.Frame query, List<VisualFingerprint.Point> queryPoints,
+    public static Evidence verify(VisualFingerprint.Frame query, List<VisualFingerprint.Point> queryPoints,
                            VisualFingerprint.Frame image, List<VisualFingerprint.Point> imagePoints) {
         List<Match> matches = matches(queryPoints, imagePoints);
         if (matches.size() < MIN_MATCHES) return null;

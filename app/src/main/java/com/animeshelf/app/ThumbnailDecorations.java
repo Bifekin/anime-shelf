@@ -10,7 +10,7 @@ import android.widget.TextView;
 import java.util.Collections;
 
 /** One set of artwork and proportions for the gallery and its order editor. */
-final class ThumbnailDecorations {
+public final class ThumbnailDecorations {
     private static final int[] BADGES={R.id.badgeFav,R.id.badgeTags,R.id.badgeModelRead,R.id.badgeMetadataPending,R.id.badgeOffline};
     private static final String[] SYMBOLS={"heart","tag","modelRead","sync","offline"};
 
@@ -22,13 +22,13 @@ final class ThumbnailDecorations {
         int base=Ui.dp(tile.getContext(),132);
         return Math.max(1,Math.round(Ui.dp(tile.getContext(),dp)*Math.min(1f,(float)side/base)));
     }
-    static void initialize(View tile){
+    public static void initialize(View tile){
         for(int i=0;i<BADGES.length;i++){
             ImageView badge=tile.findViewById(BADGES[i]);
             badge.setImageDrawable(new MediaSymbols(SYMBOLS[i],true,true));
         }
     }
-    static void bind(View tile,Models.MediaItem item,int side,boolean showRating,boolean visible){
+    public static void bind(View tile,Models.MediaItem item,int side,boolean showRating,boolean visible){
         LinearLayout state=tile.findViewById(R.id.badgeStateRow);
         state.setVisibility(visible?View.VISIBLE:View.INVISIBLE);
         int badgeSize=scale(tile,side,18),inset=scale(tile,side,2);

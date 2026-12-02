@@ -3,6 +3,8 @@ import android.content.*;
 import android.database.*;
 import android.database.sqlite.*;
 import android.net.Uri;
+import com.animeshelf.app.rename.RenamePlan;
+import com.animeshelf.app.rename.RenameSpec;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;

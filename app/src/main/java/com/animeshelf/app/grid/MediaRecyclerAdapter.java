@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.grid;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -13,6 +13,15 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.MediaGroupHeader;
+import com.animeshelf.app.MediaSections;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.R;
+import com.animeshelf.app.ThumbnailDecorations;
+import com.animeshelf.app.ThumbnailLoader;
+import com.animeshelf.app.ThumbnailPress;
+import com.animeshelf.app.Ui;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
@@ -24,8 +33,8 @@ import java.util.function.IntConsumer;
 public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter.Entry, RecyclerView.ViewHolder> {
     public static final int TYPE_HEADER = 0;
     public static final int TYPE_MEDIA = 1;
-    static final Object PAYLOAD_SELECTION = new Object();
-    static final Object PAYLOAD_DISPLAY = new Object();
+    public static final Object PAYLOAD_SELECTION = new Object();
+    public static final Object PAYLOAD_DISPLAY = new Object();
 
     public static final class Entry {
         public final boolean header;
@@ -351,18 +360,18 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
         }
     }
 
-    static final class HeaderHolder extends RecyclerView.ViewHolder {
-        final MediaGroupHeader header;
+    public static final class HeaderHolder extends RecyclerView.ViewHolder {
+        public final MediaGroupHeader header;
         HeaderHolder(MediaGroupHeader view) {
             super(view);
             this.header = view;
         }
     }
 
-    static final class MediaHolder extends RecyclerView.ViewHolder {
-        final ImageView image;
-        final View overlay;
-        final TextView filename;
+    public static final class MediaHolder extends RecyclerView.ViewHolder {
+        public final ImageView image;
+        public final View overlay;
+        public final TextView filename;
         MediaHolder(View v) {
             super(v);
             image = v.findViewById(R.id.image);

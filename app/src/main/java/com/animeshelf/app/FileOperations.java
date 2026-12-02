@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class FileOperations {
     static final String RECOVERABLE="status IN('STAGING','COMMITTED','PURGING') AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
     static long journalGeneration;
-    final Context context;final AppDatabase db;final StorageAccess storage;
+    final Context context;public final AppDatabase db;public final StorageAccess storage;
     final TransferDirectories directories;
     private static final int MAX_PUBLICATION_CACHE=512;
     private static final ConcurrentHashMap<String,Boolean> publicationSupport=new ConcurrentHashMap<>();
@@ -75,14 +75,14 @@ public class FileOperations {
         }
         return state;
     }
-    JSONObject sourceSnapshot(Models.MediaItem media)throws Exception{
+    public JSONObject sourceSnapshot(Models.MediaItem media)throws Exception{
         File path=new File(media.path==null?"":media.path);
         if(path.isFile())return fileState(new StorageAccess.Ref(null,path));
         StorageAccess.Ref ref=storage.resolved(new StorageAccess.Ref(Uri.parse(media.uri),null));
         JSONObject state=fileState(ref);
         return state.has("owner")?state:proof(ref);
     }
-    void requireSourceSnapshot(Models.MediaItem media,String expected)throws Exception{
+    public void requireSourceSnapshot(Models.MediaItem media,String expected)throws Exception{
         if(expected==null)throw new IOException("任务缺少源文件身份，请重新选择文件");
         compareProof(new JSONObject(expected),sourceSnapshot(media));
     }

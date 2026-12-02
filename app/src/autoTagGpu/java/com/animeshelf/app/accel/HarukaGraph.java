@@ -1,13 +1,15 @@
-package com.animeshelf.app;
+package com.animeshelf.app.accel;
 
 import android.content.Context;
+import com.animeshelf.app.AssistEngine;
+import com.animeshelf.app.AssistModel;
 import java.io.*;
 import java.security.MessageDigest;
 
 /** Static graph shares verified raw weights with the original download. */
-final class HarukaGraph {
-    static final String SHA="2acb6b781d1b1ec41cad43cce085e7b8c88067e2b7f9820c2760244efffe7ce3";
-    static File file(Context c,AssistEngine engine)throws Exception{
+public final class HarukaGraph {
+    public static final String SHA="2acb6b781d1b1ec41cad43cce085e7b8c88067e2b7f9820c2760244efffe7ce3";
+    public static File file(Context c,AssistEngine engine)throws Exception{
         if(!engine.haruka()||!AssistModel.installed(c,engine))throw new IOException("请先导入 "+engine.shortTitle()+" 模型");
         String sha=SHA;
         String asset="haruka-qnn.onnx";

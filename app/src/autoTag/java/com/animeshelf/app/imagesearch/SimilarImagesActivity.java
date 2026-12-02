@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -14,6 +14,23 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
+import com.animeshelf.app.AssistActivity;
+import com.animeshelf.app.BaseGalleryActivity;
+import com.animeshelf.app.BuildConfig;
+import com.animeshelf.app.GalleryActivity;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.MediaGridView;
+import com.animeshelf.app.ModelTasks;
+import com.animeshelf.app.ModelTasksActivity;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.PagedGrid;
+import com.animeshelf.app.SettingsUi;
+import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.TagUi;
+import com.animeshelf.app.ToolbarIcons;
+import com.animeshelf.app.Ui;
+import com.animeshelf.app.ViewerActivity;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -182,7 +199,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         else empty.setText("没有找到符合条件的相似图像");
     }
 
-    PopupMenu showMenu(){
+    public PopupMenu showMenu(){
         PopupMenu menu=new PopupMenu(this,more);
         var display=getSharedPreferences("display",0);
         menu.getMenu().add(0,1,0,"显示文件名称").setCheckable(true)

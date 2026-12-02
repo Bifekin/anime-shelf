@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
@@ -12,12 +12,16 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
+import com.animeshelf.app.AutoTagRank;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.StorageAccess;
+import com.animeshelf.app.VisualFingerprint;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URL;
 import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.FloatBuffer;
 import java.security.MessageDigest;
 import java.util.Collections;
@@ -25,8 +29,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 /** Pinned CPU encoders. DINO whole/region descriptors share one inference. */
-final class ImageSearchModel implements AutoCloseable {
-    static final int DIMS = ImageSearchIndex.DINO_DIMS, BLOCKS = 6;
+public final class ImageSearchModel implements AutoCloseable {
+    public static final int DIMS = ImageSearchIndex.DINO_DIMS, BLOCKS = 6;
     private static final int EDGE = 224, PATCHES = 16;
     private static final String DINO_URL = "https://huggingface.co/Xenova/dinov2-small/resolve/"
             +"c2bb04a51fab207c420665f1946016107bffc701/onnx/model_quantized.onnx";
@@ -45,12 +49,12 @@ final class ImageSearchModel implements AutoCloseable {
     private static int users;
     private final Context app;
 
-    enum Kind {
+    public enum Kind {
         SSCD("SSCD","sscd-mixup-224.onnx",98146620,"9e05731228993b47935908d63a22c87bdd12eb753a5b71e1a11cae525fc689f4"),
         DINO("DINOv2","dinov2-small-q8-3afdc8bc.onnx",24451943,"3afdc8bc63b50558d6e5770f5b799bb82455c2311183a2de43803f343a29d917");
 
-        final String label, filename, sha;
-        final long bytes;
+        public final String label, filename, sha;
+        public final long bytes;
 
         Kind(String label,String filename,long bytes,String sha) {
             this.label=label;
@@ -59,14 +63,14 @@ final class ImageSearchModel implements AutoCloseable {
             this.sha=sha;
         }
 
-        File file(Context context) { return new File(context.getNoBackupFilesDir(),filename); }
+        public File file(Context context) { return new File(context.getNoBackupFilesDir(),filename); }
 
-        boolean installed(Context context) { return file(context).length()==bytes; }
+        public boolean installed(Context context) { return file(context).length()==bytes; }
     }
 
-    record Vectors(byte[] dino, byte[] sscd) {}
+    public record Vectors(byte[] dino, byte[] sscd) {}
 
-    ImageSearchModel(Context context) {
+    public ImageSearchModel(Context context) {
         app=context.getApplicationContext();
         synchronized (runtimeLock) {
             users++;
@@ -77,13 +81,13 @@ final class ImageSearchModel implements AutoCloseable {
         }
     }
 
-    static Kind missing(Context context) {
+    public static Kind missing(Context context) {
         if (!Kind.SSCD.installed(context)) return Kind.SSCD;
         if (!Kind.DINO.installed(context)) return Kind.DINO;
         return null;
     }
 
-    static boolean install(Context context, Kind model, Uri importUri, BooleanSupplier stop, IntConsumer progress) throws Exception {
+    public static boolean install(Context context, Kind model, Uri importUri, BooleanSupplier stop, IntConsumer progress) throws Exception {
         if (model.installed(context)) return true;
         File destination=model.file(context);
         if (importUri != null) {
@@ -142,7 +146,7 @@ final class ImageSearchModel implements AutoCloseable {
         }
     }
 
-    Vectors encode(Bitmap bitmap, boolean extraCopyRegions) throws Exception {
+    public Vectors encode(Bitmap bitmap, boolean extraCopyRegions) throws Exception {
         Kind missing=missing(app);
         if (missing!=null) throw new IOException("请先准备 "+missing.label+" 模型");
         synchronized (runtimeLock) {
@@ -190,7 +194,7 @@ final class ImageSearchModel implements AutoCloseable {
         }
     }
 
-    static byte[] dinoTokens(float[][][] output, RectF fit) throws IOException {
+    public static byte[] dinoTokens(float[][][] output, RectF fit) throws IOException {
         if (output.length!=1 || output[0].length!=1+PATCHES*PATCHES || output[0][0].length!=DIMS)
             throw new IOException("DINOv2 输出尺寸不符");
         byte[] result=new byte[BLOCKS*DIMS];
@@ -212,7 +216,7 @@ final class ImageSearchModel implements AutoCloseable {
         return result;
     }
 
-    static void releaseIdle() {
+    public static void releaseIdle() {
         synchronized (runtimeLock) {
             if (pendingRelease != null) {
                 pendingRelease.cancel(false);

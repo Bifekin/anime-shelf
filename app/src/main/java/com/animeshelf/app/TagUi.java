@@ -10,8 +10,8 @@ import java.util.*;
 import java.util.function.Consumer;
 
 /** Shared compact surfaces for tag actions, forms and searchable staged selections. */
-final class TagUi {
-    static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
+public final class TagUi {
+    public static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
     static AlertDialog.Builder dialog(Activity a,String title,String subtitle){
         return new AlertDialog.Builder(a).setTitle(title).setMessage(subtitle);
     }

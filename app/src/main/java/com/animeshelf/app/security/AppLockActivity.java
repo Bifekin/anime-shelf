@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.security;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -19,13 +19,19 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
+import com.animeshelf.app.BaseGalleryActivity;
+import com.animeshelf.app.DisplayOptions;
+import com.animeshelf.app.R;
+import com.animeshelf.app.SettingsUi;
+import com.animeshelf.app.TagUi;
+import com.animeshelf.app.Ui;
 
 /** Full-screen privacy unlock screen & settings dialog for App Lock. */
 public final class AppLockActivity extends BaseGalleryActivity {
-    EditText pinInput;
-    TextView feedback;
-    Button unlockButton;
-    Button biometricButton;
+    public EditText pinInput;
+    public TextView feedback;
+    public Button unlockButton;
+    public Button biometricButton;
     private CancellationSignal biometricCancel;
     private boolean biometricAutoPrompted;
 
@@ -37,7 +43,7 @@ public final class AppLockActivity extends BaseGalleryActivity {
     }
 
     @Override
-    boolean allowsAutoScan() {
+    protected boolean allowsAutoScan() {
         return false;
     }
 
@@ -142,7 +148,7 @@ public final class AppLockActivity extends BaseGalleryActivity {
         moveTaskToBack(true);
     }
 
-    void submitPin() {
+    public void submitPin() {
         long cooldown = AppLockManager.remainingCooldownMs();
         if (cooldown > 0L) {
             long sec = (cooldown + 999L) / 1000L;

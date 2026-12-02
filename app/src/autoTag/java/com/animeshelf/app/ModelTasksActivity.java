@@ -5,6 +5,9 @@ import android.net.Uri;
 import android.os.*;
 import android.widget.*;
 import java.util.*;
+import com.animeshelf.app.imagesearch.ImageSearchActivity;
+import com.animeshelf.app.imagesearch.ImageSearchModel;
+import com.animeshelf.app.imagesearch.ImageSearchService;
 
 public final class ModelTasksActivity extends BaseGalleryActivity {
     private static final int PAGE=30,IMPORT=197,IMPORT_DINO=198,IMPORT_SSCD=199;

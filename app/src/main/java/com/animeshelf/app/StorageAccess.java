@@ -20,7 +20,7 @@ public final class StorageAccess {
     public static String hash(byte[] data)throws Exception{
         return hex(MessageDigest.getInstance("SHA-256").digest(data));
     }
-    static String hash(Context context,Uri uri,java.util.function.BooleanSupplier stopped,byte[] buffer)throws Exception{
+    public static String hash(Context context,Uri uri,java.util.function.BooleanSupplier stopped,byte[] buffer)throws Exception{
         MessageDigest sha=MessageDigest.getInstance("SHA-256");
         try(InputStream in="file".equals(uri.getScheme())?new FileInputStream(new File(Objects.requireNonNull(uri.getPath())))
                 :context.getContentResolver().openInputStream(uri)){
@@ -32,7 +32,7 @@ public final class StorageAccess {
         }
         return hex(sha.digest());
     }
-    static String hex(byte[] h){
+    public static String hex(byte[] h){
         char[] hex=new char[h.length*2];final char[] digits="0123456789abcdef".toCharArray();for(int i=0;i<h.length;i++){hex[i*2]=digits[(h[i]&255)>>>4];hex[i*2+1]=digits[h[i]&15];}return new String(hex);
     }
     public static byte[] bytes(InputStream in,int max)throws IOException{

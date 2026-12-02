@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
+import com.animeshelf.app.security.VaultCrypto;
 import org.json.JSONObject;
 
 final class VaultExport {

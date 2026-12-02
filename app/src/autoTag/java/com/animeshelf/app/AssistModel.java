@@ -11,7 +11,7 @@ import java.nio.FloatBuffer;
 import java.util.*;
 import java.util.function.*;
 
-final class AssistModel implements TagInference {
+public final class AssistModel implements TagInference {
     static final String PIXAI_URL="https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778/model_int8.onnx";
     static final String PIXAI_SHA="71b78283846a3a5e6f9ad5a492f50bcf68013faee6e9e5ad8847c5cee4c79f8b";
     static final String HARUKA_URL="https://huggingface.co/KaraKaraWitch/haruka-tagger/resolve/a65f3de8a32da3a40eec6b41bd45b47ad1a1e7be/haruka-tagger.onnx";
@@ -19,7 +19,7 @@ final class AssistModel implements TagInference {
     static final int PIXAI_SIZE=548285507, HARUKA_SIZE=822251226;
     static File file(Context c,AssistEngine engine){return new File(c.getFilesDir(),engine.id+".onnx");}
     static int size(AssistEngine engine){return switch(engine){case PIXAI->PIXAI_SIZE;case HARUKA->HARUKA_SIZE;};}
-    static boolean installed(Context c,AssistEngine engine){return file(c,engine).length()==size(engine);}
+    public static boolean installed(Context c,AssistEngine engine){return file(c,engine).length()==size(engine);}
     static boolean install(Context c,AssistEngine engine,Uri uri,boolean mirror,BooleanSupplier stop,IntConsumer progress)throws Exception{
         return AutoTagModel.install(c,file(c,engine),size(engine),
                 switch(engine){case PIXAI->PIXAI_SHA;case HARUKA->HARUKA_SHA;},
@@ -36,11 +36,11 @@ final class AssistModel implements TagInference {
     private final FloatBuffer tensorBuffer;
     private final long[] shape;
     private OrtSession.RunOptions activeRun;
-    AssistModel(Context context,AssistEngine engine,int threads)throws Exception{
+    public AssistModel(Context context,AssistEngine engine,int threads)throws Exception{
         this(context,engine,threads,file(context,engine),null);
     }
-    interface Configure {void apply(OrtSession.SessionOptions options)throws Exception;}
-    AssistModel(Context context,AssistEngine engine,int threads,File model,Configure configure)throws Exception{
+    public interface Configure {void apply(OrtSession.SessionOptions options)throws Exception;}
+    public AssistModel(Context context,AssistEngine engine,int threads,File model,Configure configure)throws Exception{
         this.engine=engine;pixai=engine==AssistEngine.PIXAI;edge=pixai?1008:448;
         input=new float[edge*edge*3];colors=new int[edge*edge];
         tensorBuffer=ByteBuffer.allocateDirect(input.length*Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -108,6 +108,6 @@ final class AssistModel implements TagInference {
         }
         return AssistStore.pack(scores);
     }
-    String endProfiling()throws OrtException{return session.endProfiling();}
+    public String endProfiling()throws OrtException{return session.endProfiling();}
     @Override public void close()throws OrtException{try{session.close();}finally{options.close();}}
 }

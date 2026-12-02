@@ -1,8 +1,9 @@
-package com.animeshelf.app;
+package com.animeshelf.app.accel;
 
 import android.content.*;
 import android.net.Uri;
 import android.os.*;
+import com.animeshelf.app.AssistEngine;
 import java.io.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;

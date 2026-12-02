@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.security;
 
 import android.app.Activity;
 import android.hardware.biometrics.BiometricManager;
@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import com.animeshelf.app.VaultRepository;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -18,11 +19,11 @@ import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
 /** Optional per-install shortcut. This slot is never written to the external vault or backup. */
-final class VaultDeviceKey {
+public final class VaultDeviceKey {
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String SLOT = "deviceSlot";
 
-    static boolean configured(Activity activity, Uri tree) {
+    public static boolean configured(Activity activity, Uri tree) {
         try { return tree.toString().equals(slot(activity).getString("tree")); }
         catch (Exception unavailable) { return false; }
     }
@@ -37,7 +38,7 @@ final class VaultDeviceKey {
         return store;
     }
 
-    static void enroll(Activity activity, Uri tree, VaultRepository vault, Consumer<String> result) throws Exception {
+    public static void enroll(Activity activity, Uri tree, VaultRepository vault, Consumer<String> result) throws Exception {
         BiometricManager manager = activity.getSystemService(BiometricManager.class);
         int available = Build.VERSION.SDK_INT >= 30
                 ? manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
@@ -71,12 +72,13 @@ final class VaultDeviceKey {
         } catch (Exception error) { delete(alias); throw error; }
     }
 
-    interface Unlocked { void accept(String id, byte[] key); }
-    static void unlock(Activity activity, Uri tree, Unlocked unlocked, Consumer<String> failure) throws Exception {
+    public interface Unlocked { void accept(String id, byte[] key); }
+
+    public static void unlock(Activity activity, Uri tree, Unlocked unlocked, Consumer<String> failure) throws Exception {
         JSONObject slot = slot(activity);
         if (!tree.toString().equals(slot.getString("tree"))) throw new IOException("保险箱位置已改变");
         String id = slot.getString("id");
-        SecretKey key = (SecretKey)keyStore().getKey(slot.getString("alias"), null);
+        SecretKey key = (SecretKey) keyStore().getKey(slot.getString("alias"), null);
         if (key == null) throw new IOException("本机密钥不可用，请使用恢复凭证");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, VaultCrypto.decode(slot.getString("nonce"), 12)));
@@ -87,6 +89,7 @@ final class VaultDeviceKey {
     }
 
     private interface CipherAction { void run(Cipher cipher) throws Exception; }
+
     private static void authenticate(Activity activity, String title, Cipher cipher,
                                      CipherAction done, Consumer<String> failed, Runnable cancelled) {
         BiometricPrompt.Builder prompt = new BiometricPrompt.Builder(activity).setTitle(title)
@@ -101,8 +104,8 @@ final class VaultDeviceKey {
                         } catch (Exception error) { failed.accept("本机解锁失败，请使用恢复密码或恢复码"); }
                     }
                     @Override public void onAuthenticationError(int errorCode, CharSequence text) {
-                        if(errorCode==BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                                ||errorCode==BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED)cancelled.run();
+                        if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED) cancelled.run();
                         else failed.accept(text.toString());
                     }
                 });

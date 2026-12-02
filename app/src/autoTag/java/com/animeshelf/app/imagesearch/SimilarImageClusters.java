@@ -1,10 +1,17 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteStatement;
+import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.AutoTagStore;
+import com.animeshelf.app.FileJobs;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.MediaSections;
+import com.animeshelf.app.SidecarManager;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -14,25 +21,25 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Builds one membership per image and publishes complete runs without blocking result readers. */
-final class SimilarImageClusters {
+public final class SimilarImageClusters {
     private static final int BATCH=128;
     private static final String FEATURES=" FROM image_search_features e CROSS JOIN media m WHERE m.id=e.media_id"
             +" AND "+ImageSearchIndex.MATCH+" AND "+AutoTagStore.LIVE+" AND e.summary IS NOT NULL";
-    record Status(int compared,ImageSearchIndex.Coverage coverage) {}
-    record Progress(int compared,int total,boolean saving) {}
+    public record Status(int compared,ImageSearchIndex.Coverage coverage) {}
+    public record Progress(int compared,int total,boolean saving) {}
     private record Membership(SimilarImageMatcher.Image image,SimilarImageMatcher.Leader leader) {}
     private final Context context;
     private final ImageSearchIndex index;
     private final LibraryQuery scope=new LibraryQuery();
 
-    SimilarImageClusters(Context context){
+    public SimilarImageClusters(Context context){
         this.context=context.getApplicationContext();
         index=new ImageSearchIndex(AppDatabase.get(context));
     }
 
     private SQLiteDatabase db(){return index.library.getWritableDatabase();}
 
-    static LibraryQuery groupQuery(long leader){
+    public static LibraryQuery groupQuery(long leader){
         LibraryQuery query=new LibraryQuery();
         query.mode="similarImages";
         query.id=leader;
@@ -40,7 +47,7 @@ final class SimilarImageClusters {
         return query;
     }
 
-    static LibraryQuery gridQuery(){
+    public static LibraryQuery gridQuery(){
         LibraryQuery query=new LibraryQuery();
         query.mode="similarClusters";
         query.grouping=MediaSections.SIMILAR_GROUPS;
@@ -49,7 +56,7 @@ final class SimilarImageClusters {
         return query;
     }
 
-    Status status(){
+    public Status status(){
         int compared=scalar("SELECT COALESCE((SELECT compared FROM similar_image_state WHERE id=1),0)");
         return new Status(compared,index.coverage(scope));
     }
@@ -58,7 +65,7 @@ final class SimilarImageClusters {
         try(SQLiteStatement statement=db().compileStatement(sql)){return (int)statement.simpleQueryForLong();}
     }
 
-    void refresh(BooleanSupplier stopped,Consumer<Progress> progress)throws Exception{
+    public void refresh(BooleanSupplier stopped,Consumer<Progress> progress)throws Exception{
         long epoch=FileJobs.epoch(context),ceiling=index.ceiling(),after=0;
         int total=index.coverage(scope).ready(),compared=0;
         progress.accept(new Progress(0,total,false));
@@ -141,7 +148,7 @@ final class SimilarImageClusters {
         }
     }
 
-    void removeLegacyPairs(){
+    public void removeLegacyPairs(){
         try{
             // Run off the UI thread. Dropping the child first avoids cascading old pair rows.
             db().execSQL("DROP TABLE IF EXISTS similar_image_pairs");

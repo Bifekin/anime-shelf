@@ -68,9 +68,9 @@
         <activity android:name=".TagEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".CustomOrderActivity" android:exported="false"/>
         <activity android:name=".VaultActivity" android:exported="false"/>
-        <activity android:name=".AppLockActivity" android:exported="false"/>
+        <activity android:name=".security.AppLockActivity" android:exported="false"/>
         <activity android:name=".AppGuideActivity" android:exported="false"/>
-        <activity android:name=".BatchRenameActivity" android:exported="false"/>
+        <activity android:name=".rename.BatchRenameActivity" android:exported="false"/>
         <activity android:name=".DestinationPickerActivity" android:exported="false" />
         <activity android:name=".FileJobsActivity" android:exported="false" />
         <activity android:name=".EditorActivity" android:exported="false" />

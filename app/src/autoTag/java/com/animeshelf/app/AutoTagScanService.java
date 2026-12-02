@@ -9,12 +9,13 @@ import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
+import com.animeshelf.app.imagesearch.ImageSearchService;
 
 /** One low priority scan. Every committed vector can be reused after pause or process death. */
 public final class AutoTagScanService extends Service {
     static final String CHANNEL="autotag_scan";
     static final int NOTICE=185;
-    static volatile boolean running, pause;
+    public static volatile boolean running, pause;
     static volatile String liveToken;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     static final class Request {
@@ -37,7 +38,7 @@ public final class AutoTagScanService extends Service {
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         c.startForegroundService(intent);
     }
-    static void changed(Context c){
+    public static void changed(Context c){
         c.sendBroadcast(new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName()));
     }
     static void requestPause(Context c){if(running){pause=true;changed(c);}}
@@ -133,7 +134,7 @@ public final class AutoTagScanService extends Service {
         store.progress(token,stats.done,stats.failed,total);
         return stats;
     }
-    static boolean waitForIdle(Context c,BooleanSupplier stopped)throws InterruptedException{
+    public static boolean waitForIdle(Context c,BooleanSupplier stopped)throws InterruptedException{
         while(!stopped.getAsBoolean()&&(FileJobs.get(c).isWorking()||ScanService.libraryRunning()||MetadataWriteService.running))Thread.sleep(200);
         return !stopped.getAsBoolean();
     }

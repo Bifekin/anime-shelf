@@ -6,7 +6,7 @@ import java.util.*;
 
 /** Visual rows preserve the flat media sequence used by viewers and range selection. */
 public final class MediaSections {
-    static final String SIMILAR_GROUPS="similarGroups";
+    public static final String SIMILAR_GROUPS="similarGroups";
     public static final class Row {
         public final boolean header;public final int start,end;public final String key,label;public final int count;
         Row(boolean h,int s,int e,String k,String l,int n){header=h;start=s;end=e;key=k;label=l;count=n;}

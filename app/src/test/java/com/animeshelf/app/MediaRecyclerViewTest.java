@@ -5,6 +5,8 @@ import android.graphics.Bitmap;
 import android.view.View;
 import android.widget.ImageView;
 import androidx.recyclerview.widget.GridLayoutManager;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;

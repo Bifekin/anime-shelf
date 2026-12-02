@@ -13,6 +13,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.animeshelf.app.rename.BatchRenameActivity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;

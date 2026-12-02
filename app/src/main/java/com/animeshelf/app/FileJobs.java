@@ -8,10 +8,11 @@ import android.provider.DocumentsContract;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
+import com.animeshelf.app.rename.RenamePlan;
 import org.json.JSONObject;
 
 /** Durable user requests live separately from library backups and physical transfer journals. */
-final class FileJobs extends SQLiteOpenHelper {
+public final class FileJobs extends SQLiteOpenHelper {
     static final int BULK_THRESHOLD=32;
     private static final int CREATE_PAGE=240;
     private static final int WORK_PAGE=64;
@@ -21,7 +22,7 @@ final class FileJobs extends SQLiteOpenHelper {
     boolean interruptionNoticeShown;
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
     private final Map<String,Boolean> scheduled=new java.util.concurrent.ConcurrentHashMap<>();
-    static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
+    public static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
     FileJobs(Context c){super(c,"file_tasks.db",null,3);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
@@ -33,7 +34,7 @@ final class FileJobs extends SQLiteOpenHelper {
         if(old==1)db.execSQL("ALTER TABLE items ADD COLUMN source_path TEXT");
         if(old<3)db.execSQL("ALTER TABLE items ADD COLUMN source_proof TEXT");
     }
-    static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
+    public static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
     static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
     static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";case VaultMoveJobs.OPERATION:return "移入保险箱";default:return operation;}}
     static String action(String operation){
@@ -76,7 +77,7 @@ final class FileJobs extends SQLiteOpenHelper {
             return create(operation,items,request);
         }
     }
-    String createRename(RenamePlan plan)throws Exception{
+    public String createRename(RenamePlan plan)throws Exception{
         List<Item> items=new ArrayList<>();for(RenamePlan.Entry entry:plan.entries){Item i=new Item();i.media=entry.id;i.uri=entry.uri;i.name=entry.before;i.sourcePath=entry.path;i.sourceProof=entry.sourceProof;i.target=entry.after;i.dir=entry.directory.token();i.status=entry.changed?"PENDING":"DONE";items.add(i);}return create("RENAME",items,UUID.randomUUID().toString());
     }
     String createVault(VaultRepository vault,List<VaultRepository.Source> sources)throws Exception{

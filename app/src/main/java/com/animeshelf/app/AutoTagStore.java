@@ -6,10 +6,10 @@ import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
 /** App-local visual index, review decisions and scan checkpoints. The library archive preserves explicit exclusions. */
-final class AutoTagStore {
+public final class AutoTagStore {
     static final String MODEL="clip-vit-b32-q8-583fd111-prep1";
     static final int DIMS=512, PAGE=48;
-    static final String LIVE="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+    public static final String LIVE="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
     private static final String REV="m.uri=e.uri AND COALESCE(m.size,0)=e.bytes AND COALESCE(m.date_modified,0)=e.modified"
             +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height";
     private static final String JOIN=" LEFT JOIN autotag_embedding e ON e.media_id=m.id AND e.model='"+MODEL+"' AND "+REV;
@@ -68,7 +68,7 @@ final class AutoTagStore {
         return library.rawMedia(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+")",
                 examples.stream().map(String::valueOf).toArray(String[]::new));
     }
-    static boolean same(Models.MediaItem a,Models.MediaItem b){
+    public static boolean same(Models.MediaItem a,Models.MediaItem b){
         return b!=null&&a.id==b.id&&Objects.equals(a.uri,b.uri)&&a.size==b.size&&a.dateModified==b.dateModified
                 &&a.width==b.width&&a.height==b.height;
     }
@@ -180,13 +180,13 @@ final class AutoTagStore {
             }finally{sql.endTransaction();}
         }
     }
-    static final class Scan {
-        final String token,scope,state,message;
-        final String kind;final long id,created,updated;
-        final int done,failed,total,preparing;
+    public static final class Scan {
+        public final String token,scope,state,message;
+        public final String kind;public final long id,created,updated;
+        public final int done,failed,total,preparing;
         Scan(Cursor c){token=c.getString(0);scope=c.getString(1);state=c.getString(2);done=c.getInt(3);failed=c.getInt(4);total=c.getInt(5);message=c.getString(6);
             id=c.getLong(7);kind=c.getString(8);created=c.getLong(9);updated=c.getLong(10);preparing=c.getInt(11);}
-        boolean active(){return "RUNNING".equals(state)||"PAUSING".equals(state);}
+        public boolean active(){return "RUNNING".equals(state)||"PAUSING".equals(state);}
     }
     private ModelTasks tasks(){return new ModelTasks(library);}
     Scan scan(){return tasks().latest(ModelTasks.VISUAL);}

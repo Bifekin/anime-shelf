@@ -9,11 +9,12 @@ import org.json.JSONObject;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+import com.animeshelf.app.imagesearch.ImageSearchService;
 
 public final class AssistScanService extends Service {
     private static final String CHANNEL="assist_tag";
     private static final int NOTICE=187;
-    static volatile boolean running,pausing;
+    public static volatile boolean running,pausing;
     static volatile String liveToken;
     private static volatile TagInference activeModel;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();

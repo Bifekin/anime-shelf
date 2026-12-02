@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -7,15 +7,16 @@ import android.graphics.ImageDecoder;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
+import com.animeshelf.app.VisualFingerprint;
 import java.io.File;
 import java.io.IOException;
 
-final class ImageSearchPixels {
-    static final class Animated extends IOException {
-        Animated() { super("图像搜索仅支持静态图片"); }
+public final class ImageSearchPixels {
+    public static final class Animated extends IOException {
+        public Animated() { super("图像搜索仅支持静态图片"); }
     }
 
-    static Bitmap decode(Context context, Uri uri, int edge, RectF region) throws IOException {
+    public static Bitmap decode(Context context, Uri uri, int edge, RectF region) throws IOException {
         ImageDecoder.Source source = "file".equals(uri.getScheme())
                 ? ImageDecoder.createSource(new File(uri.getPath()))
                 : ImageDecoder.createSource(context.getContentResolver(), uri);
@@ -43,7 +44,7 @@ final class ImageSearchPixels {
         }
     }
 
-    static VisualFingerprint.Frame frame(Bitmap bitmap) {
+    public static VisualFingerprint.Frame frame(Bitmap bitmap) {
         int w=bitmap.getWidth(), h=bitmap.getHeight();
         int[] pixels=new int[w*h];
         bitmap.getPixels(pixels,0,w,0,0,w,h);

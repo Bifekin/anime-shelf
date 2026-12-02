@@ -14,8 +14,8 @@ public final class ToolbarIcons {
         button.setContentDescription(description);
         button.setTooltipText(description);
     }
-    static final class Icon extends Drawable {
-        final String type;final Paint p=new Paint(3);Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}
+    public static final class Icon extends Drawable {
+        final String type;final Paint p=new Paint(3);public Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}
         @Override public void draw(Canvas canvas){int save=canvas.save();float size=Math.min(getBounds().width(),getBounds().height());canvas.translate(getBounds().exactCenterX()-size/2,getBounds().exactCenterY()-size/2);canvas.scale(size/24f,size/24f);p.setStyle(Paint.Style.STROKE);
             if("metadataUpdate".equals(type)){
                 canvas.drawArc(3.5f,3.5f,20.5f,20.5f,200,140,false,p);

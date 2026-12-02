@@ -281,7 +281,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 .setPositiveButton("下载模型", (d,w)->official.run()).setNeutralButton("使用镜像",(d,w)->mirror.run())
                 .setNegativeButton("导入文件",(d,w)->local.run()).show();
     }
-    static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
+    public static Intent importIntent(){return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);}
     private void scan(){
         if(AssistScanService.running){AssistScanService.requestPause(this);return;}
         if(readFailed||result.indexed>=images.size())return;

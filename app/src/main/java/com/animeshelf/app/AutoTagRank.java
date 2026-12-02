@@ -5,17 +5,17 @@ import java.util.*;
 import java.util.function.BooleanSupplier;
 
 /** Positive-only retrieval. Scores measure resemblance, not probability or a negative label. */
-final class AutoTagRank {
+public final class AutoTagRank {
     static final int MAX_EXAMPLES=16, SAMPLE=384, LIMIT=120;
     record Vector(long id,String digest,byte[] values) {}
     record Hit(long id,String digest,float score) {}
     record Result(List<Models.MediaItem> images,int examples,int matched) {}
 
-    static byte[] quantize(float[] source){
+    public static byte[] quantize(float[] source){
         if(source.length!=AutoTagStore.DIMS)throw new IllegalArgumentException("视觉模型输出尺寸不符");
         return quantizeUnit(source);
     }
-    static byte[] quantizeUnit(float[] source){
+    public static byte[] quantizeUnit(float[] source){
         double length=0;for(float f:source)length+=(double)f*f;
         if(!Double.isFinite(length)||length==0)throw new IllegalArgumentException("视觉模型没有生成有效特征");
         byte[] vector=new byte[source.length];double scale=127/Math.sqrt(length);

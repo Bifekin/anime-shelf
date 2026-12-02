@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import com.animeshelf.app.security.VaultCrypto;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

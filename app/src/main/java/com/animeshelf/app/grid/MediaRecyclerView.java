@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.grid;
 
 import android.content.Context;
 import android.database.DataSetObserver;
@@ -13,6 +13,10 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.ThumbnailLoader;
+import com.animeshelf.app.Ui;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;

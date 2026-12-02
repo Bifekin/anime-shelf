@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -8,9 +8,11 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
+import com.animeshelf.app.R;
+import com.animeshelf.app.Ui;
 
 /** Draws normalized selection and evidence boxes relative to the fitted image. */
-final class ImageSearchPreview extends View {
+public final class ImageSearchPreview extends View {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final RectF fit=new RectF();
     private final RectF area=new RectF();
@@ -19,19 +21,19 @@ final class ImageSearchPreview extends View {
     private boolean editable,dragging;
     private float originX,originY;
 
-    ImageSearchPreview(Context context) {
+    public ImageSearchPreview(Context context) {
         super(context);
         setBackgroundColor(getResources().getColor(R.color.settings_background,context.getTheme()));
     }
 
-    void show(Bitmap image,RectF box,boolean editable) {
+    public void show(Bitmap image,RectF box,boolean editable) {
         this.image=image;
         this.box=box==null?null:new RectF(box);
         this.editable=editable;
         invalidate();
     }
 
-    RectF region() { return box==null?null:new RectF(box); }
+    public RectF region() { return box==null?null:new RectF(box); }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);

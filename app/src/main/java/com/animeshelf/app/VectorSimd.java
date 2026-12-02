@@ -4,7 +4,7 @@ package com.animeshelf.app;
  * Native ARM64 NEON SIMD accelerated int8 cosine similarity with transparent Java fallback
  * for JVM/Robolectric unit tests and non-ARM64 targets.
  */
-final class VectorSimd {
+public final class VectorSimd {
     private static final boolean NATIVE_READY;
 
     static {
@@ -19,7 +19,7 @@ final class VectorSimd {
 
     private VectorSimd() {}
 
-    static float cosine(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
+    public static float cosine(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
         if (NATIVE_READY && count >= 64) {
             return cosineInt8(a, aOffset, b, bOffset, count);
         }

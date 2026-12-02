@@ -3,6 +3,8 @@ import android.app.*;
 import android.content.*;
 import android.graphics.*;
 import android.view.*;
+import com.animeshelf.app.rename.BatchRenameActivity;
+import com.animeshelf.app.rename.RenameDialog;
 import java.io.*;
 import java.util.*;
 import org.junit.*;

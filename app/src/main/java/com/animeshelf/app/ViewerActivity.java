@@ -496,7 +496,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(!media.offline)menu.getMenu().add(0,15,3,"修改时间");
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
-            case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.ImageSearchActivity")
+            case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")
                     .putExtra("imageSearchSource",media.id).putExtra("imageSearchScope",getIntent().getStringExtra("imageSearchScope")!=null
                             ?getIntent().getStringExtra("imageSearchScope"):source.json()));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;

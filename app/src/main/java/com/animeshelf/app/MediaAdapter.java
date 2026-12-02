@@ -22,7 +22,7 @@ public class MediaAdapter extends BaseAdapter {
     static final int OFFLINE_PLACEHOLDER_COLOR=0xff252936;
     private static final long ASYNC_FADE_MS=120L;
 
-    static final class FadeImageView extends ImageView {
+    public static final class FadeImageView extends ImageView {
         private boolean pendingAsyncFade;
         private ObjectAnimator fadeAnimator;
 
@@ -37,7 +37,7 @@ public class MediaAdapter extends BaseAdapter {
             }
         }
 
-        void prepareForBind(boolean expectAsync){
+        public void prepareForBind(boolean expectAsync){
             cancelFade();
             setAlpha(1f);
             pendingAsyncFade=expectAsync;
@@ -98,13 +98,13 @@ public class MediaAdapter extends BaseAdapter {
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
     java.util.function.Function<Set<Long>,List<Long>> selectionOrder;
     private boolean selectionMode;
-    long dataVersion;
+    public long dataVersion;
 
     public MediaAdapter(Context context) {
         this(context,true);
     }
 
-    MediaAdapter(Context context,boolean animatePress) {
+    public MediaAdapter(Context context,boolean animatePress) {
         this.context = context;
         this.loader = ThumbnailLoader.get(context);
         this.displayPrefs = context.getSharedPreferences("display",0);
@@ -113,7 +113,7 @@ public class MediaAdapter extends BaseAdapter {
         refreshDisplayPrefs();
     }
 
-    static ImageView upgradeFadeImage(View root){
+    public static ImageView upgradeFadeImage(View root){
         View existing=root.findViewById(R.id.image);
         if(existing instanceof FadeImageView)return (FadeImageView)existing;
         if(existing instanceof ImageView&&existing.getParent() instanceof ViewGroup){
@@ -132,26 +132,26 @@ public class MediaAdapter extends BaseAdapter {
         return existing instanceof ImageView?(ImageView)existing:null;
     }
 
-    void refreshDisplayPrefs(){
+    public void refreshDisplayPrefs(){
         fitCenter=displayPrefs.getBoolean("fit",false);
         showFilenames=displayPrefs.getBoolean("showFilenames",false);
     }
 
-    boolean isFitCenter(){return fitCenter;}
-    boolean isShowFilenames(){return showFilenames;}
-    boolean isShowShortPaths(){return showShortPaths;}
+    public boolean isFitCenter(){return fitCenter;}
+    public boolean isShowFilenames(){return showFilenames;}
+    public boolean isShowShortPaths(){return showShortPaths;}
 
-    static int thumbBucket(int side){
+    public static int thumbBucket(int side){
         if(side<=200)return 200;
         if(side<=360)return 320;
         return 512;
     }
 
-    void showShortPaths(boolean enabled){
+    public void showShortPaths(boolean enabled){
         showShortPaths=enabled;
     }
 
-    static String shortPath(Models.MediaItem item){
+    public static String shortPath(Models.MediaItem item){
         String path=item.path;
         if(path!=null&&!path.isEmpty())return EMULATED_ROOT.matcher(path).replaceFirst("");
         String folder=item.relativePath;

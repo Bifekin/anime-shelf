@@ -1,4 +1,4 @@
-package com.animeshelf.app;
+package com.animeshelf.app.imagesearch;
 
 import android.app.Activity;
 import android.app.Notification;
@@ -12,6 +12,19 @@ import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.IBinder;
 import android.os.SystemClock;
+import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.AssistScanService;
+import com.animeshelf.app.AutoTagScanService;
+import com.animeshelf.app.AutoTagStore;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.ModelTasks;
+import com.animeshelf.app.ModelTasksActivity;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.TaskFeedback;
+import com.animeshelf.app.TaskUi;
+import com.animeshelf.app.Ui;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
@@ -24,13 +37,13 @@ public final class ImageSearchService extends Service {
     private static final String CHANNEL="image_search_index";
     private static final int NOTICE=190;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    static volatile String liveToken;
-    static volatile boolean pausing;
+    public static volatile String liveToken;
+    public static volatile boolean pausing;
 
-    static boolean running() { return liveToken!=null; }
-    static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
+    public static boolean running() { return liveToken!=null; }
+    public static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
 
-    static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
+    public static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         if (modelBusy()) {
             Ui.toast(context,"已有模型任务正在处理，请先暂停或等待完成");
             return false;
@@ -47,7 +60,7 @@ public final class ImageSearchService extends Service {
         }
     }
 
-    static void requestPause(Context context) {
+    public static void requestPause(Context context) {
         String token=liveToken;
         if (token==null) return;
         pausing=true;

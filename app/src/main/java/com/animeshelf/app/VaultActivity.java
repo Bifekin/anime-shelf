@@ -14,6 +14,9 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import com.animeshelf.app.security.AppLockActivity;
+import com.animeshelf.app.security.AppLockManager;
+import com.animeshelf.app.security.VaultDeviceKey;
 import org.json.*;
 
 /** Secure UI for the external vault.  */

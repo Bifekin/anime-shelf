@@ -3,6 +3,7 @@ import android.app.*;
 import android.content.*;
 import android.os.Bundle;
 import android.widget.Toast;
+import com.animeshelf.app.rename.RenameDialog;
 import java.util.*;
 
 /** Retains the source selection while the in-app destination picker is open. */
