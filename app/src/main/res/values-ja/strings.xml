@@ -155,6 +155,13 @@
     <string name="image_search_query_error">検索に失敗しました · %1$s</string>
     <string name="image_search_similar">類似画像 %1$d</string>
     <string name="image_search_copies">同一画像の別バージョン %1$d</string>
+    <string name="image_search_show_filenames">ファイル名を表示</string>
+    <string name="image_search_tab_long_press_hint">長押しでフルギャラリー表示</string>
+    <string name="image_search_similar_gallery_title">類似画像</string>
+    <string name="image_search_copies_gallery_title">同一画像の別バージョン</string>
+    <string name="image_search_open_gallery_empty">表示できる検索結果がありません</string>
+    <string name="image_search_tap_to_open">画像をタップして全画面表示</string>
+    <string name="image_search_query_not_in_library">検索元画像はライブラリ外のため全画面表示できません</string>
 
     <!-- Wave 7 commercial polish -->
     <string name="action_undo">元に戻す</string>

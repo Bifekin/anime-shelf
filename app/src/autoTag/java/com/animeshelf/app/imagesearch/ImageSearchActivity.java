@@ -8,17 +8,27 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import com.animeshelf.app.AssistActivity;
@@ -26,6 +36,7 @@ import com.animeshelf.app.AutoTagStore;
 import com.animeshelf.app.BaseGalleryActivity;
 import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.FolderUtils;
+import com.animeshelf.app.GalleryActivity;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
@@ -37,6 +48,7 @@ import com.animeshelf.app.SettingsUi;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.StoragePaths;
 import com.animeshelf.app.TagUi;
+import com.animeshelf.app.ToolbarIcons;
 import com.animeshelf.app.Ui;
 import com.animeshelf.app.ViewerActivity;
 import com.animeshelf.app.VisualAlignment;
@@ -60,6 +72,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private Bitmap preview;
     private ImageSearchGrid grid;
     private ImageSearchPreview queryPreview;
+    private ImageButton moreButton;
     private Button pickButton,scopeButton,resetCrop,scanButton,similarButton,copiesButton,expandScopeButton;
     private TextView status,resultsStatus;
     private LinearLayout queryActions,tabs;
@@ -95,7 +108,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
         LinearLayout root=TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.addView(SettingsUi.toolbar(this,"以图搜图"));
+        LinearLayout bar=SettingsUi.toolbar(this,"以图搜图");
+        moreButton=ToolbarIcons.button(this,"more",getString(R.string.viewer_more_options),this::showMenu);
+        moreButton.setImageDrawable(new ToolbarIcons.Icon("more",Color.WHITE));
+        bar.addView(moreButton,new LinearLayout.LayoutParams(dp(48),-1));
+        root.addView(bar);
 
         LinearLayout queryRow=new LinearLayout(this);
         queryRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -133,9 +150,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         root.addView(status);
 
         tabs=new LinearLayout(this);
-        tabs.setPadding(dp(12),0,dp(12),dp(6));
-        similarButton=addButton(tabs,"相似图片",()->switchTab(false));
-        copiesButton=addButton(tabs,"同图版本",()->switchTab(true));
+        tabs.setPadding(dp(12),dp(2),dp(12),dp(8));
+        similarButton=addTabButton(tabs,"相似图片",()->switchTab(false),()->openResultsInGallery(false));
+        copiesButton=addTabButton(tabs,"同图版本",()->switchTab(true),()->openResultsInGallery(true));
         root.addView(tabs);
         resultsStatus=SettingsUi.note(this,"");
         resultsStatus.setGravity(Gravity.CENTER);
@@ -195,6 +212,91 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         return button;
     }
 
+    private Button addTabButton(LinearLayout row,String label,Runnable action,Runnable longPressAction) {
+        Button button=Ui.button(this,label);
+        button.setMinHeight(dp(56));
+        button.setTextSize(15);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(14),dp(10),dp(14),dp(10));
+        button.setTooltipText(getString(R.string.image_search_tab_long_press_hint));
+        styleTabButton(button,false);
+        button.setOnClickListener(view->action.run());
+        button.setOnLongClickListener(view->{
+            longPressAction.run();
+            return true;
+        });
+        if (row.getChildCount()>0) {
+            View previous=row.getChildAt(row.getChildCount()-1);
+            LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)previous.getLayoutParams();
+            params.setMarginEnd(dp(10));
+            previous.setLayoutParams(params);
+        }
+        row.addView(button,new LinearLayout.LayoutParams(0,dp(56),1));
+        return button;
+    }
+
+    private void styleTabButton(Button button,boolean selected) {
+        int fill=getColor(selected?R.color.accent:R.color.surface);
+        int fg=getColor(selected?R.color.ink:R.color.text);
+        GradientDrawable shape=new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(14));
+        if (!selected) shape.setStroke(dp(1),getColor(R.color.line));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(fg,38)),shape,null));
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},
+                new int[]{getColor(R.color.muted),fg}));
+        button.setTypeface(Typeface.DEFAULT,selected?Typeface.BOLD:Typeface.NORMAL);
+        button.setElevation(selected?dp(2):0);
+    }
+
+    public PopupMenu showMenu() {
+        PopupMenu menu=new PopupMenu(this,moreButton);
+        var display=getSharedPreferences("display",0);
+        menu.getMenu().add(0,1,0,getString(R.string.image_search_show_filenames))
+                .setCheckable(true)
+                .setChecked(display.getBoolean("showFilenames",false))
+                .setOnMenuItemClickListener(item->{
+                    display.edit().putBoolean("showFilenames",!item.isChecked()).apply();
+                    grid.refreshPresentation();
+                    return true;
+                });
+        menu.show();
+        return menu;
+    }
+
+    private void openResultsInGallery(boolean copiesOnly) {
+        if (!active||isFinishing()||isDestroyed()) return;
+        List<Long> ids=new ArrayList<>();
+        for (ImageSearchEngine.Hit hit:results) {
+            if (copiesOnly&&!hit.same()) continue;
+            ids.add(hit.media().id);
+        }
+        if (ids.isEmpty()) {
+            Ui.toast(this,getString(R.string.image_search_open_gallery_empty));
+            return;
+        }
+        String title=getString(copiesOnly
+                ?R.string.image_search_copies_gallery_title
+                :R.string.image_search_similar_gallery_title);
+        comparisonWorker.execute(()->{
+            try {
+                LibraryQuery snapshot=LibraryQuery.forMediaIds(engine.index.library,ids);
+                runOnUiThread(()->{
+                    if (!active||isFinishing()||isDestroyed()) return;
+                    startActivity(new Intent(this,GalleryActivity.class)
+                            .putExtra("query",snapshot.json())
+                            .putExtra("title",title));
+                });
+            } catch (RuntimeException error) {
+                runOnUiThread(()->{
+                    if (!isDestroyed()) Ui.toast(this,SidecarManager.message(error));
+                });
+            }
+        });
+    }
+
     @Override protected void onStart() {
         super.onStart();
         if (engine==null) return;
@@ -204,6 +306,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         else registerReceiver(changes,filter);
         updateCoverage();
         validateResults();
+        grid.refreshPresentation();
     }
 
     @Override protected void onStop() {
@@ -535,8 +638,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         copiesButton.setText(getString(R.string.image_search_copies,copies));
         similarButton.setSelected(!onlyCopies);
         copiesButton.setSelected(onlyCopies);
-        styleButton(similarButton,onlyCopies?R.color.surface2:R.color.accent,onlyCopies?R.color.text:R.color.ink);
-        styleButton(copiesButton,onlyCopies?R.color.accent:R.color.surface2,onlyCopies?R.color.ink:R.color.text);
+        styleTabButton(similarButton,!onlyCopies);
+        styleTabButton(copiesButton,onlyCopies);
         tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
         grid.images.setItems(items);
         grid.restoreAnchor(anchor);
@@ -565,25 +668,79 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         Models.MediaItem media=hit.media();
         Uri uri=source;
         Uri resultUri=Uri.parse(media.uri);
+        long queryMediaId=sourceId;
         RectF selected=crop==null?null:new RectF(crop);
         LibraryQuery requested=scope;
         long[] ids=visible.stream().mapToLong(value->value.media().id).toArray();
+        int queryColor=getColor(R.color.dialog_action);
+        int resultColor=getColor(R.color.smart_badge_list);
+
+        LinearLayout content=TagUi.column(this);
         LinearLayout images=new LinearLayout(this);
         images.setBaselineAligned(false);
-        ComparisonPane query=comparisonImage("查询图",comparisonDetails(sourceMedia,uri));
-        ComparisonPane result=comparisonImage("图库图",comparisonDetails(media,resultUri));
-        images.addView(query.root,new LinearLayout.LayoutParams(0,-2,1));
+        images.setPadding(dp(12),dp(10),dp(12),0);
+        ComparisonPane query=comparisonImage("查询图",queryColor);
+        ComparisonPane result=comparisonImage("图库图",resultColor);
+        LinearLayout.LayoutParams leftPane=new LinearLayout.LayoutParams(0,-2,1);
+        leftPane.setMarginEnd(dp(8));
+        images.addView(query.root,leftPane);
         images.addView(result.root,new LinearLayout.LayoutParams(0,-2,1));
+        content.addView(images,new LinearLayout.LayoutParams(-1,-2));
+
+        TextView tapHint=Ui.muted(this,getString(R.string.image_search_tap_to_open));
+        tapHint.setTextSize(12);
+        tapHint.setTextColor(getColor(R.color.settings_secondary));
+        tapHint.setGravity(Gravity.CENTER);
+        tapHint.setPadding(dp(12),dp(8),dp(12),dp(8));
+        content.addView(tapHint,new LinearLayout.LayoutParams(-1,-2));
+
+        String queryPath=comparisonPath(sourceMedia,uri);
+        String resultPath=comparisonPath(media,resultUri);
+        boolean dimsDiffer=sourceMedia!=null&&media!=null
+                &&sourceMedia.width>0&&sourceMedia.height>0&&media.width>0&&media.height>0
+                &&(sourceMedia.width!=media.width||sourceMedia.height!=media.height);
+        LinearLayout pathCard=TagUi.column(this);
+        GradientDrawable cardBg=new GradientDrawable();
+        cardBg.setColor(getColor(R.color.surface));
+        cardBg.setCornerRadius(dp(12));
+        cardBg.setStroke(dp(1),getColor(R.color.line));
+        pathCard.setBackground(cardBg);
+        pathCard.addView(comparisonPathRow("查询图",queryPath,resultPath,comparisonMeta(sourceMedia),queryColor,dimsDiffer),
+                new LinearLayout.LayoutParams(-1,-2));
+        SettingsUi.divider(pathCard);
+        pathCard.addView(comparisonPathRow("图库图",resultPath,queryPath,comparisonMeta(media),resultColor,dimsDiffer),
+                new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);
+        cardParams.setMargins(dp(12),0,dp(12),dp(12));
+        content.addView(pathCard,cardParams);
+
         ScrollView body=new ScrollView(this);
-        body.addView(images);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body)
-                .setPositiveButton("打开大图",(d,w)->startActivity(
-                        new Intent(this,ViewerActivity.class).putExtra("ids",ids).putExtra("index",position)
-                                .putExtra("imageSearchScope",requested.json()))).create();
+        body.addView(content);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body).create();
         dialog.setCanceledOnTouchOutside(true);
         comparisonDialog=dialog;
+
+        query.frame.setOnClickListener(v->{
+            if (queryMediaId>0) {
+                dialog.dismiss();
+                startActivity(new Intent(this,ViewerActivity.class)
+                        .putExtra("ids",new long[]{queryMediaId})
+                        .putExtra("index",0)
+                        .putExtra("imageSearchScope",requested.json()));
+            } else {
+                Ui.toast(this,getString(R.string.image_search_query_not_in_library));
+            }
+        });
+        result.frame.setEnabled(false);
+        result.frame.setOnClickListener(v->{
+            dialog.dismiss();
+            startActivity(new Intent(this,ViewerActivity.class)
+                    .putExtra("ids",ids)
+                    .putExtra("index",position)
+                    .putExtra("imageSearchScope",requested.json()));
+        });
+
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         boolean usePreview=selected==null&&preview!=null;
         if (usePreview) query.show(preview,hit.queryBox());
 
@@ -600,7 +757,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 return;
             }
             runOnUiThread(()->{
-                if (comparisonDialog==dialog&&dialog.isShowing()) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                if (comparisonDialog==dialog&&dialog.isShowing()) result.frame.setEnabled(true);
             });
             loadComparison(dialog,result,resultUri,null,hit.matchBox());
             if (!usePreview) loadComparison(dialog,query,uri,selected,hit.queryBox());
@@ -614,6 +771,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void comparisonUnavailable(AlertDialog dialog,ComparisonPane query,ComparisonPane result,String message) {
         runOnUiThread(()->{
             if (comparisonDialog!=dialog||!dialog.isShowing()) return;
+            result.frame.setEnabled(false);
             query.status.setVisibility(View.GONE);
             result.status.setText(message);
             validateResults();
@@ -635,14 +793,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
     }
 
-    private record ComparisonPane(View root,ImageSearchPreview image,TextView status) {
+    private record ComparisonPane(View root,FrameLayout frame,ImageSearchPreview image,TextView status) {
         void show(Bitmap bitmap,VisualAlignment.Box area) {
             image.show(bitmap,area==null?null:new RectF(area.left(),area.top(),area.right(),area.bottom()),false);
             status.setVisibility(View.GONE);
         }
     }
 
-    private static String comparisonDetails(Models.MediaItem media,Uri uri) {
+    private static String comparisonPath(Models.MediaItem media,Uri uri) {
         if (media==null) {
             String file=uri!=null&&"file".equals(uri.getScheme())?uri.getPath():null;
             return TextUtils.isEmpty(file)?"路径不可用":file;
@@ -652,23 +810,103 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             path=TextUtils.isEmpty(media.volume)?MediaAdapter.shortPath(media)
                     :StoragePaths.media(media.volume,media.relativePath,media.name);
         }
-        return media.width>0&&media.height>0?path+"\n"+media.width+" × "+media.height:path;
+        return TextUtils.isEmpty(path)?"路径不可用":path;
     }
 
-    private ComparisonPane comparisonImage(String label,String details) {
+    private static String comparisonMeta(Models.MediaItem media) {
+        if (media==null) return "";
+        String dims=media.width>0&&media.height>0?media.width+" × "+media.height:"";
+        String bytes=media.size>0?Ui.size(media.size):"";
+        if (!dims.isEmpty()&&!bytes.isEmpty()) return dims+" · "+bytes;
+        return !dims.isEmpty()?dims:bytes;
+    }
+
+    static CharSequence diffPath(String text,String other,int commonColor,int diffColor,int diffBgColor) {
+        if (TextUtils.isEmpty(text)||"路径不可用".equals(text)
+                ||TextUtils.isEmpty(other)||"路径不可用".equals(other)
+                ||text.equals(other)) {
+            return text==null?"":text;
+        }
+        int maxPrefix=Math.min(text.length(),other.length());
+        int prefix=0;
+        while (prefix<maxPrefix&&text.charAt(prefix)==other.charAt(prefix)) prefix++;
+        int maxSuffix=Math.min(text.length()-prefix,other.length()-prefix);
+        int suffix=0;
+        while (suffix<maxSuffix&&text.charAt(text.length()-1-suffix)==other.charAt(other.length()-1-suffix)) suffix++;
+        int diffEnd=text.length()-suffix;
+        SpannableStringBuilder sb=new SpannableStringBuilder(text);
+        if (prefix>0) sb.setSpan(new ForegroundColorSpan(commonColor),0,prefix,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (diffEnd<text.length()) sb.setSpan(new ForegroundColorSpan(commonColor),diffEnd,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (prefix<diffEnd) {
+            sb.setSpan(new ForegroundColorSpan(diffColor),prefix,diffEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new StyleSpan(Typeface.BOLD),prefix,diffEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new BackgroundColorSpan(diffBgColor),prefix,diffEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private LinearLayout comparisonPathRow(String label,String path,String otherPath,String meta,int accentColor,boolean highlightMeta) {
+        LinearLayout row=TagUi.column(this);
+        row.setPadding(dp(12),dp(10),dp(12),dp(10));
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView badge=new TextView(this);
+        badge.setText(label);
+        badge.setTextSize(11);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(accentColor);
+        badge.setPadding(dp(7),dp(2),dp(7),dp(2));
+        badge.setBackground(Ui.roundRect(Ui.alpha(accentColor,32),dp(6)));
+        header.addView(badge,new LinearLayout.LayoutParams(-2,-2));
+        if (!meta.isEmpty()) {
+            TextView metaView=Ui.muted(this,meta);
+            metaView.setTextSize(11.5f);
+            metaView.setTextColor(highlightMeta?accentColor:getColor(R.color.settings_secondary));
+            if (highlightMeta) metaView.setTypeface(Typeface.DEFAULT_BOLD);
+            LinearLayout.LayoutParams metaParams=new LinearLayout.LayoutParams(-2,-2);
+            metaParams.setMarginStart(dp(8));
+            header.addView(metaView,metaParams);
+        }
+        row.addView(header,new LinearLayout.LayoutParams(-1,-2));
+        TextView pathView=new TextView(this);
+        pathView.setText(diffPath(path,otherPath,getColor(R.color.settings_secondary),accentColor,Ui.alpha(accentColor,28)));
+        pathView.setTextSize(12.5f);
+        pathView.setTextColor(getColor(R.color.text));
+        pathView.setLineSpacing(dp(2),1f);
+        pathView.setPadding(0,dp(5),0,0);
+        row.addView(pathView,new LinearLayout.LayoutParams(-1,-2));
+        return row;
+    }
+
+    private ComparisonPane comparisonImage(String label,int accentColor) {
         LinearLayout column=TagUi.column(this);
-        column.addView(SettingsUi.section(this,label));
+        TextView title=Ui.muted(this,label);
+        title.setTextSize(12);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(accentColor);
+        title.setPadding(dp(2),0,dp(2),dp(6));
+        column.addView(title,new LinearLayout.LayoutParams(-1,-2));
         ImageSearchPreview image=new ImageSearchPreview(this);
-        image.setContentDescription(label);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         FrameLayout frame=new FrameLayout(this);
+        frame.setContentDescription(label);
+        frame.setClickable(true);
+        frame.setFocusable(true);
+        GradientDrawable frameBg=new GradientDrawable();
+        frameBg.setColor(getColor(R.color.settings_background));
+        frameBg.setCornerRadius(dp(10));
+        frameBg.setStroke(dp(1),getColor(R.color.line));
+        frame.setBackground(frameBg);
+        frame.setForeground(new RippleDrawable(
+                ColorStateList.valueOf(Ui.alpha(getColor(R.color.text),40)),
+                null,
+                Ui.roundRect(Color.WHITE,dp(10))));
+        frame.setClipToOutline(true);
         frame.addView(image,new FrameLayout.LayoutParams(-1,-1));
         TextView loading=SettingsUi.note(this,"正在加载预览…");
-        loading.setGravity(android.view.Gravity.CENTER);
+        loading.setGravity(Gravity.CENTER);
         frame.addView(loading,new FrameLayout.LayoutParams(-1,-1));
         column.addView(frame,new LinearLayout.LayoutParams(-1,dp(184)));
-        TextView caption=SettingsUi.note(this,details);
-        caption.setPadding(dp(10),dp(8),dp(10),dp(8));
-        column.addView(caption,new LinearLayout.LayoutParams(-1,-2));
-        return new ComparisonPane(column,image,loading);
+        return new ComparisonPane(column,frame,image,loading);
     }
 }

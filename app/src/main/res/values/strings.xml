@@ -161,6 +161,13 @@
     <string name="image_search_query_error">搜索失败 · %1$s</string>
     <string name="image_search_similar">相似图片 %1$d</string>
     <string name="image_search_copies">同图版本 %1$d</string>
+    <string name="image_search_show_filenames">显示文件名</string>
+    <string name="image_search_tab_long_press_hint">长按进入完整缩略图浏览</string>
+    <string name="image_search_similar_gallery_title">相似图片</string>
+    <string name="image_search_copies_gallery_title">同图版本</string>
+    <string name="image_search_open_gallery_empty">当前没有可浏览的搜索结果</string>
+    <string name="image_search_tap_to_open">点击任意图片进入大图浏览</string>
+    <string name="image_search_query_not_in_library">该查询图不在图库中，无法打开大图</string>
 
     <!-- Wave 7 commercial polish -->
     <string name="action_undo">撤销</string>
