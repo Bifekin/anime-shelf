@@ -13,6 +13,8 @@ public final class VisualAlignment {
     public record Box(float left, float top, float right, float bottom) {}
     public record Evidence(Box query, Box match, int inliers, float coverage, float agreement, boolean reframed) {}
 
+    public static final float WHOLE_MIN_SEMANTIC = .61f, WHOLE_MIN_COPY = .38f;
+
     public static boolean copyEvidence(VisualFingerprint.Similarity fingerprint, Evidence evidence, float copyScore) {
         if (fingerprint.identical() && copyScore>=.75f) return true;
         if (fingerprint.wholeDistance()<=8 && fingerprint.colors()>.84f && copyScore>=.79f) return true;
@@ -20,6 +22,18 @@ public final class VisualAlignment {
         // When framing is unchanged, a shared background can provide nearly all of the inliers.
         if (!evidence.reframed()) return copyScore>=.82f && evidence.agreement()>=.80f;
         return copyScore>=.55f || (evidence.agreement()>=.87f && fingerprint.regionDistance()<=13);
+    }
+
+    public static boolean hasDisplayEvidence(boolean crop, VisualFingerprint.Similarity fingerprint,
+                                             Evidence alignment, float semantic, float copy) {
+        if (fingerprint.identical()) return true;
+        if (alignment != null && alignment.inliers() >= 8 && alignment.agreement() >= .54f) return true;
+        if (alignment != null && alignment.inliers() >= 12 && alignment.agreement() >= .42f && copy >= .42f) return true;
+        if (crop) return semantic >= .85f || copy >= .67f
+                || (semantic >= .58f && copy >= .235f && semantic + copy >= .92f);
+        return semantic >= .82f || copy >= .69f || (semantic >= WHOLE_MIN_SEMANTIC && copy >= WHOLE_MIN_COPY)
+                || (fingerprint.wholeDistance() <= 6 && fingerprint.colors() >= .88f && (semantic >= .65f || copy >= .45f))
+                || (fingerprint.wholeDistance() <= 4 && fingerprint.colors() >= .90f && (semantic >= .55f || copy >= .35f));
     }
     private record Match(VisualFingerprint.Point query, VisualFingerprint.Point image, int distance) {}
     private record Transform(float scale, float x, float y) {

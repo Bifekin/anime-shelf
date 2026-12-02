@@ -1,4 +1,187 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">次元相册</string>
+
+    <!-- Non-translatable UI glyphs -->
+    <string name="symbol_back" translatable="false">←</string>
+    <string name="symbol_menu" translatable="false">☰</string>
+    <string name="symbol_more" translatable="false">⋮</string>
+    <string name="symbol_play" translatable="false">▶</string>
+
+    <!-- Common actions & labels -->
+    <string name="common_ok">确定</string>
+    <string name="common_cancel">取消</string>
+    <string name="common_save">保存</string>
+    <string name="common_delete">删除</string>
+    <string name="common_close">关闭</string>
+    <string name="common_clear">清空</string>
+    <string name="common_back">返回</string>
+    <string name="common_more">更多</string>
+    <string name="common_more_actions">更多操作</string>
+    <string name="common_unknown">未知</string>
+    <string name="common_none">无</string>
+    <string name="common_yes">是</string>
+    <string name="common_no">否</string>
+
+    <!-- Main & Gallery chrome -->
+    <string name="nav_drawer_desc">分类导航</string>
+    <string name="nav_tab_all">全部</string>
+    <string name="nav_tab_all_desc">全部媒体</string>
+    <string name="nav_tab_folders">文件夹</string>
+    <string name="nav_tab_albums">相册</string>
+    <string name="nav_tab_tags">标签</string>
+    <string name="nav_tab_tags_desc">标签组</string>
+    <string name="nav_tab_search">搜索</string>
+    <string name="nav_tab_search_desc">全局搜索</string>
+    <string name="action_search">搜索</string>
+    <string name="action_search_filename">搜索文件名</string>
+    <string name="action_new_album">新建相册</string>
+    <string name="action_sort">排序</string>
+    <string name="action_view_mode">展示方式</string>
+    <string name="gallery_default_title">照片</string>
+    <string name="gallery_empty_scan_hint">从左上角菜单扫描手机图库</string>
+    <string name="gallery_selected_zero">已选 0</string>
+    <string name="badge_smart">智能</string>
+    <string name="startup_recovering_folders">正在恢复文件夹位置…</string>
+
+    <!-- Thumbnail state descriptions -->
+    <string name="badge_desc_favorited">已收藏</string>
+    <string name="badge_desc_has_tags">图库中已有标签</string>
+    <string name="badge_desc_model_read">已有模型识别结果</string>
+    <string name="badge_desc_metadata_pending">元数据待保存</string>
+    <string name="badge_desc_offline">离线媒体</string>
+
+    <!-- Navigation drawer sections & destinations -->
+    <string name="nav_section_collections">集合</string>
+    <string name="nav_section_browse">浏览</string>
+    <string name="nav_section_tools">工具</string>
+    <string name="nav_section_tasks">任务</string>
+    <string name="nav_dest_search">搜索</string>
+    <string name="nav_dest_bookmarks">书签</string>
+    <string name="nav_dest_albums">相册</string>
+    <string name="nav_dest_folders">文件夹</string>
+    <string name="nav_dest_nested">嵌套文件夹</string>
+    <string name="nav_dest_tags">标签组</string>
+    <string name="nav_dest_all">全部媒体</string>
+    <string name="nav_dest_pending">更新元数据</string>
+    <string name="nav_dest_trash">回收站</string>
+    <string name="nav_dest_ratings">评分</string>
+    <string name="nav_dest_offline">离线媒体</string>
+    <string name="nav_dest_videos">视频</string>
+    <string name="nav_dest_favorites">收藏夹</string>
+    <string name="nav_dest_untagged">无标签</string>
+    <string name="nav_dest_import">全量扫描图库</string>
+    <string name="nav_dest_settings">设置</string>
+    <string name="nav_dest_protection">加密保险箱</string>
+    <string name="nav_dest_metadata_tasks">元数据任务</string>
+    <string name="nav_dest_file_tasks">文件任务</string>
+    <string name="nav_dest_model_tasks">模型任务</string>
+    <string name="nav_dest_model_recommendations">模型推荐标签</string>
+    <string name="nav_dest_image_search">以图搜图</string>
+    <string name="nav_desc_count">%1$s，%2$s</string>
+    <string name="nav_desc_pending_tasks">%1$s，%2$s 项未完成</string>
+
+    <!-- Viewer toolbar & action bar -->
+    <string name="viewer_panel_settings">面板显示设置</string>
+    <string name="viewer_more_options">更多选项</string>
+    <string name="viewer_prev">上一张</string>
+    <string name="viewer_next">下一张</string>
+    <string name="viewer_delete">删除图片</string>
+    <string name="viewer_info">图片详情</string>
+    <string name="viewer_edit_tags">编辑标签</string>
+    <string name="viewer_rating">评分</string>
+    <string name="viewer_favorite">收藏</string>
+
+    <!-- Settings / Tools -->
+    <string name="settings_title">设置</string>
+    <string name="settings_section_library">图库与文件</string>
+    <string name="settings_section_organize">文件整理</string>
+    <string name="settings_section_backup">图库备份</string>
+    <string name="settings_section_display">显示与存储</string>
+    <string name="settings_section_help">帮助与诊断</string>
+    <string name="settings_all_files">统一文件授权</string>
+    <string name="settings_all_files_on">已开启，可管理本机图片和 XMP</string>
+    <string name="settings_all_files_off">允许管理本机图片和 XMP</string>
+    <string name="settings_notifications">任务通知</string>
+    <string name="settings_notifications_hint">在系统设置中管理进度和结果通知</string>
+    <string name="settings_excluded_folders">排除、包含文件夹</string>
+    <string name="settings_excluded_folders_hint">设置图库显示的文件夹范围和点号排除规则</string>
+    <string name="settings_duplicates">查找完全相同的文件</string>
+    <string name="settings_duplicates_hint">校验文件内容并查看重复图片</string>
+    <string name="settings_similar">查找相似图像</string>
+    <string name="settings_similar_hint">按组查看图库中的相似图片</string>
+    <string name="settings_large_files">大文件（20MB 以上）</string>
+    <string name="settings_large_files_hint">浏览占用空间较大的媒体文件</string>
+    <string name="settings_large_files_title">大文件</string>
+    <string name="settings_backup">备份和还原</string>
+    <string name="settings_backup_hint">保存图库设置、缩略图与识别数据</string>
+    <string name="settings_startup_view">启动画面</string>
+    <string name="settings_remember_position">记住位置</string>
+    <string name="settings_remember_position_hint">返回各文件夹时继续上次的浏览位置</string>
+    <string name="settings_advance_rating">评级后继续</string>
+    <string name="settings_advance_rating_hint">在大图模式对图像评级后自动切换到下一张图像</string>
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_clear_thumb_cache">清理缩略图缓存</string>
+    <string name="settings_clear_thumb_cache_hint">释放缓存空间，缩略图会按需重新生成</string>
+    <string name="settings_clear_thumb_cache_done">已清理，缩略图会按需重建</string>
+    <string name="settings_app_guide">APP 指南</string>
+    <string name="settings_app_guide_hint">操作用法、XMP 元数据、文件整理与备份规则</string>
+    <string name="settings_diagnostics">诊断与崩溃日志</string>
+    <string name="settings_diagnostics_with_file">诊断与崩溃日志 (%1$s)</string>
+    <string name="settings_diagnostics_empty">查看诊断摘要，暂无异常或卡顿记录</string>
+    <string name="settings_diagnostics_copy">复制脱敏诊断摘要</string>
+    <string name="settings_diagnostics_copied">已复制脱敏诊断摘要</string>
+    <string name="settings_diagnostics_cleared">已清空诊断日志</string>
+    <string name="settings_footer_note">次元相册 %1$s\n标签、评分和收藏保存在同名 XMP；相册结构与规则使用图库备份。</string>
+
+    <!-- Media details -->
+    <string name="details_loading">读取图片详情</string>
+    <string name="details_unreadable">图片不可读取</string>
+    <string name="details_tab_basic">基本</string>
+    <string name="details_tab_advanced">高级</string>
+    <string name="details_tab_recommendations">推荐标签</string>
+    <string name="details_no_advanced">没有可读取的高级元数据</string>
+    <string name="details_dimensions">尺寸：%1$d × %2$d</string>
+    <string name="details_size">大小：%1$s</string>
+    <string name="details_type">类型：%1$s</string>
+    <string name="details_modified">最后修改日期：%1$s</string>
+    <string name="details_path">路径：%1$s</string>
+    <string name="details_xmp_path">XMP 路径：%1$s</string>
+    <string name="details_tags">标签：%1$s</string>
+    <string name="details_rating_fav">评分：%1$d · 收藏：%2$s</string>
+    <string name="details_date_taken">拍摄日期：%1$s</string>
+    <string name="details_duration">视频时长：%1$s 秒</string>
+
+    <!-- Image search -->
+    <string name="image_search_scope">范围 · %1$s</string>
+    <string name="image_search_index_error">无法读取索引 · %1$s</string>
+    <string name="image_search_query_error">搜索失败 · %1$s</string>
+    <string name="image_search_similar">相似图片 %1$d</string>
+    <string name="image_search_copies">同图版本 %1$d</string>
+
+    <!-- Quantity plurals -->
+    <plurals name="media_item_count">
+        <item quantity="other">%1$s 张</item>
+    </plurals>
+    <plurals name="selected_item_count">
+        <item quantity="other">已选 %1$s</item>
+    </plurals>
+    <plurals name="tag_count">
+        <item quantity="other">%1$s 个标签</item>
+    </plurals>
+    <plurals name="album_count">
+        <item quantity="other">%1$s 个相册</item>
+    </plurals>
+    <plurals name="folder_count">
+        <item quantity="other">%1$s 个文件夹</item>
+    </plurals>
+    <plurals name="pending_task_count">
+        <item quantity="other">%1$s 项未完成</item>
+    </plurals>
+    <plurals name="diagnostic_log_count">
+        <item quantity="other">已记录 %1$d 份离线崩溃/卡顿诊断日志</item>
+    </plurals>
 </resources>

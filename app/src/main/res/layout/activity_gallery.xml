@@ -7,12 +7,12 @@
     android:orientation="vertical">
 
     <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="@color/toolbar">
-        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="←"/>
+        <Button android:id="@+id/btnBack" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_back" android:contentDescription="@string/common_back"/>
         <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="18sp" android:ellipsize="end" android:singleLine="true"/>
         <TextView android:id="@+id/subtitle" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"/>
-        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="搜索文件名"/>
-        <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="排序"/>
-        <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="⋮" android:contentDescription="更多操作"/>
+        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_search_filename"/>
+        <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_sort"/>
+        <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="match_parent" android:padding="0dp" android:minWidth="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_more" android:contentDescription="@string/common_more_actions"/>
     </LinearLayout>
 
     <HorizontalScrollView
@@ -66,7 +66,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:gravity="center"
-                android:text="从左上角菜单扫描手机图库"
+                android:text="@string/gallery_empty_scan_hint"
                 android:textColor="@color/muted"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -89,7 +89,7 @@
             android:id="@+id/selCount"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="已选 0"
+            android:text="@string/gallery_selected_zero"
             android:textColor="@color/accent"
             android:textSize="12sp" />
 
@@ -100,7 +100,7 @@
             android:layout_weight="1"
             android:layout_height="48dp"
             android:layout_marginStart="4dp"
-            android:text="相册" />
+            android:text="@string/nav_tab_albums" />
 
         <Button
             android:id="@+id/btnTag"
@@ -109,7 +109,7 @@
             android:layout_weight="1"
             android:layout_height="48dp"
             android:layout_marginStart="4dp"
-            android:text="标签" />
+            android:text="@string/nav_tab_tags" />
 
         <Button
             android:id="@+id/btnFav"
@@ -118,7 +118,7 @@
             android:layout_weight="1"
             android:layout_height="48dp"
             android:layout_marginStart="4dp"
-            android:text="更多" />
+            android:text="@string/common_more" />
 
         <Button
             android:id="@+id/btnDelete"
@@ -127,7 +127,7 @@
             android:layout_weight="1"
             android:layout_height="48dp"
             android:layout_marginStart="4dp"
-            android:text="删除" />
+            android:text="@string/common_delete" />
 
         <Button
             android:id="@+id/btnCancel"
@@ -136,6 +136,6 @@
             android:layout_weight="1"
             android:layout_height="48dp"
             android:layout_marginStart="4dp"
-            android:text="取消" />
+            android:text="@string/common_cancel" />
     </LinearLayout>
 </LinearLayout>

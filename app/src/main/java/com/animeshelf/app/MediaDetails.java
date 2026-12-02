@@ -42,10 +42,10 @@ final class MediaDetails {
         return size;
     }
     static void show(Activity activity,long id){
-        TaskUi.load(activity,"读取图片详情",()->{
+        TaskUi.load(activity,activity.getString(R.string.details_loading),()->{
             AppDatabase db=AppDatabase.get(activity);
             Models.MediaItem item=db.getMedia(id);
-            if(item==null)throw new IOException("图片不可读取");
+            if(item==null)throw new IOException(activity.getString(R.string.details_unreadable));
             return read(activity,db,item);
         },details->details.show(activity));
     }
@@ -54,20 +54,27 @@ final class MediaDetails {
         List<String> tags=new ArrayList<>();
         for(Models.Tag tag:db.getTagsForMedia(item.id))tags.add(tag.name);
         String path=item.path;
-        String basic="尺寸："+item.width+" × "+item.height+"\n大小："+Ui.size(size)
-                +"\n类型："+item.mime+"\n最后修改日期："+(item.dateModified>0?Ui.operationTime(item.dateModified):"未知")
-                +"\n路径："+(path==null||path.isEmpty()?"—":path)
-                +"\nXMP 路径："+sidecarPath(context,db,item)
-                +"\n标签："+(tags.isEmpty()?"无":String.join("、",tags))
-                +"\n评分："+item.rating+" · 收藏："+(item.favorite?"是":"否");
+        String modified=item.dateModified>0
+                ?("zh".equalsIgnoreCase(LocaleFormat.localeOf(context).getLanguage())
+                ?Ui.operationTime(item.dateModified)
+                :LocaleFormat.dateTime(context,item.dateModified))
+                :context.getString(R.string.common_unknown);
+        String basic=context.getString(R.string.details_dimensions,item.width,item.height)
+                +"\n"+context.getString(R.string.details_size,LocaleFormat.fileSize(context,size))
+                +"\n"+context.getString(R.string.details_type,item.mime)
+                +"\n"+context.getString(R.string.details_modified,modified)
+                +"\n"+context.getString(R.string.details_path,path==null||path.isEmpty()?"—":path)
+                +"\n"+context.getString(R.string.details_xmp_path,sidecarPath(context,db,item))
+                +"\n"+context.getString(R.string.details_tags,tags.isEmpty()?context.getString(R.string.common_none):String.join("、",tags))
+                +"\n"+context.getString(R.string.details_rating_fav,item.rating,context.getString(item.favorite?R.string.common_yes:R.string.common_no));
         List<String> advanced=new ArrayList<>();
         String[] labels={"相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距（毫米）"};
         Integer gpsPresent=null;
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,date_taken,duration,gps_present FROM media WHERE id=?",new String[]{""+item.id})){
             if(c.moveToFirst()){
                 for(int i=0;i<labels.length;i++)if(!c.isNull(i)&&!c.getString(i).isEmpty())advanced.add(labels[i]+"："+c.getString(i));
-                if(c.getLong(7)>0)advanced.add("拍摄日期："+Ui.date(c.getLong(7)));
-                if(c.getLong(8)>0)advanced.add("视频时长："+(c.getLong(8)/1000.0)+" 秒");
+                if(c.getLong(7)>0)advanced.add(context.getString(R.string.details_date_taken,LocaleFormat.dateTime(context,c.getLong(7))));
+                if(c.getLong(8)>0)advanced.add(context.getString(R.string.details_duration,String.valueOf(c.getLong(8)/1000.0)));
                 if(!c.isNull(9))gpsPresent=c.getInt(9);
             }
         }
@@ -75,7 +82,7 @@ final class MediaDetails {
             double[] coordinates=coordinates(context,item);
             if(coordinates!=null)advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
         }
-        return new MediaDetails(item.id,item.name,basic,advanced.isEmpty()?"没有可读取的高级元数据":String.join("\n",advanced));
+        return new MediaDetails(item.id,item.name,basic,advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced));
     }
     static String sidecarPath(Context context,AppDatabase db,Models.MediaItem item){
         try{
@@ -99,7 +106,9 @@ final class MediaDetails {
     private void show(Activity activity){
         LinearLayout body=TagUi.column(activity);
         LinearLayout tabs=new LinearLayout(activity);
-        String[] pages=BuildConfig.AUTO_TAG?new String[]{"基本","高级","推荐标签"}:new String[]{"基本","高级"};
+        String[] pages=BuildConfig.AUTO_TAG
+                ?new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced),activity.getString(R.string.details_tab_recommendations)}
+                :new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced)};
         TextView[] labels=new TextView[pages.length];
         View[] lines=new View[pages.length];
         int maxContentHeight=Ui.dp(activity,Math.min(360,

@@ -1,6 +1,7 @@
 package com.animeshelf.app.imagesearch;
 
-import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.VectorSimd;
+import com.animeshelf.app.VisualAlignment;
 import com.animeshelf.app.VisualFingerprint;
 import java.io.Closeable;
 import java.io.File;
@@ -19,7 +20,7 @@ import java.util.Random;
 /** A bounded shortlist of group representatives, verified against the original feature vectors. */
 public final class SimilarImageMatcher implements Closeable {
     public static final int HEADER=144;
-    private static final int DINO=ImageSearchIndex.DINO_DIMS, COPY=ImageSearchIndex.SSCD_DIMS;
+    private static final int DINO=VectorSimd.DINO_DIMS, COPY=VectorSimd.SSCD_DIMS;
     private static final int BITS_PER_BAND=12, BANDS=5, BIN_COUNT=1<<BITS_PER_BAND, PROBES_PER_BIN=8;
     public static final int SHORTLIST=16;
     private static final int RECORD=HEADER+DINO+COPY;
@@ -212,7 +213,7 @@ public final class SimilarImageMatcher implements Closeable {
         int palette=0;
         if(distance<=8)for(int i=80;i<HEADER;i++)palette+=image.header[i]*peer.header[i];
         var fingerprint=new VisualFingerprint.Similarity(false,distance,64,palette/(127f*127),0);
-        if(!ImageSearchEngine.hasDisplayEvidence(false,fingerprint,null,semantic,copy))return 0;
+        if(!VisualAlignment.hasDisplayEvidence(false,fingerprint,null,semantic,copy))return 0;
         return Math.max(semantic,copy)*.60f+Math.max(0,semantic)*.22f+copy*.12f+Math.max(0,1-distance/32f)*.06f;
     }
 

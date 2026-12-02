@@ -50,7 +50,7 @@
         android:paddingRight="8dp"
         android:paddingTop="3dp"
         android:paddingBottom="3dp"
-        android:text="智能"
+        android:text="@string/badge_smart"
         android:textColor="@color/accent2"
         android:textSize="10sp"
         android:visibility="gone" />

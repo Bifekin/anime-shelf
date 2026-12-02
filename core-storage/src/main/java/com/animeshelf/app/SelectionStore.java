@@ -110,7 +110,7 @@ public final class SelectionStore {
     static synchronized void releaseModelTask(Context c,String key){
         if(key!=null&&key.matches("[0-9a-f-]{36}"))new android.util.AtomicFile(new File(new File(c.getFilesDir(),"model-selections"),key)).delete();
     }
-    static synchronized void releaseUnusedModelTask(Context context,ModelTasks tasks,String key){
-        if(key!=null&&!tasks.usesSelection(key))releaseModelTask(context,key);
+    static synchronized void releaseUnusedModelTask(Context context,java.util.function.Predicate<String> inUse,String key){
+        if(key!=null&&!inUse.test(key))releaseModelTask(context,key);
     }
 }

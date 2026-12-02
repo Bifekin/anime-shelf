@@ -286,15 +286,7 @@ public final class ImageSearchEngine {
 
     public static boolean hasDisplayEvidence(boolean crop,VisualFingerprint.Similarity fingerprint,
                                              VisualAlignment.Evidence alignment,float semantic,float copy) {
-        if (fingerprint.identical()) return true;
-        if (alignment!=null && alignment.inliers()>=8 && alignment.agreement()>=.54f) return true;
-        if (alignment!=null && alignment.inliers()>=12 && alignment.agreement()>=.42f && copy>=.42f) return true;
-        // Local DINO matches compare several regions, so a DINO-only crop needs stronger evidence.
-        if (crop) return semantic>=.85f || copy>=.67f
-                || (semantic>=.58f && copy>=.235f && semantic+copy>=.92f);
-        return semantic>=.82f || copy>=.69f || (semantic>=WHOLE_MIN_SEMANTIC && copy>=WHOLE_MIN_COPY)
-                || (fingerprint.wholeDistance()<=6 && fingerprint.colors()>=.88f && (semantic>=.65f || copy>=.45f))
-                || (fingerprint.wholeDistance()<=4 && fingerprint.colors()>=.90f && (semantic>=.55f || copy>=.35f));
+        return VisualAlignment.hasDisplayEvidence(crop,fingerprint,alignment,semantic,copy);
     }
 
     private VisualFingerprint.Frame frame(Uri uri, RectF region) throws IOException {

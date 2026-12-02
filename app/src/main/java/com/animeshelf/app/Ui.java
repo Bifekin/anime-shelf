@@ -83,7 +83,7 @@ public final class Ui {
 
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
         LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
-        Button back=button(a,"←");back.setBackgroundColor(Color.TRANSPARENT);back.setTextColor(Color.WHITE);back.setTextSize(24);back.setContentDescription("返回");back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
+        Button back=button(a,"←");back.setBackgroundColor(Color.TRANSPARENT);back.setTextColor(Color.WHITE);back.setTextSize(24);back.setContentDescription(a.getString(R.string.common_back));back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
         TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
     }
@@ -179,8 +179,8 @@ public final class Ui {
         new AlertDialog.Builder(a)
                 .setTitle(title)
                 .setMessage(message)
-                .setPositiveButton("确定", (d, w) -> yes.run())
-                .setNegativeButton("取消", null)
+                .setPositiveButton(a.getString(R.string.common_ok), (d, w) -> yes.run())
+                .setNegativeButton(a.getString(R.string.common_cancel), null)
                 .show();
     }
 
@@ -197,8 +197,8 @@ public final class Ui {
         new AlertDialog.Builder(a)
                 .setTitle(title)
                 .setView(et)
-                .setPositiveButton("确定", (d, w) -> cb.onInput(et.getText().toString().trim()))
-                .setNegativeButton("取消", null)
+                .setPositiveButton(a.getString(R.string.common_ok), (d, w) -> cb.onInput(et.getText().toString().trim()))
+                .setNegativeButton(a.getString(R.string.common_cancel), null)
                 .show();
     }
 

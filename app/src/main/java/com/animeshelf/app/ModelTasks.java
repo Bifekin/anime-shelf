@@ -98,7 +98,7 @@ public final class ModelTasks {
             count=sql.delete("model_tasks","state='DONE'",null);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
-        for(String key:selections)SelectionStore.releaseUnusedModelTask(context,this,key);
+        for(String key:selections)SelectionStore.releaseUnusedModelTask(context,this::usesSelection,key);
         return count;
     }
     boolean usesSelection(String selection){
