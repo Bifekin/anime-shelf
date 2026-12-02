@@ -217,16 +217,32 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         grid.invalidate();
     }
 
+    private int targetIndex() {
+        return pager == null || pager.total <= 0 ? 0
+                : Math.round(dragFraction * Math.max(0, pager.total - 1));
+    }
+
     private void update(float y) {
         float fraction = Math.max(0, Math.min(1, (y - grabOffset - trackInset) / range()));
         moved |= Math.abs(fraction - dragFraction) * range() >= 1;
         dragFraction = fraction;
+        if (dragging() && moved && pager != null) {
+            // Live 120Hz sampled-anchor preview without waiting for the 48ms page-load throttle.
+            String next = resolvePreview(targetIndex(), true);
+            boolean wasEmpty = preview.isEmpty();
+            preview = next;
+            if (wasEmpty && !preview.isEmpty() && !fadingIn && bubbleAlpha < 1f) {
+                fadingIn = true;
+                fadeStartAlpha = bubbleAlpha;
+                fadeStartTime = SystemClock.uptimeMillis();
+            }
+        }
         grid.invalidate();
     }
 
     private void seek(boolean release) {
         if (!dragging()) return;
-        int target = Math.round(dragFraction * Math.max(0, pager.total - 1));
+        int target = targetIndex();
         int landed = pager.seek(target);
         preview = resolvePreview(landed, pager.waitingForSeek());
         if (!release) grid.invalidate();

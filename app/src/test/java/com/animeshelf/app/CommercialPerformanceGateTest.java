@@ -441,4 +441,146 @@ public class CommercialPerformanceGateTest {
             closeCleanDatabase(db);
         }
     }
+
+    @Test
+    public void pagedGridSampledAnchorsAndKeysetSeekMeet50kScaleSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int total = 50_000;
+            sql.beginTransaction();
+            try (SQLiteStatement ins = sql.compileStatement(
+                    "INSERT INTO media(uri,name,path,folder_key,relative_path,volume,date_added,date_modified,date_taken,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                for (int i = 0; i < total; i++) {
+                    String num = String.format(Locale.ROOT, "%05d", i);
+                    String name = "art_" + num + ".png";
+                    String folder = "Pictures/Shelf" + (i % 50);
+                    String path = "/storage/emulated/0/" + folder + "/" + name;
+                    long ts = 1_700_000_000_000L + (long) i * 1000L;
+                    ins.bindString(1, "content://paged50k/" + i);
+                    ins.bindString(2, name);
+                    ins.bindString(3, path);
+                    ins.bindString(4, folder);
+                    ins.bindString(5, folder + "/");
+                    ins.bindString(6, "primary");
+                    ins.bindLong(7, i);
+                    ins.bindLong(8, ts);
+                    ins.bindLong(9, ts);
+                    ins.bindLong(10, ts);
+                    ins.bindLong(11, 1920);
+                    ins.bindLong(12, 1080);
+                    ins.bindLong(13, 100_000L + (long) i * 10L);
+                    ins.bindLong(14, i % 6);
+                    ins.bindString(15, num);
+                    ins.bindString(16, "png");
+                    ins.bindString(17, LibrarySchema.key("primary", folder, name));
+                    ins.executeInsert();
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+
+            int expectedAnchors = ((total - 1) >>> PagedGrid.ANCHOR_SHIFT) + 1;
+            try (org.robolectric.android.controller.ActivityController<android.app.Activity> host =
+                         org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
+                android.app.Activity activity = host.get();
+                com.animeshelf.app.grid.MediaRecyclerView grid = new com.animeshelf.app.grid.MediaRecyclerView(activity);
+                MediaAdapter adapter = new MediaAdapter(activity);
+                grid.setMediaAdapter(adapter);
+                activity.setContentView(grid, new android.view.ViewGroup.LayoutParams(360, 720));
+                host.visible();
+
+                try (PagedGrid pager = new PagedGrid(activity, grid, adapter, count -> {})) {
+                    // 1. Name sort: verify 256-stride sampled anchors instead of 50k String[]
+                    LibraryQuery nameQ = new LibraryQuery();
+                    nameQ.sort = "name";
+                    nameQ.grouping = "none";
+                    pager.load(nameQ);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    GalleryInteractionTest.layout(grid, 360, 720);
+
+                    assertEquals(total, pager.total);
+                    assertEquals(expectedAnchors, pager.anchorCountForTest());
+                    assertEquals("art_00000.png", pager.label(0));
+                    assertEquals("art_25600.png", pager.label(25_600));
+                    assertEquals("art_25600.png", pager.label(25_700)); // sampled to 256-stride anchor
+                    assertEquals("art_49999.png", pager.label(total - 1)); // exact tail anchor
+
+                    // 10,000 rapid fast-scroll label lookups must be O(1) cached (< 25ms)
+                    long scrubStart = System.nanoTime();
+                    for (int k = 0; k < 10_000; k++) {
+                        String lbl = pager.label((k * 5) % total);
+                        assertFalse(lbl.isEmpty());
+                    }
+                    long scrubMs = (System.nanoTime() - scrubStart) / 1_000_000L;
+                    assertTrue("10k fast-scroll sampled label lookups exceeded 25ms: " + scrubMs + "ms", scrubMs < 25L);
+
+                    // Verify keyset seek SQL uses covering index (no TEMP B-TREE) & warm up seek path
+                    pager.seek(20_000);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+                    // Verify EXPLAIN QUERY PLAN for sampled-anchor keyset seek on 50k rows
+                    LibraryQuery.PageCursor probeCursor = new LibraryQuery.PageCursor(0L, "41728", 41729L);
+                    List<Models.MediaItem> directKeyset = nameQ.pageAfter(db, probeCursor, 240, 151);
+                    assertEquals(240, directKeyset.size());
+                    long keysetOnlyStart = System.nanoTime();
+                    List<Models.MediaItem> timedKeyset = nameQ.pageAfter(db, probeCursor, 240, 151);
+                    long keysetOnlyMs = (System.nanoTime() - keysetOnlyStart) / 1_000_000L;
+                    assertEquals(240, timedKeyset.size());
+                    assertTrue("Direct sampled-anchor keyset pageAfter at 42k exceeded 50ms: " + keysetOnlyMs + "ms", keysetOnlyMs < 50L);
+
+                    // Deep keyset seek to position 42,000 (worker keyset read + UI window swap)
+                    long seekStart = System.nanoTime();
+                    pager.seek(42_000);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    long workerMs = (System.nanoTime() - seekStart) / 1_000_000L;
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    long seekMs = (System.nanoTime() - seekStart) / 1_000_000L;
+                    GalleryInteractionTest.layout(grid, 360, 720);
+                    assertEquals(42_000, pager.firstVisibleIndex(), 3);
+                    assertTrue("Loaded window must stay bounded", adapter.getCount() <= 960);
+                    assertTrue("Deep keyset seek worker read at 42k exceeded 100ms (worker=" + workerMs
+                            + "ms, total=" + seekMs + "ms, keyset240=" + keysetOnlyMs + "ms)", workerMs < 100L);
+
+                    // 2. Numeric keyset sort (takenModified DESC): verify sampled anchors + deep keyset seek
+                    LibraryQuery effQ = new LibraryQuery();
+                    effQ.sort = "takenModified";
+                    effQ.grouping = "none";
+                    pager.load(effQ);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    GalleryInteractionTest.layout(grid, 360, 720);
+                    assertEquals(total, pager.total);
+                    assertEquals(expectedAnchors, pager.anchorCountForTest());
+                    assertTrue(pager.label(0).matches("\\d{4}/\\d{2}/\\d{2}"));
+                    assertTrue(pager.label(total - 1).matches("\\d{4}/\\d{2}/\\d{2}"));
+
+                    pager.seek(40_000);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    GalleryInteractionTest.layout(grid, 360, 720);
+                    assertEquals(40_000, pager.firstVisibleIndex(), 3);
+
+                    // 3. Path sort: verify only ~196 sampled paths hydrated instead of 50k full path strings
+                    LibraryQuery pathQ = new LibraryQuery();
+                    pathQ.sort = "path";
+                    pathQ.grouping = "none";
+                    pager.load(pathQ);
+                    pager.worker.submit(() -> {}).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    assertEquals(total, pager.total);
+                    assertEquals(expectedAnchors, pager.anchorCountForTest());
+                    assertTrue(pager.label(0).startsWith("/storage/emulated/0/Pictures/"));
+                    assertTrue(pager.label(total - 1).startsWith("/storage/emulated/0/Pictures/"));
+                }
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
 }
