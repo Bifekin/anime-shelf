@@ -210,6 +210,8 @@ public final class VaultActivity extends BaseGalleryActivity {
                 if (VaultDeviceKey.configured(this, tree)) button(page, "使用生物识别快速解锁", () -> fastUnlock(tree));
                 button(page, "使用恢复凭证解锁", () -> credentials("输入恢复凭证", (secret, code) -> open(tree, secret, code, false)));
             }
+            button(page, AppLockManager.isEnabled(this) ? "应用锁与隐私保护（已开启）" : "应用锁与隐私保护",
+                    () -> AppLockActivity.showSettingsDialog(this));
             return;
         }
         ImageButton search=ToolbarIcons.button(this,"search","搜索文件名",()->{});
@@ -309,6 +311,7 @@ public final class VaultActivity extends BaseGalleryActivity {
             work(current::health, report -> message("完整性报告", report));
         });
         if (!vault.fallback()) { labels.add("设置本机生物识别解锁"); actions.add(this::enableFastUnlock); }
+        labels.add("应用锁与隐私保护"); actions.add(() -> AppLockActivity.showSettingsDialog(this));
         toolbarMenu=ToolbarChoices.choose(this,anchor,labels.toArray(new String[0]),-1,Gravity.END,null,n->actions.get(n).run());
     }
 
