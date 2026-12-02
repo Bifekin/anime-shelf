@@ -39,7 +39,7 @@ final class GlobalSearch {
                 "("+FOLDERS+LIKE+" OR m.relative_path"+LIKE+" OR m.volume"+LIKE+")"),
         TAGS("标签和别名","匹配标签名称或历史别名",
                 "m.id IN("+GlobalSearch.TAGS+" JOIN tags t ON t.id=mt.tag_id WHERE t.name"+LIKE
-                        +" OR EXISTS(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias"+LIKE+"))"),
+                        +" UNION "+GlobalSearch.TAGS+" JOIN tag_aliases a ON a.tag_id=mt.tag_id WHERE a.alias"+LIKE+")"),
         GROUPS("标签组","按匹配的标签组查找所含标签的媒体",
                 "m.id IN("+GlobalSearch.TAGS+" JOIN tag_group_items gi ON gi.tag_id=mt.tag_id"
                         +" JOIN tag_groups g ON g.id=gi.group_id WHERE g.name"+LIKE+")"),
@@ -124,10 +124,11 @@ final class GlobalSearch {
     static Map<Category,Integer> summaries(AppDatabase db,String term,CancellationSignal cancellation){
         if(cancellation==null)cancellation=new CancellationSignal();
         checkCanceled(cancellation);
+        if(term==null||term.trim().isEmpty())return new LinkedHashMap<>();
         String pattern=pattern(term);
         SQLiteDatabase sql=db.getReadableDatabase();
-        boolean useFts=hasFts5(sql)&&ftsTrigramQuery(term)!=null;
-        String ftsTerm=useFts?ftsTrigramQuery(term):null;
+        String ftsCandidate=ftsTrigramQuery(term);
+        String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
 
         Category[] cats=Category.values();
         List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
@@ -191,8 +192,18 @@ final class GlobalSearch {
         if(cancellation==null)cancellation=new CancellationSignal();
         checkCanceled(cancellation);
         SQLiteDatabase sql=db.getWritableDatabase();
-        String token=UUID.randomUUID().toString(),pattern=pattern(term);
-        String ftsTerm=hasFts5(sql)?ftsTrigramQuery(term):null;
+        String token=UUID.randomUUID().toString();
+        String trimmed=term==null?"":term.trim();
+        if(trimmed.isEmpty()||selected==null||selected.isEmpty()){
+            LibraryQuery empty=new LibraryQuery();
+            empty.mode="globalSearch";
+            empty.rule=token;
+            empty.categoryCover=false;
+            return empty;
+        }
+        String pattern=pattern(trimmed);
+        String ftsCandidate=ftsTrigramQuery(trimmed);
+        String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
         long now=System.currentTimeMillis();
         sql.beginTransactionNonExclusive();
         try{

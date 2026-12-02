@@ -17,6 +17,7 @@ public final class ThumbnailLoader {
     private static final long MIN_DISK_BYTES=256L*1024*1024;
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
+    private static final java.util.concurrent.atomic.AtomicLong TEMP_SEQ=new java.util.concurrent.atomic.AtomicLong();
 
     static ThumbnailLoader INSTANCE;
     final Context context;
@@ -31,6 +32,8 @@ public final class ThumbnailLoader {
     final Object diskLock=new Object();
     final LinkedHashMap<String,Long> diskIndex=new LinkedHashMap<>(256,0.75f,true);
     final Map<String,Set<String>> prefixIndex=new HashMap<>();
+    final Set<String> legacyFiles=new HashSet<>();
+    final java.util.concurrent.atomic.AtomicInteger directoryScanCount=new java.util.concurrent.atomic.AtomicInteger();
     long diskBytes;
     long lastKnownDiskMod;
     boolean diskIndexed;
@@ -95,24 +98,98 @@ public final class ThumbnailLoader {
         }
     }
 
-    private void buildDiskIndex(){
-        File[] files=disk.listFiles();
-        synchronized(diskLock){
-            if(diskIndexed)return;
-            if(files!=null){
-                Arrays.sort(files,Comparator.comparingLong(File::lastModified));
-                for(File f:files){
-                    if(!f.isFile())continue;
-                    String name=f.getName();
-                    if(name.endsWith(".tmp")){f.delete();continue;}
-                    long len=f.length();
-                    if(isLegacyName(name))hasLegacyFiles=true;
-                    indexEntryLocked(name,len);
+    static boolean isHexChar(char c){
+        return (c>='0'&&c<='9')||(c>='a'&&c<='f');
+    }
+
+    static boolean isShardDirName(String name){
+        return name!=null&&name.length()==2&&isHexChar(name.charAt(0))&&isHexChar(name.charAt(1));
+    }
+
+    static String shardKey(String name){
+        if(name!=null&&name.length()>=2&&isHexChar(name.charAt(0))&&isHexChar(name.charAt(1))){
+            return name.substring(0,2);
+        }
+        return null;
+    }
+
+    File cacheFile(String name){
+        String shard=shardKey(name);
+        return shard==null?new File(disk,name):new File(new File(disk,shard),name);
+    }
+
+    private File existingCacheFile(String name){
+        File sharded=cacheFile(name);
+        if(sharded.isFile())return sharded;
+        File flat=new File(disk,name);
+        return !flat.equals(sharded)&&flat.isFile()?flat:null;
+    }
+
+    private boolean isFlatFile(File file){
+        File parent=file.getParentFile();
+        return parent!=null&&parent.equals(disk);
+    }
+
+    private List<File> scanDiskFiles(){
+        directoryScanCount.incrementAndGet();
+        List<File> found=new ArrayList<>();
+        File[] top=disk.listFiles();
+        if(top==null)return found;
+        for(File entry:top){
+            if(entry.isFile()){
+                if(entry.getName().endsWith(".tmp"))entry.delete();
+                else found.add(entry);
+            }else if(entry.isDirectory()&&isShardDirName(entry.getName())){
+                File[] sub=entry.listFiles();
+                if(sub!=null){
+                    for(File child:sub){
+                        if(!child.isFile())continue;
+                        if(child.getName().endsWith(".tmp"))child.delete();
+                        else found.add(child);
+                    }
                 }
             }
+        }
+        return found;
+    }
+
+    private void buildDiskIndex(){
+        synchronized(diskLock){
+            if(diskIndexed)return;
+        }
+        List<File> files=scanDiskFiles();
+        files.sort(Comparator.comparingLong(File::lastModified));
+        synchronized(diskLock){
+            if(diskIndexed)return;
+            mergeScannedFilesLocked(files);
             diskIndexed=true;
             evictDiskLocked();
             lastKnownDiskMod=disk.lastModified();
+        }
+    }
+
+    private void buildDiskIndexLocked(){
+        if(diskIndexed)return;
+        List<File> files=scanDiskFiles();
+        files.sort(Comparator.comparingLong(File::lastModified));
+        mergeScannedFilesLocked(files);
+        diskIndexed=true;
+        evictDiskLocked();
+        lastKnownDiskMod=disk.lastModified();
+    }
+
+    private void mergeScannedFilesLocked(List<File> files){
+        for(File f:files){
+            if(!f.isFile())continue;
+            String name=f.getName();
+            long len=f.length();
+            if(isFlatFile(f)){
+                legacyFiles.add(name);
+                hasLegacyFiles=true;
+            }
+            if(!diskIndex.containsKey(name)){
+                indexEntryLocked(name,len);
+            }
         }
     }
 
@@ -120,7 +197,7 @@ public final class ThumbnailLoader {
         return (name.length()==69||name.length()==73)&&LEGACY_CACHE.matcher(name).matches();
     }
 
-    private void indexEntryLocked(String name,long len){
+    void indexEntryLocked(String name,long len){
         Long prev=diskIndex.put(name,len);
         if(prev!=null)diskBytes-=prev;
         diskBytes+=len;
@@ -129,9 +206,11 @@ public final class ThumbnailLoader {
         }
     }
 
-    private void removeEntryLocked(String name){
+    void removeEntryLocked(String name){
         Long prev=diskIndex.remove(name);
         if(prev!=null)diskBytes-=prev;
+        legacyFiles.remove(name);
+        if(legacyFiles.isEmpty())hasLegacyFiles=false;
         if(name.length()>=65){
             String p=name.substring(0,65);
             Set<String> set=prefixIndex.get(p);
@@ -160,10 +239,14 @@ public final class ThumbnailLoader {
             Map.Entry<String,Long> entry=it.next();
             String name=entry.getKey();
             long len=entry.getValue();
-            File f=new File(disk,name);
-            if(!f.exists()||f.delete()){
+            File sharded=cacheFile(name);
+            File flat=new File(disk,name);
+            boolean removed=(!sharded.exists()||sharded.delete())
+                    &&(flat.equals(sharded)||!flat.exists()||flat.delete());
+            if(removed){
                 it.remove();
                 diskBytes-=len;
+                legacyFiles.remove(name);
                 if(name.length()>=65){
                     String p=name.substring(0,65);
                     Set<String> set=prefixIndex.get(p);
@@ -173,6 +256,58 @@ public final class ThumbnailLoader {
                     }
                 }
             }
+        }
+        if(legacyFiles.isEmpty())hasLegacyFiles=false;
+    }
+
+    List<File> listCachedFilesLocked(){
+        List<File> found=new ArrayList<>();
+        File[] top=disk.listFiles();
+        if(top==null)return found;
+        for(File entry:top){
+            if(entry.isFile()){
+                if(!entry.getName().endsWith(".tmp"))found.add(entry);
+            }else if(entry.isDirectory()&&isShardDirName(entry.getName())){
+                File[] sub=entry.listFiles();
+                if(sub!=null){
+                    for(File child:sub){
+                        if(child.isFile()&&!child.getName().endsWith(".tmp"))found.add(child);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    void clearDiskFilesLocked(boolean failOnError)throws IOException{
+        File[] top=disk.listFiles();
+        if(top!=null){
+            for(File entry:top){
+                if(entry.isFile()){
+                    if(!entry.delete()&&failOnError)throw new IOException("无法清理旧缩略图");
+                }else if(entry.isDirectory()&&isShardDirName(entry.getName())){
+                    File[] sub=entry.listFiles();
+                    if(sub!=null){
+                        for(File child:sub){
+                            if(child.isFile()&&!child.delete()&&failOnError)throw new IOException("无法清理旧缩略图");
+                        }
+                    }
+                    entry.delete();
+                }
+            }
+        }
+        diskIndex.clear();
+        prefixIndex.clear();
+        legacyFiles.clear();
+        diskBytes=0;
+        hasLegacyFiles=false;
+        diskIndexed=true;
+    }
+
+    long[] diskCacheStats(){
+        synchronized(diskLock){
+            if(!diskIndexed)buildDiskIndexLocked();
+            return new long[]{diskBytes,diskIndex.size()};
         }
     }
 
@@ -276,8 +411,8 @@ public final class ThumbnailLoader {
             Bitmap bitmap=null;
             try{
                 String name=cacheName(request.uri,request.key);
-                File file=new File(disk,name);
-                if(file.isFile()){
+                File file=existingCacheFile(name);
+                if(file!=null){
                     bitmap=decodeCachedFile(file);
                     if(bitmap!=null)touchDisk(name,file.length());
                 }
@@ -301,7 +436,20 @@ public final class ThumbnailLoader {
     }
 
     private static Bitmap decodeCachedFile(File file){
-        return BitmapFactory.decodeFile(file.getAbsolutePath());
+        try{
+            ImageDecoder.Source source=ImageDecoder.createSource(file);
+            Bitmap decoded=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_HARDWARE);
+                decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
+            });
+            if(decoded!=null)return decoded;
+        }catch(Throwable ignored){
+            // Fall back to BitmapFactory when ImageDecoder/hardware allocator is unavailable (e.g., Robolectric legacy).
+        }
+        BitmapFactory.Options opts=new BitmapFactory.Options();
+        opts.inPreferredConfig=Bitmap.Config.RGB_565;
+        Bitmap decoded=BitmapFactory.decodeFile(file.getAbsolutePath(),opts);
+        return decoded!=null?decoded:BitmapFactory.decodeFile(file.getAbsolutePath());
     }
 
     class Request implements Runnable {
@@ -319,15 +467,15 @@ public final class ThumbnailLoader {
             Bitmap bitmap=null;
             try{
                 String name=cacheName(uri,key);
-                File file=new File(disk,name);
-                if(file.isFile()){
-                    bitmap=decodeCachedFile(file);
-                    if(bitmap!=null)touchDisk(name,file.length());
+                File existing=existingCacheFile(name);
+                if(existing!=null){
+                    bitmap=decodeCachedFile(existing);
+                    if(bitmap!=null)touchDisk(name,existing.length());
                 }
                 if(bitmap==null&&!cancel.isCanceled()){
                     bitmap=decode(uri,size,cancel,video);
                     if(bitmap!=null&&!cancel.isCanceled()){
-                        try{writeDisk(this,bitmap,file);}catch(Exception ignored){}
+                        try{writeDisk(this,bitmap,cacheFile(name));}catch(Exception ignored){}
                     }
                 }
                 synchronized(requests){
@@ -391,6 +539,7 @@ public final class ThumbnailLoader {
             float ratio=Math.min(1f,(float)size/Math.max(w,h));
             decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
         });
     }
 
@@ -400,38 +549,45 @@ public final class ThumbnailLoader {
     }
 
     void writeDisk(Request request,Bitmap bitmap,File file)throws IOException{
-        synchronized(diskLock){
+        if(request.cancel.isCanceled())return;
+        File parent=file.getParentFile();
+        if(parent!=null&&!parent.isDirectory()){
+            if(!parent.mkdirs()&&!parent.isDirectory()){
+                throw new IOException("无法创建缩略图目录");
+            }
+        }
+        File temp=new File(parent!=null?parent:disk,
+                file.getName()+"."+TEMP_SEQ.incrementAndGet()+".tmp");
+        boolean moved=false;
+        try{
+            // Compress WebP completely outside diskLock so multiple worker threads encode in parallel.
+            try(FileOutputStream out=new FileOutputStream(temp)){
+                if(!bitmap.compress(webpFormat(),80,out))throw new IOException("缩略图编码失败");
+            }
             if(request.cancel.isCanceled())return;
-            File temp=new File(disk,file.getName()+".tmp");
-            try{
-                try(FileOutputStream out=new FileOutputStream(temp)){
-                    if(!bitmap.compress(webpFormat(),80,out))throw new IOException("缩略图编码失败");
-                }
+            long len=temp.length();
+            synchronized(diskLock){
                 if(request.cancel.isCanceled())return;
+                if(parent!=null&&!parent.isDirectory())parent.mkdirs();
                 Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING);
-                long len=file.length();
+                moved=true;
                 indexEntryLocked(file.getName(),len);
+                if(isFlatFile(file)){
+                    legacyFiles.add(file.getName());
+                    hasLegacyFiles=true;
+                }
                 writes++;
                 if(diskBytes>maxDiskBytes)evictDiskLocked();
                 lastKnownDiskMod=disk.lastModified();
-            }finally{
-                if(temp.exists())temp.delete();
             }
+        }finally{
+            if(!moved&&temp.exists())temp.delete();
         }
     }
 
     void trimDisk(){
         synchronized(diskLock){
-            if(!diskIndexed){
-                File[] files=disk.listFiles();
-                if(files!=null){
-                    Arrays.sort(files,Comparator.comparingLong(File::lastModified));
-                    for(File f:files){
-                        if(f.isFile()&&!f.getName().endsWith(".tmp"))indexEntryLocked(f.getName(),f.length());
-                    }
-                }
-                diskIndexed=true;
-            }
+            if(!diskIndexed)buildDiskIndexLocked();
             evictDiskLocked();
         }
     }
@@ -441,13 +597,7 @@ public final class ThumbnailLoader {
     public void clearDisk(){
         diskWorkers.execute(()->{
             synchronized(diskLock){
-                File[] files=disk.listFiles();
-                if(files!=null)for(File f:files)f.delete();
-                diskIndex.clear();
-                prefixIndex.clear();
-                diskBytes=0;
-                hasLegacyFiles=false;
-                diskIndexed=true;
+                try{clearDiskFilesLocked(false);}catch(IOException ignored){}
             }
         });
     }
@@ -469,9 +619,14 @@ public final class ThumbnailLoader {
 
     static void invalidate(Context context,Collection<String> uris)throws Exception{
         ThumbnailLoader loader=get(context);
+        Set<String> hashes=new HashSet<>();
         Set<String> prefixes=new HashSet<>();
         Set<String> targets=new HashSet<>(uris);
-        for(String uri:uris)prefixes.add(StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-");
+        for(String uri:uris){
+            String hash=StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            hashes.add(hash);
+            prefixes.add(hash+"-");
+        }
         synchronized(loader.requests){
             Iterator<Request> pending=loader.requests.values().iterator();
             while(pending.hasNext()){
@@ -492,17 +647,45 @@ public final class ThumbnailLoader {
             }
         }
         synchronized(loader.diskLock){
-            File[] cached=loader.disk.listFiles();
-            if(cached!=null)for(File file:cached){
-                String name=file.getName();
-                boolean remove=isLegacyName(name);
-                if(name.length()>=65&&prefixes.contains(name.substring(0,65)))remove=true;
-                if(remove){
-                    if(file.exists()&&!file.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
+            if(!loader.diskIndexed)loader.buildDiskIndexLocked();
+            for(String prefix:prefixes){
+                Set<String> names=loader.prefixIndex.get(prefix);
+                if(names==null||names.isEmpty())continue;
+                for(String name:new ArrayList<>(names)){
+                    File sharded=loader.cacheFile(name);
+                    if(sharded.exists()&&!sharded.delete()){
+                        throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
+                    }
+                    File flat=new File(loader.disk,name);
+                    if(!flat.equals(sharded)&&flat.exists()&&!flat.delete()){
+                        throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
+                    }
                     loader.removeEntryLocked(name);
                 }
             }
-            loader.hasLegacyFiles=false;
+            // Direct O(1) cleanup for legacy opaque <hash>.webp files without directory scanning.
+            for(String hash:hashes){
+                String opaque=hash+".webp";
+                File directLegacy=new File(loader.disk,opaque);
+                if(directLegacy.exists()){
+                    if(!directLegacy.delete())throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
+                    loader.removeEntryLocked(opaque);
+                }
+            }
+            // Lazy cleanup of indexed legacy flat files without calling disk.listFiles().
+            if(loader.hasLegacyFiles&&!loader.legacyFiles.isEmpty()){
+                for(String name:new ArrayList<>(loader.legacyFiles)){
+                    boolean remove=isLegacyName(name);
+                    if(name.length()>=65&&prefixes.contains(name.substring(0,65)))remove=true;
+                    if(remove){
+                        File file=new File(loader.disk,name);
+                        if(file.exists()&&!file.delete()){
+                            throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
+                        }
+                        loader.removeEntryLocked(name);
+                    }
+                }
+            }
             loader.lastKnownDiskMod=loader.disk.lastModified();
         }
     }

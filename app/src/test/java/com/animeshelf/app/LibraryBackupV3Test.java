@@ -90,7 +90,7 @@ public class LibraryBackupV3Test {
             assertEquals(4,f.c.getSharedPreferences("display",0).getInt("tagEditorGroupLayout",0));
             assertFalse(f.c.getSharedPreferences("display",0).contains("staleOption"));
             assertTrue(f.c.getSharedPreferences("viewer",0).getBoolean("infoVisible",false));
-            assertArrayEquals(thumb,Files.readAllBytes(new File(cache,cacheName(f.db.getMedia(a.id))).toPath()));
+            assertArrayEquals(thumb,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(cacheName(f.db.getMedia(a.id))).toPath()));
             if(BuildConfig.IMAGE_SEARCH){
                 assertEquals(2,stage.getInt("imageSearchIndexCount"));
                 assertArrayEquals(features.dino(),new ImageSearchIndex(f.db).cached(a.id).dino());

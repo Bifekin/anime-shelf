@@ -18,11 +18,10 @@ final class ThumbnailArchive {
         long total=0;
         byte[] copyBuf=new byte[65536];
         synchronized(loader.diskLock){
-            File[] files=loader.disk.listFiles();
-            if(files!=null)for(File file:files){
+            for(File file:loader.listCachedFilesLocked()){
                 FolderMigration.check(progress);
                 String name=file.getName();
-                if(!valid(name)||!file.isFile()||!allowed.contains(name.substring(0,64)))continue;
+                if(!valid(name)||!file.isFile()||!allowed.contains(name.substring(0,64))||written.contains(name))continue;
                 total=checkSize(total,file.length());
                 zip.putNextEntry(new ZipEntry("thumbnails/"+name));
                 try(InputStream in=new FileInputStream(file)){
@@ -113,16 +112,15 @@ final class ThumbnailArchive {
         }
         loader.clearMemory();
         synchronized(loader.diskLock){
-            File[] old=loader.disk.listFiles();
-            if(old!=null)for(File file:old)if(file.isFile()&&!file.delete())throw new IOException("无法清理旧缩略图");
+            loader.clearDiskFilesLocked(true);
             if(!staged.isDirectory())return 0;
-            int count=install(staged,loader.disk,stage);
+            int count=install(staged,loader,stage);
             discard(staged);
             return count;
         }
     }
 
-    private static int install(File staged,File destination,File database)throws Exception{
+    private static int install(File staged,ThumbnailLoader loader,File database)throws Exception{
         File[] files=staged.listFiles();
         if(files==null)return 0;
         Map<String,List<File>> bySource=new HashMap<>();
@@ -141,7 +139,7 @@ final class ThumbnailArchive {
                 if(candidates==null)continue;
                 boolean verified=rows.getInt(6)==BackupMedia.VERIFIED_TOKEN;
                 if(old.equals(current)&&rows.getLong(1)==rows.getLong(4)&&(!old.startsWith("content://media/")||verified)){
-                    for(File file:candidates){copy(file,destination,file.getName());count++;}
+                    for(File file:candidates){copy(file,loader,file.getName());count++;}
                 }else if(verified){
                     Map<String,String> keys=new HashMap<>();
                     for(int size:new int[]{160,240,320,480,512,640,720}){
@@ -154,7 +152,7 @@ final class ThumbnailArchive {
                     }
                     for(File file:candidates){
                         String name=keys.get(file.getName());
-                        if(name!=null){copy(file,destination,name);count++;}
+                        if(name!=null){copy(file,loader,name);count++;}
                     }
                 }
             }
@@ -162,7 +160,13 @@ final class ThumbnailArchive {
         return count;
     }
 
-    private static void copy(File from,File directory,String target)throws IOException{
-        Files.copy(from.toPath(),new File(directory,target).toPath(),StandardCopyOption.REPLACE_EXISTING);
+    private static void copy(File from,ThumbnailLoader loader,String target)throws IOException{
+        File dest=loader.cacheFile(target);
+        File parent=dest.getParentFile();
+        if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs()&&!parent.isDirectory()){
+            throw new IOException("无法创建缩略图目录");
+        }
+        Files.copy(from.toPath(),dest.toPath(),StandardCopyOption.REPLACE_EXISTING);
+        loader.indexEntryLocked(target,dest.length());
     }
 }

@@ -372,5 +372,24 @@ public class LibraryDatabaseTest {
     @Test public void existingSidecarRemainsUnchangedWhileLocalEditsWaitForManualSave()throws Exception{
         Models.MediaItem item=media("manual-existing.png");db.addTagToMedia(item.id,"旧标签","MANUAL",1);assertTrue(new SidecarManager(context,db).exportById(item.id));File xmp=new File(directory,"manual-existing.xmp");byte[] old=Files.readAllBytes(xmp.toPath());db.addTagToMedia(item.id,"新标签","MANUAL",1);MetadataQueue.changed(context);assertTrue(new SidecarManager(context,db).importSidecar(db.getMedia(item.id),false));assertEquals("PENDING",state(item.id));assertArrayEquals(old,Files.readAllBytes(xmp.toPath()));assertEquals(1,MetadataSave.saveAll(context,null).saved);assertTrue(XmpCodec.read(Files.readAllBytes(xmp.toPath())).tags.contains("新标签"));
     }
+    @Test public void galleryTextSearchUsesFts5WhenAvailableAndMatchesAliases()throws Exception{
+        Models.MediaItem byName=media("miku_concert.png"),byTag=media("plain_tag.png"),byAlias=media("plain_alias.png"),other=media("other.png");
+        long tag=db.createTag("miku_tag"),aliasTag=db.createTag("miku_old");
+        db.addTagToMedia(byTag.id,tag,"MANUAL",1);db.addTagToMedia(byAlias.id,aliasTag,"MANUAL",1);
+        assertTrue(db.renameTag(aliasTag,"renamed_tag"));
+        LibraryQuery q=new LibraryQuery();q.text="miku";
+        List<Long> matched=q.ids(db);
+        assertEquals(new LinkedHashSet<>(Arrays.asList(byName.id,byTag.id,byAlias.id)),new LinkedHashSet<>(matched));
+        assertFalse(matched.contains(other.id));
+        if(GlobalSearch.hasFts5(db.getReadableDatabase())){
+            SmartRule.Sql where=q.where(db);
+            assertTrue(where.where.contains("media_fts"));
+            StringBuilder plan=new StringBuilder();
+            try(android.database.Cursor c=db.getReadableDatabase().rawQuery("EXPLAIN QUERY PLAN SELECT m.id FROM media m WHERE "+where.where,where.args.toArray(new String[0]))){
+                while(c.moveToNext())plan.append(c.getString(c.getColumnCount()-1)).append('\n');
+            }
+            assertTrue("Expected media_fts in EXPLAIN QUERY PLAN: "+plan,plan.toString().toLowerCase(Locale.ROOT).contains("media_fts"));
+        }
+    }
     @After public void close(){if(db!=null)db.close();}
 }
