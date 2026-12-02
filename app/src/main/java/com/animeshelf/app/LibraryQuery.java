@@ -297,9 +297,18 @@ public final class LibraryQuery {
     }
 
     public List<Models.MediaItem> pageAfter(AppDatabase db,PageCursor after,int size){
+        return pageAfter(db,after,size,0);
+    }
+
+    public List<Models.MediaItem> pageAfter(AppDatabase db,PageCursor after,int size,int skip){
+        int safeSkip=Math.max(0,skip);
         if(after==null){
             SmartRule.Sql s=where(db);List<String> a=new ArrayList<>(s.args);a.add(""+size);
-            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+            if(safeSkip<=0){
+                return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+            }
+            a.add(""+safeSkip);
+            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
         }
         if(!supportsKeyset())throw new UnsupportedOperationException("Keyset pagination unsupported for mode="+mode+" sort="+sort);
         SmartRule.Sql s=where(db);
@@ -335,7 +344,11 @@ public final class LibraryQuery {
             }
         }
         a.add(""+size);
-        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+        if(safeSkip<=0){
+            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+        }
+        a.add(""+safeSkip);
+        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
     }
 
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){

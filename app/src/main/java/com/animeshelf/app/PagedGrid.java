@@ -12,6 +12,9 @@ import java.util.function.IntConsumer;
 public final class PagedGrid implements AutoCloseable {
     private static final int PAGE=240;
     private static final int WINDOW=PAGE*4;
+    static final int ANCHOR_SHIFT=8;
+    static final int ANCHOR_STRIDE=1<<ANCHOR_SHIFT;
+    private static final int ANCHOR_MASK=ANCHOR_STRIDE-1;
     final Activity activity;
     final AppDatabase db;
     final MediaAdapter adapter;
@@ -32,6 +35,7 @@ public final class PagedGrid implements AutoCloseable {
     private LibraryQuery pendingQuery;
     private Position pendingPosition;
     private java.text.SimpleDateFormat dateLabel;
+    private final Date scratchDate=new Date();
     private java.util.function.Consumer<Exception> loadError;
     private int lastScrollFirst=-1,lastPrefetchStart=-1,lastPrefetchEnd=-1;
     Runnable scrollSettled=()->{};
@@ -136,27 +140,64 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     static final class ScrollIndex {
-        static final ScrollIndex EMPTY=new ScrollIndex(new long[0],0,new LongIntMap(16),null,null,0L);
+        static final ScrollIndex EMPTY=new ScrollIndex(
+                new long[0],0,new LongIntMap(16),
+                0,new long[0],null,null,null,null,
+                0L,null,0L);
         final long[] ids;
         final int size;
         private final LongIntMap positions;
-        final long[] numericLabels;
-        final String[] textLabels;
+        final int anchorCount;
+        final long[] anchorIds;
+        final long[] anchorNumeric;
+        final String[] anchorText;
+        final String[] anchorSortText;
+        final boolean[] anchorCursorValid;
+        final long lastNumeric;
+        final String lastText;
         final long idsHash;
+        final String[] formattedAnchorCache;
+        String formattedLastCache;
 
-        ScrollIndex(long[] ids,int size,LongIntMap positions,long[] numericLabels,String[] textLabels,long idsHash){
+        ScrollIndex(long[] ids,int size,LongIntMap positions,
+                    int anchorCount,long[] anchorIds,long[] anchorNumeric,
+                    String[] anchorText,String[] anchorSortText,boolean[] anchorCursorValid,
+                    long lastNumeric,String lastText,long idsHash){
             this.ids=ids;
             this.size=size;
             this.positions=positions;
-            this.numericLabels=numericLabels;
-            this.textLabels=textLabels;
+            this.anchorCount=anchorCount;
+            this.anchorIds=anchorIds;
+            this.anchorNumeric=anchorNumeric;
+            this.anchorText=anchorText;
+            this.anchorSortText=anchorSortText;
+            this.anchorCursorValid=anchorCursorValid;
+            this.lastNumeric=lastNumeric;
+            this.lastText=lastText;
             this.idsHash=idsHash;
+            this.formattedAnchorCache=anchorCount>0?new String[anchorCount]:null;
         }
 
         int size(){return size;}
         boolean isEmpty(){return size==0;}
         long idAt(int index){return ids[index];}
         int position(long id){return positions.get(id);}
+        int anchorCount(){return anchorCount;}
+        int sampleSlot(int position){return Math.min(anchorCount-1,position>>>ANCHOR_SHIFT);}
+        boolean isLast(int position){return size>0&&position==size-1;}
+
+        LibraryQuery.PageCursor anchorCursor(LibraryQuery spec,int anchorIdx){
+            if(!spec.supportsKeyset()||anchorIdx<0||anchorIdx>=anchorCount
+                    ||anchorCursorValid==null||!anchorCursorValid[anchorIdx]){
+                return null;
+            }
+            if("name".equals(spec.sort)){
+                String sortText=anchorSortText!=null?anchorSortText[anchorIdx]:null;
+                return sortText==null?null:new LibraryQuery.PageCursor(0L,sortText,anchorIds[anchorIdx]);
+            }
+            if(anchorNumeric==null)return null;
+            return new LibraryQuery.PageCursor(anchorNumeric[anchorIdx],null,anchorIds[anchorIdx]);
+        }
 
         List<Long> idList(){
             return new AbstractList<Long>(){
@@ -372,7 +413,7 @@ public final class PagedGrid implements AutoCloseable {
                     int location=position==null?0:position.locate(loaded,count);
                     int start=location<PAGE&&(position==null||previousStart==0||position.prefix()>=0)?0:seekStart(location,count);
                     int end=Math.min(count,start+(position==null?PAGE:PAGE*2));
-                    List<Models.MediaItem> page=readPage(spec,loaded,start,end);
+                    List<Models.MediaItem> page=readPage(spec,loaded,start,end,null);
                     if(token!=generation)return;
                     if(page.size()!=end-start)continue;
                     Map<String,Integer> sections=MediaSections.counts(db,spec);
@@ -408,55 +449,177 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private ScrollIndex readIndex(LibraryQuery spec,int token){
-        boolean numeric;
-        String value;
+        boolean numericSort;
+        String selectCols;
+        boolean keysetName="name".equals(spec.sort)&&spec.supportsKeyset();
         if(MediaSections.chronological(spec.sort)){
-            value=MediaSections.expression(spec.sort);
-            numeric=true;
+            selectCols="m.id,"+MediaSections.expression(spec.sort);
+            numericSort=true;
         }else switch(spec.sort){
-            case "rating":value="m.rating";numeric=true;break;
-            case "size":value="m.size";numeric=true;break;
-            case "path":value="m.path,m.volume,m.relative_path,m.name";numeric=false;break;
-            default:value="m.name";numeric=false;break;
+            case "rating":selectCols="m.id,m.rating";numericSort=true;break;
+            case "size":selectCols="m.id,m.size";numericSort=true;break;
+            default:
+                selectCols=keysetName?"m.id,m.sort_name":"m.id";
+                numericSort=false;
+                break;
         }
         SmartRule.Sql where=spec.where(db);
-        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id,"+value+" FROM "+spec.from()
+        long[] ids;
+        LongIntMap positions;
+        long[] anchorIds;
+        long[] anchorNumeric;
+        String[] anchorSortText;
+        boolean[] anchorCursorValid;
+        int n=0;
+        int anchorCount=0;
+        long lastNumeric=0L;
+        long lastId=0L;
+        long hash=0xcbf29ce484222325L;
+        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT "+selectCols+" FROM "+spec.from()
                 +" WHERE "+where.where+" ORDER BY "+spec.order(),where.args.toArray(new String[0]))){
             int expected=Math.max(16,rows.getCount());
-            long[] ids=new long[expected];
-            long[] numLabels=numeric?new long[expected]:null;
-            String[] txtLabels=numeric?null:new String[expected];
-            LongIntMap positions=new LongIntMap(expected);
-            int n=0;
-            long hash=0xcbf29ce484222325L;
+            int expectedAnchors=Math.max(4,((expected-1)>>>ANCHOR_SHIFT)+1);
+            ids=new long[expected];
+            positions=new LongIntMap(expected);
+            anchorIds=new long[expectedAnchors];
+            anchorNumeric=numericSort?new long[expectedAnchors]:null;
+            anchorSortText=keysetName?new String[expectedAnchors]:null;
+            anchorCursorValid=(numericSort||keysetName)?new boolean[expectedAnchors]:null;
             while(rows.moveToNext()){
                 if((n&127)==0&&token!=generation)return null;
                 if(n==ids.length){
                     int grow=ids.length+(ids.length>>1)+16;
                     ids=Arrays.copyOf(ids,grow);
-                    if(numeric)numLabels=Arrays.copyOf(numLabels,grow);
-                    else txtLabels=Arrays.copyOf(txtLabels,grow);
                 }
                 long id=rows.getLong(0);
                 ids[n]=id;
                 positions.put(id,n);
                 hash=(hash^id)*0x100000001b3L;
-                if(numeric){
-                    numLabels[n]=rows.isNull(1)?0L:rows.getLong(1);
-                }else{
-                    String label=rows.getString(1);
-                    if("path".equals(spec.sort)&&(label==null||label.isEmpty())&&!rows.isNull(2)&&!rows.isNull(4))
-                        label=StoragePaths.media(rows.getString(2),rows.getString(3),rows.getString(4));
-                    txtLabels[n]=label;
+                lastId=id;
+                if(numericSort){
+                    boolean isNull=rows.isNull(1);
+                    long val=isNull?0L:rows.getLong(1);
+                    lastNumeric=val;
+                    if((n&ANCHOR_MASK)==0){
+                        if(anchorCount==anchorIds.length){
+                            int grow=anchorIds.length+(anchorIds.length>>1)+4;
+                            anchorIds=Arrays.copyOf(anchorIds,grow);
+                            anchorNumeric=Arrays.copyOf(anchorNumeric,grow);
+                            anchorCursorValid=Arrays.copyOf(anchorCursorValid,grow);
+                        }
+                        anchorIds[anchorCount]=id;
+                        anchorNumeric[anchorCount]=val;
+                        anchorCursorValid[anchorCount]=!isNull;
+                        anchorCount++;
+                    }
+                }else if((n&ANCHOR_MASK)==0){
+                    if(anchorCount==anchorIds.length){
+                        int grow=anchorIds.length+(anchorIds.length>>1)+4;
+                        anchorIds=Arrays.copyOf(anchorIds,grow);
+                        if(keysetName){
+                            anchorSortText=Arrays.copyOf(anchorSortText,grow);
+                            anchorCursorValid=Arrays.copyOf(anchorCursorValid,grow);
+                        }
+                    }
+                    anchorIds[anchorCount]=id;
+                    if(keysetName){
+                        String sortText=rows.isNull(1)?null:rows.getString(1);
+                        anchorSortText[anchorCount]=sortText;
+                        anchorCursorValid[anchorCount]=sortText!=null;
+                    }
+                    anchorCount++;
                 }
                 n++;
             }
-            if(n==0)return ScrollIndex.EMPTY;
-            return new ScrollIndex(ids,n,positions,numLabels,txtLabels,hash);
         }
+        if(n==0)return ScrollIndex.EMPTY;
+        if(anchorIds.length!=anchorCount)anchorIds=Arrays.copyOf(anchorIds,anchorCount);
+        if(anchorNumeric!=null&&anchorNumeric.length!=anchorCount)anchorNumeric=Arrays.copyOf(anchorNumeric,anchorCount);
+        if(anchorSortText!=null&&anchorSortText.length!=anchorCount)anchorSortText=Arrays.copyOf(anchorSortText,anchorCount);
+        if(anchorCursorValid!=null&&anchorCursorValid.length!=anchorCount)anchorCursorValid=Arrays.copyOf(anchorCursorValid,anchorCount);
+
+        String[] anchorText=null;
+        String lastText=null;
+        if(!numericSort){
+            anchorText=new String[anchorCount];
+            lastText=hydrateSampledTextLabels(spec,anchorIds,anchorCount,lastId,anchorText,token);
+            if(token!=generation)return null;
+        }
+        return new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
+                anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
     }
 
-    private List<Models.MediaItem> readPage(LibraryQuery spec,ScrollIndex source,int start,int end){
+    /** Hydrates text labels for only the ~N/256 sampled anchors + final row instead of all N rows. */
+    private String hydrateSampledTextLabels(LibraryQuery spec,long[] anchorIds,int anchorCount,
+                                            long lastId,String[] outAnchorText,int token){
+        boolean pathSort="path".equals(spec.sort);
+        boolean includeLast=anchorCount==0||anchorIds[anchorCount-1]!=lastId;
+        int totalUnique=anchorCount+(includeLast?1:0);
+        long[] fetchIds=new long[totalUnique];
+        System.arraycopy(anchorIds,0,fetchIds,0,anchorCount);
+        if(includeLast)fetchIds[anchorCount]=lastId;
+
+        Map<Long,String> labels=new HashMap<>(totalUnique*2);
+        String cols=pathSort?"id,path,volume,relative_path,name":"id,name";
+        for(int offset=0;offset<totalUnique;offset+=400){
+            if(token!=generation)return null;
+            int stop=Math.min(totalUnique,offset+400);
+            String[] args=new String[stop-offset];
+            for(int i=offset;i<stop;i++)args[i-offset]=Long.toString(fetchIds[i]);
+            try(Cursor c=db.getReadableDatabase().rawQuery(
+                    "SELECT "+cols+" FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                while(c.moveToNext()){
+                    long id=c.getLong(0);
+                    String label=c.getString(1);
+                    if(pathSort&&(label==null||label.isEmpty())&&!c.isNull(2)&&!c.isNull(4)){
+                        label=StoragePaths.media(c.getString(2),c.getString(3),c.getString(4));
+                    }
+                    labels.put(id,label);
+                }
+            }
+        }
+        for(int i=0;i<anchorCount;i++){
+            outAnchorText[i]=labels.get(anchorIds[i]);
+        }
+        return labels.get(lastId);
+    }
+
+    private List<Models.MediaItem> readPage(LibraryQuery spec,ScrollIndex source,int start,int end,
+                                            LibraryQuery.PageCursor directAfter){
+        int count=end-start;
+        if(count<=0)return Collections.emptyList();
+        if(spec.supportsKeyset()){
+            List<Models.MediaItem> keysetPage=null;
+            if(directAfter!=null){
+                keysetPage=spec.pageAfter(db,directAfter,count,0);
+            }else if(start==0){
+                keysetPage=spec.pageAfter(db,null,count,0);
+            }else{
+                int anchorIdx=(start-1)>>>ANCHOR_SHIFT;
+                LibraryQuery.PageCursor anchor=source.anchorCursor(spec,anchorIdx);
+                if(anchor!=null){
+                    int skip=start-(anchorIdx<<ANCHOR_SHIFT)-1;
+                    keysetPage=spec.pageAfter(db,anchor,count,skip);
+                }
+            }
+            if(keysetPage!=null){
+                if(matchesIndex(keysetPage,source,start,count))return keysetPage;
+                // Underlying library rows shifted/deleted since readIndex; signal reload.
+                return Collections.emptyList();
+            }
+        }
+        return readPageByIds(spec,source,start,end);
+    }
+
+    private static boolean matchesIndex(List<Models.MediaItem> page,ScrollIndex source,int start,int expected){
+        if(page.size()!=expected)return false;
+        for(int i=0;i<expected;i++){
+            if(page.get(i).id!=source.idAt(start+i))return false;
+        }
+        return true;
+    }
+
+    private List<Models.MediaItem> readPageByIds(LibraryQuery spec,ScrollIndex source,int start,int end){
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
         if(start==end)return ordered;
         SmartRule.Sql scope=spec.where(db);
@@ -482,27 +645,34 @@ public final class PagedGrid implements AutoCloseable {
         int start=before?Math.max(0,windowStart-PAGE):windowEnd;
         int end=before?windowStart:Math.min(total,windowEnd+PAGE);
         if(start==end)return;
-        readWindow(start,end,before,false);
+        LibraryQuery.PageCursor directAfter=null;
+        if(!before&&query.supportsKeyset()&&!"name".equals(query.sort)&&adapter.getCount()>0){
+            Models.MediaItem tail=adapter.getItem(adapter.getCount()-1);
+            if(tail!=null&&windowEnd>0&&tail.id==index.idAt(windowEnd-1)){
+                directAfter=query.cursorFor(tail);
+            }
+        }
+        readWindow(start,end,before,false,directAfter);
     }
 
     private void requestSeek(){
         if(busy||pendingSeek<0)return;
         int start=seekStart(pendingSeek,total);
-        readWindow(start,Math.min(total,start+PAGE*2),false,true);
+        readWindow(start,Math.min(total,start+PAGE*2),false,true,null);
     }
 
     private static int seekStart(int position,int count){
         return Math.max(0,Math.min(position-PAGE/2,count-PAGE*2));
     }
 
-    private void readWindow(int start,int end,boolean before,boolean seeking){
+    private void readWindow(int start,int end,boolean before,boolean seeking,LibraryQuery.PageCursor directAfter){
         int token=generation;
         LibraryQuery spec=query;
         ScrollIndex source=index;
         busy=true;
         worker.execute(()->{
             try{
-                List<Models.MediaItem> page=readPage(spec,source,start,end);
+                List<Models.MediaItem> page=readPage(spec,source,start,end,directAfter);
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
                     if(page.size()!=end-start){
@@ -608,27 +778,86 @@ public final class PagedGrid implements AutoCloseable {
         return new java.text.SimpleDateFormat(pattern,Locale.ROOT);
     }
 
+    int anchorCountForTest(){return index.anchorCount();}
+
     String label(int position){
         if(position<0||position>=index.size())return "";
+        // Prefer exact in-window item label when position is currently loaded in RAM.
+        if(position>=windowStart&&position<windowEnd){
+            int local=position-windowStart;
+            if(local>=0&&local<adapter.getCount()){
+                Models.MediaItem item=adapter.getItem(local);
+                if(item!=null&&item.id==index.idAt(position)){
+                    return formatItemLabel(item,position);
+                }
+            }
+        }
+        // For unloaded positions, resolve O(1) from 256-stride sampled anchors (or exact tail anchor).
+        if(index.isLast(position)){
+            String cached=index.formattedLastCache;
+            if(cached==null){
+                cached=formatRawLabel(index.lastNumeric,index.lastText,position);
+                index.formattedLastCache=cached;
+            }
+            return cached;
+        }
+        if(index.anchorCount<=0)return "";
+        int slot=index.sampleSlot(position);
+        String cached=index.formattedAnchorCache[slot];
+        if(cached==null){
+            long num=index.anchorNumeric!=null?index.anchorNumeric[slot]:0L;
+            String txt=index.anchorText!=null?index.anchorText[slot]:null;
+            cached=formatRawLabel(num,txt,slot<<ANCHOR_SHIFT);
+            index.formattedAnchorCache[slot]=cached;
+        }
+        return cached;
+    }
+
+    private String formatItemLabel(Models.MediaItem item,int position){
         if(MediaSections.chronological(query.sort)){
-            long date=index.numericLabels!=null?index.numericLabels[position]:0L;
-            return date>0?dateLabel.format(new Date(date)):"日期未知";
+            long date=MediaSections.timestamp(item,query.sort);
+            return formatDateLabel(date);
         }
         switch(query.sort){
             case "rating":
-                int rating=index.numericLabels!=null?(int)index.numericLabels[position]:0;
-                return rating==0?"0 · 未评分":rating+" 星";
+                return item.rating==0?"0 · 未评分":item.rating+" 星";
             case "size":
-                return Ui.size(index.numericLabels!=null?index.numericLabels[position]:0L);
+                return Ui.size(item.size);
             case "path":{
-                String value=index.textLabels!=null?index.textLabels[position]:null;
+                String value=item.path;
+                if((value==null||value.isEmpty())&&item.volume!=null&&item.name!=null){
+                    value=StoragePaths.media(item.volume,item.relativePath,item.name);
+                }
                 return value==null||value.isEmpty()?"文件路径未知":value;
             }
-            default:{
-                String value=index.textLabels!=null?index.textLabels[position]:null;
-                return value==null||value.isEmpty()?"第 "+(position+1)+" 张":value;
-            }
+            default:
+                return item.name==null||item.name.isEmpty()?"第 "+(position+1)+" 张":item.name;
         }
+    }
+
+    private String formatRawLabel(long numericValue,String textValue,int fallbackPosition){
+        if(MediaSections.chronological(query.sort)){
+            return formatDateLabel(numericValue);
+        }
+        switch(query.sort){
+            case "rating":{
+                int rating=(int)numericValue;
+                return rating==0?"0 · 未评分":rating+" 星";
+            }
+            case "size":
+                return Ui.size(numericValue);
+            case "path":
+                return textValue==null||textValue.isEmpty()?"文件路径未知":textValue;
+            default:
+                return textValue==null||textValue.isEmpty()?"第 "+(fallbackPosition+1)+" 张":textValue;
+        }
+    }
+
+    private String formatDateLabel(long millis){
+        if(millis<=0)return "日期未知";
+        if(dateLabel==null)dateLabel=dateFormat(query);
+        scratchDate.setTime(millis);
+        return dateLabel.format(scratchDate);
     }
     boolean showsFullPath(){return "path".equals(query.sort);}
 
