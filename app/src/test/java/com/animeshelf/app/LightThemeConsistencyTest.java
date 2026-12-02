@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import com.animeshelf.app.grid.MediaRecyclerView;
+
 import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -190,7 +192,7 @@ public class LightThemeConsistencyTest {
             assertNotEquals(0, navFlags & View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
             page.dismiss();
 
-            MediaGridView grid = new MediaGridView(activity);
+            MediaRecyclerView grid = new MediaRecyclerView(activity);
             MediaFastScroll fastScroll = new MediaFastScroll(grid, null);
             int handleDrag = ReflectionHelpers.getField(fastScroll, "handleColorDrag");
             assertEquals(activity.getColor(R.color.fastscroll_handle_drag), handleDrag);

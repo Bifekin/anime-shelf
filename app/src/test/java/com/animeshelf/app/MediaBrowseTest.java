@@ -5,6 +5,8 @@ import android.content.*;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import org.junit.*;
@@ -78,7 +80,7 @@ public class MediaBrowseTest {
         Intent it=new Intent(c,GalleryActivity.class).putExtra("mode","tag").putExtra("id",tag).putExtra("title","abc");Bundle saved=new Bundle();
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,it).setup()){
             GalleryActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"pager");drain(pager);a.findViewById(R.id.btnSearch).performClick();EditText input=a.findViewById(R.id.mediaFilenameFilter);input.setText("_100%");drain(pager);
-            MediaAdapter adapter=((MediaGridView)a.findViewById(R.id.grid)).mediaAdapter();((SelectionDrag)field(a,"drag")).begin(0);assertEquals(View.GONE,input.getVisibility());assertEquals("1/1",((TextView)a.findViewById(R.id.title)).getText().toString());a.onBackPressed();assertFalse(adapter.isSelectionMode());assertEquals(View.VISIBLE,input.getVisibility());assertEquals("_100%",pager.query.filename);host.saveInstanceState(saved);
+            MediaAdapter adapter=((MediaRecyclerView)a.findViewById(R.id.grid)).mediaAdapter();((SelectionDrag)field(a,"drag")).begin(0);assertEquals(View.GONE,input.getVisibility());assertEquals("1/1",((TextView)a.findViewById(R.id.title)).getText().toString());a.onBackPressed();assertFalse(adapter.isSelectionMode());assertEquals(View.VISIBLE,input.getVisibility());assertEquals("_100%",pager.query.filename);host.saveInstanceState(saved);
         }
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,it).create(saved).start().resume().visible()){
             GalleryActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"pager");drain(pager);assertEquals(1,pager.total);assertEquals(tag,pager.query.id);assertEquals("_100%",pager.query.filename);a.onBackPressed();drain(pager);assertEquals(2,pager.total);assertFalse(a.isFinishing());
@@ -102,14 +104,14 @@ public class MediaBrowseTest {
     @Test public void emptyMainFilterStaysOpenAndTypingAgainRestoresResults()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",0)).setup()){
             MainActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"photosPager");drain(pager);a.findViewById(R.id.btnSearch).performClick();EditText input=a.findViewById(R.id.mediaFilenameFilter);input.setText("no-match");drain(pager);
-            assertFalse(a.isFinishing());assertEquals(0,pager.total);assertEquals(View.VISIBLE,input.getVisibility());assertEquals("no-match",input.getText().toString());assertNull(SettingsLayoutTest.text(a.getWindow().getDecorView(),"导入手机图库"));assertEquals(android.widget.AdapterView.INVALID_ROW_ID,pager.grid.getAdapter().getItemId(0));
+            assertFalse(a.isFinishing());assertEquals(0,pager.total);assertEquals(View.VISIBLE,input.getVisibility());assertEquals("no-match",input.getText().toString());assertNull(SettingsLayoutTest.text(a.getWindow().getDecorView(),"导入手机图库"));assertEquals(RecyclerView.NO_ID,pager.grid.recyclerAdapter().getItemId(0));
             input.setText("abc");drain(pager);assertEquals(1,pager.total);input.setText("");drain(pager);assertEquals(2,pager.total);assertFalse(a.isFinishing());
         }
     }
     @Test public void emptyCategoryFilterSurvivesRecreationWithoutLeavingItsCategory()throws Exception{
         Intent it=new Intent(c,GalleryActivity.class).putExtra("mode","tag").putExtra("id",tag).putExtra("title","abc");Bundle state=new Bundle();
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,it).setup()){
-            GalleryActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"pager");drain(pager);a.findViewById(R.id.btnSearch).performClick();((EditText)a.findViewById(R.id.mediaFilenameFilter)).setText("no-match");drain(pager);assertEquals(0,pager.total);assertFalse(a.isFinishing());assertEquals(View.GONE,a.findViewById(R.id.empty).getVisibility());assertEquals(View.VISIBLE,a.findViewById(R.id.mediaFilenameFilter).getVisibility());assertEquals(android.widget.AdapterView.INVALID_ROW_ID,pager.grid.getAdapter().getItemId(0));host.saveInstanceState(state);
+            GalleryActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"pager");drain(pager);a.findViewById(R.id.btnSearch).performClick();((EditText)a.findViewById(R.id.mediaFilenameFilter)).setText("no-match");drain(pager);assertEquals(0,pager.total);assertFalse(a.isFinishing());assertEquals(View.GONE,a.findViewById(R.id.empty).getVisibility());assertEquals(View.VISIBLE,a.findViewById(R.id.mediaFilenameFilter).getVisibility());assertEquals(RecyclerView.NO_ID,pager.grid.recyclerAdapter().getItemId(0));host.saveInstanceState(state);
         }
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,it).create(state).start().resume().visible()){
             GalleryActivity a=host.get();PagedGrid pager=(PagedGrid)field(a,"pager");drain(pager);assertEquals(0,pager.total);assertFalse(a.isFinishing());assertEquals(tag,pager.query.id);((EditText)a.findViewById(R.id.mediaFilenameFilter)).setText("");drain(pager);assertEquals(2,pager.total);

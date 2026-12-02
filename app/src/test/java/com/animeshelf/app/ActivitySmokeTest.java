@@ -1,4 +1,6 @@
 package com.animeshelf.app;
+
+import com.animeshelf.app.grid.MediaRecyclerView;
 import android.app.*;
 import android.content.*;
 import android.view.*;
@@ -173,7 +175,7 @@ public class ActivitySmokeTest {
             adapter.setSelectionMode(true);java.lang.reflect.Method load=MainActivity.class.getDeclaredMethod("loadPhotos");load.setAccessible(true);load.invoke(main.get());assertFalse(adapter.isSelectionMode());
         }
         try(ActivityController<GalleryActivity> gallery=Robolectric.buildActivity(GalleryActivity.class).setup()){
-            MediaGridView grid=gallery.get().findViewById(R.id.grid);MediaAdapter adapter=grid.mediaAdapter();adapter.setSelectionMode(true);adapter.toggle(123);gallery.get().findViewById(R.id.btnBack).performClick();assertFalse(adapter.isSelectionMode());assertFalse(gallery.get().isFinishing());
+            MediaRecyclerView grid=gallery.get().findViewById(R.id.grid);MediaAdapter adapter=grid.mediaAdapter();adapter.setSelectionMode(true);adapter.toggle(123);gallery.get().findViewById(R.id.btnBack).performClick();assertFalse(adapter.isSelectionMode());assertFalse(gallery.get().isFinishing());
         }
     }
     @Test public void folderSearchSurvivesRecreationAndReturningFromACollection()throws Exception{
@@ -204,7 +206,7 @@ public class ActivitySmokeTest {
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(dialog).getTitle());assertNull("Delete must not open the general batch menu",dialog.getListView());dialog.dismiss();
         }
         try(ActivityController<GalleryActivity> gallery=Robolectric.buildActivity(GalleryActivity.class).setup()){
-            MediaAdapter adapter=((MediaGridView)gallery.get().findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);adapter.toggle(123);gallery.get().findViewById(R.id.btnDelete).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(dialog).getTitle());assertNull(dialog.getListView());dialog.dismiss();
+            MediaAdapter adapter=((MediaRecyclerView)gallery.get().findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);adapter.toggle(123);gallery.get().findViewById(R.id.btnDelete).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",org.robolectric.Shadows.shadowOf(dialog).getTitle());assertNull(dialog.getListView());dialog.dismiss();
         }
     }
     static void drain(){

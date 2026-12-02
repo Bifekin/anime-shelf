@@ -27,6 +27,7 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.animeshelf.app.grid.MediaRecyclerView;
 import com.animeshelf.app.rename.BatchRenameActivity;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -63,7 +64,7 @@ public class MainActivity extends BaseGalleryActivity {
     private SidecarManager sidecar;
 
     private MediaAdapter photosAdapter;
-    private MediaGridView photosGrid;
+    private MediaRecyclerView photosGrid;
     private SelectionDrag photosDrag;
     private int photoTotal;private LinearLayout photoSelectionTop;
     private LinearLayout selectionActions;
@@ -325,11 +326,7 @@ public class MainActivity extends BaseGalleryActivity {
 
         PullScanLayout frame = new PullScanLayout(this);
 
-        photosGrid = new MediaGridView(this);
-        photosGrid.setMediaColumns(3);
-        photosGrid.setHorizontalSpacing(Ui.dp(this, 2));
-        photosGrid.setVerticalSpacing(Ui.dp(this, 2));
-        photosGrid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        photosGrid = new MediaRecyclerView(this);
         photosGrid.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
         photosGrid.setClipToPadding(false);
         photosAdapter = new MediaAdapter(this);
@@ -399,7 +396,6 @@ public class MainActivity extends BaseGalleryActivity {
                 photoTotal=count;
                 photosGrid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelectionBar();
             });
-            photosGrid.bindFastScrollSectionProvider();
         }
         LibraryQuery q=photosQuery();
         DisplayOptions.applyMedia(this,q);photosPager.filter(q);

@@ -7,6 +7,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.attribute.FileTime;
@@ -55,11 +56,10 @@ public class DuplicateFilesTest {
             host.start().resume().visible();
             PagedGrid pager=drain(gallery);
             assertEquals(2,pager.total);
-            MediaGridView grid=gallery.findViewById(R.id.grid);
+            MediaRecyclerView grid=gallery.findViewById(R.id.grid);
             assertEquals(View.VISIBLE,grid.getVisibility());
-            assertEquals(2,grid.getAdapter().getCount());
-            assertTrue(((MediaSections.Row)grid.getAdapter().getItem(0)).header);
-            assertTrue(((android.widget.BaseAdapter)grid.getAdapter()).isEnabled(0));
+            assertEquals(3,grid.recyclerAdapter().getItemCount());
+            assertTrue(grid.recyclerAdapter().getItem(0).header);
             GalleryInteractionTest.layout(grid,360,540);
             View header=grid.getChildAt(0);
             assertTrue(header.isLongClickable());
@@ -118,7 +118,7 @@ public class DuplicateFilesTest {
         query.mode="duplicates";
         try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
             var activity=host.get();
-            MediaGridView grid=new MediaGridView(activity);
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             java.util.ArrayList<String> selected=new java.util.ArrayList<>();
@@ -133,8 +133,10 @@ public class DuplicateFilesTest {
                 pager.load(query);
                 new MediaBrowseTest().drain(pager);
                 GalleryInteractionTest.layout(grid,360,540);
-                String first=((MediaSections.Row)grid.getAdapter().getItem(0)).key;
-                assertEquals(0,grid.pointToPosition(350,20));
+                String first=grid.recyclerAdapter().getItem(0).key;
+                View under=grid.findChildViewUnder(350,20);
+                assertNotNull(under);
+                assertEquals(0,grid.getChildAdapterPosition(under));
                 long hold=SystemClock.uptimeMillis();
                 assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,350,20,hold));
                 grid.setSectionCounts(MediaSections.counts(fixture.db,query));

@@ -190,4 +190,61 @@ public class MediaRecyclerViewTest {
         assertEquals(1, pull.getChildCount());
         assertFalse(grid.canScrollVertically(-1));
     }
+
+    @Test
+    public void sharedRecycledViewPoolIsReusedAcrossMediaRecyclerViewInstances() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerView first = new MediaRecyclerView(context);
+        MediaRecyclerView second = new MediaRecyclerView(context);
+        assertSame("All MediaRecyclerView instances with the same theme should share a RecycledViewPool",
+                first.getRecycledViewPool(), second.getRecycledViewPool());
+        assertTrue(first.gridLayoutManager().getRecycleChildrenOnDetach());
+    }
+
+    @Test
+    public void prefixRowsOccupyFullSpanAndPreservePrefixScrollAnchor() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerView grid = new MediaRecyclerView(context);
+        MediaAdapter bridge = new MediaAdapter(context);
+        bridge.setItems(sampleItems(6));
+        grid.setMediaAdapter(bridge);
+        grid.setPrefix(new MediaRecyclerView.Prefix() {
+            @Override
+            public int count() {
+                return 2;
+            }
+
+            @Override
+            public View view(int position, View recycled, android.view.ViewGroup parent) {
+                android.widget.TextView tv = recycled instanceof android.widget.TextView
+                        ? (android.widget.TextView) recycled : new android.widget.TextView(context);
+                tv.setText("Prefix " + position);
+                tv.setLayoutParams(new android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 40)));
+                return tv;
+            }
+        });
+
+        assertTrue(grid.hasPrefix());
+        assertEquals(2, grid.prefixCount());
+        MediaRecyclerAdapter adapter = grid.recyclerAdapter();
+        assertEquals(MediaRecyclerAdapter.TYPE_PREFIX, adapter.getItemViewType(0));
+        assertEquals(MediaRecyclerAdapter.TYPE_PREFIX, adapter.getItemViewType(1));
+        GridLayoutManager.SpanSizeLookup lookup = grid.gridLayoutManager().getSpanSizeLookup();
+        assertEquals(grid.mediaColumns(), lookup.getSpanSize(0));
+        assertEquals(grid.mediaColumns(), lookup.getSpanSize(1));
+
+        grid.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY));
+        grid.layout(0, 0, 1080, 1920);
+        long[] anchor = grid.scrollAnchor();
+        assertNotNull(anchor);
+        assertEquals(Long.MIN_VALUE, anchor[0]);
+        assertEquals(0L, anchor[1]);
+
+        grid.setFirstWindow(false);
+        assertFalse(grid.hasPrefix());
+        assertEquals(0, grid.prefixCount());
+    }
 }

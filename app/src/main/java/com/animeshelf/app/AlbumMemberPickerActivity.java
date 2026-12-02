@@ -3,6 +3,7 @@ import android.content.*;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
@@ -10,12 +11,12 @@ import java.util.concurrent.*;
 /** Dedicated staged multi-picker; filtering and paging do not discard chosen members. */
 public final class AlbumMemberPickerActivity extends BaseGalleryActivity {
     long albumId;boolean remove,restoring;String restoreToken;String filename="";final LinkedHashSet<Long> chosen=new LinkedHashSet<>();
-    MediaGridView grid;MediaAdapter adapter;PagedGrid pager;MediaBrowseUi browse;TextView title,status,empty;ImageButton apply,search;int selectionGeneration;MemberJob job;
+    MediaRecyclerView grid;MediaAdapter adapter;PagedGrid pager;MediaBrowseUi browse;TextView title,status,empty;ImageButton apply,search;int selectionGeneration;MemberJob job;
     public static void open(android.app.Activity a,long album,boolean remove){a.startActivity(new Intent(a,AlbumMemberPickerActivity.class).putExtra("albumId",album).putExtra("remove",remove));}
     @Override protected void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);albumId=getIntent().getLongExtra("albumId",0);remove=getIntent().getBooleanExtra("remove",false);Models.Album album=AlbumRules.definition(AppDatabase.get(this),albumId);if(album==null||album.smart){Ui.toast(this,album==null?"相册已不存在":"请编辑规则");finish();return;}
         job=getLastNonConfigurationInstance() instanceof MemberJob?(MemberJob)getLastNonConfigurationInstance():new MemberJob(getApplicationContext());filename=saved==null?"":saved.getString("filename","");
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));setContentView(root);Ui.blueChrome(this,root);LinearLayout top=Ui.toolbar(this,"选择图片",null,null);top.getChildAt(0).setOnClickListener(v->onBackPressed());title=(TextView)top.getChildAt(1);root.addView(top);search=ToolbarIcons.button(this,"search","搜索文件名",()->{});apply=ToolbarIcons.button(this,"check",remove?"移出相册":"加入相册",this::save);top.addView(search);top.addView(apply);browse=new MediaBrowseUi(this,title,search,filename,saved!=null&&saved.getBoolean("expanded"),text->{filename=text;reload();});
-        status=Ui.muted(this,(remove?"移出「":"加入「")+album.name+"」");status.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));root.addView(status);FrameLayout area=new FrameLayout(this);grid=new MediaGridView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);grid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));area.addView(grid);empty=Ui.muted(this,"没有匹配的图片");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
+        status=Ui.muted(this,(remove?"移出「":"加入「")+album.name+"」");status.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));root.addView(status);FrameLayout area=new FrameLayout(this);grid=new MediaRecyclerView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);grid.setMediaColumns(getSharedPreferences("display",0).getInt("columns",3));area.addView(grid);empty=Ui.muted(this,"没有匹配的图片");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
         pager=new PagedGrid(this,grid,adapter,count->renderSelection());grid.setOnMediaClickListener(position->{long id=adapter.getItem(position).id;if(!chosen.remove(id))chosen.add(id);renderSelection();});new SelectionDrag(grid,adapter,()->{chosen.clear();chosen.addAll(adapter.getSelected());renderSelection();});title.setOnClickListener(v->toggleAll());
         if(saved!=null&&saved.getString("selection")!=null){String token=saved.getString("selection");restoreToken=token;restoring=true;TaskUi.worker.execute(()->{try{List<Long> restored=SelectionStore.read(this,token);runOnUiThread(()->{if(isDestroyed()||isFinishing())return;chosen.addAll(restored);restoring=false;restoreToken=null;renderSelection();});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed()){restoring=false;restoreToken=null;renderSelection();Ui.toast(this,"选择记录未能恢复，请重新选择");}});}});}reload();
     }

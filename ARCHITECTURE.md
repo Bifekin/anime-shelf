@@ -23,7 +23,7 @@
 
 ```text
 :app (Application 入口 + 变体装配 + 权限/服务声明)
- ├── :feature-gallery  (MainActivity, GalleryActivity, ViewerActivity, MediaGridView, PagedGrid, GlobalSearchActivity, grid/*, rename/*)
+ ├── :feature-gallery  (MainActivity, GalleryActivity, ViewerActivity, PagedGrid, GlobalSearchActivity, grid/*, rename/*)
  ├── :feature-vault    (VaultActivity, VaultMoveJobs, security/*)
  ├── :core-ai          (imagesearch/*, accel/*, AssistActivity, AutoTagActivity)
  ├── :core-media       (ThumbnailLoader, TiledDrawable, VideoPlayer, MediaAdapter, MediaScanner)

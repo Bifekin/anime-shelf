@@ -2,6 +2,9 @@ package com.animeshelf.app;
 import android.content.*;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
@@ -88,22 +91,27 @@ public class NestedFolderGridTest {
 
     @Test public void directoriesShareScrollingRowsAndRemainVisibleWithoutDirectPhotos()throws Exception{
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,intent()).setup()){
-            GalleryActivity a=host.get();PagedGrid pager=loadNestedGrid(a);MediaGridView grid=pager.grid;assertEquals(0,pager.total);assertTrue(grid.hasPrefix());assertEquals(View.GONE,a.findViewById(R.id.childScroll).getVisibility());assertEquals(View.GONE,a.findViewById(R.id.empty).getVisibility());assertEquals(View.VISIBLE,grid.getVisibility());assertEquals(12,grid.prefixCount());assertEquals(grid.prefixCount(),grid.getAdapter().getCount());View first=grid.getAdapter().getView(0,null,grid);assertTrue(((TextView)first).getText().toString().startsWith("文件夹"));assertFalse(grid.getAdapter().isEnabled(1));View row=grid.getAdapter().getView(1,null,grid);((LinearLayout)row).getChildAt(0).performClick();assertNull(Shadows.shadowOf(a).getNextStartedActivity());assertTrue(a.getIntent().getStringExtra("folderPath").startsWith("primary|Pictures/"));
+            GalleryActivity a=host.get();PagedGrid pager=loadNestedGrid(a);MediaRecyclerView grid=pager.grid;assertEquals(0,pager.total);assertTrue(grid.hasPrefix());assertEquals(View.GONE,a.findViewById(R.id.childScroll).getVisibility());assertEquals(View.GONE,a.findViewById(R.id.empty).getVisibility());assertEquals(View.VISIBLE,grid.getVisibility());assertEquals(12,grid.prefixCount());assertEquals(grid.prefixCount(),grid.recyclerAdapter().getItemCount());
+            MediaRecyclerAdapter recyclerAdapter=grid.recyclerAdapter();
+            RecyclerView.ViewHolder firstHolder=recyclerAdapter.onCreateViewHolder(grid,MediaRecyclerAdapter.TYPE_PREFIX);recyclerAdapter.onBindViewHolder(firstHolder,0);View first=((ViewGroup)firstHolder.itemView).getChildAt(0);assertTrue(((TextView)first).getText().toString().startsWith("文件夹"));
+            RecyclerView.ViewHolder rowHolder=recyclerAdapter.onCreateViewHolder(grid,MediaRecyclerAdapter.TYPE_PREFIX);recyclerAdapter.onBindViewHolder(rowHolder,1);View row=((ViewGroup)rowHolder.itemView).getChildAt(0);assertFalse(rowHolder.itemView.isClickable());((LinearLayout)row).getChildAt(0).performClick();assertNull(Shadows.shadowOf(a).getNextStartedActivity());assertTrue(a.getIntent().getStringExtra("folderPath").startsWith("primary|Pictures/"));
             a.findViewById(R.id.btnSearch).performClick();
             ((MediaBrowseUi)f.field(a,"browseUi")).input.setText("no-match");
             pager=loadNestedGrid(a);
             assertEquals(a.getIntent().getStringExtra("folderPath"),pager.query.folder);
             assertEquals("no-match",pager.query.filename);
             assertFalse(grid.hasPrefix());
-            assertEquals(0,grid.getAdapter().getCount());
-            assertEquals(AdapterView.INVALID_ROW_ID,grid.getAdapter().getItemId(0));
+            assertEquals(0,grid.recyclerAdapter().getItemCount());
+            assertEquals(RecyclerView.NO_ID,grid.recyclerAdapter().getItemId(0));
         }
     }
     @Test public void mediaIndicesSelectionAndAnchorsExcludeAllDirectoryRows()throws Exception{
         Models.MediaItem m=new Models.MediaItem();m.name="sibling.png";m.uri="content://nested/direct";m.relativePath="Pictures/";f.db.upsertMedia(m);for(int i=1;i<20;i++){m.uri="content://nested/direct"+i;f.db.upsertMedia(m);}
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,intent()).setup()){
-            GalleryActivity a=host.get();PagedGrid pager=loadNestedGrid(a);MediaGridView grid=pager.grid;assertEquals(20,pager.total);long id=pager.adapter.getItem(0).id;int prefix=grid.prefixCount();assertEquals(12,prefix);int mediaRow=prefix;while(grid.getAdapter().getItemViewType(mediaRow)==0)mediaRow++;assertEquals(id,grid.getAdapter().getItemId(mediaRow));assertEquals(0,grid.firstMediaPosition());
-            GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);grid.setSelectionFromTop(mediaRow,0);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);assertTrue(grid.getFirstVisiblePosition()>=prefix);long[] anchor=grid.scrollAnchor();assertNotNull(anchor);assertEquals(id,anchor[0]);grid.restoreAnchor(anchor);View row=grid.getAdapter().getView(mediaRow,null,grid);((LinearLayout)row).getChildAt(0).performClick();Intent viewer=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(id,viewer.getLongExtra("selectedId",0));assertEquals(0,viewer.getIntExtra("index",-1));pager.selectAll();f.drain(pager);assertEquals(new java.util.HashSet<>(pager.query.ids(f.db)),pager.adapter.getSelected());assertEquals(20,pager.adapter.getSelected().size());assertEquals(-1,grid.mediaPositionAt(-1,-1));
+            GalleryActivity a=host.get();PagedGrid pager=loadNestedGrid(a);MediaRecyclerView grid=pager.grid;assertEquals(20,pager.total);long id=pager.adapter.getItem(0).id;int prefix=grid.prefixCount();assertEquals(12,prefix);int mediaRow=prefix;while(grid.recyclerAdapter().getItemViewType(mediaRow)==MediaRecyclerAdapter.TYPE_HEADER)mediaRow++;assertEquals(id,grid.recyclerAdapter().getItemId(mediaRow));assertEquals(0,grid.firstMediaPosition());
+            GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);grid.setSelectionFromTop(mediaRow,0);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);assertTrue(grid.firstVisibleAdapterPosition()>=prefix);long[] anchor=grid.scrollAnchor();assertNotNull(anchor);assertEquals(id,anchor[0]);grid.restoreAnchor(anchor);
+            RecyclerView.ViewHolder tile=grid.findViewHolderForAdapterPosition(mediaRow);assertNotNull(tile);tile.itemView.performClick();
+            Intent viewer=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(id,viewer.getLongExtra("selectedId",0));assertEquals(0,viewer.getIntExtra("index",-1));pager.selectAll();f.drain(pager);assertEquals(new java.util.HashSet<>(pager.query.ids(f.db)),pager.adapter.getSelected());assertEquals(20,pager.adapter.getSelected().size());assertEquals(-1,grid.mediaPositionAt(-1,-1));
         }
     }
 }

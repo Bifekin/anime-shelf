@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
+import com.animeshelf.app.grid.MediaRecyclerView;
 import com.animeshelf.app.imagesearch.*;
 import android.content.Context;
 import android.content.Intent;
@@ -111,10 +113,10 @@ public class SimilarImageClustersTest {
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class,launched).setup().visible()){
             SimilarImagesActivity activity=host.get();
             drain(activity);
-            MediaGridView grid=ReflectionHelpers.getField(activity,"grid");
+            MediaRecyclerView grid=ReflectionHelpers.getField(activity,"grid");
             TextView status=ReflectionHelpers.getField(activity,"status");
             assertEquals("已索引 2 / 2 张 · 1 组相似图像",status.getText().toString());
-            assertEquals(2,grid.getCount());
+            assertEquals(3,grid.recyclerAdapter().getItemCount());
             GalleryInteractionTest.layout(grid,360,540);
             ViewGroup header=(ViewGroup)grid.getChildAt(0);
             TextView heading=(TextView)header.getChildAt(0),count=(TextView)header.getChildAt(1);
@@ -234,10 +236,13 @@ public class SimilarImageClustersTest {
         reader.submit(()->{}).get(5,TimeUnit.SECONDS);
         new MediaBrowseTest().drain(ReflectionHelpers.getField(activity,"pager"));
     }
-    private static View firstTile(MediaGridView grid){
-        return ((ViewGroup)grid.getAdapter().getView(1,null,grid)).getChildAt(0);
+    private static View firstTile(MediaRecyclerView grid){
+        MediaRecyclerAdapter a=grid.recyclerAdapter();
+        androidx.recyclerview.widget.RecyclerView.ViewHolder vh=a.onCreateViewHolder(grid,MediaRecyclerAdapter.TYPE_MEDIA);
+        a.onBindViewHolder(vh,1);
+        return vh.itemView;
     }
-    private static TextView caption(MediaGridView grid){return firstTile(grid).findViewById(R.id.mediaFilename);}
+    private static TextView caption(MediaRecyclerView grid){return firstTile(grid).findViewById(R.id.mediaFilename);}
 
     private long add(int n,int x,int y){
         Models.MediaItem media=new Models.MediaItem();

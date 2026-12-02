@@ -1,4 +1,6 @@
 package com.animeshelf.app;
+
+import com.animeshelf.app.grid.MediaRecyclerView;
 import android.content.*;
 import android.database.*;
 import android.database.sqlite.*;
@@ -295,8 +297,8 @@ public class LibraryDatabaseTest {
     @Test public void pagedGroupsCountAllResultsAndSelectAllNeverIncludesAHeading()throws Exception{
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{for(int i=0;i<500;i++){Models.MediaItem item=new Models.MediaItem();item.uri="content://test/paged/"+i;item.name="image"+i+".png";item.relativePath="Test/";item.dateAdded=1700000000000L;db.upsertMedia(item);}sql.setTransactionSuccessful();}finally{sql.endTransaction();}
         try(org.robolectric.android.controller.ActivityController<android.app.Activity> activity=Robolectric.buildActivity(android.app.Activity.class).setup()){
-            MediaGridView grid=new MediaGridView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);final int[] count={0};PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->count[0]=n);LibraryQuery query=new LibraryQuery();
-            try{pager.load(query);pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(240,adapter.getCount());assertEquals(500,count[0]);assertEquals(500,((MediaSections.Row)grid.getAdapter().getItem(0)).count);assertEquals(81,grid.getAdapter().getCount());pager.selectAll();pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(500,adapter.getSelected().size());assertEquals(query.ids(db),adapter.getSelectedList());}finally{pager.close();}
+            MediaRecyclerView grid=new MediaRecyclerView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);final int[] count={0};PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->count[0]=n);LibraryQuery query=new LibraryQuery();
+            try{pager.load(query);pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(240,adapter.getCount());assertEquals(500,count[0]);assertEquals(500,grid.recyclerAdapter().getItem(0).count);assertEquals(241,grid.recyclerAdapter().getItemCount());pager.selectAll();pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(500,adapter.getSelected().size());assertEquals(query.ids(db),adapter.getSelectedList());}finally{pager.close();}
         }
     }
     static void drain(PagedGrid pager)throws Exception{pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
@@ -338,9 +340,9 @@ public class LibraryDatabaseTest {
     @Test public void returningFromARatingEditReordersTheGroupsAndKeepsValidSelections()throws Exception{
         Models.MediaItem a=media("a.png"),b=media("b.png"),c=media("c.png");db.setRating(a.id,5);db.setRating(b.id,4);
         try(org.robolectric.android.controller.ActivityController<android.app.Activity> activity=Robolectric.buildActivity(android.app.Activity.class).setup()){
-            MediaGridView grid=new MediaGridView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->{});LibraryQuery q=new LibraryQuery();q.sort="rating";
+            MediaRecyclerView grid=new MediaRecyclerView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->{});LibraryQuery q=new LibraryQuery();q.sort="rating";
             try{pager.load(q);drain(pager);adapter.setSelectionMode(true);adapter.toggle(a.id);db.setRating(c.id,5);db.setRating(a.id,0);pager.refreshVisible(grid);drain(pager);
-                assertEquals(Arrays.asList(c.id,b.id,a.id),q.ids(db));assertEquals(c.id,adapter.getItem(0).id);assertEquals(0,adapter.getItem(2).rating);assertTrue(adapter.isSelected(a.id));assertEquals("5 星",((MediaSections.Row)grid.getAdapter().getItem(0)).label);assertEquals(1,((MediaSections.Row)grid.getAdapter().getItem(0)).count);
+                assertEquals(Arrays.asList(c.id,b.id,a.id),q.ids(db));assertEquals(c.id,adapter.getItem(0).id);assertEquals(0,adapter.getItem(2).rating);assertTrue(adapter.isSelected(a.id));assertEquals("5 星",grid.recyclerAdapter().getItem(0).label);assertEquals(1,grid.recyclerAdapter().getItem(0).count);
                 assertEquals(q.ids(db),SelectionStore.read(activity.get(),pager.selectionToken));
             }finally{pager.close();}
         }
@@ -348,7 +350,7 @@ public class LibraryDatabaseTest {
     @Test public void returningAfterAnEditIncludesNewFilterMatchesAndDropsOldOnes()throws Exception{
         Models.MediaItem a=media("old.png"),b=media("new.png");db.setRating(a.id,4);
         try(org.robolectric.android.controller.ActivityController<android.app.Activity> activity=Robolectric.buildActivity(android.app.Activity.class).setup()){
-            MediaGridView grid=new MediaGridView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->{});LibraryQuery q=new LibraryQuery();q.filter="rated";q.sort="rating";
+            MediaRecyclerView grid=new MediaRecyclerView(activity.get());MediaAdapter adapter=new MediaAdapter(activity.get());grid.setMediaAdapter(adapter);PagedGrid pager=new PagedGrid(activity.get(),grid,adapter,n->{});LibraryQuery q=new LibraryQuery();q.filter="rated";q.sort="rating";
             try{pager.load(q);drain(pager);assertEquals(1,pager.total);adapter.setSelectionMode(true);adapter.toggle(a.id);db.setRating(a.id,0);db.setRating(b.id,5);pager.refreshVisible(grid);drain(pager);assertEquals(1,pager.total);assertEquals(1,adapter.getCount());assertEquals(b.id,adapter.getItem(0).id);assertTrue(adapter.getSelected().isEmpty());pager.selectAll();drain(pager);assertEquals(Collections.singletonList(b.id),adapter.getSelectedList());db.setRating(b.id,0);pager.refreshVisible(grid);drain(pager);assertEquals(0,pager.total);assertEquals(0,adapter.getCount());db.setRating(a.id,3);pager.refreshVisible(grid);drain(pager);assertEquals(1,pager.total);assertEquals(a.id,adapter.getItem(0).id);}
             finally{pager.close();}
         }
