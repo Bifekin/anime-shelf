@@ -6,9 +6,13 @@ import java.util.*;
 
 /** Explicit save-all covers the library, not the currently loaded thumbnail page. */
 final class MetadataSave {
+    static final String PENDING_FROM=" FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'";
+    static long pendingCount(AppDatabase db){
+        return android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),"SELECT COUNT(*)"+PENDING_FROM,null);
+    }
     static final class Row {long id;String name,status,error;}
     static List<Row> rows(Context c,int offset,int limit){
-        List<Row> rows=new ArrayList<>();try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery("SELECT m.id,m.name,j.status,j.error FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED' ORDER BY m.id LIMIT ? OFFSET ?",new String[]{""+limit,""+offset})){while(q.moveToNext()){Row r=new Row();r.id=q.getLong(0);r.name=q.getString(1);r.status=q.getString(2);r.error=q.getString(3);if(r.error==null||r.error.isEmpty())r.error="WAITING_FILE".equals(r.status)?"等待文件任务完成":"CONFLICT".equals(r.status)?"外部文件与图库有冲突，请比较后选择":"FAILED".equals(r.status)?"上次保存未完成，请重试以获取具体原因":"图库改动尚未写入 XMP";rows.add(r);}}return rows;
+        List<Row> rows=new ArrayList<>();try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery("SELECT m.id,m.name,j.status,j.error"+PENDING_FROM+" ORDER BY m.id LIMIT ? OFFSET ?",new String[]{""+limit,""+offset})){while(q.moveToNext()){Row r=new Row();r.id=q.getLong(0);r.name=q.getString(1);r.status=q.getString(2);r.error=q.getString(3);if(r.error==null||r.error.isEmpty())r.error="WAITING_FILE".equals(r.status)?"等待文件任务完成":"CONFLICT".equals(r.status)?"外部文件与图库有冲突，请比较后选择":"FAILED".equals(r.status)?"上次保存未完成，请重试以获取具体原因":"图库改动尚未写入 XMP";rows.add(r);}}return rows;
     }
     static final class Result {int total,saved,unfinished;final List<String> errors=new ArrayList<>();String message(){return "已写入文件 "+saved+" / "+total+" 张"+(unfinished==0?"。":"；未完成 "+unfinished+" 张。\n\n"+String.join("\n",errors));}}
     static Result saveAll(Context c,TaskUi.Progress progress)throws Exception{

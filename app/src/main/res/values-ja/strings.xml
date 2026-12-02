@@ -25,6 +25,12 @@
     <string name="nav_tab_albums">アルバム</string>
     <string name="nav_tab_tags">タグ</string>
     <string name="nav_tab_tags_desc">タググループ</string>
+    <string name="home_update_metadata">メタデータ更新</string>
+    <string name="home_pending_metadata">未保存 %1$d</string>
+    <string name="settings_hide_home_shortcuts">ホーム下部のショートカットを隠す</string>
+    <string name="settings_hide_home_shortcuts_hint">左上のメニューから各カテゴリとメタデータのタスクを開けます。</string>
+    <string name="image_crop_hint">枠内をドラッグして移動、辺や角をドラッグしてサイズを変更します。枠外をドラッグすると選び直せます。</string>
+    <string name="image_crop_redraw">選び直す</string>
     <string name="nav_tab_search">検索</string>
     <string name="nav_tab_search_desc">全体検索</string>
     <string name="action_search">検索</string>

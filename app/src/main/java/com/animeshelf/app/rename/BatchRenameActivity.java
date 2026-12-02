@@ -92,33 +92,23 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         previewCard.addView(livePreview);
         body.addView(previewCard, cardLp());
 
-        // 2. Pattern card with right-side "+" variable button
         LinearLayout patternCard = card(false);
-        patternCard.addView(cardHeading("名称模板（保留原扩展名）"));
-        LinearLayout patternRow = new LinearLayout(this);
-        patternRow.setOrientation(LinearLayout.HORIZONTAL);
-        patternRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(cardHeading("名称模板（保留原扩展名）"), new LinearLayout.LayoutParams(0, -2, 1));
+        insertVariableButton = ToolbarIcons.button(this, "add", getString(R.string.rename_insert_variable), this::variables);
+        insertVariableButton.setImageDrawable(new ToolbarIcons.Icon("add", getColor(R.color.accent)));
+        int inset = Ui.dp(this, 14);
+        insertVariableButton.setPadding(inset, inset, inset, inset);
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+        insertVariableButton.setBackgroundResource(ripple.resourceId);
+        heading.addView(insertVariableButton);
+        patternCard.addView(heading);
         pattern = createInput(state == null ? "{name}" : state.getString("pattern"), false);
         pattern.setHint("例如：{name}_{tags}_{n}");
         pattern.setHintTextColor(getColor(R.color.muted));
-        patternRow.addView(pattern, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1));
-
-        insertVariableButton = ToolbarIcons.button(this, "add", getString(R.string.rename_insert_variable), this::variables);
-        insertVariableButton.setImageDrawable(new ToolbarIcons.Icon("add", getColor(R.color.accent)));
-        GradientDrawable addBg = new GradientDrawable();
-        addBg.setColor(getColor(R.color.surface2));
-        addBg.setCornerRadius(Ui.dp(this, 10));
-        addBg.setStroke(Ui.dp(this, 1), getColor(R.color.accent));
-        insertVariableButton.setBackground(addBg);
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46));
-        addLp.leftMargin = Ui.dp(this, 8);
-        patternRow.addView(insertVariableButton, addLp);
-        patternCard.addView(patternRow, topMarginLp(6));
-
-        TextView patternHint = Ui.muted(this, "点击右侧 + 插入命名变量（支持元数据标签 {tags}、计数器 {n}、日期等）");
-        patternHint.setTextSize(12);
-        patternHint.setPadding(0, Ui.dp(this, 6), 0, 0);
-        patternCard.addView(patternHint);
+        patternCard.addView(pattern, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
         body.addView(patternCard, cardLp());
 
         // 3. Counter settings card (3-column compact layout)
@@ -126,6 +116,8 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         counterCard.addView(cardHeading("计数器设置"));
         LinearLayout counterRow = new LinearLayout(this);
         counterRow.setOrientation(LinearLayout.HORIZONTAL);
+        counterRow.setBaselineAligned(false);
+        counterRow.setGravity(Gravity.BOTTOM);
         start = compactField(counterRow, "起点", state == null ? "1" : state.getString("start"), true, 0);
         step = compactField(counterRow, "步长", state == null ? "1" : state.getString("step"), true, 8);
         digits = compactField(counterRow, "补零(0–12)", state == null ? "4" : state.getString("digits"), true, 8);
@@ -275,7 +267,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         EditText input = createInput(value, numeric);
         col.addView(input, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-        if (leftMarginDp > 0) lp.leftMargin = Ui.dp(this, leftMarginDp);
+        lp.setMarginStart(Ui.dp(this, leftMarginDp));
         row.addView(col, lp);
         return input;
     }
@@ -328,15 +320,37 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     }
 
     void variables() {
-        View anchor = insertVariableButton != null ? insertVariableButton : pattern;
-        PopupMenu menu = new PopupMenu(this, anchor);
-        for (int n = 0; n < LABELS.length; n++) {
-            menu.getMenu().add(0, n, n, LABELS[n] + "  " + KEYS[n]);
-        }
-        menu.setOnMenuItemClickListener(item -> {
-            int pos = Math.max(0, pattern.getSelectionStart());
-            pattern.getText().insert(pos, KEYS[item.getItemId()]);
-            return true;
+        ListPopupWindow menu = new ListPopupWindow(this);
+        menu.setAnchorView(pattern);
+        menu.setWidth(pattern.getWidth());
+        menu.setModal(true);
+        menu.setBackgroundDrawable(new ColorDrawable(getColor(R.color.surface2)));
+        menu.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, LABELS) {
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                LinearLayout row = (LinearLayout) recycled;
+                if (row == null) {
+                    row = new LinearLayout(BatchRenameActivity.this);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setBaselineAligned(false);
+                    int padding = Ui.dp(getContext(), 10);
+                    row.setPadding(padding, padding, padding, padding);
+                    row.setMinimumHeight(Ui.dp(getContext(), 48));
+                    TextView label = Ui.title(getContext(), "", 14);
+                    TextView token = Ui.muted(getContext(), "");
+                    token.setTypeface(Typeface.MONOSPACE);
+                    token.setGravity(Gravity.END);
+                    row.addView(label, new LinearLayout.LayoutParams(0, -2, 3));
+                    row.addView(token, new LinearLayout.LayoutParams(0, -2, 2));
+                }
+                ((TextView) row.getChildAt(0)).setText(LABELS[position]);
+                ((TextView) row.getChildAt(1)).setText(KEYS[position]);
+                return row;
+            }
+        });
+        menu.setOnItemClickListener((parent, view, position, id) -> {
+            int cursor = Math.max(0, pattern.getSelectionStart());
+            pattern.getText().insert(cursor, KEYS[position]);
+            menu.dismiss();
         });
         menu.show();
     }

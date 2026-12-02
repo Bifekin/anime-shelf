@@ -10,7 +10,7 @@ import android.widget.CheckBox;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.PopupMenu;
+import android.widget.ListPopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import com.animeshelf.app.rename.BatchRenameActivity;
@@ -32,7 +32,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowAlertDialog;
-import org.robolectric.shadows.ShadowPopupMenu;
+import org.robolectric.shadows.ShadowListPopupWindow;
 
 import static org.junit.Assert.*;
 
@@ -134,8 +134,8 @@ public class UiPolishAndBackupStatsTest {
         assertTrue(fitted.endsWith(".png"));
     }
 
-    @Test
-    public void batchRenameRemovesToolbarMoreAddsInlinePlusButtonSupportsTagsAndDividerPreview() throws Exception {
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void batchRenameVariableMenuAlignsWithTemplateAndWrapsLabels() throws Exception {
         Models.MediaItem a = fixture.media("pic_a.png");
         Models.MediaItem b = fixture.media("pic_b.png");
         fixture.db.addTagToMedia(a.id, "初音", "MANUAL", 1f);
@@ -158,28 +158,30 @@ public class UiPolishAndBackupStatsTest {
                         desc != null && desc.toString().contains("插入变量"));
             }
 
-            // Inline "+" button sits directly next to pattern EditText
-            assertNotNull(activity.insertVariableButton);
-            assertSame(activity.pattern.getParent(), activity.insertVariableButton.getParent());
-
-            // Clicking "+" opens variable menu including metadata tags "{tags}"
+            assertSame(activity.pattern.getParent(), activity.insertVariableButton.getParent().getParent());
+            assertEquals(-1, activity.pattern.getLayoutParams().width);
             activity.insertVariableButton.performClick();
-            PopupMenu popup = ShadowPopupMenu.getLatestPopupMenu();
-            assertNotNull(popup);
-            boolean foundTagsItem = false;
-            int tagsIndex = -1;
-            for (int i = 0; i < popup.getMenu().size(); i++) {
-                String title = popup.getMenu().getItem(i).getTitle().toString();
-                if (title.contains("{tags}") && title.contains("元数据标签")) {
-                    foundTagsItem = true;
-                    tagsIndex = i;
-                    break;
-                }
-            }
-            assertTrue("Variable menu must include 元数据标签 {tags}", foundTagsItem);
+            ListPopupWindow popup = ShadowListPopupWindow.getLatestListPopupWindow();
+            assertSame(activity.pattern, popup.getAnchorView());
+            assertEquals(activity.pattern.getWidth(), popup.getWidth());
+            ListView options = popup.getListView();
+            assertNotNull(options);
+            assertEquals(BatchRenameActivity.KEYS.length, options.getCount());
+            int dateIndex = Arrays.asList(BatchRenameActivity.KEYS).indexOf("{takenDate}");
+            View dateOption = options.getAdapter().getView(dateIndex, null, options);
+            dateOption.measure(View.MeasureSpec.makeMeasureSpec(Ui.dp(activity, 200), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.UNSPECIFIED);
+            dateOption.layout(0, 0, dateOption.getMeasuredWidth(), dateOption.getMeasuredHeight());
+            TextView dateLabel = (TextView) SettingsLayoutTest.text(dateOption, BatchRenameActivity.LABELS[dateIndex]);
+            assertTrue(dateLabel.getLineCount() > 1);
+            assertEquals(dateLabel.length(), dateLabel.getLayout().getLineEnd(dateLabel.getLineCount()-1));
+            int tagsIndex = Arrays.asList(BatchRenameActivity.KEYS).indexOf("{tags}");
+            View option = options.getAdapter().getView(tagsIndex, null, options);
+            assertNotNull(SettingsLayoutTest.text(option,"元数据标签"));
+            assertNotNull(SettingsLayoutTest.text(option,"{tags}"));
             activity.pattern.setText("{name}_");
             activity.pattern.setSelection(activity.pattern.getText().length());
-            popup.getMenu().performIdentifierAction(popup.getMenu().getItem(tagsIndex).getItemId(), 0);
+            popup.performItemClick(tagsIndex);
             assertEquals("{name}_{tags}", activity.pattern.getText().toString());
             assertTrue("Live preview should include sample tags",
                     activity.livePreview.getText().toString().contains("初音"));

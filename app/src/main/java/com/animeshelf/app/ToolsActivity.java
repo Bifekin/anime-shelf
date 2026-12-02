@@ -50,6 +50,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         section(getString(R.string.settings_section_display));
         button(getString(R.string.settings_startup_view),StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
+        displayToggle(getString(R.string.settings_hide_home_shortcuts),getString(R.string.settings_hide_home_shortcuts_hint),"hideHomeShortcuts");
         displayToggle(getString(R.string.settings_remember_position),getString(R.string.settings_remember_position_hint),"rememberFolderPosition");
         displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
         String theme=getSharedPreferences("display",0).getString("theme","dark");

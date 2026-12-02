@@ -421,23 +421,31 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void editCrop() {
         if (preview==null) return;
         ImageSearchPreview selector=new ImageSearchPreview(this);
-        selector.setContentDescription("拖动框选查询区域");
+        selector.setContentDescription(getString(R.string.image_crop_hint));
         selector.setMinimumHeight(dp(Math.min(420,getResources().getConfiguration().screenHeightDp/2)));
         selector.show(preview,crop,true);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("框选区域").setView(selector)
+        LinearLayout content=TagUi.column(this);
+        content.addView(selector,new LinearLayout.LayoutParams(-1,0,1));
+        content.setMinimumHeight(selector.getMinimumHeight());
+        content.addView(SettingsUi.note(this,getString(R.string.image_crop_hint)));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("框选区域").setView(content)
+                .setNeutralButton(R.string.image_crop_redraw,null)
                 .setNegativeButton("取消",null).setPositiveButton("搜索此区域",null).create();
-        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
-            RectF selected=selector.region();
-            if (selected==null || selected.width()*preview.getWidth()<20 || selected.height()*preview.getHeight()<20
-                    || Math.max(selected.width(),selected.height())<.055f) {
-                Ui.toast(this,"选框太小，请扩大范围");
-                return;
-            }
-            crop=selected;
-            showPreview();
-            dialog.dismiss();
-            search(false);
-        }));
+        dialog.setOnShowListener(ignored->{
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->selector.show(preview,null,true));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+                RectF selected=selector.region();
+                if (selected==null || selected.width()*preview.getWidth()<20 || selected.height()*preview.getHeight()<20
+                        || Math.max(selected.width(),selected.height())<.055f) {
+                    Ui.toast(this,"选框太小，请扩大范围");
+                    return;
+                }
+                crop=selected;
+                showPreview();
+                dialog.dismiss();
+                search(false);
+            });
+        });
         dialog.show();
     }
 

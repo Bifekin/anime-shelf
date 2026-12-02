@@ -58,6 +58,7 @@ public class MainActivity extends BaseGalleryActivity {
     private long[] savedTagSelection;private boolean savedTagSelecting;
     private final android.os.Handler searchHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refreshSearch=this::loadPhotos;
+    private final Runnable refreshMetadataCount=this::readMetadataCount;
     private boolean firstResume = true;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -151,7 +152,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private void startupControls(boolean enabled){
-        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabSearch})
+        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabMetadata})
             findViewById(id).setEnabled(enabled);
     }
 
@@ -172,6 +173,10 @@ public class MainActivity extends BaseGalleryActivity {
     protected void onResume() {
         super.onResume();
         foreground=true;
+        int visibility=getSharedPreferences("display",0).getBoolean("hideHomeShortcuts",false)?View.GONE:View.VISIBLE;
+        findViewById(R.id.bottomNav).setVisibility(visibility);
+        findViewById(R.id.bottomNavDivider).setVisibility(visibility);
+        scheduleMetadataCount();
         if(!recoveringStartup)resumeLibrary();
     }
 
@@ -193,7 +198,7 @@ public class MainActivity extends BaseGalleryActivity {
             startActivity(last);
         }
     }
-    @Override protected void onPause(){foreground=false;backMenuOpenedAt=-1;super.onPause();}
+    @Override protected void onPause(){searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -222,7 +227,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
-    @Override protected void onFilesChanged(){if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
+    @Override protected void onFilesChanged(){scheduleMetadataCount();if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
 
     @Override public void onBackPressed(){
         if(recoveringStartup){super.onBackPressed();return;}
@@ -269,17 +274,49 @@ public class MainActivity extends BaseGalleryActivity {
     private void bindBottomNav(){
         View all=findViewById(R.id.navTabAll),folders=findViewById(R.id.navTabFolders),
                 albums=findViewById(R.id.navTabAlbums),tags=findViewById(R.id.navTabTags),
-                searchTab=findViewById(R.id.navTabSearch);
+                metadata=findViewById(R.id.navTabMetadata);
         if(all!=null)all.setOnClickListener(v->{filter="all";showSection(0);});
         if(folders!=null)folders.setOnClickListener(v->showSection(3));
         if(albums!=null)albums.setOnClickListener(v->showSection(1));
         if(tags!=null)tags.setOnClickListener(v->showSection(2));
-        if(searchTab!=null)searchTab.setOnClickListener(v->startActivity(new Intent(this,GlobalSearchActivity.class)));
+        metadata.setOnClickListener(v->MetadataSave.confirm(this));
+        metadata.setContentDescription(getString(R.string.home_update_metadata));
+        TextView label=findViewById(R.id.metadataShortcutLabel);
+        ToolbarIcons.Icon icon=new ToolbarIcons.Icon("metadataUpdate",getColor(R.color.muted));
+        int side=Ui.dp(this,20);
+        icon.setBounds(0,0,side,side);
+        label.setCompoundDrawablesRelative(null,icon,null,null);
+    }
+
+    private void scheduleMetadataCount(){
+        if(!foreground||findViewById(R.id.bottomNav).getVisibility()!=View.VISIBLE)return;
+        searchHandler.removeCallbacks(refreshMetadataCount);
+        searchHandler.post(refreshMetadataCount);
+    }
+
+    private void readMetadataCount(){
+        io.execute(()->{
+            long count;
+            try {
+                count=MetadataSave.pendingCount(db);
+            } catch(android.database.sqlite.SQLiteException error) {
+                android.util.Log.w("AnimeShelf","Cannot read pending metadata count",error);
+                return;
+            }
+            runOnUiThread(()->{
+                if(!foreground||isDestroyed())return;
+                String text=getString(R.string.home_pending_metadata,count);
+                TextView subtitle=findViewById(R.id.metadataShortcutCount);
+                subtitle.setText(text);
+                subtitle.setTextColor(getColor(count>0?R.color.accent:R.color.muted));
+                findViewById(R.id.navTabMetadata).setContentDescription(getString(R.string.home_update_metadata)+" · "+text);
+            });
+        });
     }
     private void updateBottomNav(int activeTab){
-        int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabSearch};
-        int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags,R.drawable.ic_tab_search};
-        int[] mapped={0,3,1,2,-1};
+        int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags};
+        int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags};
+        int[] mapped={0,3,1,2};
         int activeColor=getColor(R.color.accent);
         int mutedColor=getColor(R.color.muted);
         int iconSize=Ui.dp(this,20);
@@ -406,6 +443,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
+        scheduleMetadataCount();
         if(photosGrid==null)return;
         if(photosPager==null){
             photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{
