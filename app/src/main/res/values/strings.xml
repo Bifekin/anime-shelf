@@ -156,6 +156,12 @@
     <string name="details_duration">视频时长：%1$s 秒</string>
 
     <!-- Image search -->
+    <string name="image_search_original">原图</string>
+    <string name="image_search_choose_scope">搜索范围</string>
+    <string name="image_search_index">索引</string>
+    <string name="image_search_index_count">索引 %1$d/%2$d</string>
+    <string name="image_search_analysis">分析结果</string>
+    <string name="image_search_evidence_count">%1$s · %2$d 张</string>
     <string name="image_search_scope">范围 · %1$s</string>
     <string name="image_search_index_error">无法读取索引 · %1$s</string>
     <string name="image_search_query_error">搜索失败 · %1$s</string>
