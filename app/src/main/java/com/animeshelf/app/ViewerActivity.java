@@ -92,7 +92,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});
         image.setOnSwipeUpListener(()->{if(media!=null&&!readOnly())tag();});
         showControls(controlsVisible);
-        videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation);
+        videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation,()->!controlsVisible);
         if(savedInstanceState!=null){
             videoPlayer.setSpeed(savedInstanceState.getFloat("videoSpeed",1f));
             restoredVideoId=savedInstanceState.getLong("videoId",0);
