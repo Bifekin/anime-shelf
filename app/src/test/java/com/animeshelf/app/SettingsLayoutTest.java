@@ -24,9 +24,30 @@ public class SettingsLayoutTest {
     static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}
     @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            ToolsActivity a=host.get();assertEquals(BuildConfig.IMAGE_SEARCH?15:14,actions(a.body).size());assertEquals(0,images(a.body));
+            ToolsActivity a=host.get();assertEquals(BuildConfig.IMAGE_SEARCH?16:15,actions(a.body).size());assertEquals(0,images(a.body));
             for(String removed:new String[]{"仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
             for(String retained:new String[]{"统一文件授权","任务通知","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","启动画面","记住位置","评级后继续","主题","应用语言","清理缩略图缓存","APP 指南","诊断与崩溃日志"})assertNotNull(retained,text(a.body,retained));
+            Switch shortcuts=(Switch)text(a.body,"隐藏首页底部快捷栏");
+            assertFalse(shortcuts.isChecked());
+            shortcuts.performClick();
+            try(var home=Robolectric.buildActivity(MainActivity.class).setup()){
+                assertEquals(View.GONE,home.get().findViewById(R.id.bottomNav).getVisibility());
+                assertEquals(View.GONE,home.get().findViewById(R.id.bottomNavDivider).getVisibility());
+                home.pause();
+                shortcuts.performClick();
+                home.resume();
+                assertEquals(View.VISIBLE,home.get().findViewById(R.id.bottomNav).getVisibility());
+                f.db.addTagToMedia(f.media("pending.jpg").id,"待写入","MANUAL",1);
+                home.get().onFilesChanged();
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(home.get(),"io");
+                io.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("待保存 1",((TextView)home.get().findViewById(R.id.metadataShortcutCount)).getText().toString());
+                home.get().findViewById(R.id.navTabMetadata).performClick();
+                settle();
+                assertEquals("保存全部元数据",Shadows.shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).getTitle());
+            }
             for(String moved:new String[]{"待保存与冲突处理","文件任务与未完成项目","元数据任务","文件任务","恢复未完成的文件操作","核对中断的文件操作"})assertNull(moved,text(a.body,moved));
             ((View)text(a.body,"排除、包含文件夹").getParent()).performClick();
             assertEquals(ExcludedFoldersActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());

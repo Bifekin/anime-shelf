@@ -77,7 +77,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         if(body==null||!visible||loading)return;loading=true;int token=++generation,requestedPage=page;handler.removeCallbacks(poll);
         TaskUi.worker.execute(()->{try{
             Page data=new Page();data.rows=MetadataSave.rows(this,requestedPage*100,101);data.run=new MetadataWriteBatch(this).latest();
-            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0) FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'",null)){q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);}
+            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0)"+MetadataSave.PENDING_FROM,null)){q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);}
             runOnUiThread(()->{if(!visible||token!=generation||isFinishing()||isDestroyed())return;loading=false;pending=data.total;conflicts=data.conflicts;run=data.run;renderRun();
                 StringBuilder signature=new StringBuilder(requestedPage+"|"+data.total);for(MetadataSave.Row row:data.rows)signature.append('|').append(row.id).append(':').append(row.name).append(':').append(row.status).append(':').append(row.error);
                 if(force||!displayed.equals(signature.toString())){displayed=signature.toString();renderRows(data.rows);}

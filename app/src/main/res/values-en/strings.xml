@@ -25,6 +25,12 @@
     <string name="nav_tab_albums">Albums</string>
     <string name="nav_tab_tags">Tags</string>
     <string name="nav_tab_tags_desc">Tag groups</string>
+    <string name="home_update_metadata">Metadata</string>
+    <string name="home_pending_metadata">%1$d unsaved</string>
+    <string name="settings_hide_home_shortcuts">Hide home shortcuts</string>
+    <string name="settings_hide_home_shortcuts_hint">Use the navigation menu to open library sections and metadata tasks.</string>
+    <string name="image_crop_hint">Drag inside to move, drag an edge or corner to resize, or drag outside to draw a new selection.</string>
+    <string name="image_crop_redraw">Redraw</string>
     <string name="nav_tab_search">Search</string>
     <string name="nav_tab_search_desc">Global search</string>
     <string name="action_search">Search</string>

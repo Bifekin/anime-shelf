@@ -31,6 +31,12 @@
     <string name="nav_tab_albums">相册</string>
     <string name="nav_tab_tags">标签</string>
     <string name="nav_tab_tags_desc">标签组</string>
+    <string name="home_update_metadata">更新元数据</string>
+    <string name="home_pending_metadata">待保存 %1$d</string>
+    <string name="settings_hide_home_shortcuts">隐藏首页底部快捷栏</string>
+    <string name="settings_hide_home_shortcuts_hint">隐藏后仍可从左上角导航打开各分类和元数据任务。</string>
+    <string name="image_crop_hint">拖动框内移动，拖边或四角调整大小。在框外拖动可重新框选。</string>
+    <string name="image_crop_redraw">重新框选</string>
     <string name="nav_tab_search">搜索</string>
     <string name="nav_tab_search_desc">全局搜索</string>
     <string name="action_search">搜索</string>

@@ -574,6 +574,40 @@ public class ImageSearchFlowTest {
         }
     }
 
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void cropCanMoveResizeRedrawAndCancel() {
+        ImageSearchPreview view=new ImageSearchPreview(context);
+        android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(200,200,android.graphics.Bitmap.Config.ARGB_8888);
+        view.show(image,null,true);
+        view.layout(0,0,200,200);
+        view.draw(new android.graphics.Canvas(image));
+        dragCrop(view,20,20,120,120,MotionEvent.ACTION_UP);
+        assertEquals(new RectF(.1f,.1f,.6f,.6f),view.region());
+        dragCrop(view,70,70,170,170,MotionEvent.ACTION_UP);
+        RectF moved=view.region();
+        assertEquals(.5f,moved.width(),.0001f);
+        assertEquals(.5f,moved.height(),.0001f);
+        assertEquals(1f,moved.right,.0001f);
+        assertEquals(1f,moved.bottom,.0001f);
+        dragCrop(view,100,100,60,80,MotionEvent.ACTION_UP);
+        assertEquals(.3f,view.region().left,.0001f);
+        assertEquals(.4f,view.region().top,.0001f);
+        RectF resized=view.region();
+        dragCrop(view,60,140,100,140,MotionEvent.ACTION_CANCEL);
+        assertEquals(resized,view.region());
+        dragCrop(view,10,10,40,50,MotionEvent.ACTION_UP);
+        assertEquals(new RectF(.05f,.05f,.2f,.25f),view.region());
+    }
+
+    private static void dragCrop(ImageSearchPreview view,int x,int y,int endX,int endY,int action) {
+        long time=SystemClock.uptimeMillis();
+        for (int eventType:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,action}) {
+            boolean down=eventType==MotionEvent.ACTION_DOWN;
+            MotionEvent event=MotionEvent.obtain(time,time,eventType,down?x:endX,down?y:endY,0);
+            try { assertTrue(view.onTouchEvent(event)); } finally { event.recycle(); }
+        }
+    }
+
     private static void tapTile(GridView grid,View tile) {
         assertNotNull(tile);
         float x=tile.getLeft()+tile.getWidth()/2f,y=tile.getTop()+tile.getHeight()/2f;
