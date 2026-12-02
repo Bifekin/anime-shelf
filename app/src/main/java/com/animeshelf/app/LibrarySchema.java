@@ -11,6 +11,7 @@ final class LibrarySchema {
         columns.put("volume","TEXT NOT NULL DEFAULT 'primary'");
         columns.put("extension","TEXT");columns.put("sort_name","TEXT");columns.put("sidecar_key","TEXT");columns.put("document_parent","TEXT");
         columns.put("duration","INTEGER DEFAULT 0");columns.put("date_taken","INTEGER DEFAULT 0");
+        columns.put("effective_time","INTEGER DEFAULT 0");
         columns.put("camera_make","TEXT");columns.put("camera_model","TEXT");columns.put("lens","TEXT");
         columns.put("iso","REAL");columns.put("aperture","REAL");columns.put("exposure","REAL");columns.put("focal_length","REAL");
         columns.put("metadata_done","INTEGER DEFAULT 0");
@@ -23,6 +24,8 @@ final class LibrarySchema {
         try(Cursor c=db.rawQuery("PRAGMA table_info(media)",null)){while(c.moveToNext())existing.add(c.getString(1));}
         for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
             db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
+        db.execSQL("UPDATE media SET effective_time=CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END"
+                +" WHERE effective_time IS NULL OR effective_time<>(CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_identity ON media(volume COLLATE NOCASE,folder_key,name,offline,deleted,size,date_modified)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_metadata_scan ON media(volume,folder_key,id) WHERE deleted=0 AND excluded=0 AND offline=0");
@@ -30,11 +33,15 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_modified ON media(deleted,excluded,offline,date_modified DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_taken ON media(deleted,excluded,offline,date_taken DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_effective ON media(deleted,excluded,offline,effective_time DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_size ON media(deleted,excluded,offline,size DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_rating ON media(deleted,excluded,offline,rating DESC,date_modified DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_rating_id ON media(deleted,excluded,offline,rating DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_name ON media(deleted,excluded,offline,sort_name COLLATE BINARY,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_path ON media(deleted,excluded,offline,volume COLLATE NOCASE,relative_path COLLATE NOCASE,sort_name COLLATE BINARY,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_ext ON media(deleted,excluded,offline,extension,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_fav ON media(deleted,excluded,offline,favorite,date_modified DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_camera_meta ON media(camera_make,camera_model,lens,mime,extension,id) WHERE camera_make IS NOT NULL OR camera_model IS NOT NULL OR lens IS NOT NULL OR mime>'~' OR extension>'~'");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
         db.execSQL("CREATE TABLE IF NOT EXISTS library_settings(key TEXT PRIMARY KEY,value TEXT)");
@@ -77,6 +84,9 @@ final class LibrarySchema {
             db.execSQL("CREATE TRIGGER dirty_tag_"+event+" AFTER "+event+" ON media_tags WHEN "+guard+" AND EXISTS(SELECT 1 FROM media WHERE id="+row+".media_id) BEGIN INSERT INTO sidecar_jobs(media_id) SELECT "+row+".media_id WHERE NOT EXISTS(SELECT 1 FROM sidecar_jobs WHERE media_id="+row+".media_id); UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id="+row+".media_id; END");
         }
         db.execSQL("CREATE TRIGGER IF NOT EXISTS dirty_tag_name AFTER UPDATE OF name ON tags WHEN OLD.name<>NEW.name BEGIN INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT media_id FROM media_tags WHERE tag_id=NEW.id; UPDATE sidecar_jobs SET revision=revision+1,status='PENDING' WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=NEW.id); INSERT OR IGNORE INTO tag_aliases(alias,tag_id) VALUES(OLD.name,NEW.id); END");
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_ai AFTER INSERT ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_au AFTER UPDATE OF date_taken,date_modified ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
+        TagSearchIndex.installTriggers(db);
         List<Object[]> pending=new ArrayList<>();
         try(Cursor c=db.rawQuery("SELECT id,name,relative_path,path FROM media WHERE sidecar_key IS NULL",null)){
             while(c.moveToNext())pending.add(new Object[]{c.getLong(0),c.getString(1),c.getString(2),c.getString(3)});

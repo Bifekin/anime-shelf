@@ -381,4 +381,138 @@ public class ImageSearchVectorCacheTest {
         ImageSearchIndex.relocateFeatures(db.getWritableDatabase(), orig, copy, false, copy.dateModified, copy.size);
         assertNotNull("Cloned copy should immediately have valid cached features", index.cached(copy.id));
     }
+
+    @Test
+    public void incrementalDeltaLogUpdatesSingleImageFastWithoutRebuildingAndCompactsCleanly() throws Exception {
+        RichFixture baseFix = createRichFixture("delta_base_", "sha-delta-base", 123123L);
+        Models.MediaItem base = insertImage("delta_base", "Pictures/A/", baseFix.file(), 100);
+        assertTrue(index.save(base, baseFix.features()));
+
+        // Build initial ASV3 cache
+        ImageSearchVectorCache.CacheSnapshot initial = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+        assertNotNull(initial);
+        assertEquals(1, initial.mainCount);
+        assertEquals(0, initial.activeDeltaCount());
+        String initialPath = ImageSearchVectorCache.currentBuiltPathForTest();
+        assertNotNull(initialPath);
+
+        // Add a single new copied image -> must append to Delta Log WITHOUT rewriting main .bin file
+        File copyFile = copyToNewFile(baseFix.file(), "delta_copy_");
+        Models.MediaItem copy = insertImage("delta_copy", "Pictures/B/", copyFile, 200);
+        long t0 = System.nanoTime();
+        assertTrue(index.save(copy, baseFix.features()));
+        long updateMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        assertEquals("Single-image delta update must NOT rewrite main mmap file",
+                initialPath, ImageSearchVectorCache.currentBuiltPathForTest());
+        ImageSearchVectorCache.CacheSnapshot afterDelta = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+        assertNotNull(afterDelta);
+        assertEquals(1, afterDelta.mainCount);
+        assertEquals(1, afterDelta.activeDeltaCount());
+        assertTrue("Single-image delta update exceeded 50ms test budget (target < 5ms on device): " + updateMs + "ms",
+                updateMs < 50L);
+
+        // Search must immediately find the new image from the Delta Overlay
+        List<ImageSearchEngine.Hit> hits = engine.search(
+                Uri.parse(base.uri), base.id, null, fullLibrary, () -> false);
+        assertEquals(1, hits.size());
+        assertEquals(copy.id, hits.get(0).media().id);
+        assertTrue(hits.get(0).same());
+
+        // Compaction merges delta into a fresh compacted ASV3 file and preserves recall
+        assertTrue(ImageSearchVectorCache.compactNow(context, index));
+        ImageSearchVectorCache.CacheSnapshot afterCompact = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+        assertNotNull(afterCompact);
+        assertEquals(2, afterCompact.mainCount);
+        assertEquals(0, afterCompact.activeDeltaCount());
+
+        List<ImageSearchEngine.Hit> hitsAfterCompact = engine.search(
+                Uri.parse(base.uri), base.id, null, fullLibrary, () -> false);
+        assertEquals(1, hitsAfterCompact.size());
+        assertEquals(copy.id, hitsAfterCompact.get(0).media().id);
+    }
+
+    @Test
+    public void batchScanAndIvfAbove30kVectorsPreserveRecallUnder100ms() throws Exception {
+        int total = 32_000;
+        Random rng = new Random(202607L);
+        int w = 64, h = 64;
+        int[] solidA = new int[w * h];
+        java.util.Arrays.fill(solidA, 0xff336699);
+        VisualFingerprint baseFp = new VisualFingerprint(new VisualFingerprint.Frame(w, h, solidA));
+        byte[] baseSummary = baseFp.summary();
+        byte[] baseLocal = baseFp.local();
+
+        // Create 32 distinct cluster prototypes so 32,000 vectors span the 384-dim space realistically
+        int protoCount = 32;
+        byte[][] protos = new byte[protoCount][ImageSearchIndex.DINO_DIMS];
+        for (int p = 0; p < protoCount; p++) rng.nextBytes(protos[p]);
+
+        byte[] queryDinoFull = new byte[ImageSearchModel.DIMS * ImageSearchModel.BLOCKS];
+        byte[] queryDino = new byte[ImageSearchIndex.DINO_DIMS];
+        rng.nextBytes(queryDino);
+        System.arraycopy(queryDino, 0, queryDinoFull, 0, ImageSearchIndex.DINO_DIMS);
+        byte[] querySscd = new byte[ImageSearchIndex.SSCD_DIMS];
+        rng.nextBytes(querySscd);
+
+        // Planted similar artwork vector (high cosine similarity to queryDino & querySscd, different digest)
+        byte[] nearDino = queryDino.clone();
+        for (int d = 0; d < 24; d++) nearDino[d] = (byte) (nearDino[d] ^ 0x0f);
+        byte[] nearSscd = querySscd.clone();
+        for (int d = 0; d < 24; d++) nearSscd[d] = (byte) (nearSscd[d] ^ 0x0f);
+
+        android.database.sqlite.SQLiteDatabase sql = db.getWritableDatabase();
+        sql.beginTransaction();
+        try {
+            sql.execSQL("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<" + total + ") "
+                    + "INSERT INTO media(id,uri,name,folder_key,relative_path,volume,date_modified,effective_time,size,width,height,sort_name,extension,sidecar_key) "
+                    + "SELECT n,'content://ivf/'||n,'ivf_'||n||'.png','Pictures/IVF','Pictures/IVF/','primary',1700000000000+n,1700000000000+n,1024,64,64,'ivf_'||n,'png','k'||n FROM seq");
+            byte[] fillerSscd = new byte[ImageSearchIndex.SSCD_DIMS];
+            rng.nextBytes(fillerSscd);
+            for (int p = 0; p < protoCount; p++) {
+                sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local) "
+                                + "SELECT id,1,uri,size,date_modified,width,height,'sha-ivf-'||id,?,?,?,?,? FROM media WHERE (id % " + protoCount + ")=" + p,
+                        new Object[]{baseSummary, protos[p], fillerSscd, protos[p], baseLocal});
+            }
+            // Plant query at id=1, exact copy at id=15000, visual-similar copy at id=31500
+            sql.execSQL("UPDATE image_search_features SET digest=?,dino_global=?,sscd=?,dino=? WHERE media_id IN(1,15000)",
+                    new Object[]{"sha-planted-exact", queryDino, querySscd, queryDinoFull});
+            sql.execSQL("UPDATE image_search_features SET digest=?,dino_global=?,sscd=?,dino=? WHERE media_id=31500",
+                    new Object[]{"sha-planted-near", nearDino, nearSscd, nearDino});
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+
+        // Open snapshot -> > 30,000 records must automatically build 256-bucket IVF index
+        ImageSearchVectorCache.CacheSnapshot snap = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+        assertNotNull(snap);
+        assertEquals(total, snap.mainCount);
+        assertNotNull("Expected 256-bucket IVF index for > 30,000 vectors", snap.ivf);
+        assertEquals(ImageSearchVectorCache.IVF_BUCKETS, snap.ivf.buckets);
+
+        ImageSearchIndex.Features queryFeat = new ImageSearchIndex.Features(
+                "sha-planted-exact", baseSummary, baseLocal, queryDinoFull, querySscd);
+
+        // Warmup once
+        engine.shortlist(queryFeat, baseFp, fullLibrary, 1L, false, () -> false);
+
+        long t0 = System.nanoTime();
+        List<ImageSearchEngine.Candidate> candidates = engine.shortlist(
+                queryFeat, baseFp, fullLibrary, 1L, false, () -> false);
+        long searchMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        assertFalse(candidates.isEmpty());
+        assertEquals("Planted exact copy must be Rank #1 under IVF", 15000L, candidates.get(0).id());
+        assertTrue(candidates.get(0).exact());
+        boolean foundNear = false;
+        for (ImageSearchEngine.Candidate c : candidates) {
+            if (c.id() == 31500L) {
+                foundNear = true;
+                break;
+            }
+        }
+        assertTrue("Planted visually similar neighbor must be recalled under IVF", foundNear);
+        assertTrue("32k IVF batch scan exceeded 100ms SLA: " + searchMs + "ms", searchMs < 100L);
+    }
 }

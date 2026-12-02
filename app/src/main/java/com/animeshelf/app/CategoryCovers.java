@@ -10,7 +10,7 @@ final class CategoryCovers {
     static String first(android.content.Context context,AppDatabase db,LibraryQuery q){
         DisplayOptions.apply(context,q);
         SmartRule.Sql where=q.where(db);
-        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.uri FROM media m WHERE "+where.where
+        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.uri FROM "+q.from()+" WHERE "+where.where
                 +" ORDER BY "+q.order()+" LIMIT 1",where.args.toArray(new String[0]))){
             return rows.moveToFirst()?rows.getString(0):null;
         }

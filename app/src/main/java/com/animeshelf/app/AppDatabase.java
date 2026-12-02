@@ -14,7 +14,7 @@ import java.util.Map;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 18;
+    static final int DB_VERSION = 19;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -30,6 +30,10 @@ public class AppDatabase extends SQLiteOpenHelper {
         super(context, DB_NAME, null, DB_VERSION);
         this.context=context;
         setWriteAheadLoggingEnabled(true);
+    }
+
+    public Context appContext() {
+        return context;
     }
 
     @Override
@@ -53,6 +57,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     @Override
     public synchronized void close() {
         openedOnce = false;
+        TagSearchIndex.invalidate();
         super.close();
     }
 
@@ -186,6 +191,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<16)TagColors.migrateGroups(db);
         if(oldVersion<17)TagColors.fillMissing(db);
         if(oldVersion<18)LibrarySchema.install(db);
+        if(oldVersion<19)LibrarySchema.install(db);
     }
 
     // ------------------------------------------------------------
@@ -237,6 +243,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         v.put("size", m.size);
         v.put("date_added", m.dateAdded);
         v.put("date_modified", m.dateModified);
+        v.put("effective_time", m.dateTaken > 0 ? m.dateTaken : m.dateModified);
         v.put("width", m.width);
         v.put("height", m.height);
         v.put("is_video", m.video ? 1 : 0);
@@ -267,6 +274,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("size", m.size);
                 u.put("date_added", m.dateAdded);
                 u.put("date_modified", m.dateModified);
+                u.put("effective_time", m.dateTaken > 0 ? m.dateTaken : m.dateModified);
                 u.put("width", m.width);
                 u.put("height", m.height);
                 u.put("is_video", m.video ? 1 : 0);
@@ -677,7 +685,9 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(name==null||name.trim().isEmpty())return -1;String clean=name.trim();
         try(Cursor alias=getReadableDatabase().rawQuery("SELECT tag_id FROM tag_aliases WHERE alias=?",new String[]{clean})){if(alias.moveToFirst())return alias.getLong(0);}
         long id=getWritableDatabase().insertWithOnConflict("tags",null,tagValues(clean,color),SQLiteDatabase.CONFLICT_IGNORE);
-        if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}return id;
+        if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
+        else TagSearchIndex.invalidate();
+        return id;
     }
 
     private static ContentValues tagValues(String name,int color){
@@ -694,7 +704,9 @@ public class AppDatabase extends SQLiteOpenHelper {
         SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
             long id=-1;try(Cursor q=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
             if(id<0)id=sql.insertOrThrow("tags",null,tagValues(clean,0));
-            sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();return id;
+            sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();
+            TagSearchIndex.invalidate();
+            return id;
         }finally{sql.endTransaction();}
     }
     public boolean renameTag(long id, String name) {
@@ -703,12 +715,15 @@ public class AppDatabase extends SQLiteOpenHelper {
             try(Cursor alias=sql.rawQuery("SELECT 1 FROM tag_aliases WHERE alias=? AND tag_id<>?",new String[]{clean,""+id})){if(alias.moveToFirst())return false;}
             ContentValues v=new ContentValues();v.put("name",clean);boolean ok=sql.update("tags",v,"id=?",new String[]{""+id})>0;
             if(ok)sql.execSQL("UPDATE sidecar_jobs SET error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) AND status='PENDING'",new Object[]{id});
-            sql.setTransactionSuccessful();return ok;
+            sql.setTransactionSuccessful();
+            if(ok)TagSearchIndex.invalidate();
+            return ok;
         }catch(Exception error){return false;}finally{sql.endTransaction();}
     }
 
     public void deleteTag(long id) {
         getWritableDatabase().delete("tags","id=?",new String[]{String.valueOf(id)});
+        TagSearchIndex.invalidate();
     }
 
     public void addTagToMedia(long mediaId, long tagId, String source, double confidence) {

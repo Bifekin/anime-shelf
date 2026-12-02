@@ -50,7 +50,7 @@ public final class CategoryOrder {
         Map<String,Integer> rank=new HashMap<>();
         // Root media share a synthetic folder key with uncategorized media, so use the stored relative path.
         try(Cursor rows=db.getReadableDatabase().rawQuery(
-                "SELECT m.volume FROM media m WHERE "+filter.where+" AND COALESCE(m.relative_path,'')='' ORDER BY "+media.order(),
+                "SELECT m.volume FROM "+media.from()+" WHERE "+filter.where+" AND COALESCE(m.relative_path,'')='' ORDER BY "+media.order(),
                 filter.args.toArray(new String[0]))){
             while(!remaining.isEmpty()&&rows.moveToNext()){
                 String root=rows.getString(0)+"|";

@@ -141,4 +141,30 @@ public class GlobalSearchTest {
         assertEquals(Collections.singletonList(tagged),
                 GlobalSearch.snapshot(db, "hatsune", EnumSet.of(GlobalSearch.Category.TAGS)).ids(db));
     }
+
+    @Test
+    public void twoCharCjkBigramsAndTagIndexStayConsistentAcrossRenamesAndDeletes() {
+        long m1 = addMedia("原神_刻晴.png", "Pictures/角色/");
+        long m2 = addMedia("plain_01.png", "Pictures/角色/");
+        long tagId = db.createTag("白毛");
+        db.addTagToMedia(m2, tagId, "MANUAL", 1);
+
+        assertEquals(Integer.valueOf(1), GlobalSearch.summaries(db, "原神").get(GlobalSearch.Category.FILES));
+        assertEquals(Integer.valueOf(1), GlobalSearch.summaries(db, "白毛").get(GlobalSearch.Category.TAGS));
+
+        // Rename media filename via raw SQL and verify dirty trigger refreshes media_bigrams
+        db.getWritableDatabase().execSQL("UPDATE media SET name='初音_壁纸.png' WHERE id=?", new Object[]{m1});
+        assertNull(GlobalSearch.summaries(db, "原神").get(GlobalSearch.Category.FILES));
+        assertEquals(Integer.valueOf(1), GlobalSearch.summaries(db, "初音").get(GlobalSearch.Category.FILES));
+
+        // Rename tag -> old name becomes alias; both old alias and new name must hit in-memory TagSearchIndex
+        assertTrue(db.renameTag(tagId, "银发"));
+        assertEquals(Integer.valueOf(1), GlobalSearch.summaries(db, "白毛").get(GlobalSearch.Category.TAGS));
+        assertEquals(Integer.valueOf(1), GlobalSearch.summaries(db, "银发").get(GlobalSearch.Category.TAGS));
+
+        // Delete tag -> TagSearchIndex invalidates automatically
+        db.deleteTag(tagId);
+        assertNull(GlobalSearch.summaries(db, "银发").get(GlobalSearch.Category.TAGS));
+        assertNull(GlobalSearch.summaries(db, "白毛").get(GlobalSearch.Category.TAGS));
+    }
 }

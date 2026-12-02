@@ -239,15 +239,15 @@ public final class TagBrowser extends LinearLayout {
             List<Models.Tag> visible=sorted;
             Set<Long> ids=terms.keySet();
             if(!query.isEmpty()){
+                Set<Long> indexedMatches=TagSearchIndex.matchingTagIdSet(db.getReadableDatabase(),query);
+                boolean matchUntagged="无标签".contains(query)||"未标注".contains(query);
                 visible=new ArrayList<>();
                 ids=new HashSet<>();
                 for(Models.Tag tag:sorted){
                     if(request!=filterGeneration)return;
-                    for(String term:terms.get(tag.id)){
-                        if(!term.contains(query))continue;
+                    if(tag.id==0?matchUntagged:indexedMatches.contains(tag.id)){
                         visible.add(tag);
                         ids.add(tag.id);
-                        break;
                     }
                 }
             }

@@ -27,11 +27,36 @@ public final class ImageSearchIndex {
 
     public ImageSearchIndex(AppDatabase library) { this.library = library; }
 
+    private static final String REV_KEY = "image_search_rev";
+    private static final String DB_ID_KEY = "image_search_db_id";
+
+    private static boolean hasTable(SQLiteDatabase db, String table) {
+        try (Cursor c = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", new String[]{table})) {
+            return c.moveToFirst();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     static void install(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS image_search_features("
                 +"media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
                 +"version INTEGER NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,"
                 +"width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,summary BLOB,dino_global BLOB,sscd BLOB,dino BLOB,local BLOB)");
+        if (!hasTable(db, "library_settings")) return;
+        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+REV_KEY+"','0')");
+        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+DB_ID_KEY+"',?)",
+                new Object[]{java.util.UUID.randomUUID().toString()});
+        String bump = "INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+REV_KEY+"','0');"
+                +"UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='"+REV_KEY+"';";
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ai AFTER INSERT ON image_search_features BEGIN "+bump+" END");
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_au AFTER UPDATE ON image_search_features BEGIN "+bump+" END");
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ad AFTER DELETE ON image_search_features BEGIN "+bump+" END");
+        if (hasTable(db, "media")) {
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_ad AFTER DELETE ON media WHEN OLD.is_video=0 BEGIN "+bump+" END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_au AFTER UPDATE OF uri,size,date_modified,width,height,deleted,excluded,offline,is_video ON media"
+                    +" WHEN (OLD.is_video=0 OR NEW.is_video=0) AND EXISTS(SELECT 1 FROM image_search_features WHERE media_id=OLD.id) BEGIN "+bump+" END");
+        }
     }
 
     public static final String SIMILAR_RUN="(SELECT active_run FROM similar_image_state WHERE id=1)";
@@ -183,8 +208,9 @@ public final class ImageSearchIndex {
             statement.bindLong(12, item.width);
             statement.bindLong(13, item.height);
             if (taskToken!=null) statement.bindString(14,taskToken);
+            long revBefore = revisionNumber();
             boolean saved = statement.executeInsert() != -1;
-            if (saved) notifyVectorCacheDirty();
+            if (saved) notifyVectorCacheUpsert(library.appContext(), item.id, value, revBefore, revisionNumber());
             return saved;
         }
     }
@@ -223,6 +249,36 @@ public final class ImageSearchIndex {
         if (!BuildConfig.AUTO_TAG) return;
         try { Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
         catch (Throwable ignored) {}
+    }
+
+    private static void notifyVectorCacheUpsert(android.content.Context context, long mediaId, Features value, long revBefore, long revAfter) {
+        if (!BuildConfig.AUTO_TAG) return;
+        try {
+            Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache")
+                    .getDeclaredMethod("onRecordSaved", android.content.Context.class, long.class, Features.class, long.class, long.class)
+                    .invoke(null, context, mediaId, value, revBefore, revAfter);
+        } catch (Throwable ignored) {
+            notifyVectorCacheDirty();
+        }
+    }
+
+    public long revisionNumber() {
+        try (Cursor rows = library.getReadableDatabase().rawQuery(
+                "SELECT value FROM library_settings WHERE key=?", new String[]{REV_KEY})) {
+            if (rows.moveToFirst()) {
+                String val = rows.getString(0);
+                if (val != null) return Long.parseLong(val);
+            }
+        } catch (Exception ignored) {}
+        return -1L;
+    }
+
+    public String databaseId() {
+        try (Cursor rows = library.getReadableDatabase().rawQuery(
+                "SELECT value FROM library_settings WHERE key=?", new String[]{DB_ID_KEY})) {
+            if (rows.moveToFirst()) return rows.getString(0);
+        } catch (Exception ignored) {}
+        return null;
     }
 
     public String activeVectorSignature() {

@@ -306,8 +306,8 @@ public final class ImageSearchEngine {
     public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
                                      long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         if (!crop && ImageSearchVectorCache.isFullLibraryScope(scope)) {
-            java.nio.MappedByteBuffer mapped=ImageSearchVectorCache.openReady(context,index,stop);
-            if (mapped!=null) return shortlistMapped(mapped,query,fingerprint,sourceId,stop);
+            ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
+            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,stop);
         }
         return shortlistDirect(query,fingerprint,scope,sourceId,crop,stop);
     }
@@ -353,83 +353,148 @@ public final class ImageSearchEngine {
         return identical;
     }
 
-    private List<Candidate> shortlistMapped(java.nio.MappedByteBuffer mapped,ImageSearchIndex.Features query,
+    private List<Candidate> shortlistMapped(ImageSearchVectorCache.CacheSnapshot snap,ImageSearchIndex.Features query,
                                             VisualFingerprint fingerprint,long sourceId,BooleanSupplier stop) throws InterruptedException {
-        int total=mapped.getInt(4);
-        long tableOffset=mapped.getLong(16);
+        byte[] qDino=query.dino();
+        float qDinoInv=qDino!=null&&qDino.length>=ImageSearchVectorCache.DINO_BYTES
+                ?VectorSimd.inverseL2Norm(qDino,0,ImageSearchVectorCache.DINO_BYTES):0f;
+        byte[] qSscd=query.sscd();
+        int sscdRegions=qSscd==null?0:qSscd.length/ImageSearchVectorCache.SSCD_BYTES;
+        float[] qSscdInv=new float[sscdRegions];
+        for (int r=0;r<sscdRegions;r++) {
+            qSscdInv[r]=VectorSimd.inverseL2Norm(qSscd,r*ImageSearchVectorCache.SSCD_BYTES,ImageSearchVectorCache.SSCD_BYTES);
+        }
+
+        int[] candidateIndices=snap.ivf!=null
+                ?snap.ivf.selectCandidates(qDino,qDinoInv,ImageSearchVectorCache.IVF_PROBE_BUCKETS)
+                :null;
+        int total=candidateIndices!=null?candidateIndices.length:snap.mainCount;
         long queryDigestHi=ImageSearchVectorCache.digestHash1(query.digest());
         long queryDigestLo=ImageSearchVectorCache.digestHash2(query.digest());
+        VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
+        byte[] qPixels=fingerprint.queryPixels();
+        long[] qHashes=fingerprint.queryHashes();
+        byte[] qPalette=fingerprint.queryPalette();
+        byte[] qBandsFlat=lookup.flatBands();
+        int qPointCount=fingerprint.points.size();
+
         List<Candidate> identical=new ArrayList<>();
         List<Candidate> pixelIdentical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
-        int workers=total<128?1:Math.min(SEARCH_THREADS,4);
-        int chunk=(total+workers-1)/workers;
-        Queue[] semP=new Queue[workers], locP=new Queue[workers], copP=new Queue[workers], hshP=new Queue[workers];
-        @SuppressWarnings("unchecked") List<Candidate>[] idP=new List[workers];
-        @SuppressWarnings("unchecked") List<Candidate>[] pixP=new List[workers];
-        List<Future<?>> futures=new ArrayList<>(workers);
-        try {
-            for (int w=0;w<workers;w++) {
-                final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
-                semP[wi]=new Queue(LIMIT); locP[wi]=new Queue(18); copP[wi]=new Queue(14); hshP[wi]=new Queue(12);
-                idP[wi]=new ArrayList<>();
-                pixP[wi]=new ArrayList<>();
-                if (from>=to) continue;
-                futures.add(SEARCH_POOL.submit(()->{
-                    java.nio.ByteBuffer slice=mapped.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                    VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
-                    byte[] summary=new byte[ImageSearchVectorCache.MAX_SUMMARY_BYTES];
-                    byte[] dino=new byte[ImageSearchVectorCache.DINO_BYTES];
-                    byte[] sscd=new byte[ImageSearchVectorCache.SSCD_BYTES];
-                    for (int idx=from;idx<to;idx++) {
-                        if ((idx&127)==0 && (stop.getAsBoolean()||Thread.currentThread().isInterrupted())) return;
-                        int base=(int)slice.getLong((int)(tableOffset+(long)idx*8L));
-                        long id=slice.getLong(base);
-                        if (id==sourceId) continue;
-                        long dHi=slice.getLong(base+8);
-                        long dLo=slice.getLong(base+16);
-                        if (queryDigestHi!=0L && dHi==queryDigestHi && dLo==queryDigestLo) {
-                            if (idP[wi].size()<LIMIT) idP[wi].add(new Candidate(id,null,true,1,1,5));
-                            continue;
-                        }
-                        int summaryLen=slice.getInt(base+24);
-                        slice.position(base+28);
-                        slice.get(dino,0,dino.length);
-                        slice.get(sscd,0,sscd.length);
-                        if (summaryLen>summary.length) summary=new byte[summaryLen];
-                        slice.get(summary,0,summaryLen);
-                        VisualFingerprint.Similarity f=lookup.compare(summary,summaryLen);
-                        float visual=dino(query.dino(),dino,false), copy=copies(query.sscd(),sscd);
-                        float shape=Math.max(1-f.wholeDistance()/32f,.85f-f.regionDistance()/32f);
-                        float rank=Math.max(0,visual)*.65f+Math.max(0,copy)*.32f+Math.max(0,shape)*.18f
-                                +Math.min(.9f,f.corners())*.24f+f.colors()*.05f+(f.identical()?.3f:0);
-                        Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
-                        if (f.identical()) {
-                            if (pixP[wi].size()<LIMIT) pixP[wi].add(candidate);
-                        }
-                        semP[wi].add(candidate,visual);
-                        locP[wi].add(candidate,f.corners());
-                        copP[wi].add(candidate,copy);
-                        hshP[wi].add(candidate,shape);
+
+        if (total>0) {
+            int workers=total<128?1:Math.min(SEARCH_THREADS,4);
+            int chunk=(total+workers-1)/workers;
+            int[] counts=new int[workers];
+            long[][] wIds=new long[workers][];
+            float[][] wVisual=new float[workers][];
+            float[][] wCopy=new float[workers][];
+            float[][] wRank=new float[workers][];
+            float[][] wColors=new float[workers][];
+            float[][] wCorners=new float[workers][];
+            int[][] wMeta=new int[workers][];
+            List<Future<?>> futures=new ArrayList<>(workers);
+            try {
+                for (int w=0;w<workers;w++) {
+                    final int wi=w, from=w*chunk, to=Math.min(total,from+chunk);
+                    if (from>=to) continue;
+                    wIds[wi]=new long[VectorSimd.MAX_BATCH_RESULTS];
+                    wVisual[wi]=new float[VectorSimd.MAX_BATCH_RESULTS];
+                    wCopy[wi]=new float[VectorSimd.MAX_BATCH_RESULTS];
+                    wRank[wi]=new float[VectorSimd.MAX_BATCH_RESULTS];
+                    wColors[wi]=new float[VectorSimd.MAX_BATCH_RESULTS];
+                    wCorners[wi]=new float[VectorSimd.MAX_BATCH_RESULTS];
+                    wMeta[wi]=new int[VectorSimd.MAX_BATCH_RESULTS];
+                    if (workers==1) {
+                        counts[wi]=VectorSimd.scanAsv2Batch(
+                                snap.mapped,from,to,candidateIndices,
+                                sourceId,snap.skipMainIds,queryDigestHi,queryDigestLo,
+                                qDino,qDinoInv,qSscd,qSscdInv,
+                                qPixels,qHashes,qPalette,qBandsFlat,qPointCount,
+                                wIds[wi],wVisual[wi],wCopy[wi],wRank[wi],wColors[wi],wCorners[wi],wMeta[wi]);
+                    } else {
+                        futures.add(SEARCH_POOL.submit(()->{
+                            if (stop.getAsBoolean()||Thread.currentThread().isInterrupted()) return;
+                            counts[wi]=VectorSimd.scanAsv2Batch(
+                                    snap.mapped,from,to,candidateIndices,
+                                    sourceId,snap.skipMainIds,queryDigestHi,queryDigestLo,
+                                    qDino,qDinoInv,qSscd,qSscdInv,
+                                    qPixels,qHashes,qPalette,qBandsFlat,qPointCount,
+                                    wIds[wi],wVisual[wi],wCopy[wi],wRank[wi],wColors[wi],wCorners[wi],wMeta[wi]);
+                        }));
                     }
-                }));
+                }
+                for (Future<?> f:futures) {
+                    try { f.get(); }
+                    catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+                }
+            } finally {
+                for (Future<?> f:futures) f.cancel(true);
             }
-            for (Future<?> f:futures) {
-                try { f.get(); }
-                catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+            check(stop);
+            for (int w=0;w<workers;w++) {
+                int n=counts[w];
+                for (int i=0;i<n;i++) {
+                    long id=wIds[w][i];
+                    int meta=wMeta[w][i];
+                    if ((meta & VectorSimd.META_EXACT_DIGEST)!=0) {
+                        if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,5));
+                        continue;
+                    }
+                    boolean pixIdent=(meta & VectorSimd.META_PIXEL_IDENTICAL)!=0;
+                    int wholeDist=meta & 0xff;
+                    int regionDist=(meta >>> 8) & 0xff;
+                    VisualFingerprint.Similarity f=new VisualFingerprint.Similarity(
+                            pixIdent,wholeDist,regionDist,wColors[w][i],wCorners[w][i]);
+                    float visual=wVisual[w][i];
+                    float copy=wCopy[w][i];
+                    float rank=wRank[w][i];
+                    float shape=Math.max(1f-wholeDist/32f,0.85f-regionDist/32f);
+                    Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
+                    if (pixIdent && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
+                    semantic.add(candidate,visual);
+                    local.add(candidate,f.corners());
+                    copies.add(candidate,copy);
+                    hash.add(candidate,shape);
+                }
             }
-        } finally {
-            for (Future<?> f:futures) f.cancel(true);
         }
-        check(stop);
-        for (int w=0;w<workers;w++) {
-            for (Candidate c:idP[w]) if (identical.size()<LIMIT) identical.add(c);
-            for (Candidate c:pixP[w]) if (pixelIdentical.size()<LIMIT) pixelIdentical.add(c);
-            for (Entry e:semP[w].heap) semantic.add(e.candidate,e.score);
-            for (Entry e:locP[w].heap) local.add(e.candidate,e.score);
-            for (Entry e:copP[w].heap) copies.add(e.candidate,e.score);
-            for (Entry e:hshP[w].heap) hash.add(e.candidate,e.score);
+
+        // Always scan incremental Delta Log records in full (zero staleness, guaranteed recall).
+        for (ImageSearchVectorCache.DeltaRecord rec:snap.deltaUpserts) {
+            check(stop);
+            if (rec.id==sourceId) continue;
+            if (queryDigestHi!=0L && rec.digestHi==queryDigestHi && rec.digestLo==queryDigestLo) {
+                if (identical.size()<LIMIT) identical.add(new Candidate(rec.id,null,true,1,1,5));
+                continue;
+            }
+            VisualFingerprint.Similarity f=lookup.compare(rec.summary,rec.summary.length);
+            float visual=0f;
+            if (qDinoInv!=0f && rec.dinoInvNorm!=0f) {
+                int dot=VectorSimd.dotInt8Java(qDino,0,rec.dino,0,ImageSearchVectorCache.DINO_BYTES);
+                visual=(float)((double)dot*(double)qDinoInv*(double)rec.dinoInvNorm);
+            }
+            float copy=0f;
+            if (sscdRegions>0 && rec.sscdInvNorm!=0f) {
+                for (int r=0;r<sscdRegions;r++) {
+                    if (qSscdInv[r]==0f) continue;
+                    int dot=VectorSimd.dotInt8Java(qSscd,r*ImageSearchVectorCache.SSCD_BYTES,
+                            rec.sscd,0,ImageSearchVectorCache.SSCD_BYTES);
+                    float s=(float)((double)dot*(double)qSscdInv[r]*(double)rec.sscdInvNorm);
+                    if (s>copy) copy=s;
+                }
+            }
+            float shape=Math.max(1f-f.wholeDistance()/32f,0.85f-f.regionDistance()/32f);
+            float rank=Math.max(0f,visual)*0.65f+Math.max(0f,copy)*0.32f+Math.max(0f,shape)*0.18f
+                    +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(f.identical()?0.3f:0f);
+            Candidate candidate=new Candidate(rec.id,f,false,visual,copy,rank);
+            if (f.identical() && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
+            semantic.add(candidate,visual);
+            local.add(candidate,f.corners());
+            copies.add(candidate,copy);
+            hash.add(candidate,shape);
         }
+
         Set<Long> seen=new HashSet<>();
         for (Candidate c:identical) seen.add(c.id);
         for (Candidate c:pixelIdentical) {

@@ -14,7 +14,7 @@ public final class MediaSections {
     public static boolean chronological(String sort){return Arrays.asList("date","oldest","taken","modified","takenModified").contains(sort);}
     public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path","duplicates",SIMILAR_GROUPS).contains(sort);}
     public static long timestamp(Models.MediaItem item,String sort){switch(sort){case "taken":return item.dateTaken;case "modified":return item.dateModified;case "takenModified":return item.dateTaken>0?item.dateTaken:item.dateModified;default:return item.dateModified;}}
-    static String expression(String sort){switch(sort){case "taken":return "m.date_taken";case "modified":return "m.date_modified";case "takenModified":return "CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";default:return "m.date_modified";}}
+    static String expression(String sort){switch(sort){case "taken":return "m.date_taken";case "modified":return "m.date_modified";case "takenModified":return "m.effective_time";default:return "m.date_modified";}}
     public static String prefix(String name,int chars){if(name==null||name.isEmpty())return "";int end=name.offsetByCodePoints(0,Math.min(Math.max(1,Math.min(8,chars)),name.codePointCount(0,name.length())));return name.substring(0,end).toLowerCase(Locale.ROOT);}
     static int bucket(long size){return size<102400?0:size<1048576?1:size<5242880?2:size<20971520?3:4;}
     public static String key(Models.MediaItem item,String unit,String sort,int chars,SimpleDateFormat format){
