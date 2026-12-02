@@ -43,10 +43,21 @@ public class SettingsLayoutTest {
                 ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(home.get(),"io");
                 io.submit(()->{}).get(5,TimeUnit.SECONDS);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
-                assertEquals("待保存 1",((TextView)home.get().findViewById(R.id.metadataShortcutCount)).getText().toString());
-                home.get().findViewById(R.id.navTabMetadata).performClick();
-                settle();
-                assertEquals("保存全部元数据",Shadows.shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).getTitle());
+                TextView badge=home.get().findViewById(R.id.metadataShortcutCount);
+                assertEquals("1",badge.getText().toString());
+                assertEquals(View.VISIBLE,badge.getVisibility());
+                View shortcut=home.get().findViewById(R.id.navTabMetadata);
+                shortcut.performClick();
+                assertEquals("pending",org.robolectric.util.ReflectionHelpers.getField(home.get(),"filter"));
+                assertTrue(shortcut.isSelected());
+                assertFalse(home.get().findViewById(R.id.navTabAll).isSelected());
+                assertNull(new MetadataWriteBatch(f.context).latest());
+                f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED'");
+                home.get().onFilesChanged();
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                io.submit(()->{}).get(5,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(View.GONE,badge.getVisibility());
             }
             for(String moved:new String[]{"待保存与冲突处理","文件任务与未完成项目","元数据任务","文件任务","恢复未完成的文件操作","核对中断的文件操作"})assertNull(moved,text(a.body,moved));
             ((View)text(a.body,"排除、包含文件夹").getParent()).performClick();
