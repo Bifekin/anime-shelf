@@ -194,7 +194,7 @@ public final class MediaRecyclerAdapter extends ListAdapter<MediaRecyclerAdapter
             loader.load(item, mh.image, MediaAdapter.thumbBucket(cellSide));
         } else {
             mh.image.setTag(null);
-            mh.image.setImageDrawable(new ColorDrawable(MediaAdapter.OFFLINE_PLACEHOLDER_COLOR));
+            mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
         }
         ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames, true);
         if (showFilenames) {

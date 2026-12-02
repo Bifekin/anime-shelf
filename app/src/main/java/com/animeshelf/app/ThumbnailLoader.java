@@ -16,7 +16,6 @@ public final class ThumbnailLoader {
     private static final String FIRST_FRAME_SUFFIX="@first-frame";
     private static final long MIN_DISK_BYTES=256L*1024*1024;
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
-    private static final int PLACEHOLDER_COLOR=0xff202431;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
 
     static ThumbnailLoader INSTANCE;
@@ -213,7 +212,7 @@ public final class ThumbnailLoader {
                 view.setImageBitmap(cached);
                 return;
             }
-            view.setImageDrawable(new ColorDrawable(PLACEHOLDER_COLOR));
+            view.setImageDrawable(new ColorDrawable(view.getContext().getColor(R.color.media_placeholder)));
             Request r=requests.get(key);
             if(r==null){
                 r=new Request(key,uri,size,video);

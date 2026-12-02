@@ -25,7 +25,6 @@ public final class NavigationMenu {
         result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums WHERE parent_id IS NULL"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());return result;
     }
     static final int TILE_LABEL_SP=12;
-    private static final int BACKGROUND=0xff383838, DIVIDER=0xff505050;
     private static final int[] COLLECTIONS=BuildConfig.AUTO_TAG
             ?new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS}
             :new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED};
@@ -48,9 +47,10 @@ public final class NavigationMenu {
             return true;
         });
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        int drawerBackground=activity.getColor(R.color.drawer_bg);
         ScrollView scroll=new ScrollView(activity);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BACKGROUND);
+        scroll.setBackgroundColor(drawerBackground);
         LinearLayout root=TagUi.column(activity);
         root.setPadding(Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,16));
         scroll.addView(root);
@@ -76,7 +76,9 @@ public final class NavigationMenu {
             window.setWindowAnimations(R.style.NavigationSlide);
             window.setBackgroundDrawableResource(android.R.color.transparent);
             window.setGravity(Gravity.START);
-            window.setDimAmount(.5f);
+            window.setDimAmount(Ui.isLight(activity)?.35f:.5f);
+            window.setNavigationBarColor(drawerBackground);
+            Ui.applySystemBarContrast(window,false,android.graphics.Color.luminance(drawerBackground)>0.5f);
         }
         dialog.show();
         if(window!=null)window.setLayout(drawerWidth,-1);
@@ -122,7 +124,7 @@ public final class NavigationMenu {
                                 int selected,Map<Integer,TextView> badges,IntConsumer open){
         divider(activity,root);
         TextView heading=Ui.muted(activity,title);
-        heading.setTextColor(0xffd5d5d5);
+        heading.setTextColor(activity.getColor(R.color.drawer_muted));
         heading.setTextSize(12);
         heading.setAccessibilityHeading(true);
         heading.setPadding(Ui.dp(activity,3),0,0,Ui.dp(activity,7));
@@ -146,7 +148,7 @@ public final class NavigationMenu {
 
     private static void divider(Activity activity,LinearLayout root){
         View line=new View(activity);
-        line.setBackgroundColor(DIVIDER);
+        line.setBackgroundColor(activity.getColor(R.color.drawer_divider));
         LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,Ui.dp(activity,1));
         size.topMargin=Ui.dp(activity,10);
         size.bottomMargin=Ui.dp(activity,9);
@@ -156,7 +158,9 @@ public final class NavigationMenu {
     private static LinearLayout button(Activity activity,int index,int selected,boolean tile,
                                        Map<Integer,TextView> badges,IntConsumer open){
         boolean active=index==selected;
-        int textColor=active?0xffffd54f:0xffeeeeee;
+        int textColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_text);
+        int iconColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_icon);
+        int countColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_muted);
         LinearLayout button=new LinearLayout(activity);
         button.setId(IDS[index]);
         button.setOrientation(tile?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
@@ -174,16 +178,16 @@ public final class NavigationMenu {
         });
 
         GradientDrawable fill=new GradientDrawable();
-        fill.setColor(active?0xff4a4538:0xff424242);
-        fill.setCornerRadius(Ui.dp(activity,6));
-        if(active)fill.setStroke(Ui.dp(activity,1),0xff8a7442);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22ffffff),fill,null));
+        fill.setColor(activity.getColor(active?R.color.drawer_tile_active:R.color.drawer_tile));
+        fill.setCornerRadius(Ui.dp(activity,8));
+        fill.setStroke(Ui.dp(activity,1),activity.getColor(active?R.color.drawer_tile_active_border:R.color.drawer_tile_border));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(activity.getColor(R.color.drawer_ripple)),fill,null));
 
         LinearLayout iconRow=new LinearLayout(activity);
         iconRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon=new ImageView(activity);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[index],active?textColor:0xffd0d0d0));
+        icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[index],iconColor));
         int iconSize=Ui.dp(activity,tile?20:22);
         iconRow.addView(icon,new LinearLayout.LayoutParams(iconSize,iconSize));
         button.addView(iconRow,new LinearLayout.LayoutParams(tile?-1:-2,-2));
@@ -198,7 +202,7 @@ public final class NavigationMenu {
         button.addView(label,labelSize);
 
         TextView count=new TextView(activity);
-        count.setTextColor(active?textColor:0xffc4c4c4);
+        count.setTextColor(countColor);
         count.setTextSize(tile?10:13);
         count.setSingleLine(true);
         count.setEllipsize(android.text.TextUtils.TruncateAt.END);
