@@ -2,6 +2,8 @@ package com.animeshelf.app.rename;
 
 import android.app.*;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
@@ -30,12 +32,21 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     public CheckBox useRegex, ignoreCase;
     public Spinner caseSpinner;
     public TextView livePreview;
+    public ImageButton insertVariableButton;
+    public Button previewButton;
     LinearLayout body;
     Models.MediaItem sampleItem;
+    List<String> sampleTags = Collections.emptyList();
     boolean busy;
 
-    public static final String[] LABELS = {"原文件名", "计数器", "当前日期", "当前时间", "拍摄日期（缺失用修改日期）", "图片宽度", "图片高度", "所属文件夹", "评分", "扩展名"};
-    public static final String[] KEYS = {"{name}", "{n}", "{date}", "{time}", "{takenDate}", "{width}", "{height}", "{folder}", "{rating}", "{ext}"};
+    public static final String[] LABELS = {
+            "原文件名", "元数据标签", "计数器", "当前日期", "当前时间",
+            "拍摄日期（缺失用修改日期）", "图片宽度", "图片高度", "所属文件夹", "评分", "扩展名"
+    };
+    public static final String[] KEYS = {
+            "{name}", "{tags}", "{n}", "{date}", "{time}",
+            "{takenDate}", "{width}", "{height}", "{folder}", "{rating}", "{ext}"
+    };
     public static final String[] CASE_LABELS = {"保持原大小写", "全小写", "全大写", "词首大写"};
     public static final String[] CASE_VALUES = {RenameSpec.CASE_NONE, RenameSpec.CASE_LOWER, RenameSpec.CASE_UPPER, RenameSpec.CASE_TITLE};
 
@@ -55,44 +66,82 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setFitsSystemWindows(true);
         LinearLayout bar = SettingsUi.toolbar(this, "批量重命名 · " + ids.size());
-        ImageButton preview = ToolbarIcons.button(this, "check", "预览重命名", this::preview);
-        ImageButton variables = ToolbarIcons.button(this, "moreHorizontal", "插入变量", this::variables);
+        ImageButton preview = ToolbarIcons.button(this, "check", getString(R.string.rename_preview_action), this::preview);
         preview.setImageDrawable(new ToolbarIcons.Icon("check", Color.WHITE));
-        variables.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal", Color.WHITE));
         bar.addView(preview);
-        bar.addView(variables);
         page.addView(bar);
 
         ScrollView scroll = new ScrollView(this);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 24));
+        body.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 24));
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        // 1. Live preview card
+        LinearLayout previewCard = card(true);
+        TextView previewTitle = Ui.title(this, "实时示例预览", 13);
+        previewTitle.setTextColor(getColor(R.color.accent));
+        previewCard.addView(previewTitle);
         livePreview = new TextView(this);
         livePreview.setTextSize(13);
         livePreview.setTextColor(getColor(R.color.text));
-        livePreview.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(getColor(R.color.surface));
-        cardBg.setCornerRadius(Ui.dp(this, 8));
-        cardBg.setStroke(Ui.dp(this, 1), getColor(R.color.line));
-        livePreview.setBackground(cardBg);
+        livePreview.setLineSpacing(Ui.dp(this, 3), 1f);
+        livePreview.setPadding(0, Ui.dp(this, 6), 0, 0);
         livePreview.setText("示例预览：加载中…");
-        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(-1, -2);
-        previewLp.bottomMargin = Ui.dp(this, 12);
-        body.addView(livePreview, previewLp);
+        previewCard.addView(livePreview);
+        body.addView(previewCard, cardLp());
 
-        pattern = RenameDialog.field(this, body, "名称模板（保留原扩展名）", state == null ? "{name}" : state.getString("pattern"), false);
-        SettingsUi.divider(body);
-        start = RenameDialog.field(this, body, "计数起点", state == null ? "1" : state.getString("start"), true);
-        step = RenameDialog.field(this, body, "计数步长", state == null ? "1" : state.getString("step"), true);
-        digits = RenameDialog.field(this, body, "补零位数（0–12）", state == null ? "4" : state.getString("digits"), true);
+        // 2. Pattern card with right-side "+" variable button
+        LinearLayout patternCard = card(false);
+        patternCard.addView(cardHeading("名称模板（保留原扩展名）"));
+        LinearLayout patternRow = new LinearLayout(this);
+        patternRow.setOrientation(LinearLayout.HORIZONTAL);
+        patternRow.setGravity(Gravity.CENTER_VERTICAL);
+        pattern = createInput(state == null ? "{name}" : state.getString("pattern"), false);
+        pattern.setHint("例如：{name}_{tags}_{n}");
+        pattern.setHintTextColor(getColor(R.color.muted));
+        patternRow.addView(pattern, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1));
 
-        SettingsUi.divider(body);
-        find = RenameDialog.field(this, body, "查找替换 · 查找内容（可选）", state == null ? "" : state.getString("find", ""), false);
-        replace = RenameDialog.field(this, body, "替换为（正则支持 $1 分组）", state == null ? "" : state.getString("replace", ""), false);
+        insertVariableButton = ToolbarIcons.button(this, "add", getString(R.string.rename_insert_variable), this::variables);
+        insertVariableButton.setImageDrawable(new ToolbarIcons.Icon("add", getColor(R.color.accent)));
+        GradientDrawable addBg = new GradientDrawable();
+        addBg.setColor(getColor(R.color.surface2));
+        addBg.setCornerRadius(Ui.dp(this, 10));
+        addBg.setStroke(Ui.dp(this, 1), getColor(R.color.accent));
+        insertVariableButton.setBackground(addBg);
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46));
+        addLp.leftMargin = Ui.dp(this, 8);
+        patternRow.addView(insertVariableButton, addLp);
+        patternCard.addView(patternRow, topMarginLp(6));
+
+        TextView patternHint = Ui.muted(this, "点击右侧 + 插入命名变量（支持元数据标签 {tags}、计数器 {n}、日期等）");
+        patternHint.setTextSize(12);
+        patternHint.setPadding(0, Ui.dp(this, 6), 0, 0);
+        patternCard.addView(patternHint);
+        body.addView(patternCard, cardLp());
+
+        // 3. Counter settings card (3-column compact layout)
+        LinearLayout counterCard = card(false);
+        counterCard.addView(cardHeading("计数器设置"));
+        LinearLayout counterRow = new LinearLayout(this);
+        counterRow.setOrientation(LinearLayout.HORIZONTAL);
+        start = compactField(counterRow, "起点", state == null ? "1" : state.getString("start"), true, 0);
+        step = compactField(counterRow, "步长", state == null ? "1" : state.getString("step"), true, 8);
+        digits = compactField(counterRow, "补零(0–12)", state == null ? "4" : state.getString("digits"), true, 8);
+        counterCard.addView(counterRow, topMarginLp(6));
+        body.addView(counterCard, cardLp());
+
+        // 4. Find / replace and case conversion card
+        LinearLayout transformCard = card(false);
+        transformCard.addView(cardHeading("查找替换与大小写"));
+        transformCard.addView(fieldLabel("查找内容（可选）"), topMarginLp(6));
+        find = createInput(state == null ? "" : state.getString("find", ""), false);
+        transformCard.addView(find, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+
+        transformCard.addView(fieldLabel("替换为（正则支持 $1 分组）"), topMarginLp(8));
+        replace = createInput(state == null ? "" : state.getString("replace", ""), false);
+        transformCard.addView(replace, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
 
         LinearLayout flagsRow = new LinearLayout(this);
         flagsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -107,17 +156,30 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         ignoreCase.setChecked(state != null && state.getBoolean("ignoreCase", false));
         flagsRow.addView(useRegex, new LinearLayout.LayoutParams(0, -2, 1));
         flagsRow.addView(ignoreCase, new LinearLayout.LayoutParams(0, -2, 1));
-        body.addView(flagsRow, new LinearLayout.LayoutParams(-1, -2));
+        transformCard.addView(flagsRow, topMarginLp(6));
 
-        TextView caseLabel = Ui.muted(this, "大小写转换");
-        caseLabel.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4));
-        body.addView(caseLabel);
+        transformCard.addView(fieldLabel("大小写转换"), topMarginLp(8));
         caseSpinner = DisplayOptions.choices(this, CASE_LABELS);
         int savedCase = state == null ? 0 : Math.max(0, Math.min(CASE_VALUES.length - 1, state.getInt("caseIndex", 0)));
         caseSpinner.setSelection(savedCase);
-        body.addView(caseSpinner, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+        transformCard.addView(caseSpinner, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+        body.addView(transformCard, cardLp());
 
-        body.addView(SettingsUi.note(this, "例如：作品_{n}_{name}，并可链式配合正则查找替换与大小写转换。右上角可插入变量；点击确认先检查全部目标名称与冲突，预览后才执行，图片及关联 XMP 一起重命名。"));
+        // Primary bottom action button
+        previewButton = Ui.button(this, getString(R.string.rename_preview_action));
+        previewButton.setTextColor(Color.WHITE);
+        previewButton.setTextSize(15);
+        previewButton.setTypeface(previewButton.getTypeface(), Typeface.BOLD);
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(getColor(R.color.toolbar));
+        btnBg.setCornerRadius(Ui.dp(this, 10));
+        previewButton.setBackground(btnBg);
+        previewButton.setOnClickListener(v -> preview());
+        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 46));
+        ctaLp.topMargin = Ui.dp(this, 4);
+        body.addView(previewButton, ctaLp);
+
+        body.addView(SettingsUi.note(this, "例如：作品_{n}_{tags} 或 {name}_{tags}。点击预览将先检查全部目标名称与冲突，确认后图片及关联 XMP 一起重命名。"));
         setContentView(page);
         Ui.blueChrome(this, page);
 
@@ -141,13 +203,81 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
 
         long firstId = ids.get(0);
         TaskUi.worker.execute(() -> {
-            Models.MediaItem item = AppDatabase.get(this).getMedia(firstId);
+            AppDatabase db = AppDatabase.get(this);
+            Models.MediaItem item = db.getMedia(firstId);
+            List<String> tagNames = new ArrayList<>();
+            if (item != null) {
+                for (Models.Tag t : db.getTagsForMedia(firstId)) {
+                    if (t != null && t.name != null && !t.name.trim().isEmpty()) {
+                        tagNames.add(t.name.trim());
+                    }
+                }
+            }
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 sampleItem = item;
+                sampleTags = tagNames;
                 updateLivePreview();
             });
         });
+    }
+
+    private LinearLayout card(boolean accentBorder) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(R.color.surface));
+        bg.setCornerRadius(Ui.dp(this, 12));
+        bg.setStroke(Ui.dp(this, 1), getColor(accentBorder ? R.color.accent : R.color.line));
+        box.setBackground(bg);
+        return box;
+    }
+
+    private LinearLayout.LayoutParams cardLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = Ui.dp(this, 12);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams topMarginLp(int dp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = Ui.dp(this, dp);
+        return lp;
+    }
+
+    private TextView cardHeading(String text) {
+        TextView tv = Ui.title(this, text, 14);
+        tv.setTextColor(getColor(R.color.text));
+        return tv;
+    }
+
+    private TextView fieldLabel(String text) {
+        TextView tv = Ui.muted(this, text);
+        tv.setTextSize(12);
+        return tv;
+    }
+
+    private EditText createInput(String value, boolean numeric) {
+        EditText input = new EditText(this);
+        input.setTextColor(getColor(R.color.text));
+        input.setTextSize(14);
+        input.setSingleLine(true);
+        input.setText(value == null ? "" : value);
+        if (numeric) input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        return input;
+    }
+
+    private EditText compactField(LinearLayout row, String label, String value, boolean numeric, int leftMarginDp) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(fieldLabel(label));
+        EditText input = createInput(value, numeric);
+        col.addView(input, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        if (leftMarginDp > 0) lp.leftMargin = Ui.dp(this, leftMarginDp);
+        row.addView(col, lp);
+        return input;
     }
 
     public RenameSpec buildSpec() {
@@ -179,9 +309,18 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
             return;
         }
         try {
-            String next = buildSpec().name(sampleItem, 0);
+            String next = buildSpec().name(sampleItem, 0, sampleTags);
             livePreview.setTextColor(getColor(R.color.text));
-            livePreview.setText("示例预览：\n" + sampleItem.name + "\n→ " + next + (next.equals(sampleItem.name) ? "（不变）" : ""));
+            StringBuilder sb = new StringBuilder();
+            sb.append("原：").append(sampleItem.name).append('\n');
+            sb.append("新：").append(next);
+            if (next.equals(sampleItem.name)) sb.append("（不变）");
+            if (!sampleTags.isEmpty()) {
+                sb.append("\n首项标签（").append(sampleTags.size()).append("）：")
+                        .append(String.join("、", sampleTags.subList(0, Math.min(4, sampleTags.size()))));
+                if (sampleTags.size() > 4) sb.append("…");
+            }
+            livePreview.setText(sb.toString());
         } catch (IllegalArgumentException e) {
             livePreview.setTextColor(getColor(R.color.accent));
             livePreview.setText("规则提示：" + e.getMessage());
@@ -189,10 +328,14 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     }
 
     void variables() {
-        PopupMenu menu = new PopupMenu(this, pattern);
-        for (int n = 0; n < LABELS.length; n++) menu.getMenu().add(0, n, n, LABELS[n]);
+        View anchor = insertVariableButton != null ? insertVariableButton : pattern;
+        PopupMenu menu = new PopupMenu(this, anchor);
+        for (int n = 0; n < LABELS.length; n++) {
+            menu.getMenu().add(0, n, n, LABELS[n] + "  " + KEYS[n]);
+        }
         menu.setOnMenuItemClickListener(item -> {
-            pattern.getText().insert(Math.max(0, pattern.getSelectionStart()), KEYS[item.getItemId()]);
+            int pos = Math.max(0, pattern.getSelectionStart());
+            pattern.getText().insert(pos, KEYS[item.getItemId()]);
             return true;
         });
         menu.show();
@@ -214,21 +357,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
                 runOnUiThread(() -> {
                     busy = false;
                     if (isDestroyed()) return;
-                    String[] rows = new String[Math.min(100, plan.entries.size())];
-                    for (int n = 0; n < rows.length; n++) {
-                        RenamePlan.Entry e = plan.entries.get(n);
-                        rows[n] = e.before + "\n→ " + e.after + (e.changed ? "" : "（不变）");
-                    }
-                    DisplayOptions.plain(new AlertDialog.Builder(this)
-                            .setTitle("重命名预览 · " + plan.entries.size() + " 张" + (plan.entries.size() > 100 ? "（显示前100项）" : ""))
-                            .setItems(rows, null)
-                            .setPositiveButton("确认重命名", (d, n) -> FileWorkUi.submit(this, "重命名",
-                                    () -> FileJobs.get(this).createRename(plan), () -> {
-                                        setResult(RESULT_OK);
-                                        finish();
-                                    }))
-                            .setNegativeButton("取消", null)
-                            .show());
+                    showPreviewDialog(plan);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -237,6 +366,138 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
                 });
             }
         });
+    }
+
+    private void showPreviewDialog(RenamePlan plan) {
+        int changedCount = 0;
+        for (RenamePlan.Entry e : plan.entries) {
+            if (e.changed) changedCount++;
+        }
+        int unchangedCount = plan.entries.size() - changedCount;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        TextView summaryBar = new TextView(this);
+        summaryBar.setText("共 " + plan.entries.size() + " 项 · 将修改 " + changedCount + " 项 · 不变 " + unchangedCount + " 项");
+        summaryBar.setTextSize(12);
+        summaryBar.setTextColor(getColor(R.color.muted));
+        summaryBar.setBackgroundColor(getColor(R.color.surface));
+        summaryBar.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), Ui.dp(this, 8));
+        container.addView(summaryBar, new LinearLayout.LayoutParams(-1, -2));
+
+        View topLine = new View(this);
+        topLine.setBackgroundColor(getColor(R.color.line));
+        container.addView(topLine, new LinearLayout.LayoutParams(-1, Ui.dp(this, 1)));
+
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(getColor(R.color.line)));
+        list.setDividerHeight(Ui.dp(this, 1));
+        list.setSelector(android.R.color.transparent);
+        list.setAdapter(new PreviewAdapter(plan.entries));
+        int maxListHeight = Math.min(Ui.dp(this, 400),
+                Math.max(Ui.dp(this, 220), getResources().getDisplayMetrics().heightPixels * 52 / 100));
+        container.addView(list, new LinearLayout.LayoutParams(-1,
+                plan.entries.size() <= 4 ? ViewGroup.LayoutParams.WRAP_CONTENT : maxListHeight));
+
+        DisplayOptions.plain(new AlertDialog.Builder(this)
+                .setTitle("重命名预览 · " + plan.entries.size() + " 张")
+                .setView(container)
+                .setPositiveButton("确认重命名", (d, n) -> FileWorkUi.submit(this, "重命名",
+                        () -> FileJobs.get(this).createRename(plan), () -> {
+                            setResult(RESULT_OK);
+                            finish();
+                        }))
+                .setNegativeButton("取消", null)
+                .show());
+    }
+
+    private final class PreviewAdapter extends BaseAdapter {
+        private final List<RenamePlan.Entry> items;
+
+        PreviewAdapter(List<RenamePlan.Entry> items) {
+            this.items = items;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public RenamePlan.Entry getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return items.get(position).id; }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            PreviewHolder holder;
+            if (convertView == null) {
+                LinearLayout row = new LinearLayout(BatchRenameActivity.this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(Ui.dp(BatchRenameActivity.this, 20), Ui.dp(BatchRenameActivity.this, 10),
+                        Ui.dp(BatchRenameActivity.this, 20), Ui.dp(BatchRenameActivity.this, 10));
+
+                LinearLayout header = new LinearLayout(BatchRenameActivity.this);
+                header.setOrientation(LinearLayout.HORIZONTAL);
+                header.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView indexBadge = new TextView(BatchRenameActivity.this);
+                indexBadge.setTextSize(11);
+                indexBadge.setTypeface(indexBadge.getTypeface(), Typeface.BOLD);
+                indexBadge.setTextColor(getColor(R.color.muted));
+                header.addView(indexBadge);
+
+                TextView statusBadge = new TextView(BatchRenameActivity.this);
+                statusBadge.setTextSize(11);
+                statusBadge.setPadding(Ui.dp(BatchRenameActivity.this, 6), Ui.dp(BatchRenameActivity.this, 1),
+                        Ui.dp(BatchRenameActivity.this, 6), Ui.dp(BatchRenameActivity.this, 1));
+                LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-2, -2);
+                statusLp.leftMargin = Ui.dp(BatchRenameActivity.this, 8);
+                header.addView(statusBadge, statusLp);
+                row.addView(header);
+
+                TextView beforeText = new TextView(BatchRenameActivity.this);
+                beforeText.setTextSize(12);
+                beforeText.setTextColor(getColor(R.color.muted));
+                beforeText.setPadding(0, Ui.dp(BatchRenameActivity.this, 4), 0, 0);
+                row.addView(beforeText);
+
+                TextView afterText = new TextView(BatchRenameActivity.this);
+                afterText.setTextSize(13.5f);
+                afterText.setPadding(0, Ui.dp(BatchRenameActivity.this, 2), 0, 0);
+                row.addView(afterText);
+
+                holder = new PreviewHolder(indexBadge, statusBadge, beforeText, afterText);
+                row.setTag(holder);
+                convertView = row;
+            } else {
+                holder = (PreviewHolder) convertView.getTag();
+            }
+
+            RenamePlan.Entry entry = items.get(position);
+            holder.indexBadge.setText("#" + (position + 1));
+            holder.beforeText.setText("原：" + entry.before);
+            holder.afterText.setText("新：" + entry.after);
+            if (entry.changed) {
+                holder.statusBadge.setText("修改");
+                holder.statusBadge.setTextColor(getColor(R.color.accent));
+                Ui.bg(holder.statusBadge, Ui.alpha(getColor(R.color.accent), 32), 6);
+                holder.afterText.setTextColor(getColor(R.color.text));
+                holder.afterText.setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                holder.statusBadge.setText("不变");
+                holder.statusBadge.setTextColor(getColor(R.color.muted));
+                Ui.bg(holder.statusBadge, getColor(R.color.surface2), 6);
+                holder.afterText.setTextColor(getColor(R.color.muted));
+                holder.afterText.setTypeface(Typeface.DEFAULT);
+            }
+            return convertView;
+        }
+    }
+
+    private static final class PreviewHolder {
+        final TextView indexBadge, statusBadge, beforeText, afterText;
+        PreviewHolder(TextView indexBadge, TextView statusBadge, TextView beforeText, TextView afterText) {
+            this.indexBadge = indexBadge;
+            this.statusBadge = statusBadge;
+            this.beforeText = beforeText;
+            this.afterText = afterText;
+        }
     }
 
     @Override

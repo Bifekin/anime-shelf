@@ -40,6 +40,32 @@ final class ModelRecommendationArchive {
         }
         return false;
     }
+
+    /** Returns {estimatedBytes, recordCount} across all local model recommendation tables. */
+    static long[] cacheStats(SQLiteDatabase db){
+        if(db==null)return new long[]{0L,0L};
+        long bytes=0L, count=0L;
+        for(AssistEngine engine:AssistEngine.values()){
+            boolean exists;
+            try(Cursor table=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    new String[]{engine.table})){
+                exists=table.moveToFirst();
+            }catch(Exception ignored){
+                exists=false;
+            }
+            if(!exists)continue;
+            try(Cursor row=db.rawQuery(
+                    "SELECT COUNT(*),COALESCE(SUM(COALESCE(length(scores),0)+COALESCE(length(digest),0)),0) FROM "+engine.table,
+                    null)){
+                if(row.moveToFirst()){
+                    count+=row.getLong(0);
+                    bytes+=row.getLong(1);
+                }
+            }catch(Exception ignored){}
+        }
+        return new long[]{bytes,count};
+    }
+
     private static String portableRows(AssistEngine engine){
         return " FROM "+engine.table+" w JOIN media m ON m.id=w.media_id WHERE m.deleted=0 AND m.is_video=0"
                 +" AND w.model='"+engine.id+"' AND (("+AssistStore.revision(engine)+") OR w.uri='"+PENDING+"')"

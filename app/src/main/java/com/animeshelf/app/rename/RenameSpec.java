@@ -93,7 +93,40 @@ public final class RenameSpec {
         }
     }
 
+    public boolean usesTags() {
+        return pattern != null && (pattern.contains("{tags}")
+                || pattern.contains("{#tags#}")
+                || pattern.contains("{metadata:tags}")
+                || pattern.contains("{#metadata:tags#}"));
+    }
+
+    private static List<String> sanitizeTags(List<String> rawTags) {
+        if (rawTags == null || rawTags.isEmpty()) return Collections.emptyList();
+        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        for (String tag : rawTags) {
+            if (tag == null) continue;
+            String normalized = tag.trim().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", "_");
+            if (!normalized.isEmpty()) clean.add(normalized);
+        }
+        return new ArrayList<>(clean);
+    }
+
+    private static String joinTags(List<String> cleanTags, int limit) {
+        if (cleanTags == null || cleanTags.isEmpty() || limit <= 0) return "";
+        int count = Math.min(limit, cleanTags.size());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb.append('_');
+            sb.append(cleanTags.get(i));
+        }
+        return sb.toString();
+    }
+
     public String name(Models.MediaItem m, int index) {
+        return name(m, index, null);
+    }
+
+    public String name(Models.MediaItem m, int index, List<String> tags) {
         int dot = m.name.lastIndexOf('.');
         String extension = dot > 0 ? m.name.substring(dot) : "";
         if (literalStem != null) {
@@ -115,6 +148,7 @@ public final class RenameSpec {
         }
         String count = Long.toString(number);
         while (count.length() < digits) count = "0" + count;
+        List<String> cleanTags = sanitizeTags(tags);
         Map<String, String> values = new HashMap<>();
         values.put("name", SidecarManager.baseName(m.name));
         values.put("n", count);
@@ -135,6 +169,31 @@ public final class RenameSpec {
             values.put("taken" + Character.toUpperCase(field[0].charAt(0)) + field[0].substring(1), date(taken, field[1]));
         }
         if (pattern == null || pattern.isEmpty()) throw new IllegalArgumentException("请输入名称模板");
+        String joinedTags = joinTags(cleanTags, cleanTags.size());
+        values.put("tags", joinedTags);
+        values.put("metadata:tags", joinedTags);
+        String result = evaluatePattern(values, extension);
+        if (result.getBytes(StandardCharsets.UTF_8).length > 255 && usesTags() && !cleanTags.isEmpty()) {
+            for (int limit = cleanTags.size() - 1; limit >= 0; limit--) {
+                String shorter = joinTags(cleanTags, limit);
+                values.put("tags", shorter);
+                values.put("metadata:tags", shorter);
+                try {
+                    String candidate = evaluatePattern(values, extension);
+                    if (candidate.getBytes(StandardCharsets.UTF_8).length <= 255) {
+                        return candidate;
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    break;
+                }
+            }
+        }
+        if (result.getBytes(StandardCharsets.UTF_8).length > 255)
+            throw new IllegalArgumentException("文件名超过 255 字节，请缩短模板");
+        return result;
+    }
+
+    private String evaluatePattern(Map<String, String> values, String extension) {
         Matcher matcher = Pattern.compile("\\{([^{}]+)\\}").matcher(pattern);
         StringBuffer output = new StringBuffer();
         int end = 0;
@@ -165,9 +224,6 @@ public final class RenameSpec {
         if (stem.trim().isEmpty() || stem.equals(".") || stem.equals("..")
                 || stem.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*"))
             throw new IllegalArgumentException("模板产生无效文件名");
-        String result = stem + extension;
-        if (result.getBytes(StandardCharsets.UTF_8).length > 255)
-            throw new IllegalArgumentException("文件名超过 255 字节，请缩短模板");
-        return result;
+        return stem + extension;
     }
 }

@@ -83,7 +83,7 @@ public final class Ui {
 
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
         LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
-        Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back,new LinearLayout.LayoutParams(dp(a,48),-1));
+        Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));back.setLayoutParams(new LinearLayout.LayoutParams(dp(a,48),dp(a,48)));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back);
         TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
     }
@@ -95,10 +95,10 @@ public final class Ui {
     public static void setVectorIcon(TextView view,int drawableRes,int sizeDp,int tintColor){
         if(view==null)return;
         android.graphics.drawable.Drawable icon=view.getContext().getDrawable(drawableRes);
+        int size=dp(view.getContext(),sizeDp);
         if(icon!=null){
             icon=icon.mutate();
             icon.setTint(tintColor);
-            int size=dp(view.getContext(),sizeDp);
             icon.setBounds(0,0,size,size);
         }
         view.setText("");
@@ -107,10 +107,35 @@ public final class Ui {
         view.setGravity(Gravity.CENTER);
         view.setCompoundDrawablePadding(0);
         view.setCompoundDrawablesRelative(null,icon,null,null);
+        centerVectorIconVertically(view,size);
+        Object existing=view.getTag(R.drawable.ic_nav_menu);
+        if(existing instanceof View.OnLayoutChangeListener){
+            view.removeOnLayoutChangeListener((View.OnLayoutChangeListener)existing);
+        }
+        View.OnLayoutChangeListener listener=(v,l,t,r,b,ol,ot,or,ob)->centerVectorIconVertically(v,size);
+        view.setTag(R.drawable.ic_nav_menu,listener);
+        view.addOnLayoutChangeListener(listener);
+    }
+
+    private static void centerVectorIconVertically(View view,int iconSizePx){
+        int height=view.getHeight();
+        if(height<=0&&view.getLayoutParams()!=null&&view.getLayoutParams().height>0){
+            height=view.getLayoutParams().height;
+        }
+        if(height<=0)height=dp(view.getContext(),48);
+        int top=Math.max(0,(height-iconSizePx)/2);
+        if(view.getPaddingLeft()!=0||view.getPaddingTop()!=top||view.getPaddingRight()!=0||view.getPaddingBottom()!=0){
+            view.setPadding(0,top,0,0);
+        }
     }
 
     public static void clearVectorIcon(TextView view){
         if(view==null)return;
+        Object existing=view.getTag(R.drawable.ic_nav_menu);
+        if(existing instanceof View.OnLayoutChangeListener){
+            view.removeOnLayoutChangeListener((View.OnLayoutChangeListener)existing);
+            view.setTag(R.drawable.ic_nav_menu,null);
+        }
         view.setCompoundDrawablesRelative(null,null,null,null);
         view.setIncludeFontPadding(true);
     }

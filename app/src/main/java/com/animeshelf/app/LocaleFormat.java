@@ -15,7 +15,50 @@ import java.util.Locale;
  * across Simplified Chinese, English, and Japanese locales.
  */
 public final class LocaleFormat {
+    public static final String PREF_LANGUAGE = "language";
+    public static final String LANG_SYSTEM = "system";
+    public static final String LANG_ZH = "zh";
+    public static final String LANG_EN = "en";
+    public static final String LANG_JA = "ja";
+    public static final String[] LANGUAGE_CODES = {LANG_SYSTEM, LANG_ZH, LANG_EN, LANG_JA};
+
     private LocaleFormat() {}
+
+    public static String selectedLanguage(Context context) {
+        if (context == null) return LANG_SYSTEM;
+        String code = context.getSharedPreferences("display", 0).getString(PREF_LANGUAGE, LANG_SYSTEM);
+        if (LANG_ZH.equals(code) || LANG_EN.equals(code) || LANG_JA.equals(code)) return code;
+        return LANG_SYSTEM;
+    }
+
+    public static void saveLanguage(Context context, String code) {
+        if (context == null) return;
+        String normalized = (LANG_ZH.equals(code) || LANG_EN.equals(code) || LANG_JA.equals(code))
+                ? code : LANG_SYSTEM;
+        context.getSharedPreferences("display", 0).edit().putString(PREF_LANGUAGE, normalized).apply();
+    }
+
+    public static Locale preferredLocale(Context context) {
+        String code = selectedLanguage(context);
+        if (LANG_ZH.equals(code)) return Locale.SIMPLIFIED_CHINESE;
+        if (LANG_EN.equals(code)) return Locale.ENGLISH;
+        if (LANG_JA.equals(code)) return Locale.JAPANESE;
+        return null;
+    }
+
+    public static void applyLanguage(Context base, Configuration configuration) {
+        Locale preferred = preferredLocale(base);
+        if (preferred != null && configuration != null) {
+            configuration.setLocale(preferred);
+        }
+    }
+
+    public static String languageLabel(Context context, String code) {
+        if (LANG_ZH.equals(code)) return context.getString(R.string.settings_language_zh);
+        if (LANG_EN.equals(code)) return context.getString(R.string.settings_language_en);
+        if (LANG_JA.equals(code)) return context.getString(R.string.settings_language_ja);
+        return context.getString(R.string.settings_language_system);
+    }
 
     public static Locale localeOf(Context context) {
         if (context == null) return Locale.getDefault();
