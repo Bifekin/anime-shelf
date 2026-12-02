@@ -44,6 +44,10 @@ public final class VisualFingerprint {
     final byte[] pixels;
     public final List<Point> points;
 
+    public byte[] queryPixels() { return pixels; }
+    public long[] queryHashes() { return hashes; }
+    public byte[] queryPalette() { return palette; }
+
     public VisualFingerprint(byte[] summary, byte[] local) {
         ByteBuffer in=ByteBuffer.wrap(summary);
         pixels=new byte[32];
@@ -215,13 +219,17 @@ public final class VisualFingerprint {
     public record Similarity(boolean identical, int wholeDistance, int regionDistance, float colors, float corners) {}
 
     public final class Lookup {
-        private final byte[][] bands = new byte[BANDS][BAND_SIZE];
+        private final byte[] bands = new byte[BANDS * BAND_SIZE];
 
         public Lookup() {
             for (Point point : points) for (int band = 0; band < BANDS; band++) {
-                int key = point.band(band);
-                if (bands[band][key] < 4) bands[band][key]++;
+                int idx = (band << 16) | point.band(band);
+                if (bands[idx] < 4) bands[idx]++;
             }
+        }
+
+        public byte[] flatBands() {
+            return bands;
         }
 
         public Similarity compare(byte[] summary) {
@@ -253,7 +261,7 @@ public final class VisualFingerprint {
             while (in.hasRemaining()) {
                 int hits = 0;
                 for (int band = 0; band < BANDS; band++) {
-                    int count = bands[band][in.getShort() & 65535];
+                    int count = bands[(band << 16) | (in.getShort() & 65535)];
                     if (count == 1 || count == 2) hits++;
                 }
                 if (hits > 0) votes += hits == 1 ? 1 : 2.5f * hits;

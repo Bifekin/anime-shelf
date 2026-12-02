@@ -109,7 +109,7 @@ public final class LibraryQuery {
         String ftsFile=db!=null&&hasFilename?GlobalSearch.ftsTrigramQuery(filename):null;
         boolean ftsReady=db!=null&&(ftsText!=null||ftsFile!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
         if(hasText){
-            SmartRule.Sql textFilter=textFilterSql(trimmedText,ftsReady?ftsText:null);
+            SmartRule.Sql textFilter=textFilterSql(db,trimmedText,ftsReady?ftsText:null);
             w+=" AND "+textFilter.where;
             a.addAll(textFilter.args);
         }
@@ -118,7 +118,13 @@ public final class LibraryQuery {
                 w+=" AND m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name LIKE ? ESCAPE '\\'";
                 a.add(ftsFile);
             }else{
-                w+=" AND m.name LIKE ? ESCAPE '\\'";
+                String fileBigram=db!=null?GlobalSearch.cjkBigramQuery(filename):null;
+                if(fileBigram!=null&&GlobalSearch.ensureBigramsSynced(db)){
+                    w+=" AND m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND m.name LIKE ? ESCAPE '\\'";
+                    a.add(fileBigram);
+                }else{
+                    w+=" AND m.name LIKE ? ESCAPE '\\'";
+                }
             }
             a.add("%"+escape(filename)+"%");
         }
@@ -126,51 +132,218 @@ public final class LibraryQuery {
     }
 
     static SmartRule.Sql textFilterSql(String trimmedText,String ftsText){
-        String pattern="%"+escape(trimmedText)+"%";
-        if(ftsText!=null){
-            String clause="m.id IN("
-                    +"SELECT f.rowid FROM media_fts f JOIN media fm ON fm.id=f.rowid"
-                    +" WHERE media_fts MATCH ? AND (fm.name LIKE ? ESCAPE '\\' OR fm.relative_path LIKE ? ESCAPE '\\')"
-                    +" UNION "
-                    +"SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE t.name LIKE ? ESCAPE '\\'"
-                    +" UNION "
-                    +"SELECT mt.media_id FROM media_tags mt JOIN tag_aliases ta ON ta.tag_id=mt.tag_id WHERE ta.alias LIKE ? ESCAPE '\\'"
-                    +")";
-            return new SmartRule.Sql(clause,Arrays.asList(ftsText,pattern,pattern,pattern,pattern));
-        }
-        String clause="(m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR m.id IN("
-                +"SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE t.name LIKE ? ESCAPE '\\'"
-                +" UNION "
-                +"SELECT mt.media_id FROM media_tags mt JOIN tag_aliases ta ON ta.tag_id=mt.tag_id WHERE ta.alias LIKE ? ESCAPE '\\'"
-                +"))";
-        return new SmartRule.Sql(clause,Arrays.asList(pattern,pattern,pattern,pattern));
+        return textFilterSql(null,trimmedText,ftsText);
     }
+
+    private static SmartRule.Sql textFilterSql(AppDatabase db,String trimmedText,String ftsText){
+        String pattern="%"+escape(trimmedText)+"%";
+        String tagClause=null;
+        List<String> tagArgs=Collections.emptyList();
+        if(db!=null){
+            long[] matchedTags=TagSearchIndex.matchingTagIds(db.getReadableDatabase(),trimmedText);
+            if(matchedTags.length==0){
+                tagClause="";
+            }else if(matchedTags.length<=200){
+                StringBuilder sb=new StringBuilder("SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN(");
+                for(int i=0;i<matchedTags.length;i++){
+                    if(i>0)sb.append(',');
+                    sb.append(matchedTags[i]);
+                }
+                sb.append(')');
+                tagClause=sb.toString();
+            }
+        }
+        if(tagClause==null){
+            tagClause="SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE t.name LIKE ? ESCAPE '\\'"
+                    +" UNION "
+                    +"SELECT mt.media_id FROM media_tags mt JOIN tag_aliases ta ON ta.tag_id=mt.tag_id WHERE ta.alias LIKE ? ESCAPE '\\'";
+            tagArgs=Arrays.asList(pattern,pattern);
+        }
+
+        if(ftsText!=null){
+            StringBuilder clause=new StringBuilder("m.id IN(")
+                    .append("SELECT f.rowid FROM media_fts f JOIN media fm ON fm.id=f.rowid")
+                    .append(" WHERE media_fts MATCH ? AND (fm.name LIKE ? ESCAPE '\\' OR fm.relative_path LIKE ? ESCAPE '\\')");
+            List<String> args=new ArrayList<>(5);
+            args.add(ftsText);args.add(pattern);args.add(pattern);
+            if(!tagClause.isEmpty()){
+                clause.append(" UNION ").append(tagClause);
+                args.addAll(tagArgs);
+            }
+            clause.append(')');
+            return new SmartRule.Sql(clause.toString(),args);
+        }
+
+        String bigram=db!=null?GlobalSearch.cjkBigramQuery(trimmedText):null;
+        if(bigram!=null&&GlobalSearch.ensureBigramsSynced(db)){
+            StringBuilder clause=new StringBuilder("m.id IN(")
+                    .append("SELECT b.media_id FROM media_bigrams b JOIN media bm ON bm.id=b.media_id")
+                    .append(" WHERE b.gram=? AND (bm.name LIKE ? ESCAPE '\\' OR bm.relative_path LIKE ? ESCAPE '\\')");
+            List<String> args=new ArrayList<>(5);
+            args.add(bigram);args.add(pattern);args.add(pattern);
+            if(!tagClause.isEmpty()){
+                clause.append(" UNION ").append(tagClause);
+                args.addAll(tagArgs);
+            }
+            clause.append(')');
+            return new SmartRule.Sql(clause.toString(),args);
+        }
+
+        List<String> args=new ArrayList<>(4);
+        args.add(pattern);args.add(pattern);
+        if(tagClause.isEmpty()){
+            return new SmartRule.Sql("(m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\')",args);
+        }
+        args.addAll(tagArgs);
+        return new SmartRule.Sql("(m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR m.id IN("+tagClause+"))",args);
+    }
+
+    public boolean isAscending(){
+        return ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);
+    }
+
     String order(){
         if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
         if(similarClusters())return "g.leader DESC,m.id DESC";
-        boolean asc=ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);String direction=asc?" ASC":" DESC",expr;
+        boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
         switch(sort){
-            case "custom":return "COALESCE((SELECT position FROM custom_media_order co WHERE co.scope="+android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))+" AND co.media_id=m.id),2147483647) ASC,m.date_modified DESC,m.id DESC";
+            case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
             case "name":expr=("none".equals(grouping)?"":"substr(m.name,1,"+Math.max(1,Math.min(8,namePrefixChars))+") COLLATE NOCASE"+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
-            case "takenModified":expr="CASE WHEN m.date_taken>0 THEN m.date_taken ELSE m.date_modified END";break;
+            case "takenModified":expr="m.effective_time";break;
             case "path":expr="m.volume COLLATE NOCASE"+direction+",m.relative_path COLLATE NOCASE"+direction+",m.sort_name COLLATE BINARY";break;
-            case "manual":expr="album".equals(mode)?"(SELECT position FROM album_items WHERE album_id="+id+" AND media_id=m.id)":"m.date_modified";break;
+            case "manual":expr="album".equals(mode)?"ai_ord.position":"m.date_modified";break;
             default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
     private boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
     String from(){
-        if("duplicates".equals(mode))return DuplicateFiles.FROM;
-        if(similarClusters())return "media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN;
-        return "media m";
+        String base;
+        if("duplicates".equals(mode))base=DuplicateFiles.FROM;
+        else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN;
+        else base="media m";
+        if(!"duplicates".equals(mode)&&!similarClusters()){
+            if("custom".equals(sort)){
+                base+=" LEFT JOIN custom_media_order co ON co.scope="
+                        +android.database.DatabaseUtils.sqlEscapeString(CustomOrder.scope(this))
+                        +" AND co.media_id=m.id";
+            }else if("manual".equals(sort)&&"album".equals(mode)){
+                base+=" LEFT JOIN album_items ai_ord ON ai_ord.album_id="+id+" AND ai_ord.media_id=m.id";
+            }
+        }
+        return base;
     }
     String mediaColumns(){
         if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
         return similarClusters()?"m.*,g.leader AS similar_leader":"m.*";
     }
+
+    /** Immutable keyset pagination cursor avoiding O(offset) SQLite row skipping on deep pages. */
+    public static final class PageCursor {
+        public final long primaryLong;
+        public final String primaryText;
+        public final long id;
+
+        public PageCursor(long primaryLong,String primaryText,long id){
+            this.primaryLong=primaryLong;
+            this.primaryText=primaryText;
+            this.id=id;
+        }
+    }
+
+    public boolean supportsKeyset(){
+        if("duplicates".equals(mode)||similarClusters())return false;
+        switch(sort){
+            case "date":case "modified":case "oldest":case "taken":case "takenModified":case "size":case "rating":
+                return true;
+            case "name":
+                return "none".equals(grouping);
+            default:
+                return false;
+        }
+    }
+
+    public PageCursor cursorFor(Models.MediaItem item){
+        if(item==null||!supportsKeyset())return null;
+        switch(sort){
+            case "taken":return new PageCursor(item.dateTaken,null,item.id);
+            case "takenModified":return new PageCursor(item.dateTaken>0?item.dateTaken:item.dateModified,null,item.id);
+            case "size":return new PageCursor(item.size,null,item.id);
+            case "rating":return new PageCursor(item.rating,null,item.id);
+            case "name":return new PageCursor(0L,NaturalNames.key(item.name),item.id);
+            default:return new PageCursor(item.dateModified,null,item.id);
+        }
+    }
+
+    private static volatile Boolean rowValuesSupported;
+
+    private static boolean supportsRowValues(SQLiteDatabase sql){
+        Boolean cached=rowValuesSupported;
+        if(cached!=null)return cached;
+        boolean supported=false;
+        try(Cursor c=sql.rawQuery("SELECT sqlite_version()",null)){
+            if(c.moveToFirst()){
+                String v=c.getString(0);
+                if(v!=null){
+                    String[] parts=v.split("\\.");
+                    int major=parts.length>0?Integer.parseInt(parts[0]):0;
+                    int minor=parts.length>1?Integer.parseInt(parts[1]):0;
+                    supported=major>3||(major==3&&minor>=15);
+                }
+            }
+        }catch(Exception ignored){}
+        rowValuesSupported=supported;
+        return supported;
+    }
+
+    public List<Models.MediaItem> pageAfter(AppDatabase db,PageCursor after,int size){
+        if(after==null){
+            SmartRule.Sql s=where(db);List<String> a=new ArrayList<>(s.args);a.add(""+size);
+            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+        }
+        if(!supportsKeyset())throw new UnsupportedOperationException("Keyset pagination unsupported for mode="+mode+" sort="+sort);
+        SmartRule.Sql s=where(db);
+        List<String> a=new ArrayList<>(s.args);
+        boolean asc=isAscending();
+        String op=asc?">":"<";
+        String rangeOp=asc?">=":"<=";
+        boolean rowValues=supportsRowValues(db.getReadableDatabase());
+        String keysetClause;
+        if("name".equals(sort)){
+            String textVal=after.primaryText==null?"":after.primaryText;
+            if(rowValues){
+                keysetClause="(m.sort_name COLLATE BINARY,m.id)"+op+"(?,"+after.id+")";
+                a.add(textVal);
+            }else{
+                keysetClause="(m.sort_name COLLATE BINARY"+rangeOp+"? AND (m.sort_name COLLATE BINARY"+op+"? OR m.id"+op+after.id+"))";
+                a.add(textVal);
+                a.add(textVal);
+            }
+        }else{
+            String col;
+            switch(sort){
+                case "taken":col="m.date_taken";break;
+                case "takenModified":col="m.effective_time";break;
+                case "size":col="m.size";break;
+                case "rating":col="m.rating";break;
+                default:col="m.date_modified";break;
+            }
+            if(rowValues){
+                keysetClause="("+col+",m.id)"+op+"("+after.primaryLong+","+after.id+")";
+            }else{
+                keysetClause="("+col+rangeOp+after.primaryLong+" AND ("+col+op+after.primaryLong+" OR m.id"+op+after.id+"))";
+            }
+        }
+        a.add(""+size);
+        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+    }
+
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
-        SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);a.add(""+offset);
+        SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);
+        if(offset<=0){
+            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+        }
+        a.add(""+offset);
         return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
     }
     public int count(AppDatabase db){

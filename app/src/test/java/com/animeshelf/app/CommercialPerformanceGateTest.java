@@ -54,14 +54,18 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(18, AppDatabase.DB_VERSION);
+            assertEquals(19, AppDatabase.DB_VERSION);
 
             String[] requiredIndexes = {
                     "idx_media_live_modified",
                     "idx_media_live_taken",
+                    "idx_media_live_effective",
                     "idx_media_live_size",
                     "idx_media_live_rating",
+                    "idx_media_live_rating_id",
                     "idx_media_live_name",
+                    "idx_media_live_path",
+                    "idx_media_camera_meta",
                     "idx_media_folder_lookup"
             };
             for (String idx : requiredIndexes) {
@@ -251,5 +255,190 @@ public class CommercialPerformanceGateTest {
         assertTrue(sanitized.contains("<storage>\\Pictures\\art.png"));
         assertTrue(sanitized.contains("<storage>/Desktop/a.png"));
         assertTrue(sanitized.contains("at com.animeshelf.app.ToolsActivity.showDiagnostics(ToolsActivity.java:96)"));
+    }
+
+    @Test
+    public void effectiveTimeCoveringIndexesAndKeysetPaginationMeetScaleSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int total = 50_000;
+            sql.beginTransaction();
+            try (SQLiteStatement ins = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,date_taken,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                for (int i = 0; i < total; i++) {
+                    String name = String.format(Locale.ROOT, "art_%05d.png", i);
+                    String folder = "Pictures/Set" + (i % 40);
+                    long mod = 1_700_000_000_000L + i * 1000L;
+                    long taken = (i % 3 == 0) ? mod + 500L : 0L;
+                    long eff = taken > 0L ? taken : mod;
+                    ins.bindString(1, "content://scale/" + i);
+                    ins.bindString(2, name);
+                    ins.bindString(3, folder);
+                    ins.bindString(4, folder + "/");
+                    ins.bindString(5, "primary");
+                    ins.bindLong(6, i);
+                    ins.bindLong(7, mod);
+                    ins.bindLong(8, taken);
+                    ins.bindLong(9, eff);
+                    ins.bindLong(10, 1920);
+                    ins.bindLong(11, 1080);
+                    ins.bindLong(12, 200_000L + (i % 1000) * 100L);
+                    ins.bindLong(13, i % 6);
+                    ins.bindString(14, NaturalNames.key(name));
+                    ins.bindString(15, "png");
+                    ins.bindString(16, LibrarySchema.key("primary", folder, name));
+                    ins.executeInsert();
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+
+            // Verify EXPLAIN QUERY PLAN uses covering indexes with zero TEMP B-TREE for all primary sorts
+            String[] indexedSorts = {"modified", "oldest", "taken", "takenModified", "size", "rating", "name", "path"};
+            for (String sort : indexedSorts) {
+                LibraryQuery q = new LibraryQuery();
+                q.sort = sort;
+                q.grouping = "none";
+                SmartRule.Sql where = q.where(db);
+                StringBuilder plan = new StringBuilder();
+                try (Cursor c = sql.rawQuery(
+                        "EXPLAIN QUERY PLAN SELECT " + q.mediaColumns() + " FROM " + q.from()
+                                + " WHERE " + where.where + " ORDER BY " + q.order() + " LIMIT 240",
+                        where.args.toArray(new String[0]))) {
+                    while (c.moveToNext()) {
+                        plan.append(c.getString(c.getColumnCount() - 1)).append('\n');
+                    }
+                }
+                String planUpper = plan.toString().toUpperCase(Locale.ROOT);
+                assertFalse("Sort '" + sort + "' must not use TEMP B-TREE FOR ORDER BY:\n" + plan,
+                        planUpper.contains("USE TEMP B-TREE FOR ORDER BY"));
+            }
+
+            // Verify custom & manual sorts use LEFT JOIN instead of correlated subqueries in ORDER BY
+            LibraryQuery customQ = new LibraryQuery();
+            customQ.sort = "custom";
+            assertTrue(customQ.from().contains("LEFT JOIN custom_media_order co"));
+            assertFalse(customQ.order().contains("SELECT"));
+            LibraryQuery manualQ = new LibraryQuery();
+            manualQ.mode = "album";
+            manualQ.id = 1;
+            manualQ.sort = "manual";
+            assertTrue(manualQ.from().contains("LEFT JOIN album_items ai_ord"));
+            assertFalse(manualQ.order().contains("SELECT"));
+
+            // Verify deep keyset pagination at row 40,000 matches OFFSET page exactly and stays fast
+            LibraryQuery effQ = new LibraryQuery();
+            effQ.sort = "takenModified";
+            effQ.grouping = "none";
+            assertTrue(effQ.supportsKeyset());
+            List<Models.MediaItem> anchorPage = effQ.page(db, 39_999, 1);
+            assertEquals(1, anchorPage.size());
+            LibraryQuery.PageCursor cursor = effQ.cursorFor(anchorPage.get(0));
+            assertNotNull(cursor);
+
+            List<Models.MediaItem> expectedPage = effQ.page(db, 40_000, 240);
+            // Warm up statement cache
+            effQ.pageAfter(db, cursor, 240);
+            long t0 = System.nanoTime();
+            List<Models.MediaItem> keysetPage = effQ.pageAfter(db, cursor, 240);
+            long keysetMs = (System.nanoTime() - t0) / 1_000_000L;
+            assertEquals(expectedPage.size(), keysetPage.size());
+            for (int i = 0; i < expectedPage.size(); i++) {
+                assertEquals("Keyset mismatch at index " + i, expectedPage.get(i).id, keysetPage.get(i).id);
+            }
+            assertTrue("Deep keyset pagination exceeded 50ms budget on 50k rows: " + keysetMs + "ms", keysetMs < 50L);
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
+
+    @Test
+    public void twoCharChineseSearchAndInMemoryTagIndexMeet50kSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int total = 50_000;
+            long mikuTag = db.createTag("初音未来");
+            long whiteHairTag = db.createTag("白毛角色");
+            assertTrue(db.renameTag(whiteHairTag, "银发角色")); // registers "白毛角色" as alias!
+
+            sql.beginTransaction();
+            long taggedMikuId = -1L, taggedAliasId = -1L;
+            try (SQLiteStatement ins = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                for (int i = 0; i < total; i++) {
+                    String name;
+                    if (i == 11111) name = "初音_演唱会壁纸.png";
+                    else if (i == 22222) name = "原神_雷电将军.png";
+                    else if (i == 33333) name = "白毛_红瞳立绘.png";
+                    else name = "gallery_item_" + i + ".png";
+                    String folder = "Pictures/Album" + (i % 50);
+                    ins.bindString(1, "content://cjk/" + i);
+                    ins.bindString(2, name);
+                    ins.bindString(3, folder);
+                    ins.bindString(4, folder + "/");
+                    ins.bindString(5, "primary");
+                    ins.bindLong(6, i);
+                    ins.bindLong(7, 1_700_000_000_000L + i);
+                    ins.bindLong(8, 1_700_000_000_000L + i);
+                    ins.bindLong(9, 1920);
+                    ins.bindLong(10, 1080);
+                    ins.bindLong(11, 100_000L + i);
+                    ins.bindLong(12, 0);
+                    ins.bindString(13, NaturalNames.key(name));
+                    ins.bindString(14, "png");
+                    ins.bindString(15, LibrarySchema.key("primary", folder, name));
+                    long id = ins.executeInsert();
+                    if (i == 11112) taggedMikuId = id;
+                    if (i == 33334) taggedAliasId = id;
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+            db.addTagToMedia(taggedMikuId, mikuTag, "MANUAL", 1.0);
+            db.addTagToMedia(taggedAliasId, whiteHairTag, "MANUAL", 1.0);
+
+            // Sync 2-gram index as completed after library scan
+            GlobalSearch.syncBigrams(db);
+
+            // Warmup once
+            GlobalSearch.summaries(db, "初音");
+
+            long t0 = System.nanoTime();
+            Map<GlobalSearch.Category, Integer> miku = GlobalSearch.summaries(db, "初音");
+            long mikuMs = (System.nanoTime() - t0) / 1_000_000L;
+            assertEquals(Integer.valueOf(1), miku.get(GlobalSearch.Category.FILES));
+            assertEquals(Integer.valueOf(1), miku.get(GlobalSearch.Category.TAGS));
+            assertNull(miku.get(GlobalSearch.Category.STATUS));
+            assertTrue("2-char CJK GlobalSearch('初音') exceeded 50ms budget: " + mikuMs + "ms", mikuMs < 50L);
+
+            long t1 = System.nanoTime();
+            Map<GlobalSearch.Category, Integer> genshin = GlobalSearch.summaries(db, "原神");
+            long genshinMs = (System.nanoTime() - t1) / 1_000_000L;
+            assertEquals(Integer.valueOf(1), genshin.get(GlobalSearch.Category.FILES));
+            assertTrue("2-char CJK GlobalSearch('原神') exceeded 50ms budget: " + genshinMs + "ms", genshinMs < 50L);
+
+            long t2 = System.nanoTime();
+            Map<GlobalSearch.Category, Integer> whiteHair = GlobalSearch.summaries(db, "白毛");
+            long whiteHairMs = (System.nanoTime() - t2) / 1_000_000L;
+            assertEquals(Integer.valueOf(1), whiteHair.get(GlobalSearch.Category.FILES));
+            assertEquals(Integer.valueOf(1), whiteHair.get(GlobalSearch.Category.TAGS));
+            assertTrue("2-char CJK GlobalSearch('白毛') exceeded 50ms budget: " + whiteHairMs + "ms", whiteHairMs < 50L);
+
+            LibraryQuery q = new LibraryQuery();
+            q.text = "初音";
+            long t3 = System.nanoTime();
+            List<Long> galleryIds = q.ids(db);
+            long galleryMs = (System.nanoTime() - t3) / 1_000_000L;
+            assertEquals(2, galleryIds.size());
+            assertTrue("2-char CJK LibraryQuery('初音') exceeded 50ms budget: " + galleryMs + "ms", galleryMs < 50L);
+        } finally {
+            closeCleanDatabase(db);
+        }
     }
 }

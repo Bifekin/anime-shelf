@@ -2,6 +2,7 @@ package com.animeshelf.app;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import java.util.*;
@@ -16,6 +17,7 @@ final class GlobalSearch {
             +"||COALESCE(m.camera_make,'')||' '||COALESCE(m.camera_model,'')||' '||COALESCE(m.lens,'')||' '"
             +"||m.width||'×'||m.height||' '||COALESCE(date(NULLIF(m.date_modified,0)/1000,'unixepoch','localtime'),'')||' '"
             +"||COALESCE(date(NULLIF(m.date_taken,0)/1000,'unixepoch','localtime'),'')";
+    private static final String NON_ASCII_META_SCOPE="(camera_make IS NOT NULL OR camera_model IS NOT NULL OR lens IS NOT NULL OR mime>'~' OR extension>'~')";
     private static final String STATUS="(CASE WHEN m.rating=0 THEN '未评级' ELSE m.rating||' 星 '||m.rating||'星' END)"
             +"||CASE WHEN m.favorite=1 THEN ' 收藏夹' ELSE '' END"
             +"||CASE WHEN m.offline=1 THEN ' 离线媒体' ELSE '' END"
@@ -24,6 +26,9 @@ final class GlobalSearch {
             +"||CASE WHEN NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id) THEN ' 无标签' ELSE '' END"
             +"||CASE WHEN EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')"
             +" THEN ' 待保存元数据' ELSE '' END";
+    private static final String STATUS_ALPHABET="012345 未评级星收藏夹离线媒体视频图片gps定位无标签待保存元数据";
+    private static final String BIGRAM_SYNC_KEY="bigram_synced_id";
+    private static final Object BIGRAM_SYNC_LOCK=new Object();
 
     private static final ExecutorService SUMMARY_POOL = Executors.newFixedThreadPool(
             Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
@@ -73,6 +78,7 @@ final class GlobalSearch {
         sql.execSQL("CREATE INDEX IF NOT EXISTS idx_global_search_media_id ON global_search_media(media_id)");
         sql.execSQL("CREATE INDEX IF NOT EXISTS idx_global_search_created ON global_search_media(created)");
         ensureFts5(sql);
+        ensureBigramsSchema(sql);
     }
 
     private static void ensureFts5(SQLiteDatabase sql){
@@ -98,6 +104,22 @@ final class GlobalSearch {
         }
     }
 
+    private static void ensureBigramsSchema(SQLiteDatabase sql){
+        sql.execSQL("CREATE TABLE IF NOT EXISTS media_bigrams("
+                +"gram TEXT NOT NULL,media_id INTEGER NOT NULL,"
+                +"PRIMARY KEY(gram,media_id)) WITHOUT ROWID");
+        sql.execSQL("CREATE TABLE IF NOT EXISTS media_bigram_dirty(media_id INTEGER PRIMARY KEY)");
+        sql.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+BIGRAM_SYNC_KEY+"','0')");
+        sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_bigrams_ad AFTER DELETE ON media BEGIN "
+                +"DELETE FROM media_bigrams WHERE media_id=OLD.id;"
+                +"DELETE FROM media_bigram_dirty WHERE media_id=OLD.id; END");
+        sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_bigrams_au AFTER UPDATE OF name,relative_path,path,volume ON media BEGIN "
+                +"INSERT OR IGNORE INTO media_bigram_dirty(media_id) VALUES(NEW.id); END");
+        sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_bigrams_ai AFTER INSERT ON media "
+                +"WHEN NEW.id<=CAST(COALESCE((SELECT value FROM library_settings WHERE key='"+BIGRAM_SYNC_KEY+"'),'0') AS INTEGER) BEGIN "
+                +"INSERT OR IGNORE INTO media_bigram_dirty(media_id) VALUES(NEW.id); END");
+    }
+
     static boolean hasFts5(SQLiteDatabase sql){
         try(Cursor c=sql.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_fts'",null)){
             return c.moveToFirst();
@@ -117,6 +139,161 @@ final class GlobalSearch {
         return "\""+clean+"\"";
     }
 
+    /**
+     * Returns a normalized 2-char non-ASCII (e.g. CJK/Kana/Hangul) bigram key for queries that
+     * FTS5 trigram cannot index (length == 2), or a non-ASCII 2-gram fallback when FTS5 is absent.
+     */
+    static String cjkBigramQuery(String term){
+        if(term==null)return null;
+        String clean=term.trim();
+        if(clean.length()!=2)return null;
+        char c0=clean.charAt(0),c1=clean.charAt(1);
+        if(isSpecialSearchChar(c0)||isSpecialSearchChar(c1))return null;
+        if(c0<=0x7F&&c1<=0x7F)return null;
+        return clean.toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isSpecialSearchChar(char ch){
+        return ch=='%'||ch=='_'||ch=='\\'||Character.isISOControl(ch);
+    }
+
+    private static boolean hasNonAsciiOtherThanTimes(String term){
+        for(int i=0;i<term.length();i++){
+            char ch=term.charAt(i);
+            if(ch>0x7F&&ch!='×')return true;
+        }
+        return false;
+    }
+
+    static boolean canMatchStatus(String term){
+        if(term==null)return false;
+        String lower=term.trim().toLowerCase(Locale.ROOT);
+        if(lower.isEmpty())return false;
+        for(int i=0;i<lower.length();i++){
+            if(STATUS_ALPHABET.indexOf(lower.charAt(i))<0)return false;
+        }
+        return true;
+    }
+
+    static void syncBigrams(AppDatabase db){
+        ensureBigramsSynced(db);
+    }
+
+    static boolean ensureBigramsSynced(AppDatabase db){
+        if(db==null)return false;
+        try{
+            SQLiteDatabase readable=db.getReadableDatabase();
+            if(isBigramIndexUpToDate(readable))return true;
+            SQLiteDatabase writable=db.getWritableDatabase();
+            synchronized(BIGRAM_SYNC_LOCK){
+                if(isBigramIndexUpToDate(writable))return true;
+                long syncedId=readBigramSyncedId(writable);
+                long maxId=readMaxMediaId(writable);
+                List<Long> dirtyIds=new ArrayList<>();
+                try(Cursor c=writable.rawQuery("SELECT media_id FROM media_bigram_dirty",null)){
+                    while(c.moveToNext())dirtyIds.add(c.getLong(0));
+                }
+                writable.beginTransactionNonExclusive();
+                try{
+                    HashSet<String> grams=new HashSet<>(16);
+                    try(SQLiteStatement insert=writable.compileStatement(
+                            "INSERT OR IGNORE INTO media_bigrams(gram,media_id) VALUES(?,?)")){
+                        if(!dirtyIds.isEmpty()){
+                            try(SQLiteStatement del=writable.compileStatement("DELETE FROM media_bigrams WHERE media_id=?")){
+                                for(long id:dirtyIds){
+                                    del.bindLong(1,id);
+                                    del.executeUpdateDelete();
+                                }
+                            }
+                            for(int start=0;start<dirtyIds.size();start+=400){
+                                int end=Math.min(start+400,dirtyIds.size());
+                                String[] args=new String[end-start];
+                                for(int i=start;i<end;i++)args[i-start]=Long.toString(dirtyIds.get(i));
+                                try(Cursor rows=writable.rawQuery(
+                                        "SELECT id,name,relative_path,path,volume FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                                    indexCursorRows(rows,grams,insert);
+                                }
+                            }
+                            writable.execSQL("DELETE FROM media_bigram_dirty");
+                        }
+                        if(maxId>syncedId){
+                            try(Cursor rows=writable.rawQuery(
+                                    "SELECT id,name,relative_path,path,volume FROM media WHERE id>? AND id<=? ORDER BY id",
+                                    new String[]{Long.toString(syncedId),Long.toString(maxId)})){
+                                indexCursorRows(rows,grams,insert);
+                            }
+                            writable.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('"+BIGRAM_SYNC_KEY+"',?)",
+                                    new Object[]{Long.toString(maxId)});
+                        }
+                    }
+                    writable.setTransactionSuccessful();
+                }finally{
+                    writable.endTransaction();
+                }
+                return true;
+            }
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+
+    private static boolean isBigramIndexUpToDate(SQLiteDatabase sql){
+        try(Cursor c=sql.rawQuery(
+                "SELECT CAST(COALESCE((SELECT value FROM library_settings WHERE key='"+BIGRAM_SYNC_KEY+"'),'0') AS INTEGER),"
+                        +"COALESCE((SELECT MAX(id) FROM media),0),"
+                        +"EXISTS(SELECT 1 FROM media_bigram_dirty)",null)){
+            if(!c.moveToFirst())return false;
+            return c.getLong(0)>=c.getLong(1)&&c.getInt(2)==0;
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+
+    private static long readBigramSyncedId(SQLiteDatabase sql){
+        try(Cursor c=sql.rawQuery("SELECT value FROM library_settings WHERE key='"+BIGRAM_SYNC_KEY+"'",null)){
+            if(c.moveToFirst()){
+                String v=c.getString(0);
+                if(v!=null)return Long.parseLong(v);
+            }
+        }catch(Exception ignored){}
+        return 0L;
+    }
+
+    private static long readMaxMediaId(SQLiteDatabase sql){
+        try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(id),0) FROM media",null)){
+            return c.moveToFirst()?c.getLong(0):0L;
+        }
+    }
+
+    private static void indexCursorRows(Cursor rows,HashSet<String> grams,SQLiteStatement insert){
+        while(rows.moveToNext()){
+            long id=rows.getLong(0);
+            grams.clear();
+            collectNonAsciiBigrams(rows.getString(1),grams);
+            collectNonAsciiBigrams(rows.getString(2),grams);
+            collectNonAsciiBigrams(rows.getString(3),grams);
+            collectNonAsciiBigrams(rows.getString(4),grams);
+            if(grams.isEmpty())continue;
+            for(String g:grams){
+                insert.bindString(1,g);
+                insert.bindLong(2,id);
+                insert.executeInsert();
+            }
+        }
+    }
+
+    private static void collectNonAsciiBigrams(String text,HashSet<String> out){
+        if(text==null)return;
+        int len=text.length();
+        if(len<2)return;
+        for(int i=0;i<len-1;i++){
+            char c0=text.charAt(i),c1=text.charAt(i+1);
+            if(c0>0x7F||c1>0x7F){
+                out.add(new String(new char[]{Character.toLowerCase(c0),Character.toLowerCase(c1)}));
+            }
+        }
+    }
+
     static Map<Category,Integer> summaries(AppDatabase db,String term){
         return summaries(db,term,new CancellationSignal());
     }
@@ -124,11 +301,14 @@ final class GlobalSearch {
     static Map<Category,Integer> summaries(AppDatabase db,String term,CancellationSignal cancellation){
         if(cancellation==null)cancellation=new CancellationSignal();
         checkCanceled(cancellation);
-        if(term==null||term.trim().isEmpty())return new LinkedHashMap<>();
-        String pattern=pattern(term);
+        String trimmed=term==null?"":term.trim();
+        if(trimmed.isEmpty())return new LinkedHashMap<>();
+        String pattern=pattern(trimmed);
         SQLiteDatabase sql=db.getReadableDatabase();
-        String ftsCandidate=ftsTrigramQuery(term);
+        String ftsCandidate=ftsTrigramQuery(trimmed);
         String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
+        String bigramCandidate=ftsTerm==null?cjkBigramQuery(trimmed):null;
+        String bigramTerm=bigramCandidate!=null&&ensureBigramsSynced(db)?bigramCandidate:null;
 
         Category[] cats=Category.values();
         List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
@@ -150,8 +330,9 @@ final class GlobalSearch {
                         collectSmartMatches(db,sql,pattern,child,ids);
                         return ids.size();
                     }
-                    SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
+                    SmartRule.Sql filter=predicate(sql,category,trimmed,pattern,ftsTerm,bigramTerm,child);
                     if(filter==null)return 0;
+                    checkCanceled(child);
                     try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
                             filter.args.toArray(new String[0]),child)){
                         return c.moveToFirst()?c.getInt(0):0;
@@ -204,6 +385,8 @@ final class GlobalSearch {
         String pattern=pattern(trimmed);
         String ftsCandidate=ftsTrigramQuery(trimmed);
         String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
+        String bigramCandidate=ftsTerm==null?cjkBigramQuery(trimmed):null;
+        String bigramTerm=bigramCandidate!=null&&ensureBigramsSynced(db)?bigramCandidate:null;
         long now=System.currentTimeMillis();
         sql.beginTransactionNonExclusive();
         try{
@@ -213,7 +396,7 @@ final class GlobalSearch {
                 if(category==Category.SMART_ALBUMS){
                     collectSmartMatches(db,sql,pattern,cancellation,ids);
                 }else{
-                    SmartRule.Sql filter=predicate(category,term,pattern,ftsTerm);
+                    SmartRule.Sql filter=predicate(sql,category,trimmed,pattern,ftsTerm,bigramTerm,cancellation);
                     if(filter!=null)collectMatches(sql,filter,cancellation,ids);
                 }
             }
@@ -234,22 +417,121 @@ final class GlobalSearch {
         db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
     }
 
-    private static SmartRule.Sql predicate(Category category,String term,String pattern,String ftsTerm){
+    private static SmartRule.Sql predicate(SQLiteDatabase sql,Category category,String term,String pattern,
+                                           String ftsTerm,String bigramTerm,CancellationSignal cancellation){
+        checkCanceled(cancellation);
         if(category==Category.MODELS){
             String filter=models(term);
             return filter==null?null:new SmartRule.Sql(filter,Collections.emptyList());
         }
-        if(ftsTerm!=null&&category==Category.FILES){
-            return new SmartRule.Sql(
-                    "m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name"+LIKE,
-                    Arrays.asList(ftsTerm,pattern));
+        if(category==Category.STATUS){
+            if(!canMatchStatus(term))return null;
+            return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
         }
-        if(ftsTerm!=null&&category==Category.PATHS&&term!=null&&term.indexOf('/')<0){
-            return new SmartRule.Sql(
-                    "(m.id IN(SELECT rowid FROM media_fts WHERE media_fts MATCH ?) OR m.volume"+LIKE+") AND "+category.predicate,
-                    Arrays.asList(ftsTerm,pattern,pattern,pattern,pattern));
+        if(category==Category.METADATA){
+            if(hasNonAsciiOtherThanTimes(term)){
+                // Non-ASCII terms other than '×' cannot match numeric resolution or ISO dates;
+                // probe covering partial index idx_media_camera_meta directly so SQLite never
+                // prefers idx_media_live_* and scans 50k+ rows.
+                String metaSql="SELECT id FROM media WHERE "+NON_ASCII_META_SCOPE+" AND ("
+                        +"camera_make"+LIKE+" OR camera_model"+LIKE+" OR lens"+LIKE
+                        +" OR mime"+LIKE+" OR extension"+LIKE+")";
+                List<Long> matched=new ArrayList<>();
+                String[] metaArgs={pattern,pattern,pattern,pattern,pattern};
+                try(Cursor c=sql.rawQuery(metaSql,metaArgs,cancellation)){
+                    while(c.moveToNext()){
+                        checkCanceled(cancellation);
+                        matched.add(c.getLong(0));
+                        if(matched.size()>200)break;
+                    }
+                }
+                if(matched.isEmpty())return null;
+                if(matched.size()<=200){
+                    return new SmartRule.Sql("m.id IN("+joinIds(matched)+")",Collections.emptyList());
+                }
+                return new SmartRule.Sql("m.id IN("+metaSql+")",Arrays.asList(metaArgs));
+            }
+            return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+        }
+        if(category==Category.TAGS){
+            long[] matchedTags=TagSearchIndex.matchingTagIds(sql,term);
+            if(matchedTags.length==0)return null;
+            if(matchedTags.length<=200){
+                StringBuilder in=new StringBuilder("m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN(");
+                for(int i=0;i<matchedTags.length;i++){
+                    if(i>0)in.append(',');
+                    in.append(matchedTags[i]);
+                }
+                in.append("))");
+                return new SmartRule.Sql(in.toString(),Collections.emptyList());
+            }
+            return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+        }
+        if(category==Category.GROUPS){
+            List<Long> groupIds=matchingIds(sql,"SELECT id FROM tag_groups WHERE name"+LIKE,pattern,cancellation);
+            if(groupIds.isEmpty())return null;
+            if(groupIds.size()<=200){
+                return new SmartRule.Sql(
+                        "m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id IN("
+                                +joinIds(groupIds)+"))",Collections.emptyList());
+            }
+            return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+        }
+        if(category==Category.ALBUMS){
+            List<Long> albumIds=matchingIds(sql,"SELECT id FROM albums WHERE is_smart=0 AND name"+LIKE,pattern,cancellation);
+            if(albumIds.isEmpty())return null;
+            if(albumIds.size()<=200){
+                return new SmartRule.Sql(
+                        "m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id IN("
+                                +joinIds(albumIds)+"))",Collections.emptyList());
+            }
+            return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+        }
+        if(category==Category.FILES){
+            if(ftsTerm!=null){
+                return new SmartRule.Sql(
+                        "m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name"+LIKE,
+                        Arrays.asList(ftsTerm,pattern));
+            }
+            if(bigramTerm!=null){
+                return new SmartRule.Sql(
+                        "m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND m.name"+LIKE,
+                        Arrays.asList(bigramTerm,pattern));
+            }
+        }
+        if(category==Category.PATHS&&term.indexOf('/')<0){
+            if(ftsTerm!=null){
+                return new SmartRule.Sql(
+                        "(m.id IN(SELECT rowid FROM media_fts WHERE media_fts MATCH ?) OR m.volume"+LIKE+") AND "+category.predicate,
+                        Arrays.asList(ftsTerm,pattern,pattern,pattern,pattern));
+            }
+            if(bigramTerm!=null){
+                return new SmartRule.Sql(
+                        "m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND "+category.predicate,
+                        Arrays.asList(bigramTerm,pattern,pattern,pattern));
+            }
         }
         return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
+    }
+
+    private static List<Long> matchingIds(SQLiteDatabase sql,String query,String pattern,CancellationSignal cancellation){
+        List<Long> ids=new ArrayList<>();
+        try(Cursor c=sql.rawQuery(query,new String[]{pattern},cancellation)){
+            while(c.moveToNext()){
+                checkCanceled(cancellation);
+                ids.add(c.getLong(0));
+            }
+        }
+        return ids;
+    }
+
+    private static String joinIds(List<Long> ids){
+        StringBuilder sb=new StringBuilder(ids.size()*4);
+        for(int i=0;i<ids.size();i++){
+            if(i>0)sb.append(',');
+            sb.append(ids.get(i));
+        }
+        return sb.toString();
     }
 
     private static void collectSmartMatches(AppDatabase db,SQLiteDatabase sql,String pattern,CancellationSignal cancellation,Set<Long> ids){

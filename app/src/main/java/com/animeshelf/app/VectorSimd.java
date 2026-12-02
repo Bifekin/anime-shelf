@@ -1,10 +1,24 @@
 package com.animeshelf.app;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+
 /**
- * Native ARM64 NEON SIMD accelerated int8 cosine similarity with transparent Java fallback
- * for JVM/Robolectric unit tests and non-ARM64 targets.
+ * Native ARM64/ARMv7 NEON SIMD accelerated int8 cosine similarity and batch ASV3 mmap scanner
+ * with bit-equivalent pure-Java fallback for JVM/Robolectric unit tests and non-NEON targets.
  */
 public final class VectorSimd {
+    public static final int ASV3_MAGIC = 0x41535633; // "ASV3"
+    public static final int ASV3_HEADER_BYTES = 24;
+    public static final int ASV3_DINO_BYTES = ImageSearchIndex.DINO_DIMS; // 384
+    public static final int ASV3_SSCD_BYTES = ImageSearchIndex.SSCD_DIMS; // 512
+    public static final int ASV3_RECORD_PREFIX_BYTES = 8 + 8 + 8 + 4 + 4 + 4 + ASV3_DINO_BYTES + ASV3_SSCD_BYTES; // 932
+    public static final int ASV3_MIN_SUMMARY_BYTES = 144;
+    public static final int MAX_BATCH_RESULTS = 60 + 60 + 60 + 18 + 14 + 12; // 224
+    public static final int META_EXACT_DIGEST = 1 << 31;
+    public static final int META_PIXEL_IDENTICAL = 1 << 30;
+
     private static final boolean NATIVE_READY;
 
     static {
@@ -18,6 +32,28 @@ public final class VectorSimd {
     }
 
     private VectorSimd() {}
+
+    public static boolean isNativeReady() {
+        return NATIVE_READY;
+    }
+
+    public static float inverseL2Norm(byte[] vec, int offset, int count) {
+        if (vec == null || offset < 0 || count <= 0 || offset + count > vec.length) return 0f;
+        long normSq = 0L;
+        for (int i = 0; i < count; i++) {
+            long x = vec[offset + i];
+            normSq += x * x;
+        }
+        return normSq == 0L ? 0f : (float) (1.0 / Math.sqrt((double) normSq));
+    }
+
+    public static int dotInt8Java(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
+        int sum = 0;
+        for (int i = 0; i < count; i++) {
+            sum += a[aOffset + i] * b[bOffset + i];
+        }
+        return sum;
+    }
 
     public static float cosine(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
         if (NATIVE_READY && count >= 64) {
@@ -38,5 +74,294 @@ public final class VectorSimd {
         return normA == 0L || normB == 0L ? 0f : (float) ((double) sum / Math.sqrt((double) normA * (double) normB));
     }
 
+    /**
+     * Scans a slice of a memory-mapped ASV3 vector cache (either contiguous [fromIdx, toIdx) or
+     * IVF-selected candidateIndices[fromIdx..toIdx)) directly via native NEON GetDirectBufferAddress,
+     * falling back to an identical pure-Java implementation on JVM tests.
+     */
+    public static int scanAsv2Batch(
+            ByteBuffer mapped, int fromIdx, int toIdx, int[] candidateIndices,
+            long sourceId, long[] skipIds,
+            long queryDigestHi, long queryDigestLo,
+            byte[] qDino, float qDinoInvNorm,
+            byte[] qSscd, float[] qSscdInvNorms,
+            byte[] qPixels, long[] qHashes, byte[] qPalette, byte[] qBandsFlat, int qPointCount,
+            long[] outIds, float[] outVisual, float[] outCopy, float[] outRank,
+            float[] outColors, float[] outCorners, int[] outMeta) {
+        if (mapped == null || fromIdx >= toIdx) return 0;
+        if (NATIVE_READY && mapped.isDirect()) {
+            int nativeCount = scanAsv2BatchNative(
+                    mapped, fromIdx, toIdx, candidateIndices,
+                    sourceId, skipIds, queryDigestHi, queryDigestLo,
+                    qDino, qDinoInvNorm, qSscd, qSscdInvNorms,
+                    qPixels, qHashes, qPalette, qBandsFlat, qPointCount,
+                    outIds, outVisual, outCopy, outRank, outColors, outCorners, outMeta);
+            if (nativeCount >= 0) return nativeCount;
+        }
+        return scanAsv2BatchJava(
+                mapped, fromIdx, toIdx, candidateIndices,
+                sourceId, skipIds, queryDigestHi, queryDigestLo,
+                qDino, qDinoInvNorm, qSscd, qSscdInvNorms,
+                qPixels, qHashes, qPalette, qBandsFlat, qPointCount,
+                outIds, outVisual, outCopy, outRank, outColors, outCorners, outMeta);
+    }
+
+    static int scanAsv2BatchJava(
+            ByteBuffer mapped, int fromIdx, int toIdx, int[] candidateIndices,
+            long sourceId, long[] skipIds,
+            long queryDigestHi, long queryDigestLo,
+            byte[] qDino, float qDinoInvNorm,
+            byte[] qSscd, float[] qSscdInvNorms,
+            byte[] qPixels, long[] qHashes, byte[] qPalette, byte[] qBandsFlat, int qPointCount,
+            long[] outIds, float[] outVisual, float[] outCopy, float[] outRank,
+            float[] outColors, float[] outCorners, int[] outMeta) {
+        ByteBuffer slice = mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int cap = slice.capacity();
+        if (cap < ASV3_HEADER_BYTES || slice.getInt(0) != ASV3_MAGIC) return 0;
+        int totalCount = slice.getInt(4);
+        long tableOffset = slice.getLong(16);
+        if (tableOffset < ASV3_HEADER_BYTES || tableOffset + (long) totalCount * 8L > cap) return 0;
+
+        boolean hasDino = qDino != null && qDino.length >= ASV3_DINO_BYTES && qDinoInvNorm != 0f;
+        int sscdRegions = 0;
+        if (qSscd != null && qSscdInvNorms != null) {
+            sscdRegions = Math.min(qSscd.length / ASV3_SSCD_BYTES, qSscdInvNorms.length);
+        }
+        boolean hasSkip = skipIds != null && skipIds.length > 0;
+
+        BatchSlot[] exactBuf = new BatchSlot[60];
+        BatchSlot[] pixelBuf = new BatchSlot[60];
+        BatchSlot[] semHeap = new BatchSlot[60];
+        BatchSlot[] locHeap = new BatchSlot[18];
+        BatchSlot[] copHeap = new BatchSlot[14];
+        BatchSlot[] hshHeap = new BatchSlot[12];
+        int exactN = 0, pixelN = 0, semN = 0, locN = 0, copN = 0, hshN = 0;
+
+        byte[] tDino = new byte[ASV3_DINO_BYTES];
+        byte[] tSscd = new byte[ASV3_SSCD_BYTES];
+        byte[] summary = new byte[ASV3_MIN_SUMMARY_BYTES + 144 * 8];
+
+        int start = Math.max(0, fromIdx);
+        int end = candidateIndices != null ? Math.min(toIdx, candidateIndices.length) : Math.min(toIdx, totalCount);
+
+        for (int i = start; i < end; i++) {
+            int idx = candidateIndices != null ? candidateIndices[i] : i;
+            if (idx < 0 || idx >= totalCount) continue;
+            long recOffL = slice.getLong((int) (tableOffset + (long) idx * 8L));
+            if (recOffL < ASV3_HEADER_BYTES || recOffL + ASV3_RECORD_PREFIX_BYTES > tableOffset) continue;
+            int base = (int) recOffL;
+            long id = slice.getLong(base);
+            if (id == sourceId) continue;
+            if (hasSkip && Arrays.binarySearch(skipIds, id) >= 0) continue;
+
+            long dHi = slice.getLong(base + 8);
+            long dLo = slice.getLong(base + 16);
+            if (queryDigestHi != 0L && dHi == queryDigestHi && dLo == queryDigestLo) {
+                if (exactN < exactBuf.length) {
+                    exactBuf[exactN++] = new BatchSlot(id, 1f, 1f, 5f, 0f, 0f, META_EXACT_DIGEST, 5f);
+                }
+                continue;
+            }
+
+            int summaryLen = slice.getInt(base + 24);
+            if (summaryLen < ASV3_MIN_SUMMARY_BYTES || ((summaryLen - ASV3_MIN_SUMMARY_BYTES) & 7) != 0
+                    || recOffL + ASV3_RECORD_PREFIX_BYTES + summaryLen > tableOffset) continue;
+
+            float tDinoInv = slice.getFloat(base + 28);
+            float tSscdInv = slice.getFloat(base + 32);
+            slice.position(base + 36);
+            slice.get(tDino, 0, ASV3_DINO_BYTES);
+            slice.get(tSscd, 0, ASV3_SSCD_BYTES);
+            if (summaryLen > summary.length) summary = new byte[summaryLen];
+            slice.get(summary, 0, summaryLen);
+
+            float visual = 0f;
+            if (hasDino && tDinoInv != 0f) {
+                int dot = 0;
+                for (int k = 0; k < ASV3_DINO_BYTES; k++) dot += qDino[k] * tDino[k];
+                visual = (float) ((double) dot * (double) qDinoInvNorm * (double) tDinoInv);
+            }
+
+            float copy = 0f;
+            if (sscdRegions > 0 && tSscdInv != 0f) {
+                for (int r = 0; r < sscdRegions; r++) {
+                    float qInv = qSscdInvNorms[r];
+                    if (qInv == 0f) continue;
+                    int off = r * ASV3_SSCD_BYTES;
+                    int dot = 0;
+                    for (int k = 0; k < ASV3_SSCD_BYTES; k++) dot += qSscd[off + k] * tSscd[k];
+                    float s = (float) ((double) dot * (double) qInv * (double) tSscdInv);
+                    if (s > copy) copy = s;
+                }
+            }
+
+            boolean pixExact = true;
+            for (int k = 0; k < 32; k++) {
+                if (qPixels[k] != summary[k]) {
+                    pixExact = false;
+                    break;
+                }
+            }
+            int wholeDist = 64, regionDist = 64;
+            for (int hi = 0; hi < 6; hi++) {
+                long other = readBeLong(summary, 32 + hi * 8);
+                if (other == 0L) continue;
+                for (int hj = 0; hj < 6; hj++) {
+                    long qh = qHashes[hj];
+                    if (qh == 0L) continue;
+                    int dist = Long.bitCount(qh ^ other);
+                    if (hi == 0 && hj == 0) wholeDist = dist;
+                    else if (dist < regionDist) regionDist = dist;
+                }
+            }
+            int palDot = 0;
+            for (int k = 0; k < 64; k++) palDot += qPalette[k] * summary[80 + k];
+            float colors = palDot / (127f * 127f);
+
+            int samples = (summaryLen - ASV3_MIN_SUMMARY_BYTES) >>> 3;
+            float votes = 0f;
+            int pos = ASV3_MIN_SUMMARY_BYTES;
+            for (int s = 0; s < samples; s++) {
+                int hits = 0;
+                for (int band = 0; band < 4; band++) {
+                    int key = ((summary[pos] & 0xff) << 8) | (summary[pos + 1] & 0xff);
+                    pos += 2;
+                    byte cnt = qBandsFlat[(band << 16) | key];
+                    if (cnt == 1 || cnt == 2) hits++;
+                }
+                if (hits > 0) votes += hits == 1 ? 1f : 2.5f * hits;
+            }
+            float corners = votes / Math.max(20, Math.min(qPointCount, samples));
+            float shape = Math.max(1f - wholeDist / 32f, 0.85f - regionDist / 32f);
+            float rank = Math.max(0f, visual) * 0.65f + Math.max(0f, copy) * 0.32f + Math.max(0f, shape) * 0.18f
+                    + Math.min(0.9f, corners) * 0.24f + colors * 0.05f + (pixExact ? 0.3f : 0f);
+            int meta = (pixExact ? META_PIXEL_IDENTICAL : 0) | ((regionDist & 0xff) << 8) | (wholeDist & 0xff);
+
+            if (pixExact && pixelN < pixelBuf.length) {
+                pixelBuf[pixelN++] = new BatchSlot(id, visual, copy, rank, colors, corners, meta, rank);
+            }
+            semN = heapPush(semHeap, semN, id, visual, copy, rank, colors, corners, meta, visual);
+            locN = heapPush(locHeap, locN, id, visual, copy, rank, colors, corners, meta, corners);
+            copN = heapPush(copHeap, copN, id, visual, copy, rank, colors, corners, meta, copy);
+            hshN = heapPush(hshHeap, hshN, id, visual, copy, rank, colors, corners, meta, shape);
+        }
+
+        BatchSlot[] merged = new BatchSlot[Math.min(MAX_BATCH_RESULTS, outIds.length)];
+        int mergedN = 0;
+        mergedN = appendUnique(merged, mergedN, exactBuf, exactN);
+        mergedN = appendUnique(merged, mergedN, pixelBuf, pixelN);
+        mergedN = appendUnique(merged, mergedN, locHeap, locN);
+        mergedN = appendUnique(merged, mergedN, copHeap, copN);
+        mergedN = appendUnique(merged, mergedN, hshHeap, hshN);
+        mergedN = appendUnique(merged, mergedN, semHeap, semN);
+
+        for (int i = 0; i < mergedN; i++) {
+            BatchSlot s = merged[i];
+            outIds[i] = s.id;
+            outVisual[i] = s.visual;
+            outCopy[i] = s.copy;
+            outRank[i] = s.rank;
+            outColors[i] = s.colors;
+            outCorners[i] = s.corners;
+            outMeta[i] = s.meta;
+        }
+        return mergedN;
+    }
+
+    private static final class BatchSlot {
+        final long id;
+        final float visual, copy, rank, colors, corners, keyScore;
+        final int meta;
+
+        BatchSlot(long id, float visual, float copy, float rank, float colors, float corners, int meta, float keyScore) {
+            this.id = id;
+            this.visual = visual;
+            this.copy = copy;
+            this.rank = rank;
+            this.colors = colors;
+            this.corners = corners;
+            this.meta = meta;
+            this.keyScore = keyScore;
+        }
+    }
+
+    private static boolean heapWorse(BatchSlot a, BatchSlot b) {
+        return a.keyScore != b.keyScore ? a.keyScore < b.keyScore : a.id > b.id;
+    }
+
+    private static int heapPush(BatchSlot[] heap, int size, long id, float visual, float copy,
+                                float rank, float colors, float corners, int meta, float keyScore) {
+        int cap = heap.length;
+        if (size < cap) {
+            int idx = size++;
+            heap[idx] = new BatchSlot(id, visual, copy, rank, colors, corners, meta, keyScore);
+            while (idx > 0) {
+                int parent = (idx - 1) >>> 1;
+                if (heapWorse(heap[idx], heap[parent])) {
+                    BatchSlot tmp = heap[parent];
+                    heap[parent] = heap[idx];
+                    heap[idx] = tmp;
+                    idx = parent;
+                } else break;
+            }
+            return size;
+        }
+        BatchSlot worst = heap[0];
+        if (worst.keyScore > keyScore || (worst.keyScore == keyScore && worst.id < id)) {
+            return size;
+        }
+        heap[0] = new BatchSlot(id, visual, copy, rank, colors, corners, meta, keyScore);
+        int idx = 0;
+        for (;;) {
+            int left = (idx << 1) + 1;
+            if (left >= cap) break;
+            int right = left + 1;
+            int worstChild = (right < cap && heapWorse(heap[right], heap[left])) ? right : left;
+            if (heapWorse(heap[worstChild], heap[idx])) {
+                BatchSlot tmp = heap[idx];
+                heap[idx] = heap[worstChild];
+                heap[worstChild] = tmp;
+                idx = worstChild;
+            } else break;
+        }
+        return size;
+    }
+
+    private static int appendUnique(BatchSlot[] out, int outN, BatchSlot[] src, int srcN) {
+        for (int i = 0; i < srcN && outN < out.length; i++) {
+            long id = src[i].id;
+            boolean dup = false;
+            for (int j = 0; j < outN; j++) {
+                if (out[j].id == id) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) out[outN++] = src[i];
+        }
+        return outN;
+    }
+
+    private static long readBeLong(byte[] b, int off) {
+        return ((long) (b[off] & 0xff) << 56)
+                | ((long) (b[off + 1] & 0xff) << 48)
+                | ((long) (b[off + 2] & 0xff) << 40)
+                | ((long) (b[off + 3] & 0xff) << 32)
+                | ((long) (b[off + 4] & 0xff) << 24)
+                | ((long) (b[off + 5] & 0xff) << 16)
+                | ((long) (b[off + 6] & 0xff) << 8)
+                | ((long) (b[off + 7] & 0xff));
+    }
+
     private static native float cosineInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count);
+
+    private static native int scanAsv2BatchNative(
+            ByteBuffer mapped, int fromIdx, int toIdx, int[] candidateIndices,
+            long sourceId, long[] skipIds,
+            long queryDigestHi, long queryDigestLo,
+            byte[] qDino, float qDinoInvNorm,
+            byte[] qSscd, float[] qSscdInvNorms,
+            byte[] qPixels, long[] qHashes, byte[] qPalette, byte[] qBandsFlat, int qPointCount,
+            long[] outIds, float[] outVisual, float[] outCopy, float[] outRank,
+            float[] outColors, float[] outCorners, int[] outMeta);
 }

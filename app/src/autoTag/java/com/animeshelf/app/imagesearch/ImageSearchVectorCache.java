@@ -7,6 +7,7 @@ import com.animeshelf.app.AutoTagStore;
 import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
+import com.animeshelf.app.VectorSimd;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -15,35 +16,329 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
- * Contiguous memory-mapped vector cache (ASV2) storing lossless variable-length VisualFingerprint
- * summaries (144..1296+ bytes including corner bands) alongside DINOv2 (384B) and SSCD (512B)
- * vectors plus a 128-bit digest fingerprint and O(1) record offset table for parallel whole-image
- * full-library search at 50k-100k+ scale.
+ * Contiguous memory-mapped vector cache (ASV3) storing lossless variable-length VisualFingerprint
+ * summaries alongside pre-normalized (invL2Norm + raw int8) DINOv2 (384B) and SSCD (512B) vectors,
+ * an append-only incremental Delta Log with background threshold Compaction, and a lightweight
+ * 256-bucket IVF coarse index when vector count exceeds 30,000.
  */
 public final class ImageSearchVectorCache {
-    public static final int MAGIC = 0x41535632; // "ASV2"
-    public static final int HEADER_BYTES = 24;  // magic(4) + count(4) + epoch(8) + tableOffset(8)
+    public static final int MAGIC = VectorSimd.ASV3_MAGIC; // "ASV3" (0x41535633)
+    public static final int HEADER_BYTES = VectorSimd.ASV3_HEADER_BYTES; // 24
     public static final int MIN_SUMMARY_BYTES = SimilarImageMatcher.HEADER; // 144
     public static final int MAX_SUMMARY_BYTES = MIN_SUMMARY_BYTES + 144 * 8; // 1296
-    public static final int DINO_BYTES = ImageSearchIndex.DINO_DIMS;  // 384
-    public static final int SSCD_BYTES = ImageSearchIndex.SSCD_DIMS;  // 512
-    // Per-record fixed prefix: id(8) + digestHi(8) + digestLo(8) + summaryLen(4) + dino(384) + sscd(512)
-    public static final int RECORD_PREFIX_BYTES = 8 + 8 + 8 + 4 + DINO_BYTES + SSCD_BYTES; // 924
+    public static final int DINO_BYTES = VectorSimd.ASV3_DINO_BYTES; // 384
+    public static final int SSCD_BYTES = VectorSimd.ASV3_SSCD_BYTES; // 512
+    // id(8) + digestHi(8) + digestLo(8) + summaryLen(4) + dinoInvNorm(4) + sscdInvNorm(4) + dino(384) + sscd(512)
+    public static final int RECORD_PREFIX_BYTES = VectorSimd.ASV3_RECORD_PREFIX_BYTES; // 932
+    public static final int IVF_THRESHOLD = 30_000;
+    public static final int IVF_BUCKETS = 256;
+    public static final int IVF_PROBE_BUCKETS = 16;
+    static final int COMPACT_THRESHOLD = 256;
+    private static final int DELTA_MAGIC = 0x444C5441; // "DLTA"
+    private static final byte DELTA_OP_UPSERT = 1;
+    private static final byte DELTA_OP_DELETE = 2;
+
     private static final String FILE_PREFIX = "image-search-vectors";
     private static final String FILE_SUFFIX = ".bin";
+    private static final String DELTA_SUFFIX = ".delta";
+
+    private static final ExecutorService COMPACT_POOL = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ImageSearch-Compact");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService IVF_BUILD_POOL = Executors.newFixedThreadPool(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            r -> {
+                Thread t = new Thread(r, "ImageSearch-IVF");
+                t.setDaemon(true);
+                return t;
+            });
+
+    public static final class DeltaRecord {
+        public final long id;
+        public final boolean deleted;
+        public final long digestHi;
+        public final long digestLo;
+        public final float dinoInvNorm;
+        public final float sscdInvNorm;
+        public final byte[] dino;
+        public final byte[] sscd;
+        public final byte[] summary;
+
+        DeltaRecord(long id, boolean deleted, long digestHi, long digestLo,
+                    float dinoInvNorm, float sscdInvNorm, byte[] dino, byte[] sscd, byte[] summary) {
+            this.id = id;
+            this.deleted = deleted;
+            this.digestHi = digestHi;
+            this.digestLo = digestLo;
+            this.dinoInvNorm = dinoInvNorm;
+            this.sscdInvNorm = sscdInvNorm;
+            this.dino = dino;
+            this.sscd = sscd;
+            this.summary = summary;
+        }
+    }
+
+    public static final class CacheSnapshot {
+        public final MappedByteBuffer mapped;
+        public final int mainCount;
+        public final DeltaRecord[] deltaUpserts;
+        public final long[] skipMainIds;
+        public final IvfIndex ivf;
+
+        CacheSnapshot(MappedByteBuffer mapped, int mainCount, DeltaRecord[] deltaUpserts,
+                      long[] skipMainIds, IvfIndex ivf) {
+            this.mapped = mapped;
+            this.mainCount = mainCount;
+            this.deltaUpserts = deltaUpserts;
+            this.skipMainIds = skipMainIds;
+            this.ivf = ivf;
+        }
+
+        public int activeDeltaCount() {
+            return deltaUpserts.length;
+        }
+    }
+
+    /**
+     * Lightweight 256-bucket Inverted File (IVF) index built over 64-dim normalized sketches of
+     * DINOv2 vectors for sub-100ms coarse routing above 30,000 vectors (~0.8 MB at 100k vectors).
+     */
+    public static final class IvfIndex {
+        private static final int SKETCH_DIMS = 64;
+        private static final int GROUP_SIZE = DINO_BYTES / SKETCH_DIMS; // 6
+        public final int buckets;
+        public final int totalCount;
+        private final float[] centroids; // buckets * SKETCH_DIMS, L2-normalized
+        private final int[] bucketOffsets; // buckets + 1
+        private final int[] bucketMembers; // totalCount
+
+        private IvfIndex(int buckets, int totalCount, float[] centroids, int[] bucketOffsets, int[] bucketMembers) {
+            this.buckets = buckets;
+            this.totalCount = totalCount;
+            this.centroids = centroids;
+            this.bucketOffsets = bucketOffsets;
+            this.bucketMembers = bucketMembers;
+        }
+
+        static IvfIndex build(MappedByteBuffer mapped, int count, long tableOffset, BooleanSupplier stop) {
+            if (count <= IVF_BUCKETS) return null;
+            int k = IVF_BUCKETS;
+            float[] centroids = new float[k * SKETCH_DIMS];
+            ByteBuffer initSlice = mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            byte[] tmpDino = new byte[DINO_BYTES];
+            float[] tmpSketch = new float[SKETCH_DIMS];
+
+            // Step 1: Deterministic strided seeding of 256 centroids.
+            for (int b = 0; b < k; b++) {
+                int idx = (int) (((long) b * count) / k);
+                if (!readSketch(initSlice, tableOffset, idx, tmpDino, tmpSketch)) {
+                    // Find nearest non-zero vector nearby if degenerate
+                    for (int probe = 1; probe < 16 && idx + probe < count; probe++) {
+                        if (readSketch(initSlice, tableOffset, idx + probe, tmpDino, tmpSketch)) break;
+                    }
+                }
+                System.arraycopy(tmpSketch, 0, centroids, b * SKETCH_DIMS, SKETCH_DIMS);
+            }
+
+            // Step 2: 2 fast mini-batch Lloyd refinement iterations over up to 4,096 strided samples.
+            int sampleCount = Math.min(count, 4096);
+            float[] sampleSketches = new float[sampleCount * SKETCH_DIMS];
+            for (int s = 0; s < sampleCount; s++) {
+                if ((s & 255) == 0 && (stop.getAsBoolean() || Thread.currentThread().isInterrupted())) return null;
+                int idx = (int) (((long) s * count) / sampleCount);
+                if (readSketch(initSlice, tableOffset, idx, tmpDino, tmpSketch)) {
+                    System.arraycopy(tmpSketch, 0, sampleSketches, s * SKETCH_DIMS, SKETCH_DIMS);
+                }
+            }
+            float[] sums = new float[k * SKETCH_DIMS];
+            int[] counts = new int[k];
+            for (int iter = 0; iter < 2; iter++) {
+                Arrays.fill(sums, 0f);
+                Arrays.fill(counts, 0);
+                for (int s = 0; s < sampleCount; s++) {
+                    int sOff = s * SKETCH_DIMS;
+                    int best = nearestCentroid(sampleSketches, sOff, centroids, k);
+                    counts[best]++;
+                    int cOff = best * SKETCH_DIMS;
+                    for (int d = 0; d < SKETCH_DIMS; d++) sums[cOff + d] += sampleSketches[sOff + d];
+                }
+                for (int b = 0; b < k; b++) {
+                    if (counts[b] == 0) continue;
+                    int cOff = b * SKETCH_DIMS;
+                    if (normalizeInPlace(sums, cOff, SKETCH_DIMS)) {
+                        System.arraycopy(sums, cOff, centroids, cOff, SKETCH_DIMS);
+                    }
+                }
+            }
+
+            // Step 3: Parallel assignment of all count vectors into CSR buckets.
+            int[] assign = new int[count];
+            int workers = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+            int chunk = (count + workers - 1) / workers;
+            List<Future<?>> futures = new ArrayList<>(workers);
+            try {
+                for (int w = 0; w < workers; w++) {
+                    final int from = w * chunk;
+                    final int to = Math.min(count, from + chunk);
+                    if (from >= to) break;
+                    futures.add(IVF_BUILD_POOL.submit(() -> {
+                        ByteBuffer slice = mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+                        byte[] dino = new byte[DINO_BYTES];
+                        float[] sketch = new float[SKETCH_DIMS];
+                        for (int idx = from; idx < to; idx++) {
+                            if ((idx & 511) == 0 && (stop.getAsBoolean() || Thread.currentThread().isInterrupted())) return;
+                            if (readSketch(slice, tableOffset, idx, dino, sketch)) {
+                                assign[idx] = nearestCentroid(sketch, 0, centroids, k);
+                            } else {
+                                assign[idx] = 0;
+                            }
+                        }
+                    }));
+                }
+                for (Future<?> f : futures) f.get();
+            } catch (Exception ignored) {
+                for (Future<?> f : futures) f.cancel(true);
+                return null;
+            }
+            if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return null;
+
+            int[] offsets = new int[k + 1];
+            for (int idx = 0; idx < count; idx++) offsets[assign[idx] + 1]++;
+            for (int b = 0; b < k; b++) offsets[b + 1] += offsets[b];
+            int[] cursor = Arrays.copyOf(offsets, k);
+            int[] members = new int[count];
+            for (int idx = 0; idx < count; idx++) {
+                int b = assign[idx];
+                members[cursor[b]++] = idx;
+            }
+            return new IvfIndex(k, count, centroids, offsets, members);
+        }
+
+        /**
+         * Selects candidate record indices from the Top-{@code probeBuckets} nearest Voronoi cells.
+         * Returns null when the query has no valid DINO vector (fallback to full scan).
+         */
+        public int[] selectCandidates(byte[] qDino, float qDinoInvNorm, int probeBuckets) {
+            if (qDino == null || qDino.length < DINO_BYTES || qDinoInvNorm == 0f) return null;
+            float[] qSketch = new float[SKETCH_DIMS];
+            if (!computeSketch(qDino, qSketch)) return null;
+            int probe = Math.max(1, Math.min(probeBuckets, buckets));
+            int[] topBuckets = new int[probe];
+            float[] topScores = new float[probe];
+            Arrays.fill(topScores, Float.NEGATIVE_INFINITY);
+            for (int b = 0; b < buckets; b++) {
+                int cOff = b * SKETCH_DIMS;
+                float score = 0f;
+                for (int d = 0; d < SKETCH_DIMS; d++) score += qSketch[d] * centroids[cOff + d];
+                if (score <= topScores[probe - 1]) continue;
+                int pos = probe - 1;
+                while (pos > 0 && score > topScores[pos - 1]) {
+                    topScores[pos] = topScores[pos - 1];
+                    topBuckets[pos] = topBuckets[pos - 1];
+                    pos--;
+                }
+                topScores[pos] = score;
+                topBuckets[pos] = b;
+            }
+            int totalSelected = 0;
+            for (int i = 0; i < probe; i++) {
+                int b = topBuckets[i];
+                totalSelected += bucketOffsets[b + 1] - bucketOffsets[b];
+            }
+            int[] out = new int[totalSelected];
+            int writePos = 0;
+            for (int i = 0; i < probe; i++) {
+                int b = topBuckets[i];
+                int start = bucketOffsets[b];
+                int len = bucketOffsets[b + 1] - start;
+                if (len > 0) {
+                    System.arraycopy(bucketMembers, start, out, writePos, len);
+                    writePos += len;
+                }
+            }
+            return out;
+        }
+
+        private static boolean readSketch(ByteBuffer slice, long tableOffset, int idx, byte[] dino, float[] out) {
+            int base = (int) slice.getLong((int) (tableOffset + (long) idx * 8L));
+            float inv = slice.getFloat(base + 28);
+            if (inv == 0f) {
+                Arrays.fill(out, 0f);
+                return false;
+            }
+            slice.position(base + 36);
+            slice.get(dino, 0, DINO_BYTES);
+            return computeSketch(dino, out);
+        }
+
+        private static boolean computeSketch(byte[] dino, float[] out) {
+            for (int d = 0; d < SKETCH_DIMS; d++) {
+                int base = d * GROUP_SIZE;
+                out[d] = (float) (dino[base] + dino[base + 1] + dino[base + 2]
+                        + dino[base + 3] + dino[base + 4] + dino[base + 5]);
+            }
+            return normalizeInPlace(out, 0, SKETCH_DIMS);
+        }
+
+        private static boolean normalizeInPlace(float[] vec, int offset, int len) {
+            double normSq = 0.0;
+            for (int i = 0; i < len; i++) {
+                double v = vec[offset + i];
+                normSq += v * v;
+            }
+            if (normSq == 0.0) return false;
+            float inv = (float) (1.0 / Math.sqrt(normSq));
+            for (int i = 0; i < len; i++) vec[offset + i] *= inv;
+            return true;
+        }
+
+        private static int nearestCentroid(float[] vec, int vecOff, float[] centroids, int k) {
+            int best = 0;
+            float bestScore = Float.NEGATIVE_INFINITY;
+            for (int b = 0; b < k; b++) {
+                int cOff = b * SKETCH_DIMS;
+                float score = 0f;
+                for (int d = 0; d < SKETCH_DIMS; d++) score += vec[vecOff + d] * centroids[cOff + d];
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = b;
+                }
+            }
+            return best;
+        }
+    }
 
     private static final AtomicLong version = new AtomicLong(1L);
     private static final AtomicLong fileGen = new AtomicLong(System.nanoTime());
+    private static final AtomicBoolean compactScheduled = new AtomicBoolean(false);
     private static volatile long builtVersion = 0L;
     private static long builtEpoch = Long.MIN_VALUE;
-    private static String builtSignature = null;
+    private static String builtDbId = null;
+    private static long builtRev = Long.MIN_VALUE;
     private static String builtPath = null;
+    private static File activeDeltaFile = null;
     private static MappedByteBuffer cachedBuffer = null;
+    private static IvfIndex cachedIvf = null;
+    private static final LinkedHashMap<Long, DeltaRecord> deltaOverlay = new LinkedHashMap<>();
+    private static int deltaOpsCount = 0;
+    private static DeltaRecord[] cachedDeltaUpserts = new DeltaRecord[0];
+    private static long[] cachedSkipMainIds = new long[0];
+    private static boolean deltaArraysDirty = false;
     private static final Object SYNC_LOCK = new Object();
 
     public static void markDirty() {
@@ -63,46 +358,173 @@ public final class ImageSearchVectorCache {
                 && (scope.volume == null || scope.volume.isEmpty());
     }
 
-    private static int expectedCount(String signature) {
-        if (signature == null) return -1;
-        int sep = signature.indexOf(':');
-        if (sep <= 0) return -1;
-        try {
-            long value = Long.parseLong(signature.substring(0, sep));
-            return value >= 0 && value <= Integer.MAX_VALUE ? (int) value : -1;
-        } catch (NumberFormatException ignored) {
-            return -1;
+    /**
+     * Appends a single-image feature update to the incremental Delta Log in < 5ms without
+     * rewriting the main mmap vector cache. Automatically schedules background compaction once
+     * delta operations reach {@link #COMPACT_THRESHOLD}.
+     */
+    public static boolean onRecordSaved(Context context, long mediaId, ImageSearchIndex.Features features,
+                                        long revBefore, long revAfter) {
+        if (context == null || revBefore < 0L || revAfter < 0L) {
+            markDirty();
+            return false;
+        }
+        File dir = context.getNoBackupFilesDir();
+        String dirPath = dir.getAbsolutePath();
+        long currentEpoch = FileJobs.epoch(context);
+        synchronized (SYNC_LOCK) {
+            if (cachedBuffer == null
+                    || builtVersion != version.get()
+                    || builtEpoch != currentEpoch
+                    || builtRev != revBefore
+                    || builtPath == null
+                    || !builtPath.startsWith(dirPath)
+                    || activeDeltaFile == null) {
+                markDirty();
+                return false;
+            }
+            DeltaRecord rec = buildDeltaRecord(mediaId, features);
+            if (!appendDeltaRecordToDisk(activeDeltaFile, rec)) {
+                markDirty();
+                return false;
+            }
+            deltaOverlay.put(mediaId, rec);
+            deltaOpsCount++;
+            deltaArraysDirty = true;
+            builtRev = revAfter;
+            if (deltaOpsCount >= COMPACT_THRESHOLD && compactScheduled.compareAndSet(false, true)) {
+                final long scheduledVersion = version.get();
+                final String scheduledDbId = builtDbId;
+                Context appCtx = context.getApplicationContext();
+                COMPACT_POOL.execute(() -> {
+                    try {
+                        synchronized (SYNC_LOCK) {
+                            if (version.get() != scheduledVersion || cachedBuffer == null
+                                    || scheduledDbId == null || !scheduledDbId.equals(builtDbId)) {
+                                return;
+                            }
+                        }
+                        ImageSearchIndex idx = new ImageSearchIndex(com.animeshelf.app.AppDatabase.get(appCtx));
+                        compactNow(appCtx, idx);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        compactScheduled.set(false);
+                    }
+                });
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Explicit single-image delete tombstone in the Delta Log.
+     */
+    public static boolean appendDelete(Context context, long mediaId, long revBefore, long revAfter) {
+        return onRecordSaved(context, mediaId, null, revBefore, revAfter);
+    }
+
+    public static int currentDeltaOpsForTest() {
+        synchronized (SYNC_LOCK) {
+            return deltaOpsCount;
+        }
+    }
+
+    public static String currentBuiltPathForTest() {
+        synchronized (SYNC_LOCK) {
+            return builtPath;
+        }
+    }
+
+    public static boolean compactNow(Context context, ImageSearchIndex index) {
+        if (context == null || index == null) return false;
+        File dir = context.getNoBackupFilesDir();
+        synchronized (SYNC_LOCK) {
+            if (deltaOpsCount == 0 && cachedBuffer != null) return true;
+            long targetVersion = version.get();
+            long epoch = FileJobs.epoch(context);
+            String dbId = index.databaseId();
+            long revBefore = index.revisionNumber();
+            File target = new File(dir, FILE_PREFIX + "-" + fileGen.incrementAndGet() + FILE_SUFFIX);
+            if (!rebuild(index, target, () -> false, targetVersion, epoch)) {
+                target.delete();
+                return false;
+            }
+            if (version.get() != targetVersion || FileJobs.epoch(context) != epoch
+                    || index.revisionNumber() != revBefore) {
+                target.delete();
+                return false;
+            }
+            MappedByteBuffer mapped = mapIfValid(target, epoch);
+            if (mapped == null) {
+                target.delete();
+                return false;
+            }
+            int mainCount = mapped.getInt(4);
+            IvfIndex ivf = mainCount > IVF_THRESHOLD
+                    ? IvfIndex.build(mapped, mainCount, mapped.getLong(16), () -> false)
+                    : null;
+            File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
+            cleanupOldFiles(dir, target.getName(), deltaFile.getName());
+            builtVersion = targetVersion;
+            builtEpoch = epoch;
+            builtDbId = dbId;
+            builtRev = revBefore;
+            builtPath = target.getAbsolutePath();
+            activeDeltaFile = deltaFile;
+            cachedBuffer = mapped;
+            cachedIvf = ivf;
+            deltaOverlay.clear();
+            deltaOpsCount = 0;
+            cachedDeltaUpserts = new DeltaRecord[0];
+            cachedSkipMainIds = new long[0];
+            deltaArraysDirty = false;
+            return true;
         }
     }
 
     public static MappedByteBuffer openReady(Context context, ImageSearchIndex index, BooleanSupplier stop) {
+        CacheSnapshot snap = openSnapshot(context, index, stop);
+        return snap == null ? null : snap.mapped;
+    }
+
+    public static CacheSnapshot openSnapshot(Context context, ImageSearchIndex index, BooleanSupplier stop) {
         File dir = context.getNoBackupFilesDir();
         String dirPath = dir.getAbsolutePath();
         long expectedEpoch = FileJobs.epoch(context);
-        String expectedSignature = index.activeVectorSignature();
-        int expectedRows = expectedCount(expectedSignature);
-        if (expectedSignature == null || expectedRows < 0) return null;
+        String expectedDbId = index.databaseId();
+        long expectedRev = index.revisionNumber();
+        if (expectedDbId == null || expectedRev < 0L) return null;
         synchronized (SYNC_LOCK) {
             long targetVersion = version.get();
             boolean cacheHit = cachedBuffer != null
                     && builtVersion == targetVersion
                     && builtEpoch == expectedEpoch
-                    && expectedSignature.equals(builtSignature)
+                    && expectedDbId.equals(builtDbId)
+                    && builtRev == expectedRev
                     && builtPath != null
                     && builtPath.startsWith(dirPath);
             if (cacheHit && version.get() == targetVersion && expectedEpoch == FileJobs.epoch(context)) {
                 File active = new File(builtPath);
-                if (active.isFile() && active.length() >= HEADER_BYTES && cachedBuffer.getInt(4) == expectedRows) {
-                    return duplicateLittleEndian(cachedBuffer);
+                if (active.isFile() && active.length() >= HEADER_BYTES) {
+                    return snapshotFromLockedState();
                 }
             }
             cachedBuffer = null;
-            builtSignature = null;
+            cachedIvf = null;
+            builtDbId = null;
+            builtRev = Long.MIN_VALUE;
+            deltaOverlay.clear();
+            deltaOpsCount = 0;
+            cachedDeltaUpserts = new DeltaRecord[0];
+            cachedSkipMainIds = new long[0];
+            deltaArraysDirty = false;
+
             long buildStartVersion = version.get();
             long buildEpoch = FileJobs.epoch(context);
-            String buildSignature = index.activeVectorSignature();
-            int buildExpectedRows = expectedCount(buildSignature);
-            if (buildSignature == null || buildExpectedRows < 0) return null;
+            String buildDbId = index.databaseId();
+            long buildRev = index.revisionNumber();
+            if (buildDbId == null || buildRev < 0L) return null;
+
             File target = new File(dir, FILE_PREFIX + "-" + fileGen.incrementAndGet() + FILE_SUFFIX);
             if (!rebuild(index, target, stop, buildStartVersion, buildEpoch)) return null;
             if (version.get() != buildStartVersion) {
@@ -110,33 +532,121 @@ public final class ImageSearchVectorCache {
                 return null;
             }
             long afterEpoch = FileJobs.epoch(context);
-            String afterSignature = index.activeVectorSignature();
-            if (afterEpoch != buildEpoch || !buildSignature.equals(afterSignature)) {
+            String afterDbId = index.databaseId();
+            long afterRev = index.revisionNumber();
+            if (afterEpoch != buildEpoch || !buildDbId.equals(afterDbId) || afterRev != buildRev) {
                 target.delete();
                 return null;
             }
             MappedByteBuffer mapped = mapIfValid(target, buildEpoch);
-            // Functionality first: never serve a cache whose record count diverges from SQLite.
-            if (mapped == null || mapped.getInt(4) != buildExpectedRows) {
+            if (mapped == null) {
                 target.delete();
                 return null;
             }
-            cleanupOldFiles(dir, target.getName());
+            int mainCount = mapped.getInt(4);
+            IvfIndex ivf = mainCount > IVF_THRESHOLD
+                    ? IvfIndex.build(mapped, mainCount, mapped.getLong(16), stop)
+                    : null;
+            File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
+            cleanupOldFiles(dir, target.getName(), deltaFile.getName());
             builtVersion = buildStartVersion;
             builtEpoch = buildEpoch;
-            builtSignature = buildSignature;
+            builtDbId = buildDbId;
+            builtRev = buildRev;
             builtPath = target.getAbsolutePath();
+            activeDeltaFile = deltaFile;
             cachedBuffer = mapped;
-            return duplicateLittleEndian(cachedBuffer);
+            cachedIvf = ivf;
+            return snapshotFromLockedState();
         }
     }
 
-    private static void cleanupOldFiles(File dir, String keepName) {
+    private static CacheSnapshot snapshotFromLockedState() {
+        if (deltaArraysDirty) {
+            int totalDelta = deltaOverlay.size();
+            long[] skip = new long[totalDelta];
+            List<DeltaRecord> upserts = new ArrayList<>(totalDelta);
+            int si = 0;
+            for (DeltaRecord r : deltaOverlay.values()) {
+                skip[si++] = r.id;
+                if (!r.deleted) upserts.add(r);
+            }
+            Arrays.sort(skip);
+            cachedSkipMainIds = skip;
+            cachedDeltaUpserts = upserts.toArray(new DeltaRecord[0]);
+            deltaArraysDirty = false;
+        }
+        return new CacheSnapshot(
+                duplicateLittleEndian(cachedBuffer),
+                cachedBuffer.getInt(4),
+                cachedDeltaUpserts,
+                cachedSkipMainIds,
+                cachedIvf);
+    }
+
+    private static DeltaRecord buildDeltaRecord(long mediaId, ImageSearchIndex.Features features) {
+        if (features == null || features.summary() == null || features.dino() == null || features.sscd() == null) {
+            return new DeltaRecord(mediaId, true, 0L, 0L, 0f, 0f, null, null, null);
+        }
+        byte[] summary = features.summary();
+        byte[] dino = features.dino().length == DINO_BYTES
+                ? features.dino().clone()
+                : (features.dino().length > DINO_BYTES ? Arrays.copyOf(features.dino(), DINO_BYTES) : null);
+        byte[] sscd = features.sscd().length == SSCD_BYTES ? features.sscd().clone() : null;
+        if (summary.length < MIN_SUMMARY_BYTES || ((summary.length - MIN_SUMMARY_BYTES) & 7) != 0
+                || dino == null || sscd == null) {
+            return new DeltaRecord(mediaId, true, 0L, 0L, 0f, 0f, null, null, null);
+        }
+        float dinoInv = VectorSimd.inverseL2Norm(dino, 0, DINO_BYTES);
+        float sscdInv = VectorSimd.inverseL2Norm(sscd, 0, SSCD_BYTES);
+        return new DeltaRecord(
+                mediaId,
+                false,
+                digestHash1(features.digest()),
+                digestHash2(features.digest()),
+                dinoInv,
+                sscdInv,
+                dino,
+                sscd,
+                summary.clone());
+    }
+
+    private static boolean appendDeltaRecordToDisk(File deltaFile, DeltaRecord rec) {
+        try {
+            File parent = deltaFile.getParentFile();
+            if (parent != null) parent.mkdirs();
+            int len = rec.deleted
+                    ? (1 + 8 + 4)
+                    : (1 + RECORD_PREFIX_BYTES + rec.summary.length + 4);
+            ByteBuffer bb = ByteBuffer.allocate(len).order(ByteOrder.LITTLE_ENDIAN);
+            bb.put(rec.deleted ? DELTA_OP_DELETE : DELTA_OP_UPSERT);
+            bb.putLong(rec.id);
+            if (!rec.deleted) {
+                bb.putLong(rec.digestHi);
+                bb.putLong(rec.digestLo);
+                bb.putInt(rec.summary.length);
+                bb.putFloat(rec.dinoInvNorm);
+                bb.putFloat(rec.sscdInvNorm);
+                bb.put(rec.dino, 0, DINO_BYTES);
+                bb.put(rec.sscd, 0, SSCD_BYTES);
+                bb.put(rec.summary);
+            }
+            bb.putInt(DELTA_MAGIC);
+            try (FileOutputStream fos = new FileOutputStream(deltaFile, true)) {
+                fos.write(bb.array());
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void cleanupOldFiles(File dir, String keepMain, String keepDelta) {
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
             String name = f.getName();
-            if (name.startsWith(FILE_PREFIX) && !name.equals(keepName)) {
+            if (name.startsWith(FILE_PREFIX) && !name.equals(keepMain) && !name.equals(keepDelta)) {
                 f.delete();
             }
         }
@@ -200,11 +710,15 @@ public final class ImageSearchVectorCache {
                     if (count == offsets.length) offsets = Arrays.copyOf(offsets, offsets.length * 2);
                     offsets[count++] = pos;
                     String digest = c.getString(1);
+                    float dinoInv = VectorSimd.inverseL2Norm(dino, 0, DINO_BYTES);
+                    float sscdInv = VectorSimd.inverseL2Norm(sscd, 0, SSCD_BYTES);
                     bb.clear();
                     bb.putLong(c.getLong(0));
                     bb.putLong(digestHash1(digest));
                     bb.putLong(digestHash2(digest));
                     bb.putInt(summary.length);
+                    bb.putFloat(dinoInv);
+                    bb.putFloat(sscdInv);
                     bb.put(dino, 0, DINO_BYTES);
                     bb.put(sscd, 0, SSCD_BYTES);
                     out.write(prefixBuf);
