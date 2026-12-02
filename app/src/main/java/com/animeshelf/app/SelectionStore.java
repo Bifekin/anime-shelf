@@ -1,30 +1,100 @@
 package com.animeshelf.app;
 import android.content.Context;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.LongBuffer;
 import java.util.*;
 
 public final class SelectionStore {
     static final long MAX_AGE=7L*24*60*60*1000;static long lastCleanup;
+    private static final int MAX_COUNT=1_000_000;
+    private static final int CHUNK_LONGS=8192;
+
     static synchronized void cleanup(Context c,long now){
         if(now-lastCleanup<60*60*1000&&now>=lastCleanup)return;lastCleanup=now;
         File[] files=new File(c.getCacheDir(),"selections").listFiles();if(files==null)return;
         for(File file:files)if(file.isFile()&&file.getName().matches("[0-9a-f-]{36}")&&now-file.lastModified()>MAX_AGE)file.delete();
     }
+
     public static String save(Context c,List<Long> ids){
         cleanup(c,System.currentTimeMillis());
         String key=UUID.randomUUID().toString();File dir=new File(c.getCacheDir(),"selections");dir.mkdirs();
-        try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(new File(dir,key))))){
-            out.writeInt(ids.size());for(long id:ids)out.writeLong(id);
+        int n=ids.size();
+        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(new File(dir,key)),65536)){
+            byte[] buf=new byte[Math.min(CHUNK_LONGS,Math.max(1,n))*8+4];
+            ByteBuffer bb=ByteBuffer.wrap(buf);
+            bb.putInt(n);
+            int offset=0;
+            while(offset<n){
+                int batch=Math.min(CHUNK_LONGS,n-offset);
+                for(int i=0;i<batch;i++)bb.putLong(ids.get(offset+i));
+                out.write(buf,0,bb.position());
+                bb.clear();
+                offset+=batch;
+            }
+            if(bb.position()>0)out.write(buf,0,bb.position());
         }catch(IOException e){throw new IllegalStateException(e);}return key;
     }
-    public static List<Long> read(Context c,String key)throws IOException{
+
+    public static String save(Context c,long[] ids){
+        cleanup(c,System.currentTimeMillis());
+        String key=UUID.randomUUID().toString();File dir=new File(c.getCacheDir(),"selections");dir.mkdirs();
+        int n=ids==null?0:ids.length;
+        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(new File(dir,key)),65536)){
+            byte[] buf=new byte[Math.min(CHUNK_LONGS,Math.max(1,n))*8+4];
+            ByteBuffer bb=ByteBuffer.wrap(buf);
+            bb.putInt(n);
+            int offset=0;
+            while(offset<n){
+                int batch=Math.min(CHUNK_LONGS,n-offset);
+                LongBuffer lb=bb.asLongBuffer();
+                lb.put(ids,offset,batch);
+                out.write(buf,0,bb.position()+batch*8);
+                bb.clear();
+                offset+=batch;
+            }
+            if(bb.position()>0)out.write(buf,0,bb.position());
+        }catch(IOException e){throw new IllegalStateException(e);}return key;
+    }
+
+    private static File resolveFile(Context c,String key)throws IOException{
         if(key==null||!key.matches("[0-9a-f-]{36}"))throw new IOException("选择记录无效");
         File file=new File(new File(c.getFilesDir(),"model-selections"),key);
         if(!file.isFile())file=new File(new File(c.getCacheDir(),"selections"),key);
-        List<Long> ids=new ArrayList<>();
-        try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(file)))){
-            int n=in.readInt();if(n<0||n>1000000)throw new IOException("选择记录损坏");for(int i=0;i<n;i++)ids.add(in.readLong());
-        }file.setLastModified(System.currentTimeMillis());return ids;
+        return file;
+    }
+
+    public static long[] readArray(Context c,String key)throws IOException{
+        File file=resolveFile(c,key);
+        long[] ids;
+        try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(file),65536))){
+            int n=in.readInt();
+            if(n<0||n>MAX_COUNT)throw new IOException("选择记录损坏");
+            ids=new long[n];
+            if(n>0){
+                int chunkLongs=Math.min(CHUNK_LONGS,n);
+                byte[] buf=new byte[chunkLongs*8];
+                ByteBuffer bb=ByteBuffer.wrap(buf);
+                int offset=0;
+                while(offset<n){
+                    int batch=Math.min(chunkLongs,n-offset);
+                    in.readFully(buf,0,batch*8);
+                    bb.limit(batch*8);
+                    bb.position(0);
+                    bb.asLongBuffer().get(ids,offset,batch);
+                    offset+=batch;
+                }
+            }
+        }
+        file.setLastModified(System.currentTimeMillis());
+        return ids;
+    }
+
+    public static List<Long> read(Context c,String key)throws IOException{
+        long[] raw=readArray(c,key);
+        List<Long> ids=new ArrayList<>(raw.length);
+        for(long id:raw)ids.add(id);
+        return ids;
     }
     static synchronized void keepForModelTask(Context c,String key)throws IOException{
         if(key==null||!key.matches("[0-9a-f-]{36}"))throw new IOException("选择记录无效");

@@ -69,16 +69,11 @@ public class ToolsActivity extends BaseGalleryActivity {
         catch(Exception ignored){return -1L;}
     }
     private long[] thumbnailCacheStats(){
-        long bytes=0L,files=0L;
         try{
-            java.io.File[] entries=ThumbnailLoader.get(this).disk.listFiles();
-            if(entries!=null){
-                for(java.io.File entry:entries){
-                    if(entry.isFile()){bytes+=entry.length();files++;}
-                }
-            }
-        }catch(Exception ignored){}
-        return new long[]{bytes,files};
+            return ThumbnailLoader.get(this).diskCacheStats();
+        }catch(Exception ignored){
+            return new long[]{0L,0L};
+        }
     }
     String buildDiagnosticSummary(java.io.File[] logs){
         android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();

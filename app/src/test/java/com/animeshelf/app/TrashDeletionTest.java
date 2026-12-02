@@ -181,7 +181,9 @@ public class TrashDeletionTest {
     @Test public void purgeInvalidatesOnlyMatchingNewCachesAndRemovesOpaqueLegacyCache()throws Exception{
         Models.MediaItem item=media("cache.png"),other=media("other.png");new FileOperations(context).trash(item,null);ThumbnailLoader loader=ThumbnailLoader.get(context);
         String targetHash=StorageAccess.hash(item.uri.getBytes(java.nio.charset.StandardCharsets.UTF_8)),otherHash=StorageAccess.hash(other.uri.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        File target=new File(loader.disk,targetHash+"-test.webp"),keep=new File(loader.disk,otherHash+"-test.webp"),legacy=new File(loader.disk,targetHash+".webp");for(File f:Arrays.asList(target,keep,legacy))Files.write(f.toPath(),new byte[]{3});
+        File target=loader.cacheFile(targetHash+"-test.webp"),keep=loader.cacheFile(otherHash+"-test.webp"),legacy=new File(loader.disk,targetHash+".webp");
+        for(File f:Arrays.asList(target,keep,legacy)){f.getParentFile().mkdirs();Files.write(f.toPath(),new byte[]{3});}
+        synchronized(loader.diskLock){loader.diskIndexed=false;}
         loader.memory.put(item.uri+"@128@0:0",android.graphics.Bitmap.createBitmap(2,2,android.graphics.Bitmap.Config.ARGB_8888));loader.memory.put(other.uri+"@128@0:0",android.graphics.Bitmap.createBitmap(2,2,android.graphics.Bitmap.Config.ARGB_8888));
         context.getSharedPreferences("viewPositions",0).edit().putFloat(item.uri+"@1z",2).putFloat(other.uri+"@1z",2).commit();
         new TrashPurger(context).purge(item.id,null);assertFalse(target.exists());assertFalse(legacy.exists());assertTrue(keep.exists());assertNull(loader.memory.get(item.uri+"@128@0:0"));assertNotNull(loader.memory.get(other.uri+"@128@0:0"));assertFalse(context.getSharedPreferences("viewPositions",0).contains(item.uri+"@1z"));assertTrue(context.getSharedPreferences("viewPositions",0).contains(other.uri+"@1z"));

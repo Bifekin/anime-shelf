@@ -127,26 +127,35 @@ public class ViewerActivity extends BaseGalleryActivity {
         else if(getIntent().hasExtra("query")||getIntent().hasExtra("selection")){
             counter.setText("正在加载…");
             io.execute(()->{
-                try{java.util.List<Long> found;
-                    try{found=SelectionStore.read(this,getIntent().getStringExtra("selection"));}
+                try{long[] selected;
+                    try{selected=SelectionStore.readArray(this,getIntent().getStringExtra("selection"));}
                     catch(Exception missing){
                         if(reviewSelection!=null)throw missing;
-                        found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);
+                        java.util.List<Long> found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);
+                        selected=new long[found.size()];
+                        for(int i=0;i<selected.length;i++)selected[i]=found.get(i);
                     }
                     long focusId=savedInstanceState==null?getIntent().getLongExtra("selectedId",0):restoredVideoId;
-                    long[] selected=new long[found.size()];
                     int matched=-1;
-                    for(int i=0;i<selected.length;i++){
-                        selected[i]=found.get(i);
-                        if(matched<0&&focusId>0&&selected[i]==focusId)matched=i;
+                    if(focusId>0){
+                        for(int i=0;i<selected.length;i++){
+                            if(selected[i]==focusId){matched=i;break;}
+                        }
                     }
                     int chosen=matched;
-                    final java.util.Set<Long> marks=reviewSelection==null?null:
-                            new java.util.HashSet<>(SelectionStore.read(this,reviewSelection));
+                    final java.util.Set<Long> marks;
+                    if(reviewSelection==null){
+                        marks=null;
+                    }else{
+                        long[] reviewIds=SelectionStore.readArray(this,reviewSelection);
+                        marks=new java.util.HashSet<>(Math.max(16,(int)(reviewIds.length/0.75f)+1));
+                        for(long reviewId:reviewIds)marks.add(reviewId);
+                    }
+                    final long[] loadedIds=selected;
                     runOnUiThread(()->{
                         if(isFinishing()||isDestroyed())return;
                         reviewPicks=marks;
-                        ids=selected;
+                        ids=loadedIds;
                         if(chosen>=0)index=chosen;
                         if(ids.length==0){finish();return;}index=Math.max(0,Math.min(index,ids.length-1));load();});
                 }catch(Exception e){runOnUiThread(()->{Ui.toast(this,e.getMessage());finish();});}

@@ -213,7 +213,7 @@ public class ReliabilityRegressionTest {
         files.restore(db.getMedia(m.id),null);
         Models.MediaItem restored=db.getMedia(m.id);
         String name=ThumbnailLoader.cacheName(restored.uri,restored.uri+"@320@"+restored.dateModified+":"+restored.size);
-        File cached=new File(ThumbnailLoader.get(context).disk,name);
+        File cached=ThumbnailLoader.get(context).cacheFile(name);
         assertFalse(cached.exists());
 
         File backup=new File(dir,"restored-library.zip");

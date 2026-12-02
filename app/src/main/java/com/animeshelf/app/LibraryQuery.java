@@ -102,15 +102,19 @@ public final class LibraryQuery {
             case "offline":w+=" AND m.offline=1";break;
             case "large":w+=" AND m.size>=20971520";break;
         }
-        String ftsText=db!=null?GlobalSearch.ftsTrigramQuery(text):null;
-        boolean ftsReady=db!=null&&(ftsText!=null||GlobalSearch.ftsTrigramQuery(filename)!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
-        if(text!=null&&!text.trim().isEmpty()){
-            w+=" AND (m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases ta WHERE ta.tag_id=t.id AND ta.alias LIKE ? ESCAPE '\\'))))";
-            for(int i=0;i<4;i++)a.add("%"+escape(text.trim())+"%");
+        String trimmedText=text==null?"":text.trim();
+        boolean hasText=!trimmedText.isEmpty();
+        boolean hasFilename=filename!=null&&!filename.isEmpty();
+        String ftsText=db!=null&&hasText?GlobalSearch.ftsTrigramQuery(trimmedText):null;
+        String ftsFile=db!=null&&hasFilename?GlobalSearch.ftsTrigramQuery(filename):null;
+        boolean ftsReady=db!=null&&(ftsText!=null||ftsFile!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
+        if(hasText){
+            SmartRule.Sql textFilter=textFilterSql(trimmedText,ftsReady?ftsText:null);
+            w+=" AND "+textFilter.where;
+            a.addAll(textFilter.args);
         }
-        if(filename!=null&&!filename.isEmpty()){
-            String ftsFile=ftsReady?GlobalSearch.ftsTrigramQuery(filename):null;
-            if(ftsFile!=null){
+        if(hasFilename){
+            if(ftsReady&&ftsFile!=null){
                 w+=" AND m.id IN(SELECT rowid FROM media_fts WHERE name MATCH ?) AND m.name LIKE ? ESCAPE '\\'";
                 a.add(ftsFile);
             }else{
@@ -119,6 +123,27 @@ public final class LibraryQuery {
             a.add("%"+escape(filename)+"%");
         }
         return new SmartRule.Sql(w,a);
+    }
+
+    static SmartRule.Sql textFilterSql(String trimmedText,String ftsText){
+        String pattern="%"+escape(trimmedText)+"%";
+        if(ftsText!=null){
+            String clause="m.id IN("
+                    +"SELECT f.rowid FROM media_fts f JOIN media fm ON fm.id=f.rowid"
+                    +" WHERE media_fts MATCH ? AND (fm.name LIKE ? ESCAPE '\\' OR fm.relative_path LIKE ? ESCAPE '\\')"
+                    +" UNION "
+                    +"SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE t.name LIKE ? ESCAPE '\\'"
+                    +" UNION "
+                    +"SELECT mt.media_id FROM media_tags mt JOIN tag_aliases ta ON ta.tag_id=mt.tag_id WHERE ta.alias LIKE ? ESCAPE '\\'"
+                    +")";
+            return new SmartRule.Sql(clause,Arrays.asList(ftsText,pattern,pattern,pattern,pattern));
+        }
+        String clause="(m.name LIKE ? ESCAPE '\\' OR m.relative_path LIKE ? ESCAPE '\\' OR m.id IN("
+                +"SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE t.name LIKE ? ESCAPE '\\'"
+                +" UNION "
+                +"SELECT mt.media_id FROM media_tags mt JOIN tag_aliases ta ON ta.tag_id=mt.tag_id WHERE ta.alias LIKE ? ESCAPE '\\'"
+                +"))";
+        return new SmartRule.Sql(clause,Arrays.asList(pattern,pattern,pattern,pattern));
     }
     String order(){
         if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
