@@ -146,7 +146,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private MediaRecyclerView.Prefix prefix;
     private boolean selectionMode;
     private boolean fitCenter;
+    private long originalMediaId;
     private boolean showFilenames;
+
+    public void setOriginalMediaId(long id) {
+        originalMediaId=id;
+    }
     private boolean showShortPaths;
     private String layoutMode = MediaRecyclerView.LAYOUT_GRID;
     private int cellSide = 320;
@@ -546,7 +551,9 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         Models.MediaItem item = e.media;
         mh.itemView.setTag(item.id);
         mh.itemView.setTag(R.id.mediaFilename, e.mediaIndex);
-        mh.itemView.setContentDescription(item.name);
+        boolean original=originalMediaId>0&&item.id==originalMediaId;
+        mh.originalBadge.setVisibility(original?View.VISIBLE:View.GONE);
+        mh.itemView.setContentDescription(original?mh.originalBadge.getText()+" · "+item.name:item.name);
         ThumbnailPress.reset(mh.image);
         mh.image.animate().cancel();
         mh.image.setAlpha(1f);
@@ -637,6 +644,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         public final ImageView image;
         public final View overlay;
         public final TextView filename;
+        final TextView originalBadge;
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
 
@@ -645,6 +653,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);
+            originalBadge = v.findViewById(R.id.imageSearchOriginalBadge);
         }
 
         void bindSelection(boolean selected) {

@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import com.animeshelf.app.imagesearch.*;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
 import android.content.Context;
 import android.content.Intent;
 import android.app.AlertDialog;
@@ -197,9 +198,12 @@ public class ImageSearchFlowTest {
         try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
             ImageSearchActivity activity=host.get();
             settleSearch(activity);
-            View setup=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"准备模型");
-            assertNotNull(setup);
+            View indexButton=ReflectionHelpers.getField(activity,"indexButton");
+            assertTrue(indexButton.performClick());
+            var setup=ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE);
+            assertEquals("准备模型",setup.getText().toString());
             assertTrue(setup.performClick());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("导入 SSCD",first.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
             first.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -211,7 +215,9 @@ public class ImageSearchFlowTest {
             ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
             try (var output=new java.io.RandomAccessFile(sscd.file(context),"rw")) { output.setLength(sscd.bytes); }
             settleSearch(activity);
-            assertTrue(setup.performClick());
+            assertTrue(indexButton.performClick());
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             AlertDialog second=ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("下载 DINOv2",second.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
             assertEquals("导入 DINOv2",second.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
@@ -329,18 +335,17 @@ public class ImageSearchFlowTest {
                 assertNotNull(queryFrame);
                 assertTrue(queryFrame.performClick());
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
-                assertFalse(comparison.isShowing());
+                assertTrue(comparison.isShowing());
                 Intent openedQuery=Shadows.shadowOf(activity).getNextStartedActivity();
                 assertNotNull(openedQuery);
                 assertEquals(ViewerActivity.class.getName(),openedQuery.getComponent().getClassName());
                 assertArrayEquals(new long[]{query.id},openedQuery.getLongArrayExtra("ids"));
                 assertEquals(0,openedQuery.getIntExtra("index",-1));
 
-                // Re-open comparison, verify outside touch dismisses cleanly.
-                host.windowFocusChanged(true);
-                tapTile(grid,tile);
-                comparison=ShadowAlertDialog.getLatestAlertDialog();
+                // Returning from the viewer reveals the same dialog and its original paths.
+                host.pause().stop().restart().start().resume().visible();
                 assertTrue(comparison.isShowing());
+                assertSame(comparison,ReflectionHelpers.getField(activity,"comparisonDialog"));
                 long now=SystemClock.uptimeMillis();
                 MotionEvent outside=MotionEvent.obtain(now,now,MotionEvent.ACTION_OUTSIDE,0,0,0);
                 try { assertTrue(comparison.onTouchEvent(outside)); }
@@ -362,6 +367,7 @@ public class ImageSearchFlowTest {
                 assertNull(ActivitySmokeTest.text(comparison.getWindow().getDecorView(),"无法载入预览"));
                 assertTrue(resultFrame.performClick());
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(comparison.isShowing());
                 Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
                 assertNotNull(opened);
                 assertEquals(ViewerActivity.class.getName(),opened.getComponent().getClassName());
@@ -372,7 +378,32 @@ public class ImageSearchFlowTest {
     }
 
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void longPressingResultTabsOpensScopedGalleryAndTabsAreTaller() throws Exception {
+    public void comparisonSurvivesHostRecreation() throws Exception {
+        Models.MediaItem original=readableImage("recreate-source"),match=readableImage("recreate-result");
+        assertTrue(index.save(original,features("recreate-sha",0)));
+        assertTrue(index.save(match,features("recreate-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",original.id);
+        try (var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            settleSearch(host.get());
+            ImageSearchGrid grid=ReflectionHelpers.getField(host.get(),"grid");
+            GalleryInteractionTest.layout(grid,360,400);
+            host.windowFocusChanged(true);
+            tapTile(grid,grid.findViewWithTag(match.id));
+            host.recreate();
+            settleSearch(host.get());
+            AlertDialog restored=ReflectionHelpers.getField(host.get(),"comparisonDialog");
+            assertNotNull(restored);
+            assertTrue(restored.isShowing());
+            assertNotNull(ActivitySmokeTest.text(restored.getWindow().getDecorView(),
+                    StoragePaths.media(match.volume,match.relativePath,match.name)));
+            restored.dismiss();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertNull(ReflectionHelpers.getField(host.get(),"comparisonDialog"));
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void compactResultTabsOpenGalleryWithQueryImage() throws Exception {
         Models.MediaItem query=readableImage("lp-query","Pictures/原图/"),
                 copy=readableImage("lp-copy","Download/副本/"),
                 similar=readableImage("lp-similar","Pictures/相似/");
@@ -385,10 +416,19 @@ public class ImageSearchFlowTest {
             settleSearch(activity);
             android.widget.Button similarButton=ReflectionHelpers.getField(activity,"similarButton");
             android.widget.Button copiesButton=ReflectionHelpers.getField(activity,"copiesButton");
-            assertTrue(similarButton.getLayoutParams().height>=Ui.dp(activity,54));
-            assertTrue(copiesButton.getLayoutParams().height>=Ui.dp(activity,54));
+            ImageSearchPreview originalPreview=ReflectionHelpers.getField(activity,"queryPreview");
+            assertEquals(Ui.dp(activity,112),originalPreview.getLayoutParams().width);
+            assertEquals(Ui.dp(activity,48),similarButton.getLayoutParams().height);
+            assertEquals(Ui.dp(activity,48),copiesButton.getLayoutParams().height);
 
             ExecutorService compWorker=ReflectionHelpers.getField(activity,"comparisonWorker");
+            View analyze=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"分析结果");
+            assertTrue(analyze.performClick());
+            AlertDialog analysis=ShadowAlertDialog.getLatestAlertDialog();
+            String summary=Shadows.shadowOf(analysis).getMessage().toString();
+            assertTrue(summary,summary.contains("文件内容一致 · 1 张"));
+            analysis.dismiss();
+
             assertTrue(similarButton.performLongClick());
             compWorker.submit(()->{}).get(5,TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -398,7 +438,9 @@ public class ImageSearchFlowTest {
             LibraryQuery allQuery=LibraryQuery.parse(allOpened.getStringExtra("query"));
             assertEquals("globalSearch",allQuery.mode);
             List<Long> allIds=allQuery.ids(db);
-            assertEquals(2,allIds.size());
+            assertEquals(query.id,allOpened.getLongExtra(GalleryActivity.EXTRA_ORIGINAL_ID,0));
+            assertEquals(3,allIds.size());
+            assertTrue(allIds.contains(query.id));
             assertTrue(allIds.contains(copy.id));
             assertTrue(allIds.contains(similar.id));
 
@@ -411,7 +453,20 @@ public class ImageSearchFlowTest {
             LibraryQuery copiesQuery=LibraryQuery.parse(copiesOpened.getStringExtra("query"));
             assertEquals("globalSearch",copiesQuery.mode);
             List<Long> copyIds=copiesQuery.ids(db);
-            assertEquals(List.of(copy.id),copyIds);
+            assertEquals(2,copyIds.size());
+            assertTrue(copyIds.containsAll(List.of(query.id,copy.id)));
+
+            try (var gallery=Robolectric.buildActivity(GalleryActivity.class,copiesOpened).create()) {
+                com.animeshelf.app.grid.MediaRecyclerView tiles=gallery.get().findViewById(R.id.grid);
+                var adapter=tiles.recyclerAdapter();
+                adapter.submitList(List.of(MediaRecyclerAdapter.Entry.media(query,0),MediaRecyclerAdapter.Entry.media(copy,1)));
+                var holder=adapter.onCreateViewHolder(tiles,MediaRecyclerAdapter.TYPE_MEDIA);
+                View badge=holder.itemView.findViewById(R.id.imageSearchOriginalBadge);
+                adapter.onBindViewHolder(holder,0);
+                assertEquals(View.VISIBLE,badge.getVisibility());
+                adapter.onBindViewHolder(holder,1);
+                assertEquals(View.GONE,badge.getVisibility());
+            }
         }
     }
 
@@ -439,6 +494,7 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
+            assertTrue(popup.getMenu().getItem(0).getTitle().toString().startsWith("范围"));
             var toggle=AssistNavigationTest.item(popup.getMenu(),"显示文件名");
             assertNotNull(toggle);
             assertFalse(toggle.isChecked());

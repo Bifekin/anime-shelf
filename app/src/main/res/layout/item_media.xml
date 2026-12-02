@@ -39,6 +39,22 @@
 
     <com.animeshelf.app.ThumbnailFilename android:id="@+id/mediaFilename" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom|start" android:gravity="top|start" android:paddingStart="2dp" android:paddingEnd="2dp" android:background="#99000000" android:textColor="#FFFFFF" android:textSize="10sp" android:includeFontPadding="false" android:singleLine="false" android:ellipsize="end" android:visibility="gone"/>
 
+    <TextView
+        android:id="@+id/imageSearchOriginalBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="3dp"
+        android:background="@drawable/bg_badge"
+        android:includeFontPadding="false"
+        android:paddingHorizontal="4dp"
+        android:paddingVertical="2dp"
+        android:importantForAccessibility="no"
+        android:text="@string/image_search_original"
+        android:textColor="@android:color/white"
+        android:textSize="10sp"
+        android:visibility="gone" />
+
     <com.animeshelf.app.SelectionOverlay
         android:id="@+id/selectionOverlay"
         android:layout_width="match_parent"

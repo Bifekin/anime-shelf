@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class GalleryActivity extends BaseGalleryActivity {
+    public static final String EXTRA_ORIGINAL_ID="imageSearchOriginalId";
     static final String NESTED_FOLDER="nestedFolder";
 
     FolderSelection folderSelection;private String[] savedFolderSelection;AlbumSelection albumSelection;private long[] savedAlbumSelection;
@@ -77,6 +78,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if (titleText != null) title.setText(titleText);
 
         grid = findViewById(R.id.grid);
+        grid.recyclerAdapter().setOriginalMediaId(getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0));
         empty = findViewById(R.id.empty);
         selectionBar = findViewById(R.id.selectionBar);
         selCount = findViewById(R.id.selCount);

@@ -150,6 +150,12 @@
     <string name="details_duration">Duration: %1$s s</string>
 
     <!-- Image search -->
+    <string name="image_search_original">Original</string>
+    <string name="image_search_choose_scope">Search scope</string>
+    <string name="image_search_index">Index</string>
+    <string name="image_search_index_count">Index %1$d/%2$d</string>
+    <string name="image_search_analysis">Analysis</string>
+    <string name="image_search_evidence_count">%1$s · %2$d images</string>
     <string name="image_search_scope">Scope · %1$s</string>
     <string name="image_search_index_error">Failed to read index · %1$s</string>
     <string name="image_search_query_error">Search failed · %1$s</string>
