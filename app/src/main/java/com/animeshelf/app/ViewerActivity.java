@@ -29,6 +29,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private Models.MediaItem media;
     private ZoomImageView image;
     private ViewerChrome chrome;
+    private ViewerTagSheet tagSheet;
     private PhotoPager pager;private ViewerPreviews previews;private Models.MediaItem before,after;
     private String displayedVersion="";private boolean fullLoaded,previewUpgraded;
     private VideoPlayer videoPlayer;
@@ -90,7 +91,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         informationVisible=savedInstanceState==null?savedInformation:savedInstanceState.getBoolean("informationVisible",savedInformation);
         image.setOnClickListener(v->{showControls(!controlsVisible);rememberChrome();});
         image.setOnLongClickListener(v->{toggleAllInformation();return true;});
-        image.setOnSwipeUpListener(()->{if(media!=null&&!readOnly())tag();});
+        image.setOnSwipeUpListener(()->{if(media!=null&&!readOnly())openQuickTagSheet();});
         showControls(controlsVisible);
         videoPlayer=new VideoPlayer(this,this::commitVideoPage,this::toggleVideoControls,this::toggleVideoInformation,()->!controlsVisible);
         if(savedInstanceState!=null){
@@ -203,6 +204,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (tagSheet != null) tagSheet.dismiss(false);
         if (videoPlayer != null) videoPlayer.close();
         loadGeneration++;slideshow=false;clearPendingFull();slideHandler.removeCallbacksAndMessages(null);
         if(image!=null)releaseImage();if(previews!=null)previews.close();io.shutdownNow();
@@ -210,7 +212,9 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     @Override public void onBackPressed(){
-        if(slideshow){
+        if(tagSheet!=null&&tagSheet.isShowing()){
+            tagSheet.dismiss(true);
+        }else if(slideshow){
             slideshow=false;
             slideHandler.removeCallbacks(advance);
             showControls(true);
@@ -289,6 +293,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(getIntent().getBooleanExtra("slideshow",false)&&!autoSlideshowStarted){autoSlideshowStarted=true;toggleSlideshow();}
         fav.setText(media.favorite ? "♥" : "♡");
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
+        if(tagSheet!=null&&tagSheet.isShowing())tagSheet.bindMedia(media,index,ids.length);
         rating.setText(media.rating == 0 ? "☆" : "★" + media.rating);
         before=index>0?viewerItem(ids[index-1]):null;
         after=index+1<ids.length?viewerItem(ids[index+1]):null;
@@ -433,6 +438,21 @@ public class ViewerActivity extends BaseGalleryActivity {
         popup.setOnMenuItemClickListener(item->{if(media!=null&&media.id==ratingId&&!readOnly())quickRating(item.getItemId());return true;});popup.show();
     }
 
+    void openQuickTagSheet() {
+        if(readOnly()||media==null||ids==null||ids.length==0)return;
+        View rootView=((android.view.ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+        if(!(rootView instanceof android.view.ViewGroup))return;
+        if(tagSheet==null){
+            tagSheet=new ViewerTagSheet(this,db,this::move,this::tag,()->{
+                if(media!=null&&chrome!=null){
+                    chrome.update(media,ids,index);
+                    chrome.controls(controlsVisible);
+                }
+            },null);
+        }
+        tagSheet.show((android.view.ViewGroup)rootView,media,index,ids.length);
+    }
+
     private void tag() {
         if(readOnly())return;
         if(media==null)return;
@@ -466,7 +486,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(media==null)return;
         TrashUi.confirm(this,java.util.Collections.singletonList(media.id));
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==TagEditorActivity.REQUEST&&result==RESULT_OK)load();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==TagEditorActivity.REQUEST&&result==RESULT_OK){load();if(tagSheet!=null&&tagSheet.isShowing())tagSheet.reloadCatalog();}}
 
     private void export(){MetadataQueue.changed(this);}
 

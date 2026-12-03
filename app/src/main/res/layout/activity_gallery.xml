@@ -32,110 +32,120 @@
             android:paddingBottom="8dp" />
     </HorizontalScrollView>
 
-    <com.animeshelf.app.PullScanLayout
+    <FrameLayout
+        android:id="@+id/galleryBody"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:clipChildren="false"
+        android:clipToPadding="false">
 
-        <com.animeshelf.app.grid.MediaRecyclerView
-            android:id="@+id/grid"
+        <com.animeshelf.app.PullScanLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:padding="2dp" />
+            android:layout_height="match_parent">
+
+            <com.animeshelf.app.grid.MediaRecyclerView
+                android:id="@+id/grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:padding="2dp" />
+
+            <LinearLayout
+                android:id="@+id/empty"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="32dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/text"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/emptyHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:text="@string/gallery_empty_scan_hint"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </com.animeshelf.app.PullScanLayout>
 
         <LinearLayout
-            android:id="@+id/empty"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="32dp"
+            android:id="@+id/selectionBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="12dp"
+            android:background="@android:color/transparent"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:visibility="gone">
 
             <TextView
+                android:id="@+id/selCount"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textColor="@color/text"
-                android:textSize="18sp"
-                android:textStyle="bold" />
+                android:text="@string/gallery_selected_zero"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
 
-            <TextView
-                android:id="@+id/emptyHint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center"
-                android:text="@string/gallery_empty_scan_hint"
-                android:textColor="@color/muted"
-                android:textSize="13sp" />
+            <Button
+                android:id="@+id/btnAddAlbum"
+                style="@style/PillButton"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:text="@string/nav_tab_albums" />
+
+            <Button
+                android:id="@+id/btnTag"
+                style="@style/PillButton"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:text="@string/nav_tab_tags" />
+
+            <Button
+                android:id="@+id/btnFav"
+                style="@style/PillButton"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:text="@string/common_more" />
+
+            <Button
+                android:id="@+id/btnDelete"
+                style="@style/PillButton"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:text="@string/common_delete" />
+
+            <Button
+                android:id="@+id/btnCancel"
+                style="@style/PillButton"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:text="@string/common_cancel" />
         </LinearLayout>
-    </com.animeshelf.app.PullScanLayout>
-
-    <LinearLayout
-        android:id="@+id/selectionBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/surface"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="8dp"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/selCount"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/gallery_selected_zero"
-            android:textColor="@color/accent"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnAddAlbum"
-            style="@style/PillButton"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/nav_tab_albums" />
-
-        <Button
-            android:id="@+id/btnTag"
-            style="@style/PillButton"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/nav_tab_tags" />
-
-        <Button
-            android:id="@+id/btnFav"
-            style="@style/PillButton"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/common_more" />
-
-        <Button
-            android:id="@+id/btnDelete"
-            style="@style/PillButton"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/common_delete" />
-
-        <Button
-            android:id="@+id/btnCancel"
-            style="@style/PillButton"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/common_cancel" />
-    </LinearLayout>
+    </FrameLayout>
 </LinearLayout>

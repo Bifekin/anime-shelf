@@ -39,6 +39,12 @@ final class TagColors {
 
     static int randomColor() { return PALETTE[ThreadLocalRandom.current().nextInt(PALETTE.length)]; }
 
+    static int resolvedColor(long id, int storedColor) {
+        if (storedColor != 0) return storedColor;
+        int idx = (int) (Math.abs(id * 2654435761L) % PALETTE.length);
+        return PALETTE[idx];
+    }
+
     static void fillMissing(SQLiteDatabase db) {
         db.beginTransaction();
         try (Cursor tags = db.rawQuery("SELECT id,color FROM tags ORDER BY id", null);

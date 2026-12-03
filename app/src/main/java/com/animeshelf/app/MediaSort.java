@@ -54,7 +54,7 @@ final class MediaSort {
 
     void read(LibraryQuery q){
         q.namePrefixChars=Math.max(1,Math.min(4,number("namePrefixChars",1)));
-        q.grouping=string("dateGrouping","day");
+        q.grouping=DisplayOptions.showGroupHeaders(prefs)?string("dateGrouping","day"):"none";
         q.sort=sort();
         q.ascending=prefs.contains(key("sortAscending"))?bool("sortAscending",false):null;
     }

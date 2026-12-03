@@ -14,9 +14,15 @@ public final class DisplayOptions {
         new MediaSort(c,q).read(q);
         if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
     }
+    static boolean showGroupHeaders(Context c){
+        return showGroupHeaders(c.getSharedPreferences("display",0));
+    }
+    static boolean showGroupHeaders(SharedPreferences prefs){
+        return prefs.getBoolean("showMediaGroupHeaders",true);
+    }
     static void readOrder(SharedPreferences prefs,LibraryQuery q){
         q.namePrefixChars=Math.max(1,Math.min(4,prefs.getInt("namePrefixChars",1)));
-        q.grouping=prefs.getString("dateGrouping","day");
+        q.grouping=showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";
         q.sort=withoutCaptureSort(prefs);
         q.ascending=prefs.contains("sortAscending")?prefs.getBoolean("sortAscending",false):null;
     }
@@ -56,7 +62,7 @@ public final class DisplayOptions {
         groupMode.setCompoundDrawablesRelative(null,null,arrow,null);
         Runnable render=()->{
             String sort=order.sort();
-            grouping.setChecked(!"none".equals(order.string("dateGrouping","day")));
+            grouping.setChecked(showGroupHeaders(prefs)&&!"none".equals(order.string("dateGrouping","day")));
             for(int n=0;n<keys.length;n++)ToolbarChoices.underline(fields[n],keys[n].equals(sort));
             boolean ascending=order.bool("sortAscending","name".equals(sort)||"manual".equals(sort));
             for(int n=0;n<2;n++)ToolbarChoices.styleDirection(a,directions[n],ascending==(n==0));
@@ -80,7 +86,10 @@ public final class DisplayOptions {
         body.addView(groupRow);
         grouping.setOnClickListener(button->{
             boolean checked=grouping.isChecked();
-            prefs.edit().putString(order.key("dateGrouping"),checked?order.string("dateGroupUnit","day"):"none").apply();
+            SharedPreferences.Editor edit=prefs.edit()
+                    .putString(order.key("dateGrouping"),checked?order.string("dateGroupUnit","day"):"none");
+            if(checked)edit.putBoolean("showMediaGroupHeaders",true);
+            edit.apply();
             render.run();reload.run();
         });
         PopupWindow[] groupPopup={null};

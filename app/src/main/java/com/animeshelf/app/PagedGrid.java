@@ -944,6 +944,23 @@ public final class PagedGrid implements AutoCloseable {
         adapter.setSelectionMode(true);
         changed.accept(total);
     }
+    public void selectGroup(String groupKey,Runnable onComplete){
+        if(!initialized||closed||groupKey==null||index.isEmpty()||"none".equals(query.grouping))return;
+        final int token=generation;
+        final LibraryQuery spec=LibraryQuery.parse(query.json());
+        worker.execute(()->{
+            try{
+                List<Long> groupIds=MediaSections.groupIds(db,spec,groupKey);
+                activity.runOnUiThread(()->{
+                    if(!current(token)||groupIds.isEmpty())return;
+                    adapter.getSelected().addAll(groupIds);
+                    adapter.setSelectionMode(true);
+                    changed.accept(total);
+                    if(onComplete!=null)onComplete.run();
+                });
+            }catch(Exception ignored){}
+        });
+    }
     @Override public void close(){
         closed=true;generation++;
         fastScroll.reset();

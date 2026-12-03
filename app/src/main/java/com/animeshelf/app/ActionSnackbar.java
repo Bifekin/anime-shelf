@@ -119,11 +119,23 @@ public final class ActionSnackbar {
         int h = 0;
         View nav = activity.findViewById(R.id.bottomNav);
         if (nav != null && nav.getVisibility() == View.VISIBLE) {
-            h = Math.max(h, nav.getHeight() > 0 ? nav.getHeight() : Ui.dp(activity, 54));
+            int raw = nav.getHeight() > 0 ? nav.getHeight() : Ui.dp(activity, 54);
+            float trans = nav.getTranslationY();
+            if (nav.getParent() instanceof View) {
+                trans += ((View) nav.getParent()).getTranslationY();
+            }
+            int effective = Math.max(0, Math.round(raw - Math.max(0f, trans)));
+            h = effective;
         }
         View sel = activity.findViewById(R.id.selectionBar);
         if (sel != null && sel.getVisibility() == View.VISIBLE) {
-            h = Math.max(h, sel.getHeight() > 0 ? sel.getHeight() : Ui.dp(activity, 56));
+            int selHeight = sel.getHeight() > 0 ? sel.getHeight() : Ui.dp(activity, 56);
+            int extraMargin = 0;
+            ViewGroup.LayoutParams lp = sel.getLayoutParams();
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                extraMargin = Math.max(0, ((ViewGroup.MarginLayoutParams) lp).bottomMargin);
+            }
+            h = Math.max(h, selHeight + extraMargin);
         }
         return h;
     }

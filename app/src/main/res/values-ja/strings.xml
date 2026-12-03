@@ -253,4 +253,14 @@
     <plurals name="diagnostic_log_count">
         <item quantity="other">%1$d 件のオフラインクラッシュ/ANRログ</item>
     </plurals>
+    <string name="settings_show_media_group_headers">メディアグループ見出しを表示</string>
+    <string name="settings_show_media_group_headers_hint">オフにするとグループ見出しを非表示にし、現在の並び順で連続表示します</string>
+    <string name="settings_auto_advance_quick_tag">クイックタグ付けで自動で次へ</string>
+    <string name="settings_auto_advance_quick_tag_hint">ビューアーの上スワイプタグ付けでタグを追加すると自動で次の画像へ移動します</string>
+    <string name="viewer_tag_auto_advance">自動で次へ</string>
+    <string name="viewer_tag_full_editor">詳細編集</string>
+    <string name="viewer_tag_all_tags">すべてのタグ</string>
+    <string name="viewer_tag_empty_group">このグループにタグがありません。「詳細編集」から追加できます。</string>
+    <string name="viewer_tag_sheet_scrim_desc">外側をタップしてタグシートを閉じる</string>
+    <string name="viewer_tag_group_selector_desc">タググループを選択</string>
 </resources>

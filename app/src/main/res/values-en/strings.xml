@@ -260,4 +260,14 @@
         <item quantity="one">%1$d offline crash/ANR log recorded</item>
         <item quantity="other">%1$d offline crash/ANR logs recorded</item>
     </plurals>
+    <string name="settings_show_media_group_headers">Show media group headers</string>
+    <string name="settings_show_media_group_headers_hint">Hide group headers and sort all media continuously without grouping</string>
+    <string name="settings_auto_advance_quick_tag">Auto-advance in quick tagging</string>
+    <string name="settings_auto_advance_quick_tag_hint">Automatically advance to the next image after applying a tag in the viewer tag sheet</string>
+    <string name="viewer_tag_auto_advance">Auto next</string>
+    <string name="viewer_tag_full_editor">Full edit</string>
+    <string name="viewer_tag_all_tags">All tags</string>
+    <string name="viewer_tag_empty_group">No tags in this group yet. Tap \"Full edit\" to add tags.</string>
+    <string name="viewer_tag_sheet_scrim_desc">Tap outside to close tag sheet</string>
+    <string name="viewer_tag_group_selector_desc">Select tag group</string>
 </resources>

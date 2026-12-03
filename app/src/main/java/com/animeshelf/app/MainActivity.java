@@ -82,6 +82,14 @@ public class MainActivity extends BaseGalleryActivity {
     private Intent startupGallery;
     private PagedGrid photosPager;
     private final Map<String, TextView> filterChips = new LinkedHashMap<>();
+    private View bottomNavContainer;
+    private boolean bottomNavAutoHidden;
+    private boolean bottomNavDragging;
+    private int bottomNavLastDy;
+    private int bottomNavRunDy;
+    private boolean lastHideHomeShortcuts;
+    private boolean lastShowGroupHeaders = true;
+    private boolean lastPhotoSelectionMode;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -93,6 +101,9 @@ public class MainActivity extends BaseGalleryActivity {
         setContentView(R.layout.activity_main);
         Ui.blueChrome(this,((ViewGroup)findViewById(android.R.id.content)).getChildAt(0));
         content = findViewById(R.id.content);
+        bottomNavContainer = findViewById(R.id.bottomNavContainer);
+        lastHideHomeShortcuts = hideHomeShortcuts();
+        lastShowGroupHeaders = DisplayOptions.showGroupHeaders(this);
         title = findViewById(R.id.title);
         TextView navBtn = findViewById(R.id.btnNavigation);
         Ui.setVectorIcon(navBtn, R.drawable.ic_nav_menu);
@@ -173,11 +184,24 @@ public class MainActivity extends BaseGalleryActivity {
     protected void onResume() {
         super.onResume();
         foreground=true;
-        int visibility=getSharedPreferences("display",0).getBoolean("hideHomeShortcuts",false)?View.GONE:View.VISIBLE;
+        boolean hideShortcuts=hideHomeShortcuts();
+        int visibility=hideShortcuts?View.GONE:View.VISIBLE;
         findViewById(R.id.bottomNav).setVisibility(visibility);
         findViewById(R.id.bottomNavDivider).setVisibility(visibility);
+        if(hideShortcuts!=lastHideHomeShortcuts){
+            lastHideHomeShortcuts=hideShortcuts;
+            if(!hideShortcuts&&(tab!=0||!isPhotoSelectionMode()))setBottomNavAutoHidden(false,false);
+        }
+        applyBottomChromePadding();
+        boolean showHeaders=DisplayOptions.showGroupHeaders(this);
+        boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
+        lastShowGroupHeaders=showHeaders;
+        boolean wasFirstResume=firstResume;
         scheduleMetadataCount();
-        if(!recoveringStartup)resumeLibrary();
+        if(!recoveringStartup){
+            resumeLibrary();
+            if(headerPrefChanged&&!wasFirstResume&&tab==0)loadPhotos();
+        }
     }
 
     private void resumeLibrary(){
@@ -359,6 +383,9 @@ public class MainActivity extends BaseGalleryActivity {
         if(modelRecommendations!=null&&modelRecommendations.selection.active())modelRecommendations.selection.cancel();
         searchHandler.removeCallbacks(refreshSearch);
         tab=index;ratingBrowser=null;modelRecommendations=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
+        lastPhotoSelectionMode=false;bottomNavDragging=false;bottomNavLastDy=0;bottomNavRunDy=0;
+        if(index!=0)setBottomNavAutoHidden(false,false);
+        applyBottomChromePadding();
         TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,R.drawable.ic_nav_menu);nav.setContentDescription("分类导航");
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
@@ -372,14 +399,63 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
 
+    private boolean hideHomeShortcuts(){
+        return getSharedPreferences("display",0).getBoolean("hideHomeShortcuts",false);
+    }
+
+    private boolean isPhotoSelectionMode(){
+        return tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode();
+    }
+
+    private float bottomNavHideDistance(){
+        if(bottomNavContainer!=null&&bottomNavContainer.getHeight()>0)return bottomNavContainer.getHeight();
+        return Ui.dp(this,60);
+    }
+
+    private void applyBottomChromePadding(){
+        if(content==null)return;
+        boolean navEnabled=!hideHomeShortcuts();
+        int nonPhotoBottom=navEnabled&&tab!=0?Ui.dp(this,59):0;
+        content.setPadding(0,0,0,nonPhotoBottom);
+        if(photosGrid!=null){
+            int edge=Ui.dp(this,2);
+            int bottomPad=navEnabled?Ui.dp(this,68):edge;
+            photosGrid.setPadding(edge,edge,edge,bottomPad);
+        }
+    }
+
+    void setBottomNavAutoHidden(boolean hidden,boolean animate){
+        bottomNavAutoHidden=hidden;
+        if(bottomNavContainer==null)return;
+        bottomNavContainer.animate().cancel();
+        float targetY=hidden?bottomNavHideDistance():0f;
+        float targetAlpha=hidden?0f:1f;
+        if(!animate||!bottomNavContainer.isAttachedToWindow()||!android.animation.ValueAnimator.areAnimatorsEnabled()){
+            bottomNavContainer.setTranslationY(targetY);
+            bottomNavContainer.setAlpha(targetAlpha);
+            return;
+        }
+        bottomNavContainer.animate()
+                .translationY(targetY)
+                .alpha(targetAlpha)
+                .setDuration(140)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f))
+                .start();
+    }
+
+    boolean isBottomNavAutoHidden(){
+        return bottomNavAutoHidden;
+    }
+
     // ============================================================
     // Photos
     // ============================================================
 
     private void showPhotos() {
         MediaBrowseUi.saveAction(this,"pending".equals(filter));
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.setBackgroundColor(getColor(R.color.ink));
 
         browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;loadPhotos();});
@@ -388,8 +464,8 @@ public class MainActivity extends BaseGalleryActivity {
         PullScanLayout frame = new PullScanLayout(this);
 
         photosGrid = new MediaRecyclerView(this);
-        photosGrid.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
         photosGrid.setClipToPadding(false);
+        applyBottomChromePadding();
         photosAdapter = new MediaAdapter(this);
         photosGrid.setMediaAdapter(photosAdapter);
         photosGrid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
@@ -402,14 +478,69 @@ public class MainActivity extends BaseGalleryActivity {
                 openViewer(position);
             }
         });
+        photosGrid.setOnGroupLongClickListener((groupKey,headerView)->{
+            if(photosPager==null||!photosPager.ready())return;
+            headerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            photosPager.selectGroup(groupKey,this::updateSelectionBar);
+        });
+        photosGrid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener(){
+            @Override public void onScrollStateChanged(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int newState){
+                if(hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null)return;
+                if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING){
+                    bottomNavDragging=true;
+                    bottomNavRunDy=0;
+                    bottomNavLastDy=0;
+                    bottomNavContainer.animate().cancel();
+                }else if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE){
+                    bottomNavDragging=false;
+                    if(!rv.canScrollVertically(-1)){
+                        setBottomNavAutoHidden(false,true);
+                    }else if(bottomNavLastDy>0){
+                        setBottomNavAutoHidden(true,true);
+                    }else if(bottomNavLastDy<0){
+                        setBottomNavAutoHidden(false,true);
+                    }else{
+                        setBottomNavAutoHidden(bottomNavContainer.getTranslationY()>bottomNavHideDistance()*0.45f,true);
+                    }
+                    bottomNavRunDy=0;
+                    bottomNavLastDy=0;
+                }
+            }
+            @Override public void onScrolled(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int dx,int dy){
+                if(hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null||dy==0)return;
+                if((dy>0&&bottomNavRunDy<0)||(dy<0&&bottomNavRunDy>0))bottomNavRunDy=0;
+                bottomNavRunDy+=dy;
+                bottomNavLastDy=dy;
+                if(bottomNavDragging){
+                    float dist=bottomNavHideDistance();
+                    float next=Math.max(0f,Math.min(dist,bottomNavContainer.getTranslationY()+dy));
+                    bottomNavContainer.setTranslationY(next);
+                    bottomNavContainer.setAlpha(1f-(next/dist)*0.25f);
+                    bottomNavAutoHidden=next>=dist*0.5f;
+                }else{
+                    int slop=Ui.dp(MainActivity.this,4);
+                    if(bottomNavRunDy>=slop)setBottomNavAutoHidden(true,true);
+                    else if(bottomNavRunDy<=-slop)setBottomNavAutoHidden(false,true);
+                }
+            }
+        });
         photosDrag=new SelectionDrag(photosGrid,photosAdapter,this::updateSelectionBar);
         frame.bind(this,photosGrid,photosAdapter::isSelectionMode);
         frame.addView(photosGrid, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(frame,new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         selectionCount=Ui.muted(this,"");
-        selectionBar=SelectionUi.bar(this,()->photosAdapter.getSelectedList(),()->photosPager.query,this::loadPhotos);selectionBar.setVisibility(View.GONE);root.addView(selectionBar);
+        selectionBar=SelectionUi.bar(this,()->photosAdapter.getSelectedList(),()->photosPager.query,this::loadPhotos);
+        selectionBar.setId(R.id.selectionBar);
+        selectionBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams barLp=new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        int barMargin=Ui.dp(this,12);
+        barLp.setMargins(barMargin,0,barMargin,barMargin);
+        root.addView(selectionBar,barLp);
         photoSelectionTop=SelectionUi.top(this,()->photosAdapter.getSelectedList(),()->photosPager.query,"trash".equals(filter));((ViewGroup)title.getParent()).addView(photoSelectionTop);
         title.setOnClickListener(v->{if(photosAdapter.isSelectionMode()&&photosPager!=null)photosPager.toggleAll();});
 
@@ -468,8 +599,17 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void updateSelectionBar() {
         if (photosAdapter == null || selectionBar == null) return;
-        boolean mode = photosAdapter.isSelectionMode();if(browseUi!=null)browseUi.selecting(mode);
-        SlideChrome.vertical(selectionBar,mode&&!"trash".equals(filter),1);
+        boolean mode = photosAdapter.isSelectionMode();
+        boolean modeChanged = mode != lastPhotoSelectionMode;
+        lastPhotoSelectionMode = mode;
+        if(browseUi!=null)browseUi.selecting(mode);
+        if(mode){
+            if(!hideHomeShortcuts()&&(modeChanged||!bottomNavAutoHidden))setBottomNavAutoHidden(true,true);
+            SlideChrome.vertical(selectionBar,!"trash".equals(filter),1);
+        }else{
+            SlideChrome.vertical(selectionBar,false,1);
+            if(modeChanged&&!hideHomeShortcuts())setBottomNavAutoHidden(true,false);
+        }
         if(photoSelectionTop!=null){photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(photoSelectionTop,!photosAdapter.getSelected().isEmpty());}
         SelectionUi.enabled(selectionBar,!photosAdapter.getSelected().isEmpty());
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));

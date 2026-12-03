@@ -591,7 +591,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             HeaderHolder hh = (HeaderHolder) holder;
             hh.groupKey = e.key;
             boolean canHold = onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, canHold ? "，长按打开组操作" : "");
+            hh.header.bind(e.label, e.count, canHold ? "，长按选中整组" : "");
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);

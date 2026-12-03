@@ -259,4 +259,14 @@
     <plurals name="diagnostic_log_count">
         <item quantity="other">已记录 %1$d 份离线崩溃/卡顿诊断日志</item>
     </plurals>
+    <string name="settings_show_media_group_headers">显示媒体分组标题</string>
+    <string name="settings_show_media_group_headers_hint">关闭后隐藏分组标题栏，所有媒体按当前排序方式连续排列</string>
+    <string name="settings_auto_advance_quick_tag">快速打标自动切下一张</string>
+    <string name="settings_auto_advance_quick_tag_hint">大图上滑打标时，点击添加标签后自动切换到下一张</string>
+    <string name="viewer_tag_auto_advance">自动切下一张</string>
+    <string name="viewer_tag_full_editor">完整编辑</string>
+    <string name="viewer_tag_all_tags">全部标签</string>
+    <string name="viewer_tag_empty_group">当前标签组暂无标签，可点击“完整编辑”创建</string>
+    <string name="viewer_tag_sheet_scrim_desc">点击空白处关闭标签抽屉</string>
+    <string name="viewer_tag_group_selector_desc">选择标签组</string>
 </resources>

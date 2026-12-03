@@ -44,22 +44,43 @@ public final class MediaSections {
             for(int offset=start;offset<end;offset+=columns)rows.add(new Row(false,offset,Math.min(end,offset+columns),key,"",0));start=end;
         }return rows;
     }
-    public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
-        Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where(db);String key;
+    static String groupKeySql(LibraryQuery query){
         switch(query.sort){
-            case "duplicates":key="d.hash";break;
-            case SIMILAR_GROUPS:key="g.leader";break;
-            case "name":key="substr(m.name,1,"+Math.max(1,Math.min(8,query.namePrefixChars))+")";break;
-            case "rating":key="m.rating";break;
-            case "size":key="CASE WHEN m.size<102400 THEN 0 WHEN m.size<1048576 THEN 1 WHEN m.size<5242880 THEN 2 WHEN m.size<20971520 THEN 3 ELSE 4 END";break;
-            case "path":key="m.volume||'|'||m.folder_key";break;
+            case "duplicates":return "d.hash";
+            case SIMILAR_GROUPS:return "g.leader";
+            case "name":return "substr(m.name,1,"+Math.max(1,Math.min(8,query.namePrefixChars))+")";
+            case "rating":return "m.rating";
+            case "size":return "CASE WHEN m.size<102400 THEN 0 WHEN m.size<1048576 THEN 1 WHEN m.size<5242880 THEN 2 WHEN m.size<20971520 THEN 3 ELSE 4 END";
+            case "path":return "m.volume||'|'||m.folder_key";
             default:
                 String timestamp=expression(query.sort),format="year".equals(query.grouping)?"%Y":"month".equals(query.grouping)?"%Y-%m":"%Y-%m-%d";
                 String time="("+timestamp+")/1000,'unixepoch','localtime'";
                 String group="week".equals(query.grouping)?"date("+time+",'weekday 0','-6 days')":"strftime('"+format+"',"+time+")";
-                key="CASE WHEN ("+timestamp+")>0 THEN "+group+" ELSE '' END";
+                return "CASE WHEN ("+timestamp+")>0 THEN "+group+" ELSE '' END";
         }
+    }
+    public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
+        Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where(db);String key=groupKeySql(query);
         String order=SIMILAR_GROUPS.equals(query.sort)?" ORDER BY 1 DESC":"";
         try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1"+order,filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if("name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
+    }
+    public static List<Long> groupIds(AppDatabase db,LibraryQuery query,String groupKey){
+        List<Long> ids=new ArrayList<>();
+        if(groupKey==null||"none".equals(query.grouping)||!supported(query.sort))return ids;
+        SmartRule.Sql filter=query.where(db);
+        String keyExpr=groupKeySql(query);
+        String target="name".equals(query.sort)?groupKey.toLowerCase(Locale.ROOT):groupKey;
+        String matchExpr="name".equals(query.sort)
+                ?"lower(COALESCE(CAST(("+keyExpr+") AS TEXT),''))"
+                :"COALESCE(CAST(("+keyExpr+") AS TEXT),'')";
+        List<String> args=new ArrayList<>(filter.args.size()+1);
+        args.addAll(filter.args);
+        args.add(target);
+        try(Cursor cursor=db.getReadableDatabase().rawQuery(
+                "SELECT m.id FROM "+query.from()+" WHERE ("+filter.where+") AND "+matchExpr+"=? ORDER BY "+query.order(),
+                args.toArray(new String[0]))){
+            while(cursor.moveToNext())ids.add(cursor.getLong(0));
+        }
+        return ids;
     }
 }
