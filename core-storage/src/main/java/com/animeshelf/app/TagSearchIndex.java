@@ -38,14 +38,27 @@ final class TagSearchIndex {
 
     static void installTriggers(SQLiteDatabase db) {
         db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('" + REV_KEY + "','0')");
+        String guard = "COALESCE((SELECT value FROM library_settings WHERE key='sync_import'),'0')='0'";
         String bump = "INSERT OR IGNORE INTO library_settings(key,value) VALUES('" + REV_KEY + "','0');"
                 + "UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='" + REV_KEY + "';";
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_tags_ai AFTER INSERT ON tags BEGIN " + bump + " END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_tags_au AFTER UPDATE OF name ON tags WHEN OLD.name<>NEW.name BEGIN " + bump + " END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_tags_ad AFTER DELETE ON tags BEGIN " + bump + " END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_alias_ai AFTER INSERT ON tag_aliases BEGIN " + bump + " END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_alias_au AFTER UPDATE ON tag_aliases BEGIN " + bump + " END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS tag_idx_alias_ad AFTER DELETE ON tag_aliases BEGIN " + bump + " END");
+        for (String name : new String[]{
+                "tag_idx_tags_ai", "tag_idx_tags_au", "tag_idx_tags_ad",
+                "tag_idx_alias_ai", "tag_idx_alias_au", "tag_idx_alias_ad"}) {
+            db.execSQL("DROP TRIGGER IF EXISTS " + name);
+        }
+        db.execSQL("CREATE TRIGGER tag_idx_tags_ai AFTER INSERT ON tags WHEN " + guard + " BEGIN " + bump + " END");
+        db.execSQL("CREATE TRIGGER tag_idx_tags_au AFTER UPDATE OF name ON tags WHEN " + guard + " AND OLD.name<>NEW.name BEGIN " + bump + " END");
+        db.execSQL("CREATE TRIGGER tag_idx_tags_ad AFTER DELETE ON tags WHEN " + guard + " BEGIN " + bump + " END");
+        db.execSQL("CREATE TRIGGER tag_idx_alias_ai AFTER INSERT ON tag_aliases WHEN " + guard + " BEGIN " + bump + " END");
+        db.execSQL("CREATE TRIGGER tag_idx_alias_au AFTER UPDATE ON tag_aliases WHEN " + guard + " BEGIN " + bump + " END");
+        db.execSQL("CREATE TRIGGER tag_idx_alias_ad AFTER DELETE ON tag_aliases WHEN " + guard + " BEGIN " + bump + " END");
+        invalidate();
+    }
+
+    public static void bumpRevision(SQLiteDatabase db) {
+        if (db == null) return;
+        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('" + REV_KEY + "','0')");
+        db.execSQL("UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='" + REV_KEY + "'");
         invalidate();
     }
 
@@ -96,6 +109,7 @@ final class TagSearchIndex {
             return current;
         }
         synchronized (LOCK) {
+            rev = readRevision(sql);
             current = cached;
             if (rev >= 0 && current != null && current.revision == rev
                     && (path == null ? current.dbPath == null : path.equals(current.dbPath))) {
@@ -128,7 +142,7 @@ final class TagSearchIndex {
         }
     }
 
-    private static long readRevision(SQLiteDatabase sql) {
+    static long readRevision(SQLiteDatabase sql) {
         try (Cursor c = sql.rawQuery("SELECT value FROM library_settings WHERE key=?", new String[]{REV_KEY})) {
             if (c.moveToFirst()) {
                 String val = c.getString(0);

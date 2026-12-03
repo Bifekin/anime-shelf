@@ -70,7 +70,6 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         pagerBar.addView(nextBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
         previousBtn.setOnClickListener(v->{page--;rowsLoaded=false;loadRows(true);});
         nextBtn.setOnClickListener(v->{page++;rowsLoaded=false;loadRows(true);});
-        body.addView(pagerBar);
         scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
     void confirmSave(){if(!loadingProgress)MetadataSave.confirm(this,run);}
@@ -226,11 +225,14 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         }
 
         boolean showPager=page>0||hasNext;
-        pagerBar.setVisibility(showPager?View.VISIBLE:View.GONE);
         if(showPager){
+            if(pagerBar.getParent()==null)body.addView(pagerBar);
+            pagerBar.setVisibility(View.VISIBLE);
             previousBtn.setEnabled(page>0);
             nextBtn.setEnabled(hasNext);
             pageLabel.setText("第 "+(page+1)+" 页");
+        }else if(pagerBar.getParent()==body){
+            body.removeView(pagerBar);
         }
     }
 

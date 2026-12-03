@@ -216,6 +216,7 @@ public final class SidecarManager {
             if(data.rating!=null)db.setRating(id,data.rating);
             if(data.favorite!=null)db.setFavorite(id,data.favorite);
             sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            if(data.tagsPresent)TagSearchIndex.bumpRevision(sql);
             saved(id,previous.revision,hash);
             sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",
                     new Object[]{ref==null?0:ref.modified(),ref==null?0:ref.size(),id});

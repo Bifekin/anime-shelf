@@ -43,4 +43,12 @@
     <color name="fastscroll_bubble_border">#443B5BDB</color>
     <color name="fastscroll_bubble_shadow">#240F172A</color>
     <color name="fastscroll_bubble_text">#FF0F172A</color>
+
+    <color name="snackbar_bg">#1F2433</color>
+    <color name="snackbar_border">#26FFFFFF</color>
+    <color name="snackbar_text">#FFFFFF</color>
+    <color name="snackbar_action">#A5B9FF</color>
+    <color name="semantic_danger">#DC2626</color>
+    <color name="semantic_success">#16A34A</color>
+    <color name="semantic_warning">#D97706</color>
 </resources>

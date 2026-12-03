@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,10 +80,14 @@ public final class AiMetadataParser {
 
     public static AiParams parseFile(File file) {
         if (file == null || !file.isFile()) return null;
-        try (InputStream raw = new BufferedInputStream(new FileInputStream(file))) {
-            AiParams png = parsePngStream(raw);
-            if (png != null && !png.isEmpty()) return png;
-        } catch (IOException ignored) {
+        if (hasPngSignature(file)) {
+            try {
+                Map<String, String> chunks = readPngTextChunksFast(file);
+                AiParams png = parsePngChunks(chunks);
+                if (png != null && !png.isEmpty()) return png;
+            } catch (IOException ignored) {
+            }
+            return null;
         }
         try (InputStream raw = new BufferedInputStream(new FileInputStream(file))) {
             ExifInterface exif = new ExifInterface(raw);
@@ -96,9 +101,57 @@ public final class AiMetadataParser {
         }
     }
 
-    public static AiParams parsePngStream(InputStream in) throws IOException {
-        Map<String, String> chunks = readPngTextChunks(in);
-        if (chunks.isEmpty()) return null;
+    private static boolean hasPngSignature(File file) {
+        if (file.length() < 8L) return false;
+        byte[] sig = new byte[8];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            if (readFullySafe(fis, sig) < 8) return false;
+            for (int i = 0; i < 8; i++) {
+                if (sig[i] != PNG_SIG[i]) return false;
+            }
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    static Map<String, String> readPngTextChunksFast(File file) throws IOException {
+        Map<String, String> out = new LinkedHashMap<>();
+        long fileLen = file.length();
+        if (fileLen < 8L) return out;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            byte[] sig = new byte[8];
+            raf.readFully(sig);
+            for (int i = 0; i < 8; i++) {
+                if (sig[i] != PNG_SIG[i]) return out;
+            }
+            byte[] header = new byte[8];
+            while (raf.getFilePointer() + 8L <= fileLen) {
+                raf.readFully(header);
+                int length = ((header[0] & 0xFF) << 24)
+                        | ((header[1] & 0xFF) << 16)
+                        | ((header[2] & 0xFF) << 8)
+                        | (header[3] & 0xFF);
+                String type = new String(header, 4, 4, StandardCharsets.US_ASCII);
+                if ("IEND".equals(type) || length < 0 || length > MAX_CHUNK_BYTES) break;
+                long nextPos = raf.getFilePointer() + (long) length + 4L;
+                if (nextPos > fileLen) break;
+                if ("tEXt".equals(type) || "zTXt".equals(type) || "iTXt".equals(type)) {
+                    byte[] data = new byte[length];
+                    raf.readFully(data);
+                    raf.seek(nextPos); // skip 4-byte CRC in O(1)
+                    decodePngTextChunk(type, data, out);
+                } else {
+                    // Jump directly over IDAT / ICCP / other binary chunks in O(1)
+                    raf.seek(nextPos);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static AiParams parsePngChunks(Map<String, String> chunks) {
+        if (chunks == null || chunks.isEmpty()) return null;
         String parameters = chunks.get("parameters");
         if (parameters != null && !parameters.trim().isEmpty()) {
             return parseA1111(parameters);
@@ -119,6 +172,10 @@ public final class AiMetadataParser {
             return parseA1111(description);
         }
         return null;
+    }
+
+    public static AiParams parsePngStream(InputStream in) throws IOException {
+        return parsePngChunks(readPngTextChunks(in));
     }
 
     public static AiParams parseRawParameters(String raw) {

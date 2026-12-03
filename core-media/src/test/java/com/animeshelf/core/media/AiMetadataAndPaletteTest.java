@@ -80,6 +80,35 @@ public class AiMetadataAndPaletteTest {
         assertEquals("#000A0F", DominantPalette.toHex(0xFF000A0F));
     }
 
+
+    @Test
+    public void parsesPngTextChunkAfterLargeIdatViaFastSeek() throws Exception {
+        String raw = "1girl, blue ribbon\n"
+                + "Negative prompt: worst quality\n"
+                + "Steps: 20, Sampler: Euler, CFG scale: 7, Seed: 42, Size: 512x512, Model: fastSeekTest";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(bos);
+        dos.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'});
+        // Write a 256 KB dummy IDAT chunk before tEXt to exercise RandomAccessFile seek
+        writeChunk(dos, "IDAT", new byte[256 * 1024]);
+        writeChunk(dos, "tEXt", concatZero("parameters", raw.getBytes(StandardCharsets.UTF_8)));
+        writeChunk(dos, "IEND", new byte[0]);
+
+        File temp = File.createTempFile("a1111_after_idat", ".png");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(temp)) {
+                fos.write(bos.toByteArray());
+            }
+            AiMetadataParser.AiParams parsed = AiMetadataParser.parseFile(temp);
+            assertNotNull(parsed);
+            assertEquals("1girl, blue ribbon", parsed.positivePrompt);
+            assertEquals("42", parsed.seed);
+            assertEquals("fastSeekTest", parsed.model);
+        } finally {
+            assertTrue(temp.delete());
+        }
+    }
+
     private static byte[] concatZero(String key, byte[] val) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(key.getBytes(StandardCharsets.ISO_8859_1));
