@@ -133,4 +133,71 @@ public class MetadataWriteBatchTest {
         List<Long> ids=images(140);sql.execSQL("CREATE TRIGGER fail_last_tag BEFORE INSERT ON media_tags WHEN NEW.media_id="+ids.get(139)+" BEGIN SELECT RAISE(ABORT,'injected storage failure'); END");TagDraft draft=TagDraft.load(f.db,ids);draft.add("不能部分保存");try{draft.commit(f.context,null);fail("Draft must be atomic");}catch(android.database.sqlite.SQLiteException expected){}
         assertEquals(0,f.scalar("SELECT COUNT(*) FROM media_tags"));assertEquals(0,f.scalar("SELECT COUNT(*) FROM tags"));assertEquals(0,f.scalar("SELECT COUNT(*) FROM sidecar_jobs"));assertEquals(0,f.scalar("SELECT value FROM library_settings WHERE key='sync_import'"));sql.execSQL("DROP TRIGGER fail_last_tag");assertEquals(140,draft.commit(f.context,null));
     }
+    @Test public void metadataStatusThousandItemBatchUpdatesInPlaceAndStopsPollingWhenPaused()throws Exception{
+        List<Long> ids=images(1000);
+        BulkMetadataEdit.value(f.db,ids,4,null,null);
+        // Mark item #20 as CONFLICT for conflict-review scroll stability check
+        sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT',error='外部文件已修改' WHERE media_id=?",new Object[]{ids.get(20)});
+        MetadataWriteBatch batch=new MetadataWriteBatch(f.context);
+        MetadataWriteBatch.Run run=batch.create(null,false);
+        assertEquals(1000,run.total);
+
+        MetadataWriteService.running=true;
+        try(org.robolectric.android.controller.ActivityController<MetadataStatusActivity> host=
+                    Robolectric.buildActivity(MetadataStatusActivity.class).setup().visible()){
+            MetadataStatusActivity activity=host.get();
+            ActivitySmokeTest.drain();
+            ActivitySmokeTest.drain();
+
+            assertEquals("待保存 1000 张",activity.summary.getText().toString());
+            assertEquals(100,activity.rowSlots.size());
+            assertEquals(100,activity.rowViewsCreated);
+            assertTrue("Active running batch must schedule periodic poll",activity.handler.hasCallbacks(activity.poll));
+
+            // Simulate user scrolling down to inspect conflict item #20
+            activity.scroll.setScrollY(480);
+            android.view.View conflictViewBefore=activity.rowSlots.get(20).itemView;
+
+            // Simulate progress advancing and ONLY row #5 changing status to FAILED
+            sql.execSQL("UPDATE metadata_save_runs SET processed=150,saved=149,failed=1 WHERE id=?",new Object[]{run.id});
+            sql.execSQL("UPDATE sidecar_jobs SET status='FAILED',error='写入权限受限' WHERE media_id=?",new Object[]{ids.get(5)});
+            int createdBefore=activity.rowViewsCreated;
+            int updatedBefore=activity.rowViewsUpdated;
+
+            activity.loadProgress(false);
+            ActivitySmokeTest.drain();
+            ActivitySmokeTest.drain();
+
+            assertTrue("Progress note must reflect updated processed count",
+                    activity.runNote.getText().toString().contains("150 / 1000"));
+            assertEquals("Existing row views must be reused without recreating 100 rows",
+                    createdBefore,activity.rowViewsCreated);
+            assertEquals("Only the single changed row should be rebound in-place",
+                    updatedBefore+1,activity.rowViewsUpdated);
+            assertSame("Conflict row view instance must stay intact",
+                    conflictViewBefore,activity.rowSlots.get(20).itemView);
+            assertEquals("Scroll position must not jump while inspecting conflicts",
+                    480,activity.scroll.getScrollY());
+            assertTrue(activity.rowSlots.get(5).detailView.getText().toString().contains("保存失败"));
+
+            // Now pause the batch: batch is still active (PAUSED), but service is no longer running
+            sql.execSQL("UPDATE metadata_save_runs SET status='PAUSED' WHERE id=?",new Object[]{run.id});
+            MetadataWriteService.running=false;
+            activity.loadProgress(false);
+            ActivitySmokeTest.drain();
+            ActivitySmokeTest.drain();
+
+            assertFalse("Paused batch must stop periodic polling",activity.handler.hasCallbacks(activity.poll));
+            int progressQueriesAtPause=activity.progressQueries;
+            int rowQueriesAtPause=activity.rowQueries;
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(5,java.util.concurrent.TimeUnit.SECONDS);
+            ActivitySmokeTest.drain();
+            assertEquals("Paused screen must not execute periodic progress queries",
+                    progressQueriesAtPause,activity.progressQueries);
+            assertEquals("Paused screen must not execute periodic row queries",
+                    rowQueriesAtPause,activity.rowQueries);
+        }finally{
+            MetadataWriteService.running=false;
+        }
+    }
 }

@@ -726,6 +726,46 @@ public class ImageSearchFlowTest {
         return db.getMedia(db.upsertMedia(media));
     }
 
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void emptyResultGuidanceDistinguishesEmptyLibraryIncompleteIndexAndHighSimilarity() throws Exception {
+        // 1) Empty library -> shows "图库暂无可搜图片"
+        try (ActivityController<ImageSearchActivity> emptyHost=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=emptyHost.get();
+            settleSearch(activity);
+            android.widget.TextView status=ReflectionHelpers.getField(activity,"resultsStatus");
+            assertEquals(View.VISIBLE,status.getVisibility());
+            assertEquals("图库暂无可搜图片",status.getText().toString());
+        }
+
+        // 2) Incomplete index (query indexed, candidate unindexed) -> guides "更多选项 → 补齐索引"
+        Models.MediaItem query=readableImage("guide-query","Pictures/A/");
+        Models.MediaItem unindexed=image("unindexed-other","Pictures/B/");
+        assertTrue(index.save(query,features("guide-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (ActivityController<ImageSearchActivity> incompleteHost=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
+            ImageSearchActivity activity=incompleteHost.get();
+            settleSearch(activity);
+            android.widget.TextView status=ReflectionHelpers.getField(activity,"resultsStatus");
+            assertEquals(View.VISIBLE,status.getVisibility());
+            assertTrue("Expected incomplete-index guidance, got: "+status.getText(),
+                    status.getText().toString().contains("更多选项 → 补齐索引"));
+        }
+
+        // 3) Fully indexed, HIGH similarity yields no matches while lower threshold has hits -> guides lowering similarity
+        assertTrue(index.save(unindexed,features("balanced-sha",0xffaabbcc,105,65)));
+        context.getSharedPreferences("imageSearch",0).edit().putString("similarity","HIGH").commit();
+        try (ActivityController<ImageSearchActivity> highHost=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
+            ImageSearchActivity activity=highHost.get();
+            settleSearch(activity);
+            android.widget.TextView status=ReflectionHelpers.getField(activity,"resultsStatus");
+            assertEquals(View.VISIBLE,status.getVisibility());
+            assertTrue("Expected lower-similarity guidance, got: "+status.getText(),
+                    status.getText().toString().contains("调低"));
+            View indexStatus=ReflectionHelpers.getField(activity,"indexStatus");
+            assertFalse("Index count badge must remain read-only",indexStatus.isClickable());
+        }
+    }
+
     private static void settleSearch(ImageSearchActivity activity) throws Exception {
         ExecutorService worker=ReflectionHelpers.getField(activity,"worker");
         for (int i=0;i<3;i++) {

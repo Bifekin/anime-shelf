@@ -83,7 +83,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private List<ImageSearchEngine.Hit> allMatches=java.util.Collections.emptyList();
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
     private boolean onlyCopies,active,wasIndexing,needsModels;
-    private int lastReady=-1;
+    private int lastReady=-1,lastTotal=-1;
     private long[] restoreAnchor;
     private Future<?> searchWork;
     private AlertDialog comparisonDialog;
@@ -473,6 +473,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     wasIndexing=running;
                     needsModels=missing!=null;
                     lastReady=count.ready();
+                    lastTotal=count.total();
                     canScan=running||count.total()>count.ready()||needsModels&&count.total()>0;
                     String detail="已索引 "+count.ready()+" / "+count.total()+" 张";
                     if (running) detail+=task.preparing>=0?" · 准备模型 "+task.preparing+"%":" · 正在扫描";
@@ -483,6 +484,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     else if (count.ready()==0) detail+=" · 图库尚未扫描";
                     indexStatus.setText(getString(R.string.image_search_index_count,count.ready(),count.total()));
                     indexStatus.setContentDescription(detail);
+                    updateSearchStatus();
                     if (finished && preview!=null) search(true);
                 });
             } catch (Exception error) {
@@ -565,12 +567,12 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 runOnUiThread(()->{
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
+                    lastReady=count.ready();
+                    lastTotal=count.total();
                     allMatches=found;
                     results=ImageSearchEngine.forLevel(found,similarity);
-                    if (count.ready()==0&&count.total()>0) {
-                        searchStatus=found.isEmpty()
-                                ?(needsModels?"准备模型并扫描后即可搜索":"扫描后即可搜索图库")
-                                :"已匹配完全一致的图片 · 扫描后可搜更多相似图";
+                    if (count.ready()==0&&count.total()>0&&!found.isEmpty()) {
+                        searchStatus=getString(R.string.image_search_partial_exact_hint);
                     } else {
                         searchStatus=null;
                     }
@@ -618,8 +620,26 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void updateSearchStatus() {
         String message=searchStatus;
-        if (message==null&&preview!=null&&visible.isEmpty())
-            message=results.isEmpty()?"没有相似图片":"未找到可确认的同图版本";
+        if (message==null) {
+            if (lastTotal==0) {
+                message=getString(R.string.image_search_empty_library);
+            } else if (preview!=null&&visible.isEmpty()) {
+                if (results.isEmpty()) {
+                    if (lastTotal>0&&lastReady>=0&&lastReady<lastTotal) {
+                        message=getString(wasIndexing
+                                ?R.string.image_search_empty_indexing
+                                :R.string.image_search_empty_index_incomplete);
+                    } else if (similarity==ImageSearchEngine.SimilarityLevel.HIGH
+                            ||(similarity==ImageSearchEngine.SimilarityLevel.MEDIUM&&!allMatches.isEmpty())) {
+                        message=getString(R.string.image_search_empty_lower_similarity);
+                    } else {
+                        message=getString(R.string.image_search_empty_no_match);
+                    }
+                } else {
+                    message=getString(R.string.image_search_empty_no_copies);
+                }
+            }
+        }
         resultsStatus.setText(message);
         resultsStatus.setVisibility(message==null?View.GONE:View.VISIBLE);
     }

@@ -180,6 +180,18 @@
     <string name="image_search_open_gallery_empty">表示できる検索結果がありません</string>
     <string name="image_search_tap_to_open">画像をタップして全画面表示</string>
     <string name="image_search_query_not_in_library">検索元画像はライブラリ外のため全画面表示できません</string>
+    <string name="image_search_empty_library">検索できる画像がライブラリにありません</string>
+    <string name="image_search_empty_index_incomplete">索引が未完了です · 「その他のオプション → 未登録の画像を索引に追加」をタップ</string>
+    <string name="image_search_empty_indexing">索引を更新中… 完了後に自動で再検索します</string>
+    <string name="image_search_empty_lower_similarity">現在の類似度では一致しません · 「その他のオプション → 類似度を設定」で下げられます</string>
+    <string name="image_search_empty_no_match">類似画像が見つかりません</string>
+    <string name="image_search_empty_no_copies">確認できる同一画像の別バージョンはありません</string>
+    <string name="image_search_partial_exact_hint">完全一致の画像が見つかりました · さらに探すには「その他のオプション → 未登録の画像を索引に追加」</string>
+    <string name="rename_preview_filter_changed">変更 %1$d</string>
+    <string name="rename_preview_filter_unchanged">変更なし %1$d</string>
+    <string name="rename_preview_filter_all">すべて %1$d</string>
+    <string name="rename_preview_empty_changed">現在のルールで変更されるファイルはありません</string>
+    <string name="rename_preview_empty_unchanged">すべてのファイルが変更されます</string>
 
     <!-- Wave 7 commercial polish -->
     <string name="action_undo">元に戻す</string>
