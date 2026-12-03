@@ -695,13 +695,6 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         images.addView(result.root,new LinearLayout.LayoutParams(0,-2,1));
         content.addView(images,new LinearLayout.LayoutParams(-1,-2));
 
-        TextView tapHint=Ui.muted(this,getString(R.string.image_search_tap_to_open));
-        tapHint.setTextSize(12);
-        tapHint.setTextColor(getColor(R.color.settings_secondary));
-        tapHint.setGravity(Gravity.CENTER);
-        tapHint.setPadding(dp(12),dp(8),dp(12),dp(8));
-        content.addView(tapHint,new LinearLayout.LayoutParams(-1,-2));
-
         String queryPath=comparisonPath(sourceMedia,uri);
         String resultPath=comparisonPath(media,resultUri);
         LinearLayout pathCard=TagUi.column(this);
@@ -716,7 +709,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         pathCard.addView(comparisonPathRow("图库图",resultPath,queryPath,comparisonMeta(media,sourceMedia,resultColor),resultColor),
                 new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);
-        cardParams.setMargins(dp(12),0,dp(12),dp(12));
+        cardParams.setMargins(dp(12),dp(10),dp(12),dp(12));
         content.addView(pathCard,cardParams);
 
         ScrollView body=new ScrollView(this);

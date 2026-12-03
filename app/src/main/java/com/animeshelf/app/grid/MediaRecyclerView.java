@@ -334,8 +334,8 @@ public final class MediaRecyclerView extends RecyclerView {
 
     private void triggerColumnHaptic() {
         try {
-            if (!performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)) {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (!com.animeshelf.app.Haptics.perform(this, HapticFeedbackConstants.CLOCK_TICK)) {
+                com.animeshelf.app.Haptics.perform(this, HapticFeedbackConstants.KEYBOARD_TAP);
             }
         } catch (RuntimeException ignored) {
         }

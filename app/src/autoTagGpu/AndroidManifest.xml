@@ -6,6 +6,7 @@
         <activity android:name=".ModelTasksActivity" android:exported="false" />
         <activity android:name=".AutoTagActivity" android:exported="false" />
         <activity android:name=".AssistActivity" android:exported="false" />
+        <activity android:name=".AssistMappingActivity" android:exported="false" />
         <service android:name=".AutoTagScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".AssistScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".accel.AcceleratorService" android:exported="false" android:process=":accelerator" />

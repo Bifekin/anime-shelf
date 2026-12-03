@@ -480,7 +480,7 @@ public class MainActivity extends BaseGalleryActivity {
         });
         photosGrid.setOnGroupLongClickListener((groupKey,headerView)->{
             if(photosPager==null||!photosPager.ready())return;
-            headerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            Haptics.perform(headerView,android.view.HapticFeedbackConstants.LONG_PRESS);
             photosPager.selectGroup(groupKey,this::updateSelectionBar);
         });
         photosGrid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener(){

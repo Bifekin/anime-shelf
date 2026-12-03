@@ -134,7 +134,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         lastId = -1;
         stopAutoScroll();
         if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
-        grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        Haptics.perform(grid, HapticFeedbackConstants.LONG_PRESS);
         move(position);
     }
 

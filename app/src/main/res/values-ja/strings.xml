@@ -178,7 +178,6 @@
     <string name="image_search_similar_gallery_title">類似画像</string>
     <string name="image_search_copies_gallery_title">同一画像の別バージョン</string>
     <string name="image_search_open_gallery_empty">表示できる検索結果がありません</string>
-    <string name="image_search_tap_to_open">画像をタップして全画面表示</string>
     <string name="image_search_query_not_in_library">検索元画像はライブラリ外のため全画面表示できません</string>
     <string name="image_search_empty_library">検索できる画像がライブラリにありません</string>
     <string name="image_search_empty_index_incomplete">索引が未完了です · 「その他のオプション → 未登録の画像を索引に追加」をタップ</string>
@@ -255,6 +254,8 @@
     </plurals>
     <string name="settings_show_media_group_headers">メディアグループ見出しを表示</string>
     <string name="settings_show_media_group_headers_hint">オフにするとグループ見出しを非表示にし、現在の並び順で連続表示します</string>
+    <string name="settings_haptic_feedback">触覚フィードバック</string>
+    <string name="settings_haptic_feedback_hint">オフにするとアプリ内のどの操作でも振動しません</string>
     <string name="settings_auto_advance_quick_tag">クイックタグ付けで自動で次へ</string>
     <string name="settings_auto_advance_quick_tag_hint">ビューアーの上スワイプタグ付けでタグを追加すると自動で次の画像へ移動します</string>
     <string name="viewer_tag_auto_advance">自動で次へ</string>

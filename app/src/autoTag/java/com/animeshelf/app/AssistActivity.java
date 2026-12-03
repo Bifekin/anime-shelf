@@ -26,7 +26,7 @@ import java.util.function.Function;
 
 /** Thin UI shell for assisted tagging review, delegating to AssistReviewController and AssistBatchPresenter. */
 public final class AssistActivity extends BaseGalleryActivity {
-    static final int IMPORT = 195, REVIEW_VIEWER = 196;
+    static final int IMPORT = 195, REVIEW_VIEWER = 196, MAPPING = 197;
 
     interface Callable<T> { T call() throws Exception; }
 
@@ -391,6 +391,8 @@ public final class AssistActivity extends BaseGalleryActivity {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 AssistScanService.launch(this, request, data.getData(), false);
             }
+        } else if (code == MAPPING && result == RESULT_OK) {
+            definitionChanged();
         }
     }
 

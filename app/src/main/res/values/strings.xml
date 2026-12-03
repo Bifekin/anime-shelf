@@ -184,7 +184,6 @@
     <string name="image_search_similar_gallery_title">相似图片</string>
     <string name="image_search_copies_gallery_title">同图版本</string>
     <string name="image_search_open_gallery_empty">当前没有可浏览的搜索结果</string>
-    <string name="image_search_tap_to_open">点击任意图片进入大图浏览</string>
     <string name="image_search_query_not_in_library">该查询图不在图库中，无法打开大图</string>
     <string name="image_search_empty_library">图库暂无可搜图片</string>
     <string name="image_search_empty_index_incomplete">索引未齐 · 请点「更多选项 → 补齐索引」</string>
@@ -263,6 +262,8 @@
     <string name="settings_show_media_group_headers_hint">关闭后隐藏分组标题栏，所有媒体按当前排序方式连续排列</string>
     <string name="settings_auto_advance_quick_tag">快速打标自动切下一张</string>
     <string name="settings_auto_advance_quick_tag_hint">大图上滑打标时，点击添加标签后自动切换到下一张</string>
+    <string name="settings_haptic_feedback">辅助震动</string>
+    <string name="settings_haptic_feedback_hint">关闭后应用内任何操作都不会触发震动反馈</string>
     <string name="viewer_tag_auto_advance">自动切下一张</string>
     <string name="viewer_tag_full_editor">完整编辑</string>
     <string name="viewer_tag_all_tags">全部标签</string>
