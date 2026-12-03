@@ -166,8 +166,6 @@
     <string name="image_search_index">索引</string>
     <string name="image_search_index_count">索引 %1$d/%2$d</string>
     <string name="image_search_open_original">查看原图大图</string>
-    <string name="image_search_larger_file">%1$s（较大）</string>
-    <string name="image_search_smaller_file">%1$s（较小）</string>
     <string name="image_search_complete_index">补齐索引</string>
     <string name="image_search_similarity">设置相似度</string>
     <string-array name="image_search_similarity_levels">
@@ -179,7 +177,9 @@
     <string name="image_search_query_error">搜索失败 · %1$s</string>
     <string name="image_search_similar">相似图片 %1$d</string>
     <string name="image_search_copies">同图版本 %1$d</string>
-    <string name="image_search_show_filenames">显示文件名</string>
+    <string name="image_search_show_filenames">切换文件名可见</string>
+    <string name="image_search_locate_query">定位查询图</string>
+    <string name="image_search_locate_query_missing">当前结果中未找到查询图</string>
     <string name="image_search_tab_long_press_hint">长按进入完整缩略图浏览</string>
     <string name="image_search_similar_gallery_title">相似图片</string>
     <string name="image_search_copies_gallery_title">同图版本</string>

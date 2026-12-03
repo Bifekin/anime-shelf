@@ -6,6 +6,7 @@ import android.database.DataSetObserver;
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.util.DisplayMetrics;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -14,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
 import com.animeshelf.app.LibraryQuery;
@@ -140,6 +142,7 @@ public final class MediaRecyclerView extends RecyclerView {
     private int dragStartMedia = -1;
     private int dragLastMedia = -1;
     private final Set<Long> dragSnapshot = new HashSet<>();
+    private boolean locatingSmoothScroll;
 
     private final DataSetObserver mediaObserver = new DataSetObserver() {
         @Override
@@ -180,6 +183,14 @@ public final class MediaRecyclerView extends RecyclerView {
 
         addItemDecoration(new GridSpacingDecoration());
         addOnScrollListener(new PrefetchScrollListener());
+        addOnScrollListener(new OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == SCROLL_STATE_IDLE && !layoutManager.isSmoothScrolling()) {
+                    locatingSmoothScroll = false;
+                }
+            }
+        });
 
         recyclerAdapter.setCellSide(computeCellSide());
         recyclerAdapter.setListeners(this::dispatchClick, this::dispatchLongClick);
@@ -650,6 +661,119 @@ public final class MediaRecyclerView extends RecyclerView {
         }
         setSelectionFromTop(targetAdapterPos, offset);
         return rowStartMedia;
+    }
+
+    @Override
+    public void stopScroll() {
+        locatingSmoothScroll = false;
+        super.stopScroll();
+    }
+
+    public boolean isSmoothScrolling() {
+        return locatingSmoothScroll || layoutManager.isSmoothScrolling();
+    }
+
+    public boolean smoothScrollToMediaIdTop(long mediaId) {
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        if (list.isEmpty()) return false;
+        int col = 0;
+        int currentRowStartAdapter = 0;
+        for (int i = 0; i < list.size(); i++) {
+            MediaRecyclerAdapter.Entry e = list.get(i);
+            if (!e.isMedia()) {
+                col = 0;
+                continue;
+            }
+            if (col == 0) currentRowStartAdapter = i;
+            if (e.media.id == mediaId) {
+                smoothScrollToAdapterRowTop(currentRowStartAdapter);
+                return true;
+            }
+            col = (col + 1) % Math.max(1, columns);
+        }
+        return false;
+    }
+
+    public boolean smoothScrollToMediaTop(int mediaIndex) {
+        List<MediaRecyclerAdapter.Entry> list = recyclerAdapter.getCurrentList();
+        if (list.isEmpty()) return false;
+        int col = 0;
+        int currentRowStartAdapter = 0;
+        int targetRowAdapter = -1;
+        for (int i = 0; i < list.size(); i++) {
+            MediaRecyclerAdapter.Entry e = list.get(i);
+            if (!e.isMedia()) {
+                col = 0;
+                continue;
+            }
+            if (col == 0) currentRowStartAdapter = i;
+            if (e.mediaIndex <= mediaIndex) {
+                targetRowAdapter = currentRowStartAdapter;
+            }
+            if (e.mediaIndex == mediaIndex) break;
+            col = (col + 1) % Math.max(1, columns);
+        }
+        if (targetRowAdapter < 0) return false;
+        smoothScrollToAdapterRowTop(targetRowAdapter);
+        return true;
+    }
+
+    private void smoothScrollToAdapterRowTop(int targetRowAdapterPos) {
+        int count = recyclerAdapter.getItemCount();
+        if (targetRowAdapterPos < 0 || targetRowAdapterPos >= count) return;
+        stopScroll();
+        locatingSmoothScroll = true;
+        int firstVisible = layoutManager.findFirstVisibleItemPosition();
+        int runwayItems = Math.max(columns * 5, 12);
+        if (firstVisible >= 0 && Math.abs(targetRowAdapterPos - firstVisible) > runwayItems) {
+            int runwayPos = targetRowAdapterPos > firstVisible
+                    ? Math.max(0, targetRowAdapterPos - runwayItems)
+                    : Math.min(count - 1, targetRowAdapterPos + runwayItems);
+            layoutManager.scrollToPositionWithOffset(runwayPos, 0);
+            post(() -> startTopSmoothScroll(targetRowAdapterPos));
+        } else {
+            startTopSmoothScroll(targetRowAdapterPos);
+        }
+    }
+
+    private void startTopSmoothScroll(int targetRowAdapterPos) {
+        if (targetRowAdapterPos < 0 || targetRowAdapterPos >= recyclerAdapter.getItemCount()) {
+            locatingSmoothScroll = false;
+            return;
+        }
+        FastTopSmoothScroller scroller = new FastTopSmoothScroller(getContext());
+        scroller.setTargetPosition(targetRowAdapterPos);
+        layoutManager.startSmoothScroll(scroller);
+        if (!layoutManager.isSmoothScrolling() && getScrollState() == SCROLL_STATE_IDLE) {
+            locatingSmoothScroll = false;
+        }
+    }
+
+    private static final class FastTopSmoothScroller extends LinearSmoothScroller {
+        FastTopSmoothScroller(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected int getVerticalSnapPreference() {
+            return SNAP_TO_START;
+        }
+
+        @Override
+        protected float calculateSpeedPerPixel(DisplayMetrics displayMetrics) {
+            return 18f / Math.max(1, displayMetrics.densityDpi);
+        }
+
+        @Override
+        protected int calculateTimeForScrolling(int dx) {
+            return Math.max(90, Math.min(260, super.calculateTimeForScrolling(dx)));
+        }
+
+        @Override
+        protected int calculateTimeForDeceleration(int dx) {
+            if (dx <= 0) return 0;
+            return Math.max(160, Math.min(320, super.calculateTimeForDeceleration(dx)));
+        }
     }
 
     public void startRegularScroll(MotionEvent down) {

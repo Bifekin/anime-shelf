@@ -550,7 +550,7 @@ public class ImageSearchFlowTest {
             assertEquals(3,popup.getMenu().size());
             assertEquals("补齐索引",popup.getMenu().getItem(0).getTitle().toString());
             assertNotNull(AssistNavigationTest.item(popup.getMenu(),"设置相似度"));
-            var toggle=AssistNavigationTest.item(popup.getMenu(),"显示文件名");
+            var toggle=AssistNavigationTest.item(popup.getMenu(),"切换文件名可见");
             assertNotNull(toggle);
             assertFalse(toggle.isChecked());
             assertTrue(popup.getMenu().performIdentifierAction(toggle.getItemId(),0));
@@ -563,7 +563,7 @@ public class ImageSearchFlowTest {
 
             assertTrue(more.performClick());
             popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            toggle=AssistNavigationTest.item(popup.getMenu(),"显示文件名");
+            toggle=AssistNavigationTest.item(popup.getMenu(),"切换文件名可见");
             assertTrue(toggle.isChecked());
             assertTrue(popup.getMenu().performIdentifierAction(toggle.getItemId(),0));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -571,6 +571,143 @@ public class ImageSearchFlowTest {
             GalleryInteractionTest.layout(grid,360,400);
             tile=grid.findViewWithTag(result.id);
             assertEquals(View.GONE,tile.findViewById(R.id.mediaFilename).getVisibility());
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void cropDialogOmitsDragHintNote() throws Exception {
+        Models.MediaItem query=readableImage("crop-clean","Pictures/A/");
+        assertTrue(index.save(query,features("crop-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            View cropButton=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"框选区域");
+            assertNotNull(cropButton);
+            assertTrue(cropButton.performClick());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+            View decor=dialog.getWindow().getDecorView();
+            assertNull(ActivitySmokeTest.text(decor,activity.getString(R.string.image_crop_hint)));
+            assertNotNull(findByContentDescription(decor,activity.getString(R.string.image_crop_hint)));
+            dialog.dismiss();
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void resultGalleryOverflowMenuPutsLocateQueryFirstAndSmoothScrollsToTopRow() throws Exception {
+        context.getSharedPreferences("display",0).edit()
+                .putString("sort","name")
+                .putBoolean("sortAscending",true)
+                .putString("dateGrouping","none")
+                .putInt("columns",3)
+                .commit();
+        List<Long> ids=new java.util.ArrayList<>();
+        Models.MediaItem query=null,nearBottom=null;
+        for (int i=0;i<36;i++) {
+            String stem=String.format(java.util.Locale.ROOT,"img-%02d",i);
+            Models.MediaItem item=readableImage(stem,"Pictures/A/");
+            ids.add(item.id);
+            if (i==16) query=item;
+            if (i==34) nearBottom=item;
+        }
+        assertNotNull(query);
+        assertNotNull(nearBottom);
+        LibraryQuery snapshot=LibraryQuery.forMediaIds(db,ids);
+        Intent intent=new Intent(context,GalleryActivity.class)
+                .putExtra("query",snapshot.json())
+                .putExtra(GalleryActivity.EXTRA_ORIGINAL_ID,query.id)
+                .putExtra("title",context.getString(R.string.image_search_similar_gallery_title));
+        try (ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,intent).setup().visible()) {
+            GalleryActivity activity=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while ((pager==null||!pager.ready()||pager.total<36)&&System.nanoTime()<deadline) {
+                Thread.sleep(15);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                pager=ReflectionHelpers.getField(activity,"pager");
+            }
+            com.animeshelf.app.grid.MediaRecyclerView tiles=activity.findViewById(R.id.grid);
+            GalleryInteractionTest.layout(tiles,360,360);
+            assertEquals(0,tiles.firstVisibleAdapterPosition());
+
+            View more=activity.findViewById(R.id.btnSelect);
+            assertTrue(more.performClick());
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNotNull(popup);
+            assertEquals("定位查询图",popup.getMenu().getItem(0).getTitle().toString());
+            assertEquals("更改视图",popup.getMenu().getItem(1).getTitle().toString());
+
+            assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+            assertTrue("Expected smooth scroll animation to start",tiles.isSmoothScrolling());
+            for (int step=0;step<60&&tiles.isSmoothScrolling();step++) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS);
+                GalleryInteractionTest.layout(tiles,360,360);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse("Smooth scroll should complete",tiles.isSmoothScrolling());
+            int first=tiles.firstVisibleAdapterPosition();
+            int last=tiles.lastVisibleAdapterPosition();
+            assertTrue("Query item row should be first visible row (row start=15), got first="+first,
+                    first>=15&&first<=16);
+            assertTrue("Query item should be visible",16>=first&&16<=last);
+        }
+
+        // Near-bottom query image with too few items below to reach row 1 still smoothly scrolls into view.
+        Intent bottomIntent=new Intent(context,GalleryActivity.class)
+                .putExtra("query",snapshot.json())
+                .putExtra(GalleryActivity.EXTRA_ORIGINAL_ID,nearBottom.id)
+                .putExtra("title",context.getString(R.string.image_search_copies_gallery_title));
+        try (ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,bottomIntent).setup().visible()) {
+            GalleryActivity activity=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while ((pager==null||!pager.ready()||pager.total<36)&&System.nanoTime()<deadline) {
+                Thread.sleep(15);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                pager=ReflectionHelpers.getField(activity,"pager");
+            }
+            com.animeshelf.app.grid.MediaRecyclerView tiles=activity.findViewById(R.id.grid);
+            GalleryInteractionTest.layout(tiles,360,360);
+            View more=activity.findViewById(R.id.btnSelect);
+            assertTrue(more.performClick());
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+            assertTrue(tiles.isSmoothScrolling());
+            for (int step=0;step<60&&tiles.isSmoothScrolling();step++) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS);
+                GalleryInteractionTest.layout(tiles,360,360);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            int first=tiles.firstVisibleAdapterPosition();
+            int last=tiles.lastVisibleAdapterPosition();
+            assertTrue("Near-bottom query item (34) should be visible in ["+first+","+last+"]",34>=first&&34<=last);
+        }
+
+        // Ordinary gallery without EXTRA_ORIGINAL_ID does NOT show "定位查询图".
+        Intent normal=new Intent(context,GalleryActivity.class)
+                .putExtra("query",snapshot.json())
+                .putExtra("title","普通图库");
+        try (ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,normal).setup().visible()) {
+            GalleryActivity activity=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while ((pager==null||!pager.ready())&&System.nanoTime()<deadline) {
+                Thread.sleep(15);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                pager=ReflectionHelpers.getField(activity,"pager");
+            }
+            View more=activity.findViewById(R.id.btnSelect);
+            assertTrue(more.performClick());
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNotNull(popup);
+            assertEquals("更改视图",popup.getMenu().getItem(0).getTitle().toString());
+            for (int i=0;i<popup.getMenu().size();i++) {
+                assertNotEquals("定位查询图",popup.getMenu().getItem(i).getTitle().toString());
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
 
@@ -675,7 +812,8 @@ public class ImageSearchFlowTest {
                     ReflectionHelpers.ClassParameter.from(Models.MediaItem.class,first),
                     ReflectionHelpers.ClassParameter.from(Models.MediaItem.class,second),
                     ReflectionHelpers.ClassParameter.from(int.class,android.graphics.Color.RED));
-            assertTrue(meta.toString().contains("较大"));
+            assertFalse(meta.toString().contains("较大"));
+            assertFalse(meta.toString().contains("较小"));
             assertTrue(meta.toString().contains(java.text.NumberFormat.getIntegerInstance().format(first.size)+" B"));
             android.text.style.StyleSpan[] spans=meta.getSpans(0,meta.length(),android.text.style.StyleSpan.class);
             assertEquals(1,spans.length);

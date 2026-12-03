@@ -37,6 +37,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private Button selectBtn;
     private String mode = "filter";
     private long id;
+    private long originalMediaId;
     private String titleText = "照片";
     private String ruleJson;
     private String folderPath;
@@ -78,7 +79,8 @@ public class GalleryActivity extends BaseGalleryActivity {
         if (titleText != null) title.setText(titleText);
 
         grid = findViewById(R.id.grid);
-        grid.recyclerAdapter().setOriginalMediaId(getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0));
+        originalMediaId = getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0);
+        grid.recyclerAdapter().setOriginalMediaId(originalMediaId);
         empty = findViewById(R.id.empty);
         selectionBar = findViewById(R.id.selectionBar);
         selCount = findViewById(R.id.selCount);
@@ -243,6 +245,13 @@ public class GalleryActivity extends BaseGalleryActivity {
         MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
             CustomOrder.show(this,pager.query,java.util.Collections.emptyList(),this::load);
         },menu->{
+            if(originalMediaId>0){
+                menu.getMenu().add(0,36,0,R.string.image_search_locate_query)
+                        .setOnMenuItemClickListener(item->{
+                            locateOriginalQuery();
+                            return true;
+                        });
+            }
             albumItems(menu);
             if(pager.query.ratingBucket>=0){
                 int bucket=pager.query.ratingBucket;
@@ -256,6 +265,13 @@ public class GalleryActivity extends BaseGalleryActivity {
                 menu.getMenu().add("重新查找").setOnMenuItemClickListener(item->{checkDuplicates();return true;});
             }
         });
+    }
+
+    private void locateOriginalQuery(){
+        if(originalMediaId<=0||pager==null)return;
+        if(!pager.locateMediaSmoothly(originalMediaId)){
+            Ui.toast(this,getString(R.string.image_search_locate_query_missing));
+        }
     }
 
     private boolean duplicateResults(){return "duplicates".equals(mode);}

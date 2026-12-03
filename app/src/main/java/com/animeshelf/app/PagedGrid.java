@@ -30,6 +30,8 @@ public final class PagedGrid implements AutoCloseable {
     private int selectionCount=-1;
     private volatile int generation;
     private int windowStart,windowEnd,pendingSeek=-1;
+    private boolean pendingSmoothSeek;
+    private int pendingSmoothFrom=-1;
     private boolean busy,closed,initialized;
     private ScrollIndex index=ScrollIndex.EMPTY;
     private LibraryQuery pendingQuery;
@@ -292,7 +294,18 @@ public final class PagedGrid implements AutoCloseable {
         grid.setVerticalScrollBarEnabled(false);
         scrollListener=new RecyclerView.OnScrollListener(){
             @Override public void onScrollStateChanged(@NonNull RecyclerView view,int state){
-                if(state==RecyclerView.SCROLL_STATE_IDLE)scrollSettled.run();
+                if(state==RecyclerView.SCROLL_STATE_IDLE){
+                    scrollSettled.run();
+                    int first=grid.firstVisibleAdapterPosition();
+                    int last=grid.lastVisibleAdapterPosition();
+                    int visible=first>=0&&last>=first?(last-first+1):0;
+                    if(visible>0&&!closed&&initialized&&!fastScroll.dragging()&&!busy&&pendingSeek<0){
+                        int count=grid.recyclerAdapter().getItemCount();
+                        int threshold=Math.max(36,grid.mediaColumns()*16);
+                        if(first<threshold&&windowStart>0)requestAdjacent(true);
+                        else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
+                    }
+                }
             }
             @Override public void onScrolled(@NonNull RecyclerView view,int dx,int dy){
                 int first=grid.firstVisibleAdapterPosition();
@@ -327,7 +340,7 @@ public final class PagedGrid implements AutoCloseable {
                 ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.mediaSide()));
             }
         }
-        if(busy||pendingSeek>=0)return;
+        if(busy||pendingSeek>=0||grid.isSmoothScrolling())return;
         int threshold=Math.max(36,grid.mediaColumns()*16);
         if(first<threshold&&windowStart>0)requestAdjacent(true);
         else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
@@ -394,6 +407,8 @@ public final class PagedGrid implements AutoCloseable {
         int token=++generation;
         worker.getQueue().clear();
         pendingSeek=-1;
+        pendingSmoothSeek=false;
+        pendingSmoothFrom=-1;
         lastScrollFirst=-1;lastPrefetchStart=-1;lastPrefetchEnd=-1;
         fastScroll.reset();
         busy=true;initialized=false;
@@ -683,10 +698,14 @@ public final class PagedGrid implements AutoCloseable {
                     if(seeking){
                         if(pendingSeek>=start&&pendingSeek<end){
                             int destination=pendingSeek;pendingSeek=-1;
+                            boolean smooth=pendingSmoothSeek;
+                            int from=pendingSmoothFrom;
+                            pendingSmoothSeek=false;pendingSmoothFrom=-1;
                             windowStart=start;windowEnd=end;
                             grid.setFirstWindow(start==0);
                             adapter.replaceWindow(page);
-                            moveTo(destination);
+                            if(smooth)smoothMoveTo(destination,from);
+                            else moveTo(destination);
                         }
                     }else if(pendingSeek<0)installAdjacent(start,end,before,page);
                     busy=false;
@@ -732,6 +751,8 @@ public final class PagedGrid implements AutoCloseable {
     int seek(int position){
         if(!initialized||closed||total==0)return firstVisibleIndex();
         int target=Math.max(0,Math.min(total-1,position));
+        pendingSmoothSeek=false;
+        pendingSmoothFrom=-1;
         int lastSeekable=windowEnd==total?windowEnd:Math.max(windowStart+1,windowEnd-32);
         if(target>=windowStart&&target<lastSeekable&&!adapter.getItems().isEmpty()){
             pendingSeek=-1;
@@ -740,6 +761,36 @@ public final class PagedGrid implements AutoCloseable {
         pendingSeek=target;
         requestSeek();
         return target;
+    }
+
+    public boolean locateMediaSmoothly(long mediaId){
+        if(!initialized||closed||total==0)return false;
+        int target=index.position(mediaId);
+        if(target<0)return false;
+        if(target>=windowStart&&target<windowEnd&&!adapter.getItems().isEmpty()){
+            pendingSeek=-1;
+            pendingSmoothSeek=false;
+            pendingSmoothFrom=-1;
+            return grid.smoothScrollToMediaIdTop(mediaId);
+        }
+        pendingSmoothFrom=firstVisibleIndex();
+        pendingSmoothSeek=true;
+        pendingSeek=target;
+        requestSeek();
+        return true;
+    }
+
+    private void smoothMoveTo(int target,int from){
+        if(adapter.getCount()==0)return;
+        int localTarget=localPosition(target);
+        int runway=Math.max(grid.mediaColumns()*5,12);
+        int localRunway=from>=0&&from<target
+                ?Math.max(0,localTarget-runway)
+                :Math.min(adapter.getCount()-1,localTarget+runway);
+        grid.scrollToMedia(localRunway,localRunway==0&&windowStart==0,false);
+        grid.post(()->{
+            if(!closed)grid.smoothScrollToMediaTop(localTarget);
+        });
     }
 
     private int moveTo(int target){
