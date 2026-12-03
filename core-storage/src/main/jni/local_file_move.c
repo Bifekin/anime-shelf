@@ -65,7 +65,15 @@ static inline uint64_t read_be64(const uint8_t *p) {
 static inline int32_t dot_int8_fast(const int8_t *a, const int8_t *b, int count) {
     int32_t sum = 0;
     int i = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    int32x4_t vSum = vdupq_n_s32(0);
+    for (; i + 16 <= count; i += 16) {
+        int8x16_t va = vld1q_s8(a + i);
+        int8x16_t vb = vld1q_s8(b + i);
+        vSum = vdotq_s32(vSum, va, vb);
+    }
+    sum += vaddvq_s32(vSum);
+#elif defined(__aarch64__)
     int32x4_t vSum = vdupq_n_s32(0);
     for (; i + 16 <= count; i += 16) {
         int8x16_t va = vld1q_s8(a + i);
@@ -113,6 +121,7 @@ static inline int heap_worse(const BatchCand *a, const BatchCand *b) {
 }
 
 static void heap_push(BatchCand *heap, int *size, int cap, const BatchCand *cand) {
+    if (isnan(cand->keyScore)) return;
     int n = *size;
     if (n < cap) {
         int idx = n;
@@ -526,7 +535,25 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
     append_unique(merged, &mergedN, MAX_BATCH_OUT, hshHeap, hshN);
     append_unique(merged, &mergedN, MAX_BATCH_OUT, semHeap, semN);
 
+    if (outIdsArr == NULL || outVisualArr == NULL || outCopyArr == NULL ||
+        outRankArr == NULL || outColorsArr == NULL || outCornersArr == NULL ||
+        outMetaArr == NULL) {
+        return -1;
+    }
     jsize outCap = (*env)->GetArrayLength(env, outIdsArr);
+    jsize lenVis = (*env)->GetArrayLength(env, outVisualArr);
+    jsize lenCop = (*env)->GetArrayLength(env, outCopyArr);
+    jsize lenRnk = (*env)->GetArrayLength(env, outRankArr);
+    jsize lenCol = (*env)->GetArrayLength(env, outColorsArr);
+    jsize lenCor = (*env)->GetArrayLength(env, outCornersArr);
+    jsize lenMet = (*env)->GetArrayLength(env, outMetaArr);
+    if (lenVis < outCap) outCap = lenVis;
+    if (lenCop < outCap) outCap = lenCop;
+    if (lenRnk < outCap) outCap = lenRnk;
+    if (lenCol < outCap) outCap = lenCol;
+    if (lenCor < outCap) outCap = lenCor;
+    if (lenMet < outCap) outCap = lenMet;
+    if (outCap < 0) outCap = 0;
     if (mergedN > outCap) mergedN = (int)outCap;
 
     if (mergedN > 0) {

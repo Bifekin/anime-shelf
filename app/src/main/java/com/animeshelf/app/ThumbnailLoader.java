@@ -18,6 +18,9 @@ public final class ThumbnailLoader {
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
     private static final java.util.concurrent.atomic.AtomicLong TEMP_SEQ=new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong TASK_SEQ=new java.util.concurrent.atomic.AtomicLong();
+    private int cachedPlaceholderColor;
+    private ColorDrawable cachedPlaceholderDrawable;
 
     static ThumbnailLoader INSTANCE;
     final Context context;
@@ -67,19 +70,81 @@ public final class ThumbnailLoader {
         diskWorkers.execute(this::buildDiskIndex);
     }
 
-    private ThreadPoolExecutor newBoundedPool(int threads,int queueCapacity){
-        ThreadPoolExecutor pool=new ThreadPoolExecutor(threads,threads,20,TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(queueCapacity),(task,executor)->{
-            Runnable old=executor.getQueue().poll();
-            if(old instanceof Request){
-                synchronized(requests){requests.remove(((Request)old).key);}
-            }else if(old instanceof DiskProbe){
-                synchronized(requests){requests.remove(((DiskProbe)old).request.key);}
+    static int taskPriority(Runnable r){
+        if(r instanceof DiskProbe)return ((DiskProbe)r).request.prefetch?1:2;
+        if(r instanceof Request)return ((Request)r).prefetch?1:2;
+        return 3; // maintenance / index build tasks
+    }
+
+    static long taskSequence(Runnable r){
+        if(r instanceof DiskProbe)return ((DiskProbe)r).request.seq;
+        if(r instanceof Request)return ((Request)r).seq;
+        return Long.MAX_VALUE;
+    }
+
+    static final Comparator<Runnable> TASK_ORDER=(a,b)->{
+        int pa=taskPriority(a),pb=taskPriority(b);
+        if(pa!=pb)return Integer.compare(pb,pa); // higher priority first: maintenance(3) > visible(2) > prefetch(1)
+        return Long.compare(taskSequence(b),taskSequence(a)); // LIFO: newest first within same priority
+    };
+
+    private void dropQueuedTask(Runnable dropped){
+        if(dropped instanceof Request){
+            Request req=(Request)dropped;
+            req.cancel.cancel();
+            synchronized(requests){if(requests.get(req.key)==req)requests.remove(req.key);}
+        }else if(dropped instanceof DiskProbe){
+            Request req=((DiskProbe)dropped).request;
+            req.cancel.cancel();
+            synchronized(requests){if(requests.get(req.key)==req)requests.remove(req.key);}
+        }
+    }
+
+    ThreadPoolExecutor newBoundedPool(int threads,int queueCapacity){
+        PriorityBlockingQueue<Runnable> queue=new PriorityBlockingQueue<>(Math.max(16,queueCapacity),TASK_ORDER);
+        ThreadPoolExecutor pool=new ThreadPoolExecutor(threads,threads,20,TimeUnit.SECONDS,queue){
+            @Override public void execute(Runnable command){
+                if(command==null)return;
+                if(getQueue().size()>=queueCapacity){
+                    int incomingPriority=taskPriority(command);
+                    if(incomingPriority<=1){
+                        // Queue is full: reject low-priority prefetch rather than evicting visible work.
+                        dropQueuedTask(command);
+                        return;
+                    }
+                    // Evict the lowest-priority / oldest task (never head of PriorityBlockingQueue or maintenance tasks).
+                    while(getQueue().size()>=queueCapacity){
+                        Runnable worst=null;
+                        for(Runnable candidate:getQueue()){
+                            if(taskPriority(candidate)>=3)continue;
+                            if(worst==null||TASK_ORDER.compare(candidate,worst)>0){
+                                worst=candidate;
+                            }
+                        }
+                        if(worst==null||TASK_ORDER.compare(worst,command)<=0)break;
+                        if(getQueue().remove(worst)){
+                            dropQueuedTask(worst);
+                        }else{
+                            break;
+                        }
+                    }
+                }
+                super.execute(command);
             }
-            if(!executor.isShutdown())executor.execute(task);
-        });
+        };
         pool.allowCoreThreadTimeOut(true);
         return pool;
+    }
+
+    ColorDrawable placeholderDrawable(Context ctx){
+        int color=ctx.getColor(R.color.media_placeholder);
+        ColorDrawable d=cachedPlaceholderDrawable;
+        if(d==null||cachedPlaceholderColor!=color){
+            cachedPlaceholderColor=color;
+            d=new ColorDrawable(color);
+            cachedPlaceholderDrawable=d;
+        }
+        return d;
     }
 
     private void shutdownPools(){
@@ -373,7 +438,7 @@ public final class ThumbnailLoader {
                 view.setImageBitmap(cached);
                 return;
             }
-            view.setImageDrawable(new ColorDrawable(view.getContext().getColor(R.color.media_placeholder)));
+            view.setImageDrawable(placeholderDrawable(view.getContext()));
             Request r=requests.get(key);
             if(r==null){
                 r=new Request(key,uri,size,video,false);
@@ -381,10 +446,22 @@ public final class ThumbnailLoader {
                 r.views.add(new WeakReference<>(view));
                 dispatch(r);
             }else{
-                r.prefetch=false;
+                boolean wasPrefetch=r.prefetch;
                 boolean has=false;
                 for(WeakReference<ImageView> ref:r.views)if(ref.get()==view){has=true;break;}
                 if(!has)r.views.add(new WeakReference<>(view));
+                if(wasPrefetch){
+                    // Re-insert into PriorityBlockingQueue cleanly so heap invariant reflects promoted priority.
+                    DiskProbe probe=r.probe;
+                    boolean removedProbe=probe!=null&&diskWorkers.remove(probe);
+                    boolean removedWork=!removedProbe&&workers.remove(r);
+                    boolean removedVideo=!removedProbe&&!removedWork&&videoWorkers.remove(r);
+                    r.prefetch=false;
+                    r.seq=TASK_SEQ.incrementAndGet();
+                    if(removedProbe&&!diskWorkers.isShutdown())diskWorkers.execute(probe);
+                    else if(removedWork&&!workers.isShutdown())workers.execute(r);
+                    else if(removedVideo&&!videoWorkers.isShutdown())videoWorkers.execute(r);
+                }
             }
         }
     }
@@ -458,6 +535,7 @@ public final class ThumbnailLoader {
         final CancellationSignal cancel=new CancellationSignal();
         final List<WeakReference<ImageView>> views=new ArrayList<>();
         final boolean video;
+        volatile long seq=TASK_SEQ.incrementAndGet();
         volatile boolean prefetch;
         volatile DiskProbe probe;
         Request(String k,String u,int s){this(k,u,s,false,false);}

@@ -1,13 +1,14 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 /**
  * Lightweight zero-dependency bottom Undo Snackbar with a 5-second auto-dismiss window
  * for destructive or batch operations (trash, album removal, batch tagging/favorites).
+ * Uses theme color tokens and dynamically avoids navigation bar insets and visible bottom bars.
  */
 public final class ActionSnackbar {
     public static final long DEFAULT_DURATION_MS = 5_000L;
@@ -45,14 +47,14 @@ public final class ActionSnackbar {
         bar.setPadding(hPad, vPad, Ui.dp(activity, 10), vPad);
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Ui.isLight(activity) ? 0xFF1F2433 : 0xFF232B45);
-        bg.setCornerRadius(Ui.dp(activity, 10));
-        bg.setStroke(Ui.dp(activity, 1), 0x33FFFFFF);
+        bg.setColor(activity.getColor(R.color.snackbar_bg));
+        bg.setCornerRadius(Ui.dp(activity, 12));
+        bg.setStroke(Ui.dp(activity, 1), activity.getColor(R.color.snackbar_border));
         bar.setBackground(bg);
 
         TextView text = new TextView(activity);
         text.setText(message);
-        text.setTextColor(Color.WHITE);
+        text.setTextColor(activity.getColor(R.color.snackbar_text));
         text.setTextSize(14);
         text.setMaxLines(2);
         bar.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -61,7 +63,7 @@ public final class ActionSnackbar {
         if (actionLabel != null && onAction != null) {
             TextView action = new TextView(activity);
             action.setText(actionLabel);
-            action.setTextColor(0xFFA5B9FF);
+            action.setTextColor(activity.getColor(R.color.snackbar_action));
             action.setTextSize(14);
             action.setTypeface(null, android.graphics.Typeface.BOLD);
             action.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 6), Ui.dp(activity, 10), Ui.dp(activity, 6));
@@ -80,8 +82,20 @@ public final class ActionSnackbar {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         int margin = Ui.dp(activity, 12);
-        lp.setMargins(margin, 0, margin, Ui.dp(activity, 66));
+        lp.setMargins(margin, 0, margin, computeBottomOffset(activity, content));
         content.addView(bar, lp);
+
+        bar.setOnApplyWindowInsetsListener((v, insets) -> {
+            FrameLayout.LayoutParams cur = (FrameLayout.LayoutParams) v.getLayoutParams();
+            int bottomInset = readBottomInset(insets);
+            int targetBottom = computeBottomChromeHeight(activity) + bottomInset + Ui.dp(activity, 12);
+            if (cur.bottomMargin != targetBottom) {
+                cur.bottomMargin = targetBottom;
+                v.setLayoutParams(cur);
+            }
+            return insets;
+        });
+        bar.requestApplyInsets();
 
         dismissTask[0] = () -> removeBar(content, bar);
         if (durationMs > 0) {
@@ -96,6 +110,33 @@ public final class ActionSnackbar {
         return bar;
     }
 
+    private static int computeBottomOffset(Activity activity, View content) {
+        int inset = readBottomInset(content.getRootWindowInsets());
+        return computeBottomChromeHeight(activity) + inset + Ui.dp(activity, 12);
+    }
+
+    private static int computeBottomChromeHeight(Activity activity) {
+        int h = 0;
+        View nav = activity.findViewById(R.id.bottomNav);
+        if (nav != null && nav.getVisibility() == View.VISIBLE) {
+            h = Math.max(h, nav.getHeight() > 0 ? nav.getHeight() : Ui.dp(activity, 54));
+        }
+        View sel = activity.findViewById(R.id.selectionBar);
+        if (sel != null && sel.getVisibility() == View.VISIBLE) {
+            h = Math.max(h, sel.getHeight() > 0 ? sel.getHeight() : Ui.dp(activity, 56));
+        }
+        return h;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int readBottomInset(WindowInsets insets) {
+        if (insets == null) return 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            return insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.ime()).bottom;
+        }
+        return insets.getSystemWindowInsetBottom();
+    }
+
     public static void dismiss(Activity activity) {
         if (activity == null) return;
         ViewGroup content = activity.findViewById(android.R.id.content);
@@ -104,9 +145,9 @@ public final class ActionSnackbar {
         if (existing != null) removeBar(content, existing);
     }
 
-    private static void removeBar(ViewGroup parent, View bar) {
-        if (bar.getParent() == parent) {
-            parent.removeView(bar);
+    private static void removeBar(ViewGroup content, View bar) {
+        if (bar.getParent() == content) {
+            content.removeView(bar);
         }
     }
 }

@@ -212,4 +212,98 @@ public class ThumbnailLoaderScaleTest {
             else if (child.getName().endsWith(".tmp")) out.add(child);
         }
     }
+
+    @Test
+    public void placeholderDrawableIsReusedAcrossCalls() {
+        ThumbnailLoader loader = ThumbnailLoader.get(context);
+        android.graphics.drawable.ColorDrawable first = loader.placeholderDrawable(context);
+        android.graphics.drawable.ColorDrawable second = loader.placeholderDrawable(context);
+        assertNotNull(first);
+        assertSame("Placeholder ColorDrawable must be reused for identical theme color", first, second);
+        assertEquals(context.getColor(R.color.media_placeholder), first.getColor());
+    }
+
+    @Test
+    public void priorityPoolOrdersVisibleLifoAheadOfPrefetchAndEvictsLowestPriorityWhenFull() throws Exception {
+        ThumbnailLoader loader = ThumbnailLoader.get(context);
+        java.util.concurrent.ThreadPoolExecutor pool = loader.newBoundedPool(1, 3);
+        CountDownLatch workerStarted = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        List<String> order = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch allExecuted = new CountDownLatch(3);
+
+        try {
+            // Occupy the single worker thread so queued tasks build up deterministically
+            pool.execute(() -> {
+                workerStarted.countDown();
+                try {
+                    assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(workerStarted.await(5, TimeUnit.SECONDS));
+
+            // Create 2 prefetch + 2 visible tasks (increasing sequence numbers)
+            ThumbnailLoader.Request p1 = loader.new Request("p1", "content://p1", 160, false, true) {
+                @Override public void run() { order.add("p1"); allExecuted.countDown(); }
+            };
+            ThumbnailLoader.Request p2 = loader.new Request("p2", "content://p2", 160, false, true) {
+                @Override public void run() { order.add("p2"); allExecuted.countDown(); }
+            };
+            ThumbnailLoader.Request v1 = loader.new Request("v1", "content://v1", 160, false, false) {
+                @Override public void run() { order.add("v1"); allExecuted.countDown(); }
+            };
+            ThumbnailLoader.Request v2 = loader.new Request("v2", "content://v2", 160, false, false) {
+                @Override public void run() { order.add("v2"); allExecuted.countDown(); }
+            };
+            ThumbnailLoader.Request p3Overflow = loader.new Request("p3", "content://p3", 160, false, true) {
+                @Override public void run() { order.add("p3"); allExecuted.countDown(); }
+            };
+
+            pool.execute(p1);
+            pool.execute(p2);
+            pool.execute(v1);
+            assertEquals(3, pool.getQueue().size());
+
+            // Submitting v2 overflows queueCapacity=3: must evict oldest lowest-priority prefetch (p1), NOT v1
+            pool.execute(v2);
+            assertTrue("Oldest prefetch p1 must be cancelled on eviction", p1.cancel.isCanceled());
+            assertFalse("Visible task v1 must not be evicted", v1.cancel.isCanceled());
+            assertFalse("Newest visible task v2 must not be evicted", v2.cancel.isCanceled());
+
+            // Submitting another prefetch while queue is full must drop incoming prefetch immediately
+            pool.execute(p3Overflow);
+            assertTrue("Incoming prefetch must be dropped when queue is full", p3Overflow.cancel.isCanceled());
+
+            releaseWorker.countDown();
+            assertTrue(allExecuted.await(5, TimeUnit.SECONDS));
+            assertEquals("Execution order must be visible LIFO (v2, v1) ahead of prefetch (p2)",
+                    java.util.Arrays.asList("v2", "v1", "p2"), order);
+        } finally {
+            releaseWorker.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    public void actionSnackbarUsesThemeTokenAndAvoidsVisibleBottomChrome() {
+        try (org.robolectric.android.controller.ActivityController<MainActivity> host =
+                     org.robolectric.Robolectric.buildActivity(MainActivity.class).setup().visible()) {
+            MainActivity activity = host.get();
+            android.view.View bottomNav = activity.findViewById(R.id.bottomNav);
+            assertNotNull(bottomNav);
+            bottomNav.setVisibility(android.view.View.VISIBLE);
+            bottomNav.layout(0, 0, 1080, 140);
+
+            android.view.View bar = ActionSnackbar.show(activity, "已移入回收站", "撤销", 0L, () -> {});
+            assertNotNull(bar);
+            android.widget.FrameLayout.LayoutParams lp =
+                    (android.widget.FrameLayout.LayoutParams) bar.getLayoutParams();
+            assertTrue("Snackbar bottomMargin must clear visible bottomNav height (140px), got " + lp.bottomMargin,
+                    lp.bottomMargin >= 140);
+            assertTrue(bar.getBackground() instanceof android.graphics.drawable.GradientDrawable);
+            ActionSnackbar.dismiss(activity);
+        }
+    }
 }

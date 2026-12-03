@@ -203,6 +203,7 @@ final class VideoPlayer {
             @Override public void onStartTrackingTouch(SeekBar bar) {
                 if (!prepared) return;
                 dragging = true;
+                setExoSeekParameters(true);
                 handler.removeCallbacks(hideControls);
                 seekPreview.start(source, timelinePosition(bar.getProgress()), length);
             }
@@ -589,9 +590,21 @@ final class VideoPlayer {
         });
     }
 
+    @OptIn(markerClass = UnstableApi.class)
+    private void setExoSeekParameters(boolean fastScrub) {
+        if (exoPlayer instanceof ExoPlayer) {
+            try {
+                ((ExoPlayer) exoPlayer).setSeekParameters(
+                        fastScrub ? SeekParameters.CLOSEST_SYNC : SeekParameters.EXACT);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
     private void finishScrub() {
         if (!dragging) return;
         dragging = false;
+        setExoSeekParameters(false);
         seekPreview.end();
     }
 
