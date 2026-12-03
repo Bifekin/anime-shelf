@@ -138,6 +138,7 @@ public final class MediaRecyclerView extends RecyclerView {
     private int lastPrefetchEnd = -1;
 
     private boolean dragSelecting;
+    private boolean dragCancelDispatched;
     private boolean dragSelectValue = true;
     private int dragStartMedia = -1;
     private int dragLastMedia = -1;
@@ -835,13 +836,23 @@ public final class MediaRecyclerView extends RecyclerView {
             return true;
         }
         if (touchOverlay != null && touchOverlay.onTouch(event)) return true;
+        if (action == MotionEvent.ACTION_DOWN) {
+            dragCancelDispatched = false;
+        }
         if (dragSelectHandler != null && dragSelectHandler.onTouch(event)) {
-            MotionEvent cancel = MotionEvent.obtain(event);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            super.dispatchTouchEvent(cancel);
-            cancel.recycle();
+            if (!dragCancelDispatched) {
+                dragCancelDispatched = true;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragCancelDispatched = false;
+            }
             return true;
         }
+        dragCancelDispatched = false;
         if (dragSelecting) {
             if (action == MotionEvent.ACTION_MOVE) {
                 int target = mediaPositionAt(event.getX(), event.getY());

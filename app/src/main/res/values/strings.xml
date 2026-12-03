@@ -274,4 +274,24 @@
     <string name="details_filename_copied">已复制文件名</string>
     <string name="details_chips_folder_label">所属文件夹</string>
     <string name="details_chips_tags_label">标签</string>
+    <string name="details_section_file">文件信息</string>
+    <string name="details_section_location">文件位置</string>
+    <string name="details_label_dimensions">尺寸</string>
+    <string name="details_label_size">大小</string>
+    <string name="details_label_type">类型</string>
+    <string name="details_label_modified">修改日期</string>
+    <string name="details_label_rating">评分</string>
+    <string name="details_label_favorite">收藏</string>
+    <string name="details_label_path">文件路径</string>
+    <string name="details_label_xmp_path">XMP 路径</string>
+    <string name="details_label_date_taken">拍摄日期</string>
+    <string name="details_label_duration">视频时长</string>
+    <string name="details_label_latitude">拍摄纬度</string>
+    <string name="details_label_longitude">拍摄经度</string>
+    <string name="details_rating">评分：%1$d</string>
+    <string name="details_favorite">收藏：%1$s</string>
+    <string name="details_rating_unrated">未评分</string>
+    <string name="details_favorite_yes">已收藏</string>
+    <string name="details_favorite_no">未收藏</string>
+    <string name="details_path_copied">已复制路径</string>
 </resources>

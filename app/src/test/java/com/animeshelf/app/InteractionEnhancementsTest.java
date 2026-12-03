@@ -507,6 +507,136 @@ public class InteractionEnhancementsTest {
         }
     }
 
+    @Test
+    public void mediaDetailsUsesStructuredVisualHierarchyAndSplitsRatingAndFavoriteRows() throws Exception {
+        String longPath = "/storage/emulated/0/Pictures/AnimeShelf/VeryLongCollectionName/2026/hero_01.jpg";
+        db.getWritableDatabase().execSQL(
+                "UPDATE media SET rating=4, favorite=1, path=? WHERE id=?",
+                new Object[]{longPath, day1a});
+        Models.MediaItem media = db.getMedia(day1a);
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            MediaDetails details = MediaDetails.read(a, db, media);
+            assertTrue("Plain text copy should have Rating on its own line",
+                    details.basic.contains("\n" + a.getString(R.string.details_rating, 4) + "\n"));
+            assertTrue("Plain text copy should have Favorite on its own line",
+                    details.basic.contains("\n" + a.getString(R.string.details_favorite, a.getString(R.string.common_yes)) + "\n"));
+
+            details.show(a);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            View decor = dialog.getWindow().getDecorView();
+
+            View fileCard = decor.findViewWithTag("details_file_card");
+            View locationCard = decor.findViewWithTag("details_location_card");
+            assertNotNull("Basic tab must show structured File Info card", fileCard);
+            assertNotNull("Basic tab must show dedicated Location card", locationCard);
+
+            View ratingRow = fileCard.findViewWithTag("detail_row_rating");
+            View favoriteRow = fileCard.findViewWithTag("detail_row_favorite");
+            assertNotNull("Rating must have its own dedicated row", ratingRow);
+            assertNotNull("Favorite must have its own dedicated row", favoriteRow);
+            assertNotSame("Rating and Favorite must be separate rows", ratingRow, favoriteRow);
+
+            TextView dimLabel = fileCard.findViewWithTag("detail_row_dimensions").findViewWithTag("detail_label");
+            TextView dimValue = fileCard.findViewWithTag("detail_row_dimensions").findViewWithTag("detail_value");
+            assertNotNull(dimLabel);
+            assertNotNull(dimValue);
+            assertTrue("Value text should be larger than muted label text",
+                    dimValue.getTextSize() > dimLabel.getTextSize());
+            assertNotEquals("Label and value should use distinct text colors",
+                    dimLabel.getCurrentTextColor(), dimValue.getCurrentTextColor());
+            assertNotEquals("Label and value should use distinct typefaces",
+                    dimLabel.getTypeface(), dimValue.getTypeface());
+
+            TextView pathBox = locationCard.findViewWithTag("detail_path_file");
+            assertNotNull("File path must be rendered in dedicated location block", pathBox);
+            assertEquals(longPath, pathBox.getText().toString());
+            assertEquals(android.graphics.Typeface.MONOSPACE, pathBox.getTypeface());
+            assertTrue("Clicking path block copies path", pathBox.performClick());
+            ClipboardManager cb = a.getSystemService(ClipboardManager.class);
+            assertNotNull(cb.getPrimaryClip());
+            assertEquals(longPath, cb.getPrimaryClip().getItemAt(0).getText().toString());
+        }
+    }
+
+    @Test
+    public void selectionDragAutoScrollAcceleratesDynamicallyTowardBothEdgesAndScrollsSmoothly() {
+        int height = 800;
+        int edge = 120;
+        assertEquals(0f, SelectionDrag.autoScrollVelocityDpPerSec(400f, height, edge), 0.001f);
+
+        // Downward acceleration increases monotonically toward and past bottom edge
+        float downShallow = SelectionDrag.autoScrollVelocityDpPerSec(height - edge + 15f, height, edge);
+        float downMid = SelectionDrag.autoScrollVelocityDpPerSec(height - edge / 2f, height, edge);
+        float downAtEdge = SelectionDrag.autoScrollVelocityDpPerSec(height, height, edge);
+        float downBeyond = SelectionDrag.autoScrollVelocityDpPerSec(height + 30f, height, edge);
+        assertTrue(downShallow > 0f);
+        assertTrue("Closer to bottom must scroll faster", downMid > downShallow);
+        assertTrue("At bottom edge must scroll faster than mid-zone", downAtEdge > downMid);
+        assertTrue("Peak downward speed should be brisk (> 1100 dp/s)", downAtEdge > 1100f);
+        assertTrue("Pressing beyond edge reaches max speed", downBeyond >= downAtEdge);
+
+        // Upward acceleration is symmetric in magnitude and negative in sign
+        float upShallow = SelectionDrag.autoScrollVelocityDpPerSec(edge - 15f, height, edge);
+        float upMid = SelectionDrag.autoScrollVelocityDpPerSec(edge / 2f, height, edge);
+        float upAtEdge = SelectionDrag.autoScrollVelocityDpPerSec(0f, height, edge);
+        assertEquals(-downShallow, upShallow, 0.01f);
+        assertEquals(-downMid, upMid, 0.01f);
+        assertEquals(-downAtEdge, upAtEdge, 0.01f);
+
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            MediaRecyclerView grid = new MediaRecyclerView(a);
+            grid.setMediaColumns(3);
+            MediaAdapter adapter = new MediaAdapter(a);
+            List<Models.MediaItem> items = new ArrayList<>();
+            for (int i = 1; i <= 60; i++) {
+                Models.MediaItem m = new Models.MediaItem();
+                m.id = i;
+                m.uri = "content://drag/" + i;
+                m.name = "img_" + i + ".jpg";
+                m.dateModified = 1_700_000_000_000L - i * 1000L;
+                m.width = 400;
+                m.height = 400;
+                items.add(m);
+            }
+            grid.setMediaAdapter(adapter);
+            adapter.setItems(items);
+            SelectionDrag drag = new SelectionDrag(grid, adapter, () -> {});
+            a.setContentView(grid, new ViewGroup.LayoutParams(360, 600));
+            GalleryInteractionTest.layout(grid, 360, 600);
+
+            drag.begin(0);
+            drag.x = 180f;
+            // Shallow bottom edge step vs deep bottom edge step at 120Hz dt
+            drag.y = 600f - drag.edgeZonePx() + 12f;
+            int shallowStep = drag.stepAutoScroll(1f / 60f);
+            drag.y = 595f;
+            int deepStep = drag.stepAutoScroll(1f / 60f);
+            assertTrue("Shallow edge should scroll downward", shallowStep > 0);
+            assertTrue("Deep bottom edge should scroll significantly faster than shallow edge",
+                    deepStep > shallowStep * 2);
+
+            // Step several frames downward so we can scroll back upward smoothly
+            for (int f = 0; f < 6; f++) drag.stepAutoScroll(1f / 60f);
+            assertTrue("Drag selection should expand as grid auto-scrolls", adapter.getSelected().size() > 1);
+
+            // Now drag near top edge: must scroll upward smoothly (negative step) and accelerate closer to top
+            drag.y = drag.edgeZonePx() - 12f;
+            int upShallowStep = drag.stepAutoScroll(1f / 60f);
+            drag.y = 5f;
+            int upDeepStep = drag.stepAutoScroll(1f / 60f);
+            assertTrue("Top edge must scroll upward (negative dy)", upShallowStep < 0);
+            assertTrue("Closer to top edge must scroll upward faster", Math.abs(upDeepStep) > Math.abs(upShallowStep) * 2);
+
+            drag.active = false;
+            grid.removeCallbacks(drag.scroll);
+        }
+    }
+
     private static ImageView findImageByDesc(View root, String desc) {
         if (root instanceof ImageView iv && iv.getContentDescription() != null
                 && desc.equals(iv.getContentDescription().toString())) return iv;

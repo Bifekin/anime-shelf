@@ -6,6 +6,14 @@ import com.animeshelf.app.grid.MediaRecyclerView;
 import java.util.*;
 
 public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler {
+    static final int EDGE_ZONE_DP = 96;
+    static final float MIN_SPEED_DP_PER_SEC = 180f;
+    static final float MAX_SPEED_DP_PER_SEC = 1720f;
+    private static final float OVER_EDGE_SCALE = 1.15f;
+    private static final float DEFAULT_FRAME_DT = 1f / 60f;
+    private static final float MIN_FRAME_DT = 1f / 240f;
+    private static final float MAX_FRAME_DT = 0.05f;
+
     final MediaRecyclerView grid;
     final MediaAdapter adapter;
     final Runnable changed;
@@ -16,6 +24,9 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     private long lastId = -1;
     boolean active;
     float x, y;
+    private boolean scrollScheduled;
+    private long lastFrameNanos;
+    private float scrollRemainderPx;
 
     public SelectionDrag(MediaRecyclerView view, MediaAdapter data, Runnable onChange) {
         grid = view;
@@ -48,6 +59,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         if (!active) return false;
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
             move(position());
+            updateAutoScrollState();
             return true;
         }
         if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
@@ -67,7 +79,30 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         active = false;
         range = null;
         indexedRange = null;
+        stopAutoScroll();
+    }
+
+    private void stopAutoScroll() {
+        scrollScheduled = false;
+        lastFrameNanos = 0L;
+        scrollRemainderPx = 0f;
+        grid.removeCallbacks(scroll);
         handler.removeCallbacks(scroll);
+    }
+
+    private void updateAutoScrollState() {
+        if (!active) {
+            stopAutoScroll();
+            return;
+        }
+        float velocity = autoScrollVelocityDpPerSec(y, grid.getHeight(), edgeZonePx());
+        if (velocity == 0f) {
+            stopAutoScroll();
+        } else if (!scrollScheduled) {
+            scrollScheduled = true;
+            lastFrameNanos = 0L;
+            grid.postOnAnimation(scroll);
+        }
     }
 
     private PagedGrid pagedGrid() {
@@ -96,29 +131,55 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         }
         adapter.setSelectionMode(true);
         active = true;
-        lastId = id;
+        lastId = -1;
+        stopAutoScroll();
         if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
         grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         move(position);
-        handler.post(scroll);
     }
 
     public void tapped(int position) {
         if (position >= 0 && position < adapter.getCount()) anchor = adapter.getItem(position).id;
     }
 
+    int edgeZonePx() {
+        int height = grid.getHeight();
+        if (height <= 0) return Ui.dp(grid.getContext(), EDGE_ZONE_DP);
+        return Math.min(Ui.dp(grid.getContext(), EDGE_ZONE_DP), Math.max(1, height / 4));
+    }
+
+    static float autoScrollVelocityDpPerSec(float touchY, int heightPx, int edgePx) {
+        if (heightPx <= 0 || edgePx <= 0) return 0f;
+        float depth;
+        float sign;
+        if (touchY < edgePx) {
+            depth = edgePx - touchY;
+            sign = -1f;
+        } else if (touchY > heightPx - edgePx) {
+            depth = touchY - (heightPx - edgePx);
+            sign = 1f;
+        } else {
+            return 0f;
+        }
+        float normalized = Math.max(0f, Math.min(1f, depth / (edgePx * OVER_EDGE_SCALE)));
+        float speed = MIN_SPEED_DP_PER_SEC + (MAX_SPEED_DP_PER_SEC - MIN_SPEED_DP_PER_SEC) * (normalized * normalized);
+        return sign * speed;
+    }
+
     int position() {
         int touchX = (int) Math.max(0, Math.min(grid.getWidth() - 1, x));
         int touchY = (int) Math.max(0, Math.min(grid.getHeight() - 1, y));
         int target = grid.mediaPositionAt(touchX, touchY);
-        if (target < 0 && y < Ui.dp(grid.getContext(), 48)) target = grid.firstMediaPosition();
-        else if (target < 0 && y > grid.getHeight() - Ui.dp(grid.getContext(), 48)) target = grid.lastMediaPosition();
+        int edge = edgeZonePx();
+        if (target < 0 && y < edge) target = grid.firstMediaPosition();
+        else if (target < 0 && y > grid.getHeight() - edge) target = grid.lastMediaPosition();
         return target;
     }
 
     void move(int position) {
         if (position < 0 || position >= adapter.getCount()) return;
         long id = adapter.getItem(position).id;
+        if (id == lastId && lastId > 0) return;
         if (indexedRange != null) {
             PagedGrid pager = pagedGrid();
             if (pager == null || !pager.currentRange(indexedRange)) {
@@ -139,20 +200,63 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
             adapter.getSelected().clear();
             adapter.getSelected().addAll(selected);
             adapter.notifyDataSetChanged();
+            changed.run();
         }
-        changed.run();
+    }
+
+    int stepAutoScroll(float dtSec) {
+        if (!active) return 0;
+        float velocityDp = autoScrollVelocityDpPerSec(y, grid.getHeight(), edgeZonePx());
+        if (velocityDp == 0f) {
+            scrollRemainderPx = 0f;
+            return 0;
+        }
+        float density = grid.getResources().getDisplayMetrics().density;
+        float deltaPx = velocityDp * density * dtSec + scrollRemainderPx;
+        int stepPx = (int) deltaPx;
+        scrollRemainderPx = deltaPx - stepPx;
+        if (stepPx == 0) return 0;
+        int dir = stepPx > 0 ? 1 : -1;
+        if (grid.canScrollVertically(dir)) {
+            grid.scrollBy(0, stepPx);
+            move(position());
+            return stepPx;
+        }
+        scrollRemainderPx = 0f;
+        move(dir > 0 ? grid.lastMediaPosition() : grid.firstMediaPosition());
+        return 0;
     }
 
     final Runnable scroll = new Runnable() {
         public void run() {
-            if (!active) return;
-            int edge = Math.min(Ui.dp(grid.getContext(), 56), Math.max(1, grid.getHeight() / 3));
-            int dy = y < edge ? -Ui.dp(grid.getContext(), 22) : y > grid.getHeight() - edge ? Ui.dp(grid.getContext(), 22) : 0;
-            if (dy != 0) {
-                grid.scrollBy(0, dy);
-                move(position());
+            scrollScheduled = false;
+            if (!active) {
+                lastFrameNanos = 0L;
+                scrollRemainderPx = 0f;
+                return;
             }
-            if (active) handler.postDelayed(this, 40);
+            float velocityDp = autoScrollVelocityDpPerSec(y, grid.getHeight(), edgeZonePx());
+            if (velocityDp == 0f) {
+                lastFrameNanos = 0L;
+                scrollRemainderPx = 0f;
+                return;
+            }
+            long now = System.nanoTime();
+            float dtSec;
+            if (lastFrameNanos == 0L || now <= lastFrameNanos) {
+                dtSec = DEFAULT_FRAME_DT;
+            } else {
+                dtSec = Math.max(MIN_FRAME_DT, Math.min(MAX_FRAME_DT, (now - lastFrameNanos) / 1_000_000_000f));
+            }
+            lastFrameNanos = now;
+            stepAutoScroll(dtSec);
+            if (active && autoScrollVelocityDpPerSec(y, grid.getHeight(), edgeZonePx()) != 0f) {
+                scrollScheduled = true;
+                grid.postOnAnimation(this);
+            } else {
+                lastFrameNanos = 0L;
+                scrollRemainderPx = 0f;
+            }
         }
     };
 }

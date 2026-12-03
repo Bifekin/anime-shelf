@@ -268,4 +268,24 @@
     <string name="details_filename_copied">ファイル名をコピーしました</string>
     <string name="details_chips_folder_label">フォルダ</string>
     <string name="details_chips_tags_label">タグ</string>
+    <string name="details_section_file">ファイル情報</string>
+    <string name="details_section_location">保存場所</string>
+    <string name="details_label_dimensions">解像度</string>
+    <string name="details_label_size">サイズ</string>
+    <string name="details_label_type">形式</string>
+    <string name="details_label_modified">更新日時</string>
+    <string name="details_label_rating">評価</string>
+    <string name="details_label_favorite">お気に入り</string>
+    <string name="details_label_path">ファイルパス</string>
+    <string name="details_label_xmp_path">XMP パス</string>
+    <string name="details_label_date_taken">撮影日時</string>
+    <string name="details_label_duration">動画時間</string>
+    <string name="details_label_latitude">緯度</string>
+    <string name="details_label_longitude">経度</string>
+    <string name="details_rating">評価：%1$d</string>
+    <string name="details_favorite">お気に入り：%1$s</string>
+    <string name="details_rating_unrated">未評価</string>
+    <string name="details_favorite_yes">お気に入り済み</string>
+    <string name="details_favorite_no">未登録</string>
+    <string name="details_path_copied">パスをコピーしました</string>
 </resources>

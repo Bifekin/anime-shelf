@@ -12,6 +12,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.view.Gravity;
@@ -26,9 +27,29 @@ final class MediaDetails {
     private static final int[] GROUP_COLORS = {
             0xFF5C6BC0, 0xFF26A69A, 0xFFAB47BC, 0xFFEC407A, 0xFF42A5F5, 0xFFFFA726
     };
+    static final int TONE_NORMAL = 0;
+    static final int TONE_MUTED = 1;
+    static final int TONE_WARM = 2;
+
+    static final class DetailRow {
+        final String key;
+        final String label;
+        final String value;
+        final int tone;
+
+        DetailRow(String key, String label, String value, int tone) {
+            this.key = key;
+            this.label = label;
+            this.value = value;
+            this.tone = tone;
+        }
+    }
 
     final String name,basic,advanced;
     final long mediaId;
+    final String mediaPath,xmpPath;
+    final List<DetailRow> basicRows;
+    final List<DetailRow> advancedRows;
     final String folderKey,folderLabel;
     final List<Models.Tag> tagObjects;
     final int[] palette;
@@ -36,10 +57,16 @@ final class MediaDetails {
     final List<String> sourceUrls;
 
     private MediaDetails(long mediaId,String name,String basic,String advanced,
+                         String mediaPath,String xmpPath,
+                         List<DetailRow> basicRows,List<DetailRow> advancedRows,
                          String folderKey,String folderLabel,
                          List<Models.Tag> tagObjects,int[] palette,
                          AiMetadataParser.AiParams aiParams,List<String> sourceUrls){
         this.mediaId=mediaId;this.name=name;this.basic=basic;this.advanced=advanced;
+        this.mediaPath=mediaPath==null?"":mediaPath;
+        this.xmpPath=xmpPath==null?"":xmpPath;
+        this.basicRows=basicRows==null?Collections.emptyList():basicRows;
+        this.advancedRows=advancedRows==null?Collections.emptyList():advancedRows;
         this.folderKey=folderKey==null?"":folderKey;
         this.folderLabel=folderLabel==null?"":folderLabel;
         this.tagObjects=tagObjects==null?Collections.emptyList():tagObjects;
@@ -78,39 +105,84 @@ final class MediaDetails {
         },details->details.show(activity));
     }
 
+    private static String formatRatingDisplay(Context context,int rating){
+        if(rating<=0)return context.getString(R.string.details_rating_unrated);
+        int clamped=Math.min(5,rating);
+        StringBuilder stars=new StringBuilder(12);
+        for(int i=0;i<5;i++)stars.append(i<clamped?'★':'☆');
+        stars.append("  ").append(rating).append("/5");
+        return stars.toString();
+    }
+
     static MediaDetails read(Context context,AppDatabase db,Models.MediaItem item){
         long size=repairSize(context,db,item);
         List<Models.Tag> tagObjects=db.getTagsForMedia(item.id);
         List<String> tags=new ArrayList<>(tagObjects.size());
         for(Models.Tag tag:tagObjects)tags.add(tag.name);
-        String path=item.path;
+        String path=item.path==null||item.path.isEmpty()?"—":item.path;
+        String xmp=sidecarPath(context,db,item);
+        String sizeText=LocaleFormat.fileSize(context,size);
+        String dimText=item.width+" × "+item.height;
+        String mimeText=item.mime==null||item.mime.isEmpty()?context.getString(R.string.common_unknown):item.mime;
         String modified=item.dateModified>0
                 ?("zh".equalsIgnoreCase(LocaleFormat.localeOf(context).getLanguage())
                 ?Ui.operationTime(item.dateModified)
                 :LocaleFormat.dateTime(context,item.dateModified))
                 :context.getString(R.string.common_unknown);
         String basic=context.getString(R.string.details_dimensions,item.width,item.height)
-                +"\n"+context.getString(R.string.details_size,LocaleFormat.fileSize(context,size))
-                +"\n"+context.getString(R.string.details_type,item.mime)
+                +"\n"+context.getString(R.string.details_size,sizeText)
+                +"\n"+context.getString(R.string.details_type,mimeText)
                 +"\n"+context.getString(R.string.details_modified,modified)
-                +"\n"+context.getString(R.string.details_path,path==null||path.isEmpty()?"—":path)
-                +"\n"+context.getString(R.string.details_xmp_path,sidecarPath(context,db,item))
-                +"\n"+context.getString(R.string.details_tags,tags.isEmpty()?context.getString(R.string.common_none):String.join("、",tags))
-                +"\n"+context.getString(R.string.details_rating_fav,item.rating,context.getString(item.favorite?R.string.common_yes:R.string.common_no));
+                +"\n"+context.getString(R.string.details_rating,item.rating)
+                +"\n"+context.getString(R.string.details_favorite,context.getString(item.favorite?R.string.common_yes:R.string.common_no))
+                +"\n"+context.getString(R.string.details_path,path)
+                +"\n"+context.getString(R.string.details_xmp_path,xmp)
+                +"\n"+context.getString(R.string.details_tags,tags.isEmpty()?context.getString(R.string.common_none):String.join("、",tags));
+
+        List<DetailRow> basicRows=new ArrayList<>(6);
+        basicRows.add(new DetailRow("dimensions",context.getString(R.string.details_label_dimensions),dimText,TONE_NORMAL));
+        basicRows.add(new DetailRow("size",context.getString(R.string.details_label_size),sizeText,TONE_NORMAL));
+        basicRows.add(new DetailRow("type",context.getString(R.string.details_label_type),mimeText,TONE_NORMAL));
+        basicRows.add(new DetailRow("modified",context.getString(R.string.details_label_modified),modified,TONE_NORMAL));
+        basicRows.add(new DetailRow("rating",context.getString(R.string.details_label_rating),
+                formatRatingDisplay(context,item.rating),item.rating>0?TONE_WARM:TONE_MUTED));
+        basicRows.add(new DetailRow("favorite",context.getString(R.string.details_label_favorite),
+                item.favorite?"★ "+context.getString(R.string.details_favorite_yes):context.getString(R.string.details_favorite_no),
+                item.favorite?TONE_WARM:TONE_MUTED));
+
         List<String> advanced=new ArrayList<>();
+        List<DetailRow> advancedRows=new ArrayList<>();
         String[] labels={"相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距（毫米）"};
         Integer gpsPresent=null;
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,date_taken,duration,gps_present FROM media WHERE id=?",new String[]{""+item.id})){
             if(c.moveToFirst()){
-                for(int i=0;i<labels.length;i++)if(!c.isNull(i)&&!c.getString(i).isEmpty())advanced.add(labels[i]+"："+c.getString(i));
-                if(c.getLong(7)>0)advanced.add(context.getString(R.string.details_date_taken,LocaleFormat.dateTime(context,c.getLong(7))));
-                if(c.getLong(8)>0)advanced.add(context.getString(R.string.details_duration,String.valueOf(c.getLong(8)/1000.0)));
+                for(int i=0;i<labels.length;i++)if(!c.isNull(i)&&!c.getString(i).isEmpty()){
+                    String v=c.getString(i);
+                    advanced.add(labels[i]+"："+v);
+                    advancedRows.add(new DetailRow("exif_"+i,labels[i],v,TONE_NORMAL));
+                }
+                if(c.getLong(7)>0){
+                    String dt=LocaleFormat.dateTime(context,c.getLong(7));
+                    advanced.add(context.getString(R.string.details_date_taken,dt));
+                    advancedRows.add(new DetailRow("date_taken",context.getString(R.string.details_label_date_taken),dt,TONE_NORMAL));
+                }
+                if(c.getLong(8)>0){
+                    String dur=String.valueOf(c.getLong(8)/1000.0);
+                    advanced.add(context.getString(R.string.details_duration,dur));
+                    advancedRows.add(new DetailRow("duration",context.getString(R.string.details_label_duration),dur+" s",TONE_NORMAL));
+                }
                 if(!c.isNull(9))gpsPresent=c.getInt(9);
             }
         }
         if(!item.video&&(gpsPresent==null||gpsPresent!=0)){
             double[] coordinates=coordinates(context,item);
-            if(coordinates!=null)advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
+            if(coordinates!=null){
+                advanced.add(String.format(Locale.ROOT,"拍摄位置\n纬度：%.6f\n经度：%.6f",coordinates[0],coordinates[1]));
+                advancedRows.add(new DetailRow("lat",context.getString(R.string.details_label_latitude),
+                        String.format(Locale.ROOT,"%.6f",coordinates[0]),TONE_NORMAL));
+                advancedRows.add(new DetailRow("lng",context.getString(R.string.details_label_longitude),
+                        String.format(Locale.ROOT,"%.6f",coordinates[1]),TONE_NORMAL));
+            }
         }
         int[] palette=extractPalette(context,item);
         AiMetadataParser.AiParams ai=extractAiParams(context,item);
@@ -122,6 +194,7 @@ final class MediaDetails {
                 :("primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume);
         return new MediaDetails(item.id,item.name,basic,
                 advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced),
+                path,xmp,basicRows,advancedRows,
                 folderKey,folderLabel,
                 tagObjects,palette,ai,sources);
     }
@@ -206,8 +279,8 @@ final class MediaDetails {
                 :new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced)};
         TextView[] labels=new TextView[pages.length];
         View[] lines=new View[pages.length];
-        int maxContentHeight=Ui.dp(activity,Math.min(420,
-                Math.max(140,activity.getResources().getConfiguration().screenHeightDp-220)));
+        int maxContentHeight=Ui.dp(activity,Math.min(460,
+                Math.max(160,activity.getResources().getConfiguration().screenHeightDp-200)));
         ScrollView scroll=new ScrollView(activity){
             @Override protected void onMeasure(int widthSpec,int heightSpec){
                 int limit=MeasureSpec.getMode(heightSpec)==MeasureSpec.UNSPECIFIED
@@ -215,19 +288,15 @@ final class MediaDetails {
                 super.onMeasure(widthSpec,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
             }
         };
-        TextView content=new TextView(activity);
-        content.setTextColor(activity.getColor(R.color.text));
-        content.setTextSize(14);
-        content.setLineSpacing(Ui.dp(activity,4),1);
-        content.setPadding(Ui.dp(activity,20),Ui.dp(activity,14),Ui.dp(activity,20),Ui.dp(activity,10));
-        content.setTextIsSelectable(true);
 
-        LinearLayout cards=buildModularCards(activity);
-        LinearLayout pane=TagUi.column(activity);
-        pane.addView(content);
-        pane.addView(cards);
+        LinearLayout basicPane=buildBasicPane(activity);
+        LinearLayout advancedPane=buildAdvancedPane(activity);
         LinearLayout recommendations=TagUi.column(activity);
         recommendations.setPadding(Ui.dp(activity,18),Ui.dp(activity,10),Ui.dp(activity,18),Ui.dp(activity,12));
+
+        LinearLayout pane=TagUi.column(activity);
+        pane.addView(basicPane);
+        pane.addView(advancedPane);
         pane.addView(recommendations);
         scroll.addView(pane);
         boolean[] requested={false};
@@ -235,11 +304,11 @@ final class MediaDetails {
         java.util.function.IntConsumer showPage=page->{
             currentPage[0]=page;
             select(activity,labels,lines,page);
-            content.setVisibility(page==2?View.GONE:View.VISIBLE);
-            cards.setVisibility(page==0&&cards.getChildCount()>0?View.VISIBLE:View.GONE);
+            basicPane.setVisibility(page==0?View.VISIBLE:View.GONE);
+            advancedPane.setVisibility(page==1?View.VISIBLE:View.GONE);
             recommendations.setVisibility(page==2?View.VISIBLE:View.GONE);
             scroll.scrollTo(0,0);
-            if(page!=2){content.setText(page==0?basic:advanced);return;}
+            if(page!=2)return;
             if(requested[0])return;
             requested[0]=true;
             recommendations.addView(Ui.muted(activity,"正在读取推荐标签…"));
@@ -289,6 +358,145 @@ final class MediaDetails {
             copyText(activity,name,currentPage[0]==1?advanced:basic);
             Ui.toast(activity,"已复制详情");
         });
+    }
+
+    private LinearLayout buildBasicPane(Activity activity){
+        LinearLayout container=TagUi.column(activity);
+        container.setPadding(Ui.dp(activity,16),Ui.dp(activity,10),Ui.dp(activity,16),Ui.dp(activity,12));
+
+        // 1. Structured File Info Card (muted smaller left labels + prominent medium-weight values)
+        LinearLayout fileCard=card(activity);
+        fileCard.setTag("details_file_card");
+        fileCard.addView(cardHeading(activity,activity.getString(R.string.details_section_file)));
+        appendKeyValueRows(activity,fileCard,basicRows);
+        container.addView(fileCard);
+
+        // 2. Stacked Location Card (File Path & XMP Path cleanly wrapped in inset monospace blocks)
+        LinearLayout locCard=card(activity);
+        locCard.setTag("details_location_card");
+        locCard.addView(cardHeading(activity,activity.getString(R.string.details_section_location)));
+        appendPathBlock(activity,locCard,"detail_path_file",
+                activity.getString(R.string.details_label_path),mediaPath,false);
+        appendPathBlock(activity,locCard,"detail_path_xmp",
+                activity.getString(R.string.details_label_xmp_path),xmpPath,true);
+        container.addView(locCard,cardParams(activity));
+
+        // 3. Modular Cards (Palette, Folder/Tags chips, AI Params, Source Links)
+        LinearLayout modular=buildModularCards(activity);
+        modular.setPadding(0,0,0,0);
+        if(modular.getChildCount()>0)container.addView(modular);
+        return container;
+    }
+
+    private LinearLayout buildAdvancedPane(Activity activity){
+        LinearLayout container=TagUi.column(activity);
+        container.setPadding(Ui.dp(activity,16),Ui.dp(activity,10),Ui.dp(activity,16),Ui.dp(activity,12));
+        if(advancedRows.isEmpty()){
+            TextView empty=Ui.muted(activity,activity.getString(R.string.details_no_advanced));
+            empty.setTextSize(13.5f);
+            empty.setPadding(Ui.dp(activity,4),Ui.dp(activity,12),Ui.dp(activity,4),Ui.dp(activity,12));
+            container.addView(empty);
+            return container;
+        }
+        LinearLayout advCard=card(activity);
+        advCard.setTag("details_advanced_card");
+        appendKeyValueRows(activity,advCard,advancedRows);
+        container.addView(advCard);
+        return container;
+    }
+
+    private static void appendKeyValueRows(Activity activity,LinearLayout card,List<DetailRow> rows){
+        Typeface valueFace=Typeface.create("sans-serif-medium",Typeface.NORMAL);
+        int labelWidth=Ui.dp(activity,82);
+        int rowPadV=Ui.dp(activity,7);
+        int gapH=Ui.dp(activity,10);
+        int lineColor=(activity.getColor(R.color.line)&0x00FFFFFF)|0x88000000;
+        for(int i=0;i<rows.size();i++){
+            DetailRow r=rows.get(i);
+            if(i>0){
+                View divider=new View(activity);
+                divider.setBackgroundColor(lineColor);
+                card.addView(divider,new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,Ui.dp(activity,1)/2)));
+            }
+            LinearLayout row=new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0,rowPadV,0,rowPadV);
+            row.setTag("detail_row_"+r.key);
+
+            TextView label=new TextView(activity);
+            label.setTag("detail_label");
+            label.setText(r.label);
+            label.setTextSize(12);
+            label.setTextColor(activity.getColor(R.color.muted));
+            label.setTypeface(Typeface.DEFAULT);
+            LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(labelWidth,ViewGroup.LayoutParams.WRAP_CONTENT);
+            llp.rightMargin=gapH;
+            row.addView(label,llp);
+
+            TextView value=new TextView(activity);
+            value.setTag("detail_value");
+            value.setText(r.value);
+            value.setTextSize(14);
+            value.setTypeface(valueFace);
+            int colorRes=r.tone==TONE_WARM?R.color.semantic_warning
+                    :(r.tone==TONE_MUTED?R.color.muted:R.color.text);
+            value.setTextColor(activity.getColor(colorRes));
+            value.setTextIsSelectable(true);
+            row.addView(value,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+
+            LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+            if(i==0&&card.getChildCount()>0)rlp.topMargin=Ui.dp(activity,4);
+            card.addView(row,rlp);
+        }
+    }
+
+    private static void appendPathBlock(Activity activity,LinearLayout card,String tag,
+                                        String labelText,String pathValue,boolean withTopMargin){
+        TextView label=new TextView(activity);
+        label.setTag("detail_label");
+        label.setText(labelText);
+        label.setTextSize(11.5f);
+        label.setTextColor(activity.getColor(R.color.muted));
+        LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin=Ui.dp(activity,withTopMargin?10:6);
+        card.addView(label,llp);
+
+        boolean empty=pathValue==null||pathValue.isEmpty()||"—".equals(pathValue)||"无".equals(pathValue);
+        TextView value=new TextView(activity);
+        value.setTag(tag);
+        value.setText(pathValue==null||pathValue.isEmpty()?"—":pathValue);
+        if(empty){
+            value.setTextSize(13);
+            value.setTextColor(activity.getColor(R.color.muted));
+            LinearLayout.LayoutParams vlp=new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+            vlp.topMargin=Ui.dp(activity,2);
+            card.addView(value,vlp);
+            return;
+        }
+        value.setTextSize(12);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setTextColor(activity.getColor(R.color.text));
+        value.setLineSpacing(Ui.dp(activity,2),1f);
+        value.setTextIsSelectable(true);
+        value.setPadding(Ui.dp(activity,9),Ui.dp(activity,6),Ui.dp(activity,9),Ui.dp(activity,6));
+        GradientDrawable boxBg=new GradientDrawable();
+        boxBg.setColor(activity.getColor(R.color.surface));
+        boxBg.setStroke(Math.max(1,Ui.dp(activity,1)/2),activity.getColor(R.color.line));
+        boxBg.setCornerRadius(Ui.dp(activity,6));
+        value.setBackground(boxBg);
+        value.setOnClickListener(v->{
+            copyText(activity,labelText,pathValue);
+            Ui.toast(activity,activity.getString(R.string.details_path_copied));
+        });
+        LinearLayout.LayoutParams vlp=new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin=Ui.dp(activity,4);
+        card.addView(value,vlp);
     }
 
     LinearLayout buildModularCards(Activity activity){

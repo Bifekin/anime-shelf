@@ -275,4 +275,24 @@
     <string name="details_filename_copied">Filename copied</string>
     <string name="details_chips_folder_label">Folder</string>
     <string name="details_chips_tags_label">Tags</string>
+    <string name="details_section_file">File Info</string>
+    <string name="details_section_location">Location</string>
+    <string name="details_label_dimensions">Dimensions</string>
+    <string name="details_label_size">Size</string>
+    <string name="details_label_type">Type</string>
+    <string name="details_label_modified">Modified</string>
+    <string name="details_label_rating">Rating</string>
+    <string name="details_label_favorite">Favorite</string>
+    <string name="details_label_path">File path</string>
+    <string name="details_label_xmp_path">XMP path</string>
+    <string name="details_label_date_taken">Date taken</string>
+    <string name="details_label_duration">Duration</string>
+    <string name="details_label_latitude">Latitude</string>
+    <string name="details_label_longitude">Longitude</string>
+    <string name="details_rating">Rating: %1$d</string>
+    <string name="details_favorite">Favorite: %1$s</string>
+    <string name="details_rating_unrated">Unrated</string>
+    <string name="details_favorite_yes">Favorited</string>
+    <string name="details_favorite_no">Not favorited</string>
+    <string name="details_path_copied">Path copied</string>
 </resources>
