@@ -37,8 +37,8 @@
     <color name="media_offline">#DCE3EE</color>
     <color name="smart_badge_list">#D97706</color>
 
-    <color name="fastscroll_handle_idle">#99475569</color>
-    <color name="fastscroll_handle_drag">#FF3B5BDB</color>
+    <color name="fastscroll_handle_idle">#E61E293B</color>
+    <color name="fastscroll_handle_drag">#FF2E408C</color>
     <color name="fastscroll_bubble_fill">#F5FFFFFF</color>
     <color name="fastscroll_bubble_border">#443B5BDB</color>
     <color name="fastscroll_bubble_shadow">#240F172A</color>

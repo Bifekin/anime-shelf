@@ -178,7 +178,6 @@
     <string name="image_search_similar_gallery_title">Similar images</string>
     <string name="image_search_copies_gallery_title">Same-image versions</string>
     <string name="image_search_open_gallery_empty">No matching images to browse</string>
-    <string name="image_search_tap_to_open">Tap either image to view full screen</string>
     <string name="image_search_query_not_in_library">Query image is outside the library</string>
     <string name="image_search_empty_library">No searchable images in library</string>
     <string name="image_search_empty_index_incomplete">Index incomplete · Tap More options → Complete index</string>
@@ -262,6 +261,8 @@
     </plurals>
     <string name="settings_show_media_group_headers">Show media group headers</string>
     <string name="settings_show_media_group_headers_hint">Hide group headers and sort all media continuously without grouping</string>
+    <string name="settings_haptic_feedback">Haptic feedback</string>
+    <string name="settings_haptic_feedback_hint">When off, no action in the app will trigger vibration</string>
     <string name="settings_auto_advance_quick_tag">Auto-advance in quick tagging</string>
     <string name="settings_auto_advance_quick_tag_hint">Automatically advance to the next image after applying a tag in the viewer tag sheet</string>
     <string name="viewer_tag_auto_advance">Auto next</string>

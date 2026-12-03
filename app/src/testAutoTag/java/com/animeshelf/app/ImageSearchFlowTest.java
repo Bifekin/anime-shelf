@@ -384,6 +384,7 @@ public class ImageSearchFlowTest {
                 assertNotNull(ActivitySmokeTest.text(resultRow,"图库图"));
                 assertNull(ActivitySmokeTest.text(decor,"返回"));
                 assertNull(ActivitySmokeTest.text(decor,"打开大图"));
+                assertNull(ActivitySmokeTest.text(decor,"点击任意图片进入大图浏览"));
                 android.widget.Button positive=comparison.getButton(AlertDialog.BUTTON_POSITIVE);
                 assertTrue(positive==null||positive.getVisibility()!=View.VISIBLE);
 

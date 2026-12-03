@@ -22,6 +22,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private final MediaRecyclerView grid;
     private final PagedGrid pager;
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint handleBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bubbleBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bubbleShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -97,6 +98,9 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         bubbleShadowAlpha = Color.alpha(bubbleShadowColor);
 
         handlePaint.setStyle(Paint.Style.FILL);
+        handleBorderPaint.setStyle(Paint.Style.STROKE);
+        handleBorderPaint.setStrokeWidth(Math.max(1f, dp(1)));
+        handleBorderPaint.setColor(Ui.isLight(context) ? 0x66FFFFFF : 0x800B0E17);
         bubblePaint.setStyle(Paint.Style.FILL);
         bubblePaint.setColor(bubbleFillColor);
         bubbleBorderPaint.setStyle(Paint.Style.STROKE);
@@ -212,7 +216,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             bubbleAlpha = 0f;
         }
         try {
-            grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            Haptics.perform(grid, HapticFeedbackConstants.LONG_PRESS);
         } catch (RuntimeException ignored) {}
         grid.invalidate();
     }
@@ -353,6 +357,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         handlePaint.setColor(dragging() ? handleColorDrag : handleColorIdle);
         handleRect.set(right - width, top, right, top + handleHeight);
         canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handlePaint);
+        canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handleBorderPaint);
 
         stepBubbleAlpha();
         if (bubbleAlpha <= 0.01f || preview.isEmpty()) return;

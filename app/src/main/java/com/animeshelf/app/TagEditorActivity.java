@@ -130,7 +130,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         if(draft==null||saving)return;
         boolean wasCurrent=draft.current(id);
         draft.toggle(id,removeOnly);
-        list.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        Haptics.perform(list,HapticFeedbackConstants.CLOCK_TICK);
         if(tryFastRefresh(id,wasCurrent))return;
         rebuild();
     }

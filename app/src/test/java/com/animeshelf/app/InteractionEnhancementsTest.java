@@ -540,6 +540,13 @@ public class InteractionEnhancementsTest {
             assertNotNull("Favorite must have its own dedicated row", favoriteRow);
             assertNotSame("Rating and Favorite must be separate rows", ratingRow, favoriteRow);
 
+            TextView ratingVal = ratingRow.findViewWithTag("detail_value");
+            TextView favoriteVal = favoriteRow.findViewWithTag("detail_value");
+            assertEquals("Rating shows 5 stars without x/5 suffix", "★★★★☆", ratingVal.getText().toString());
+            assertEquals("Rating stars sync color with normal text", a.getColor(R.color.text), ratingVal.getCurrentTextColor());
+            assertEquals("Favorite shows plain text without star icon", a.getString(R.string.details_favorite_yes), favoriteVal.getText().toString());
+            assertEquals("Favorite text syncs color with normal text", a.getColor(R.color.text), favoriteVal.getCurrentTextColor());
+
             TextView dimLabel = fileCard.findViewWithTag("detail_row_dimensions").findViewWithTag("detail_label");
             TextView dimValue = fileCard.findViewWithTag("detail_row_dimensions").findViewWithTag("detail_value");
             assertNotNull(dimLabel);
@@ -559,6 +566,60 @@ public class InteractionEnhancementsTest {
             ClipboardManager cb = a.getSystemService(ClipboardManager.class);
             assertNotNull(cb.getPrimaryClip());
             assertEquals(longPath, cb.getPrimaryClip().getItemAt(0).getText().toString());
+            dialog.dismiss();
+
+            // Unrated & unfavorited item retains muted styling
+            Models.MediaItem plain = db.getMedia(day1b);
+            MediaDetails plainDetails = MediaDetails.read(a, db, plain);
+            plainDetails.show(a);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog plainDialog = ShadowAlertDialog.getLatestAlertDialog();
+            View plainCard = plainDialog.getWindow().getDecorView().findViewWithTag("details_file_card");
+            TextView unratedVal = plainCard.findViewWithTag("detail_row_rating").findViewWithTag("detail_value");
+            TextView unfavedVal = plainCard.findViewWithTag("detail_row_favorite").findViewWithTag("detail_value");
+            assertEquals(a.getString(R.string.details_rating_unrated), unratedVal.getText().toString());
+            assertEquals(a.getColor(R.color.muted), unratedVal.getCurrentTextColor());
+            assertEquals(a.getString(R.string.details_favorite_no), unfavedVal.getText().toString());
+            assertEquals(a.getColor(R.color.muted), unfavedVal.getCurrentTextColor());
+            plainDialog.dismiss();
+        }
+    }
+
+    @Test
+    public void globalHapticToggleControlsFeedbackAndDecorHaptics() {
+        assertTrue("Haptic feedback should default to enabled", Haptics.enabled(context));
+        try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
+            ToolsActivity a = host.get();
+            Switch hapticSwitch = (Switch) SettingsLayoutTest.text(a.body, a.getString(R.string.settings_haptic_feedback));
+            assertNotNull(hapticSwitch);
+            assertTrue(hapticSwitch.isChecked());
+
+            int[] calls = {0};
+            View spy = new View(a) {
+                @Override
+                public boolean performHapticFeedback(int feedbackConstant) {
+                    calls[0]++;
+                    return true;
+                }
+            };
+            assertTrue(Haptics.perform(spy, android.view.HapticFeedbackConstants.LONG_PRESS));
+            assertEquals(1, calls[0]);
+
+            // Turn off globally
+            hapticSwitch.performClick();
+            assertFalse(hapticSwitch.isChecked());
+            assertFalse(Haptics.enabled(a));
+            assertFalse(a.getWindow().getDecorView().isHapticFeedbackEnabled());
+            assertFalse(Haptics.perform(spy, android.view.HapticFeedbackConstants.LONG_PRESS));
+            assertEquals("Turning haptics off must block all haptic calls", 1, calls[0]);
+
+            // Turn back on
+            hapticSwitch.performClick();
+            assertTrue(hapticSwitch.isChecked());
+            assertTrue(Haptics.enabled(a));
+            assertTrue(a.getWindow().getDecorView().isHapticFeedbackEnabled());
+            assertTrue(Haptics.perform(spy, android.view.HapticFeedbackConstants.LONG_PRESS));
+            assertEquals(2, calls[0]);
         }
     }
 

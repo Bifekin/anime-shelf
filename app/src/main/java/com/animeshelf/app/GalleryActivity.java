@@ -139,7 +139,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         }else{
             grid.setOnGroupLongClickListener((groupKey,headerView)->{
                 if(pager==null||!pager.ready())return;
-                headerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                Haptics.perform(headerView,android.view.HapticFeedbackConstants.LONG_PRESS);
                 pager.selectGroup(groupKey,this::updateSelection);
             });
             load();

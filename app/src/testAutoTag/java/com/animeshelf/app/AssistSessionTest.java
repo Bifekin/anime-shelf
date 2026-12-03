@@ -119,9 +119,9 @@ public class AssistSessionTest {
     @Test public void mappingManagerShowsManyFeaturesForOneTagAndEditingKeepsFormalLabels()throws Exception{
         Models.MediaItem image=f.image("a");long tag=f.db.createTag("天空"),other=f.db.createTag("风景");f.db.addTagToMedia(image.id,tag,"MANUAL",1);
         f.store.link("blue_sky",tag);f.store.link("sky",tag);
-        try(var host=f.open()){
-            AssistMappingManager.open(host.get(),f.store,()->{});settle();
-            ListView groups=child(dialog().getWindow().getDecorView(),ListView.class);row(groups,"天空 blue_sky、sky");
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            settle();
+            ListView groups=child(host.get().getWindow().getDecorView(),ListView.class);row(groups,"天空 blue_sky、sky");
             child(dialog().getWindow().getDecorView(),ListView.class).performItemClick(null,0,0);action("更改图库标签");row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
             assertEquals(2,AssistMappingManager.groups(f.store).size());assertEquals(Set.of(tag),f.store.tagsFor(image.id,false));
             assertEquals(Long.valueOf(other),f.store.mappings().get("blue_sky"));assertEquals(Long.valueOf(tag),f.store.mappings().get("sky"));

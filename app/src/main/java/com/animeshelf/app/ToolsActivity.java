@@ -55,6 +55,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         displayToggle(getString(R.string.settings_remember_position),getString(R.string.settings_remember_position_hint),"rememberFolderPosition");
         displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
         displayToggle(getString(R.string.settings_auto_advance_quick_tag),getString(R.string.settings_auto_advance_quick_tag_hint),"autoAdvanceQuickTag");
+        displayToggle(getString(R.string.settings_haptic_feedback),getString(R.string.settings_haptic_feedback_hint),Haptics.PREF_ENABLED,true);
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
         button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
@@ -103,7 +104,10 @@ public class ToolsActivity extends BaseGalleryActivity {
         control.setMinHeight(Ui.dp(this,48));
         control.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),0);
         control.setChecked(settings.getBoolean(key,defaultValue));
-        control.setOnCheckedChangeListener((button,on)->settings.edit().putBoolean(key,on).apply());
+        control.setOnCheckedChangeListener((button,on)->{
+            settings.edit().putBoolean(key,on).apply();
+            if(Haptics.PREF_ENABLED.equals(key))Haptics.install(this);
+        });
         body.addView(control);
         TextView description=Ui.muted(this,hint);
         description.setTextSize(13);

@@ -108,9 +108,8 @@ final class MediaDetails {
     private static String formatRatingDisplay(Context context,int rating){
         if(rating<=0)return context.getString(R.string.details_rating_unrated);
         int clamped=Math.min(5,rating);
-        StringBuilder stars=new StringBuilder(12);
+        StringBuilder stars=new StringBuilder(5);
         for(int i=0;i<5;i++)stars.append(i<clamped?'★':'☆');
-        stars.append("  ").append(rating).append("/5");
         return stars.toString();
     }
 
@@ -145,10 +144,10 @@ final class MediaDetails {
         basicRows.add(new DetailRow("type",context.getString(R.string.details_label_type),mimeText,TONE_NORMAL));
         basicRows.add(new DetailRow("modified",context.getString(R.string.details_label_modified),modified,TONE_NORMAL));
         basicRows.add(new DetailRow("rating",context.getString(R.string.details_label_rating),
-                formatRatingDisplay(context,item.rating),item.rating>0?TONE_WARM:TONE_MUTED));
+                formatRatingDisplay(context,item.rating),item.rating>0?TONE_NORMAL:TONE_MUTED));
         basicRows.add(new DetailRow("favorite",context.getString(R.string.details_label_favorite),
-                item.favorite?"★ "+context.getString(R.string.details_favorite_yes):context.getString(R.string.details_favorite_no),
-                item.favorite?TONE_WARM:TONE_MUTED));
+                context.getString(item.favorite?R.string.details_favorite_yes:R.string.details_favorite_no),
+                item.favorite?TONE_NORMAL:TONE_MUTED));
 
         List<String> advanced=new ArrayList<>();
         List<DetailRow> advancedRows=new ArrayList<>();
