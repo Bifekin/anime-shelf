@@ -24,21 +24,99 @@ final class AssistMappingManager {
         List<Group> result=new ArrayList<>(grouped.values());for(Group group:result)group.features().sort(String.CASE_INSENSITIVE_ORDER);
         result.sort(Comparator.comparing(group->group.tag().name,String.CASE_INSENSITIVE_ORDER));return result;
     }
+    private static final class MappingRowHolder {
+        final TextView tagView, featuresView;
+        MappingRowHolder(TextView tagView, TextView featuresView){this.tagView=tagView;this.featuresView=featuresView;}
+    }
+    private final class MappingTableAdapter extends BaseAdapter {
+        private List<Group> items=Collections.emptyList();
+        void submit(List<Group> next){items=new ArrayList<>(next);notifyDataSetChanged();}
+        @Override public int getCount(){return items.size();}
+        @Override public String getItem(int position){
+            Group g=items.get(position);
+            return g.tag().name+" "+String.join("、",g.features());
+        }
+        @Override public long getItemId(int position){return items.get(position).tag().id;}
+        @Override public View getView(int position,View recycled,ViewGroup parent){
+            LinearLayout row;
+            MappingRowHolder holder;
+            if(recycled instanceof LinearLayout && recycled.getTag() instanceof MappingRowHolder){
+                row=(LinearLayout)recycled;
+                holder=(MappingRowHolder)recycled.getTag();
+            }else{
+                row=new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                int padH=Ui.dp(activity,10),padV=Ui.dp(activity,10);
+                TextView left=new TextView(activity);
+                left.setTextColor(activity.getColor(R.color.text));
+                left.setTextSize(14);
+                left.setPadding(padH,padV,Ui.dp(activity,8),padV);
+                View vDivider=new View(activity);
+                vDivider.setBackgroundColor(activity.getColor(R.color.line));
+                TextView right=new TextView(activity);
+                right.setTextColor(activity.getColor(R.color.muted));
+                right.setTextSize(13);
+                right.setPadding(padH,padV,padH,padV);
+                row.addView(left,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+                row.addView(vDivider,new LinearLayout.LayoutParams(Ui.dp(activity,1),ViewGroup.LayoutParams.MATCH_PARENT));
+                row.addView(right,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1.8f));
+                holder=new MappingRowHolder(left,right);
+                row.setTag(holder);
+            }
+            Group group=items.get(position);
+            holder.tagView.setText(group.tag().name);
+            holder.featuresView.setText(String.join("、",group.features()));
+            return row;
+        }
+    }
+    private LinearLayout tableHeader(){
+        LinearLayout header=new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(activity.getColor(R.color.surface2));
+        int padH=Ui.dp(activity,10),padV=Ui.dp(activity,8);
+        TextView left=new TextView(activity);
+        left.setText("图库标签");
+        left.setTextColor(activity.getColor(R.color.text));
+        left.setTextSize(13);
+        left.setTypeface(null,android.graphics.Typeface.BOLD);
+        left.setPadding(padH,padV,Ui.dp(activity,8),padV);
+        View vDivider=new View(activity);
+        vDivider.setBackgroundColor(activity.getColor(R.color.line));
+        TextView right=new TextView(activity);
+        right.setText("模型特征（标签）");
+        right.setTextColor(activity.getColor(R.color.text));
+        right.setTextSize(13);
+        right.setTypeface(null,android.graphics.Typeface.BOLD);
+        right.setPadding(padH,padV,padH,padV);
+        header.addView(left,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        header.addView(vDivider,new LinearLayout.LayoutParams(Ui.dp(activity,1),ViewGroup.LayoutParams.MATCH_PARENT));
+        header.addView(right,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1.8f));
+        return header;
+    }
     private void show(){
         TaskUi.load(activity,"读取标签映射",()->groups(store),groups->{
             LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),0,Ui.dp(activity,12),0);
-            body.addView(Ui.muted(activity,"模型标签 → 图库标签，多项可指向同一个图库标签。两种模型共用同名特征的映射；更改映射只影响后续推荐，已核对或保存的标注保留原标签。"));
+            body.addView(Ui.muted(activity,"映射关系多对一，两种模型共用同名特征的映射；更改映射只影响后续推荐，已核对或保存的标注保留原标签。"));
             EditText search=TagUi.field(activity,"搜索模型标签或图库标签");body.addView(search);
+            View topLine=new View(activity);topLine.setBackgroundColor(activity.getColor(R.color.line));
+            body.addView(topLine,new LinearLayout.LayoutParams(-1,Ui.dp(activity,1)));
+            body.addView(tableHeader(),new LinearLayout.LayoutParams(-1,-2));
+            View headerLine=new View(activity);headerLine.setBackgroundColor(activity.getColor(R.color.line));
+            body.addView(headerLine,new LinearLayout.LayoutParams(-1,Ui.dp(activity,1)));
             ListView list=new ListView(activity);list.setFastScrollEnabled(true);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(activity,Math.min(360,Math.max(160,activity.getResources().getConfiguration().screenHeightDp-300)))));
             if(!navigation.active())return;
-            List<Group> visible=new ArrayList<>();AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("模型-图库标签映射").setView(body)
+            List<Group> visible=new ArrayList<>();
+            MappingTableAdapter adapter=new MappingTableAdapter();
+            list.setAdapter(adapter);
+            AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("模型-图库标签映射").setView(body)
                     .setPositiveButton("新增映射",null).setNegativeButton("关闭",null).create();
-            Runnable filter=()->{String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);visible.clear();List<String> labels=new ArrayList<>();
+            Runnable filter=()->{String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);visible.clear();
                 for(Group group:groups)if((group.tag().name+" "+String.join(" ",group.features())).toLowerCase(Locale.ROOT).contains(query)){
-                    visible.add(group);String sample=String.join("、",group.features().subList(0,Math.min(3,group.features().size())));
-                    labels.add(group.tag().name+" ← "+group.features().size()+" 个模型标签\n"+sample+(group.features().size()>3?" …":""));
+                    visible.add(group);
                 }
-                list.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,labels));AssistDialogs.fitList(activity,dialog,list,.82f);
+                adapter.submit(visible);AssistDialogs.fitList(activity,dialog,list,.82f);
             };
             search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){filter.run();}public void afterTextChanged(android.text.Editable e){}});
             list.setOnItemClickListener((p,v,pos,id)->edit(visible.get(pos)));navigation.root(dialog);dialog.getButton(-1).setOnClickListener(v->pickFeature(null));filter.run();

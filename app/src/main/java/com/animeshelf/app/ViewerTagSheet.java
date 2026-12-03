@@ -9,10 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -251,20 +248,32 @@ final class ViewerTagSheet {
         handleLp.bottomMargin = Ui.dp(activity, 4);
         dragZone.addView(handle, handleLp);
 
-        // Row 1: x / y  +  Auto-advance switch  +  Full edit
+        // Row 1: "快速打标签" + x / y  +  Auto-advance switch  +  Full edit
         LinearLayout row1 = new LinearLayout(activity);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER_VERTICAL);
         row1.setPadding(hPad, Ui.dp(activity, 2), hPad, Ui.dp(activity, 2));
 
+        TextView titleView = new TextView(activity);
+        titleView.setId(R.id.tagSheetTitle);
+        titleView.setText(R.string.viewer_tag_sheet_title);
+        titleView.setTextColor(activity.getColor(R.color.text));
+        titleView.setTextSize(14);
+        titleView.setTypeface(null, Typeface.BOLD);
+        titleView.setSingleLine(true);
+        row1.addView(titleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         counterView = new TextView(activity);
         counterView.setId(R.id.tagSheetCounter);
-        counterView.setTextColor(activity.getColor(R.color.text));
+        counterView.setTextColor(activity.getColor(R.color.muted));
         counterView.setTextSize(13);
         counterView.setTypeface(null, Typeface.BOLD);
         counterView.setSingleLine(true);
-        row1.addView(counterView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams counterLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        counterLp.leftMargin = Ui.dp(activity, 8);
+        row1.addView(counterView, counterLp);
 
         View row1Spacer = new View(activity);
         row1.addView(row1Spacer, new LinearLayout.LayoutParams(0, 1, 1f));
@@ -358,9 +367,9 @@ final class ViewerTagSheet {
         chipScroll.setId(R.id.tagSheetScroll);
         chipScroll.setFillViewport(true);
         chipScroll.setClipToPadding(false);
-        chipContainer = new ChipFlowLayout(activity, Ui.dp(activity, 8), Ui.dp(activity, 8));
+        chipContainer = new ChipFlowLayout(activity, Ui.dp(activity, 6), Ui.dp(activity, 6));
         chipContainer.setId(R.id.tagSheetChips);
-        chipContainer.setPadding(hPad, Ui.dp(activity, 10), hPad, Ui.dp(activity, 14));
+        chipContainer.setPadding(hPad, Ui.dp(activity, 8), hPad, Ui.dp(activity, 12));
         chipScroll.addView(chipContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(chipScroll, new LinearLayout.LayoutParams(
@@ -598,12 +607,12 @@ final class ViewerTagSheet {
     private TextView createChipView(Models.Tag tag) {
         TextView chip = new TextView(activity);
         chip.setTag(tag.id);
-        chip.setTextSize(13);
+        chip.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE);
         chip.setSingleLine(true);
         chip.setEllipsize(TextUtils.TruncateAt.END);
-        chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setMinHeight(Ui.dp(activity, 36));
-        chip.setPadding(Ui.dp(activity, 12), Ui.dp(activity, 6), Ui.dp(activity, 12), Ui.dp(activity, 6));
+        chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(Ui.dp(activity, 30));
+        chip.setPadding(Ui.dp(activity, 8), Ui.dp(activity, 4), Ui.dp(activity, 8), Ui.dp(activity, 4));
         chip.setClickable(true);
         chip.setFocusable(true);
         styleChip(chip, tag, appliedTagIds.contains(tag.id));
@@ -622,25 +631,22 @@ final class ViewerTagSheet {
 
     private void styleChip(TextView chip, Models.Tag tag, boolean selected) {
         int baseColor = TagColors.resolvedColor(tag.id, tag.color);
-        int radius = Ui.dp(activity, 18);
+        int radius = Ui.dp(activity, 4);
         chip.setSelected(selected);
+        chip.setText(tag.name);
         if (selected) {
-            chip.setBackground(pillDrawable(baseColor, withAlpha(Color.WHITE, 110), radius));
+            chip.setBackground(pillDrawable(baseColor, withAlpha(Color.WHITE, 120), radius));
             int fg = Color.luminance(baseColor) > 0.35f ? 0xFF141824 : Color.WHITE;
             chip.setTextColor(fg);
-            chip.setTypeface(null, Typeface.BOLD);
-            chip.setText("✓ " + tag.name);
+            chip.setTypeface(TagChipStyle.TYPEFACE, Typeface.BOLD);
         } else {
             boolean lightSurface = Color.luminance(activity.getColor(R.color.surface)) > 0.5f;
-            int fillAlpha = lightSurface ? 28 : 42;
-            int strokeAlpha = lightSurface ? 165 : 155;
+            int fillAlpha = lightSurface ? 22 : 34;
+            int strokeAlpha = lightSurface ? 160 : 150;
             chip.setBackground(pillDrawable(withAlpha(baseColor, fillAlpha),
                     withAlpha(baseColor, strokeAlpha), radius));
             chip.setTextColor(activity.getColor(R.color.text));
-            chip.setTypeface(null, Typeface.NORMAL);
-            SpannableString label = new SpannableString("● " + tag.name);
-            label.setSpan(new ForegroundColorSpan(baseColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            chip.setText(label);
+            chip.setTypeface(TagChipStyle.TYPEFACE, Typeface.NORMAL);
         }
         chip.setContentDescription(tag.name + (selected ? "，已选中" : "，未选中"));
     }

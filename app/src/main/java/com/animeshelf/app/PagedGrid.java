@@ -953,8 +953,15 @@ public final class PagedGrid implements AutoCloseable {
                 List<Long> groupIds=MediaSections.groupIds(db,spec,groupKey);
                 activity.runOnUiThread(()->{
                     if(!current(token)||groupIds.isEmpty())return;
-                    adapter.getSelected().addAll(groupIds);
-                    adapter.setSelectionMode(true);
+                    Set<Long> selected=adapter.getSelected();
+                    if(adapter.isSelectionMode()&&selected.containsAll(groupIds)){
+                        selected.removeAll(groupIds);
+                        if(selected.isEmpty())adapter.setSelectionMode(false);
+                        else adapter.notifyDataSetChanged();
+                    }else{
+                        selected.addAll(groupIds);
+                        adapter.setSelectionMode(true);
+                    }
                     changed.accept(total);
                     if(onComplete!=null)onComplete.run();
                 });

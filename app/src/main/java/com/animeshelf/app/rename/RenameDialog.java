@@ -3,6 +3,8 @@ package com.animeshelf.app.rename;
 import android.app.*;
 import android.content.Intent;
 import android.text.InputType;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.widget.*;
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.DisplayOptions;
@@ -21,9 +23,13 @@ public final class RenameDialog {
         EditText input = new EditText(a);
         input.setTextColor(a.getColor(R.color.text));
         input.setSingleLine(true);
+        input.setMinimumHeight(Ui.dp(a, 52));
+        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setIncludeFontPadding(true);
         input.setText(value);
         if (numeric) input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        body.addView(input, new LinearLayout.LayoutParams(-1, Ui.dp(a, 48)));
+        body.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return input;
     }
 

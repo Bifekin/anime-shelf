@@ -394,7 +394,7 @@ final class AssistReviewController {
         AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked);
         review.existing = found.tagged();
         review.editInViewer(id -> openReviewViewer(review, draftKey, name, id));
-        review.action("加入本批", () -> {
+        review.open("加入本批", () -> {
             List<Models.MediaItem> additions = review.pickedNew();
             if (additions.isEmpty()) {
                 state.staged.remove(stageKey);
@@ -402,6 +402,7 @@ final class AssistReviewController {
             } else {
                 state.staged.put(stageKey, new AssistStore.Confirmation(tag, artist || rating ? feature : null, name, additions, false));
             }
+            navigation.close();
             activity.render();
         }).open("不符合", () -> reject(row, review.picked(), review))
                 .popup("忽略标签", anchor -> ignoreMenu(row, rating, anchor, review.dialog::dismiss))

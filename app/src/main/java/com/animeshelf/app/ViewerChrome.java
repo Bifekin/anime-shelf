@@ -1,7 +1,11 @@
 package com.animeshelf.app;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.*;
 import android.content.*;
 import android.view.*;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.*;
 import java.util.*;
 
@@ -89,10 +93,132 @@ final class ViewerChrome {
             strip.showImage(owner,m,all,at);
         }
     }
-    void controls(boolean visible){boolean present=owner.hasCurrentMedia(),info=owner.informationVisible&&present,bars=visible&&present;
+    private ValueAnimator bottomShiftAnimator;
+
+    private void cancelBottomShift(){
+        if(bottomShiftAnimator!=null){
+            ValueAnimator running=bottomShiftAnimator;
+            bottomShiftAnimator=null;
+            running.cancel();
+        }
+    }
+
+    void controls(boolean visible){
+        boolean present=owner.hasCurrentMedia(),info=owner.informationVisible&&present,bars=visible&&present;
         boolean browse=!owner.readOnly();
-        visibility(R.id.btnViewerPanel,browse);visibility(R.id.btnMoreViewer,browse);visibility(R.id.viewerInformation,info);SlideChrome.vertical(owner.findViewById(R.id.viewerActionBar),bars&&!owner.readOnly(),1);visibility(R.id.viewerQuickRating,browse&&on(6));visibility(R.id.viewerFilmstrip,bars&&on(7)&&browse);
+        boolean showActionBar=bars&&browse;
+        boolean showFilmstrip=bars&&on(7)&&browse;
+        boolean showBottom=present&&(info||showActionBar);
+
+        View infoView=owner.findViewById(R.id.viewerInformation);
+        View filmstrip=owner.findViewById(R.id.viewerFilmstrip);
+        View actionBar=owner.findViewById(R.id.viewerActionBar);
+        View bottom=owner.findViewById(R.id.viewerBottom);
+
+        boolean wasActionBar=SlideChrome.visible(actionBar);
+        boolean wasBottom=SlideChrome.visible(bottom);
+
+        visibility(R.id.btnViewerPanel,browse);
+        visibility(R.id.btnMoreViewer,browse);
+        visibility(R.id.viewerInformation,info);
+        visibility(R.id.viewerQuickRating,browse&&on(6));
+
         SlideChrome.vertical(owner.findViewById(R.id.viewerToolbar),visible,-1);
-        SlideChrome.vertical(owner.findViewById(R.id.viewerBottom),present&&(info||bars&&!owner.readOnly()),1);visibility(R.id.btnPrev,bars&&on(8)&&browse);visibility(R.id.btnNext,bars&&on(8)&&browse);
+        SlideChrome.vertical(bottom,showBottom,1);
+        visibility(R.id.btnPrev,bars&&on(8)&&browse);
+        visibility(R.id.btnNext,bars&&on(8)&&browse);
+
+        if(info&&wasBottom&&wasActionBar!=showActionBar){
+            animateBottomStack(infoView,filmstrip,actionBar,bottom,showActionBar,on(7)&&browse);
+            return;
+        }
+        if(!showBottom||!wasBottom||!info){
+            cancelBottomShift();
+            infoView.setTranslationY(0f);
+            filmstrip.setTranslationY(0f);
+            actionBar.animate().cancel();
+            actionBar.setTranslationY(0f);
+            actionBar.setTag(R.id.chromeVisibility,showActionBar);
+            actionBar.setVisibility(showActionBar?View.VISIBLE:View.GONE);
+            filmstrip.setVisibility(showFilmstrip?View.VISIBLE:View.GONE);
+            return;
+        }
+        if(bottomShiftAnimator==null){
+            actionBar.setTag(R.id.chromeVisibility,showActionBar);
+            actionBar.setVisibility(showActionBar?View.VISIBLE:View.GONE);
+            filmstrip.setVisibility(showFilmstrip?View.VISIBLE:View.GONE);
+            infoView.setTranslationY(0f);
+            filmstrip.setTranslationY(0f);
+            actionBar.setTranslationY(0f);
+        }else if(showActionBar&&filmstrip.getVisibility()!=(showFilmstrip?View.VISIBLE:View.GONE)){
+            filmstrip.setVisibility(showFilmstrip?View.VISIBLE:View.GONE);
+            if(!showFilmstrip)filmstrip.setTranslationY(0f);
+        }
+    }
+
+    private void animateBottomStack(View infoView,View filmstrip,View actionBar,View bottom,
+                                    boolean showActionBar,boolean filmstripEnabled){
+        float currentOffset=infoView.getTranslationY();
+        boolean wasAnimating=bottomShiftAnimator!=null;
+        cancelBottomShift();
+        actionBar.animate().cancel();
+        actionBar.setTag(R.id.chromeVisibility,showActionBar);
+
+        if(!bottom.isAttachedToWindow()||!bottom.getRootView().isLaidOut()||!ValueAnimator.areAnimatorsEnabled()){
+            infoView.setTranslationY(0f);
+            filmstrip.setTranslationY(0f);
+            actionBar.setTranslationY(0f);
+            actionBar.setVisibility(showActionBar?View.VISIBLE:View.GONE);
+            filmstrip.setVisibility(showActionBar&&filmstripEnabled?View.VISIBLE:View.GONE);
+            return;
+        }
+
+        int actionH=actionBar.getHeight()>0?actionBar.getHeight():Ui.dp(owner,52);
+        int filmH=filmstripEnabled?(filmstrip.getHeight()>0?filmstrip.getHeight():Ui.dp(owner,76)):0;
+        float delta=actionH+filmH;
+
+        actionBar.setVisibility(View.VISIBLE);
+        filmstrip.setVisibility(filmstripEnabled?View.VISIBLE:View.GONE);
+
+        float startY;
+        float endY;
+        if(showActionBar){
+            startY=wasAnimating?currentOffset:delta;
+            endY=0f;
+        }else{
+            startY=wasAnimating?currentOffset:0f;
+            endY=delta;
+        }
+
+        infoView.setTranslationY(startY);
+        if(filmstripEnabled)filmstrip.setTranslationY(startY);
+        actionBar.setTranslationY(startY);
+
+        ValueAnimator animator=ValueAnimator.ofFloat(startY,endY);
+        animator.setDuration(showActionBar?220L:180L);
+        animator.setInterpolator(new DecelerateInterpolator());
+        animator.addUpdateListener(anim->{
+            float y=(Float)anim.getAnimatedValue();
+            infoView.setTranslationY(y);
+            if(filmstripEnabled)filmstrip.setTranslationY(y);
+            actionBar.setTranslationY(y);
+        });
+        animator.addListener(new AnimatorListenerAdapter(){
+            boolean cancelled;
+            @Override public void onAnimationCancel(Animator animation){cancelled=true;}
+            @Override public void onAnimationEnd(Animator animation){
+                if(bottomShiftAnimator==animator)bottomShiftAnimator=null;
+                if(cancelled)return;
+                infoView.setTranslationY(0f);
+                filmstrip.setTranslationY(0f);
+                actionBar.setTranslationY(0f);
+                if(!showActionBar){
+                    actionBar.setVisibility(View.GONE);
+                    filmstrip.setVisibility(View.GONE);
+                }
+            }
+        });
+        bottomShiftAnimator=animator;
+        animator.start();
     }
 }

@@ -36,7 +36,7 @@ public final class TagBrowser extends LinearLayout {
         super(a);activity=a;db=database;group=selected;groupChanged=changed;prefs=a.getSharedPreferences("display",0);setOrientation(VERTICAL);setBackgroundColor(a.getColor(R.color.ink));
         groupLabel=initialLabel(group);
         searchExpanded=searchVisible||!initialSearch.isEmpty();
-        groupButton=Ui.button(a,"");groupButton.setAllCaps(false);groupButton.setTextSize(16);groupButton.setTextColor(android.graphics.Color.WHITE);groupButton.setMinWidth(0);groupButton.setMinimumWidth(0);groupButton.setPadding(0,0,0,0);groupButton.setSingleLine(true);groupButton.setEllipsize(android.text.TextUtils.TruncateAt.END);groupButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        groupButton=Ui.button(a,"");groupButton.setAllCaps(false);groupButton.setTextSize(18);groupButton.setTypeface(android.graphics.Typeface.DEFAULT);groupButton.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);groupButton.setTextColor(android.graphics.Color.WHITE);groupButton.setMinWidth(0);groupButton.setMinimumWidth(0);groupButton.setPadding(0,0,0,0);groupButton.setSingleLine(true);groupButton.setEllipsize(android.text.TextUtils.TruncateAt.END);groupButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",android.graphics.Color.WHITE);
         int arrowSize=Ui.dp(a,14);arrow.setBounds(0,0,arrowSize,arrowSize);
         groupButton.setCompoundDrawablesRelative(null,null,arrow,null);

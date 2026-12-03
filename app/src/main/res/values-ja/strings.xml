@@ -263,4 +263,9 @@
     <string name="viewer_tag_empty_group">このグループにタグがありません。「詳細編集」から追加できます。</string>
     <string name="viewer_tag_sheet_scrim_desc">外側をタップしてタグシートを閉じる</string>
     <string name="viewer_tag_group_selector_desc">タググループを選択</string>
+    <string name="viewer_tag_sheet_title">クイックタグ</string>
+    <string name="tag_editor_pending_gallery_title">タグ付け対象</string>
+    <string name="details_filename_copied">ファイル名をコピーしました</string>
+    <string name="details_chips_folder_label">フォルダ</string>
+    <string name="details_chips_tags_label">タグ</string>
 </resources>

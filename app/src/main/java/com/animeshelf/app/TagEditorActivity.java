@@ -6,6 +6,8 @@ import android.os.*;
 import android.text.*;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -16,8 +18,8 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     private static final int ASYNC_SEARCH_THRESHOLD=250;
     private static final long SEARCH_DEBOUNCE_MS=100L;
     private record RankedTag(long id,int rank) {}
-    TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;HorizontalScrollView strip;
-    TextView status;LinearLayout previews;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
+    TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;RecyclerView strip;PreviewAdapter previewAdapter;
+    TextView status;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
     private ExecutorService searchWorker;
     private Runnable pendingSearch;
@@ -46,7 +48,15 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         clear=ToolbarIcons.button(this,"close","清空标签搜索",()->search.setText(""));clear.setId(R.id.btnClearTagSearch);clear.setImageDrawable(new ToolbarIcons.Icon("close",android.graphics.Color.WHITE));toolbar.addView(clear,new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,48)));clear.setVisibility(View.GONE);
         save=ToolbarIcons.button(this,"check","保存标签",this::commit);save.setId(R.id.btnSaveTags);save.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));save.setEnabled(false);toolbar.addView(save,new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
         addTag=new TextView(this);addTag.setId(R.id.tagEditorAdd);addTag.setTextColor(getColor(R.color.text));addTag.setTextSize(16);addTag.setGravity(Gravity.CENTER_VERTICAL);addTag.setPadding(Ui.dp(this,16),0,Ui.dp(this,12),0);addTag.setVisibility(View.GONE);addTag.setOnClickListener(v->create());root.addView(addTag,new LinearLayout.LayoutParams(-1,Ui.dp(this,48)));
-        strip=new HorizontalScrollView(this);strip.setId(R.id.tagEditorPreview);strip.setHorizontalScrollBarEnabled(false);previews=new LinearLayout(this);previews.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,6),Ui.dp(this,8));strip.addView(previews);root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
+        strip=new RecyclerView(this);
+        strip.setId(R.id.tagEditorPreview);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setClipToPadding(false);
+        strip.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,6),Ui.dp(this,8));
+        strip.setLayoutManager(new LinearLayoutManager(this,LinearLayoutManager.HORIZONTAL,false));
+        previewAdapter=new PreviewAdapter();
+        strip.setAdapter(previewAdapter);
+        root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
         if(BuildConfig.AUTO_TAG&&!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);assist.setOnClickListener(v->{
             if(draft==null||saving)return;
             startActivityForResult(new Intent().setClassName(this,"com.animeshelf.app.AssistActivity")
@@ -169,9 +179,84 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.worker.execute(()->{try{
-        AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);List<Models.MediaItem> images=new ArrayList<>();for(long id:ids.subList(0,Math.min(8,ids.size()))){Models.MediaItem image=db.getMedia(id);if(image!=null)images.add(image);}
-        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;previews.removeAllViews();for(Models.MediaItem image:images){ImageView view=new ImageView(this);view.setScaleType(ImageView.ScaleType.CENTER_CROP);view.setContentDescription(image.name);view.setOnLongClickListener(v->{Ui.toast(this,image.name);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80));p.rightMargin=Ui.dp(this,6);previews.addView(view,p);ThumbnailLoader.get(this).load(image,view,240);}if(ids.size()>images.size()){TextView remaining=Ui.muted(this,"其余 "+(ids.size()-images.size())+" 张");remaining.setGravity(Gravity.CENTER);previews.addView(remaining,new LinearLayout.LayoutParams(Ui.dp(this,80),Ui.dp(this,80)));}refreshGroups(group);});
+        AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);
+        List<Models.MediaItem> images=new ArrayList<>(ids.size());
+        Map<Long,Models.MediaItem> byId=new HashMap<>(ids.size()*2);
+        for(int offset=0;offset<ids.size();offset+=BulkMetadataEdit.PAGE){
+            List<Long> page=ids.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,ids.size()));
+            String[] args=new String[page.size()];
+            for(int i=0;i<page.size();i++)args[i]=Long.toString(page.get(i));
+            for(Models.MediaItem item:db.rawMedia("SELECT * FROM media WHERE deleted IN(0,1) AND id IN("+BulkMetadataEdit.marks(page.size())+")",args,false))
+                byId.put(item.id,item);
+        }
+        for(long id:ids){Models.MediaItem image=byId.get(id);if(image!=null)images.add(image);}
+        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;previewAdapter.setItems(images);refreshGroups(group);});
     }catch(Exception error){runOnUiThread(()->{if(alive()){status.setText(SidecarManager.message(error));save.setEnabled(false);}});}});}
+
+    void openPreviewViewer(int position){
+        if(saving||previewAdapter==null||position<0||position>=previewAdapter.items.size())return;
+        Models.MediaItem clicked=previewAdapter.items.get(position);
+        String token=getIntent().getStringExtra("selection");
+        if(token==null||token.isEmpty())token=SelectionStore.save(this,ids);
+        int index=ids.indexOf(clicked.id);
+        if(index<0)index=position;
+        startActivity(new Intent(this,ViewerActivity.class)
+                .putExtra("selection",token)
+                .putExtra("selectedId",clicked.id)
+                .putExtra("index",index));
+    }
+
+    void openPendingGallery(){
+        if(saving||ids==null||ids.isEmpty())return;
+        String title=getString(R.string.tag_editor_pending_gallery_title);
+        TaskUi.load(this,title,()->LibraryQuery.forMediaIds(AppDatabase.get(this),ids),snapshot->{
+            if(!alive())return;
+            startActivity(new Intent(this,GalleryActivity.class)
+                    .putExtra("query",snapshot.json())
+                    .putExtra("title",title));
+        });
+    }
+
+    static final class PreviewHolder extends RecyclerView.ViewHolder {
+        final ImageView image;
+        PreviewHolder(ImageView image){super(image);this.image=image;}
+    }
+
+    final class PreviewAdapter extends RecyclerView.Adapter<PreviewHolder> {
+        final List<Models.MediaItem> items=new ArrayList<>();
+        void setItems(List<Models.MediaItem> next){
+            items.clear();
+            items.addAll(next);
+            notifyDataSetChanged();
+        }
+        @Override public int getItemCount(){return items.size();}
+        @Override public PreviewHolder onCreateViewHolder(ViewGroup parent,int viewType){
+            ImageView view=new ImageView(TagEditorActivity.this);
+            view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            view.setBackgroundColor(android.graphics.Color.BLACK);
+            view.setClickable(true);
+            view.setLongClickable(true);
+            RecyclerView.LayoutParams lp=new RecyclerView.LayoutParams(Ui.dp(TagEditorActivity.this,80),Ui.dp(TagEditorActivity.this,80));
+            lp.rightMargin=Ui.dp(TagEditorActivity.this,6);
+            view.setLayoutParams(lp);
+            return new PreviewHolder(view);
+        }
+        @Override public void onBindViewHolder(PreviewHolder holder,int position){
+            Models.MediaItem image=items.get(position);
+            holder.image.setTag(image.id);
+            holder.image.setContentDescription(image.name);
+            holder.image.setOnClickListener(v->{
+                if(strip!=null&&strip.getScrollState()!=RecyclerView.SCROLL_STATE_IDLE)return;
+                int pos=holder.getBindingAdapterPosition();
+                openPreviewViewer(pos!=RecyclerView.NO_POSITION?pos:position);
+            });
+            holder.image.setOnLongClickListener(v->{
+                openPendingGallery();
+                return true;
+            });
+            ThumbnailLoader.get(TagEditorActivity.this).load(image,holder.image,240);
+        }
+    }
     void rebuild(){
         cancelPendingSearch();
         updateSearchUi();

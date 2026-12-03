@@ -37,26 +37,13 @@ final class SelectionUi {
     }
     static void favorite(Activity a,List<Long> ids,Runnable changed){
         List<Long> chosen=new ArrayList<>(new LinkedHashSet<>(ids));
-        final boolean[] targetState={true};
         TaskUi.notice(a,"设置收藏",progress->{
             AppDatabase db=AppDatabase.get(a);
             boolean remove=allFavorite(db,chosen);
-            targetState[0]=!remove;
             int count=BulkMetadataEdit.value(db,chosen,null,!remove,progress);
             MetadataQueue.changed(a);
             return (remove?"已取消收藏 ":"已收藏 ")+count+" 张；元数据尚未写入磁盘。";
-        },()->{
-            if(changed!=null)changed.run();
-            if(!chosen.isEmpty()){
-                boolean revertTo=!targetState[0];
-                ActionSnackbar.showUndo(a,a.getString(R.string.undo_updated,chosen.size()),()->
-                        TaskUi.notice(a,"撤销收藏",p->{
-                            BulkMetadataEdit.value(AppDatabase.get(a),chosen,null,revertTo,p);
-                            MetadataQueue.changed(a);
-                            return a.getString(R.string.undo_updated,chosen.size());
-                        },changed));
-            }
-        });
+        },changed);
     }
     static ViewerButton button(Activity a,String icon,String label){ViewerButton b=new ViewerButton(a);b.glyph(icon,false);b.setContentDescription(label);b.setTooltipText(label);return b;}
     static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}

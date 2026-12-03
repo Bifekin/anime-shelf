@@ -29,15 +29,19 @@ final class MediaDetails {
 
     final String name,basic,advanced;
     final long mediaId;
+    final String folderKey,folderLabel;
     final List<Models.Tag> tagObjects;
     final int[] palette;
     final AiMetadataParser.AiParams aiParams;
     final List<String> sourceUrls;
 
     private MediaDetails(long mediaId,String name,String basic,String advanced,
+                         String folderKey,String folderLabel,
                          List<Models.Tag> tagObjects,int[] palette,
                          AiMetadataParser.AiParams aiParams,List<String> sourceUrls){
         this.mediaId=mediaId;this.name=name;this.basic=basic;this.advanced=advanced;
+        this.folderKey=folderKey==null?"":folderKey;
+        this.folderLabel=folderLabel==null?"":folderLabel;
         this.tagObjects=tagObjects==null?Collections.emptyList():tagObjects;
         this.palette=palette==null?new int[0]:palette;
         this.aiParams=aiParams;
@@ -111,8 +115,14 @@ final class MediaDetails {
         int[] palette=extractPalette(context,item);
         AiMetadataParser.AiParams ai=extractAiParams(context,item);
         List<String> sources=AiMetadataParser.extractSourceUrls(item.name,item.path,ai!=null?ai.rawParameters:null);
+        String volume=item.volume==null||item.volume.isEmpty()?"primary":item.volume;
+        String normalizedFolder=FolderUtils.normalize(item.relativePath);
+        String folderKey=volume+"|"+normalizedFolder;
+        String folderLabel=!normalizedFolder.isEmpty()?normalizedFolder
+                :("primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume);
         return new MediaDetails(item.id,item.name,basic,
                 advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced),
+                folderKey,folderLabel,
                 tagObjects,palette,ai,sources);
     }
 
@@ -265,6 +275,15 @@ final class MediaDetails {
         DisplayOptions.plain(dialog);
         dialog.show();
         DisplayOptions.plain(dialog);
+        View titleView=findTitleView(dialog,name);
+        if(titleView!=null){
+            titleView.setLongClickable(true);
+            titleView.setOnLongClickListener(v->{
+                copyText(activity,"Filename",name);
+                Ui.toast(activity,activity.getString(R.string.details_filename_copied));
+                return true;
+            });
+        }
         Button copy=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         if(copy!=null)copy.setOnClickListener(v->{
             copyText(activity,name,currentPage[0]==1?advanced:basic);
@@ -309,41 +328,78 @@ final class MediaDetails {
             container.addView(card,cardParams(activity));
         }
 
-        // 2. Group-Colored Clickable Tag Pills Card
-        if(!tagObjects.isEmpty()){
+        // 2. Clickable Folder & Group-Colored Tag Chips Card
+        if(!folderKey.isEmpty()||!tagObjects.isEmpty()){
             LinearLayout card=card(activity);
-            HorizontalScrollView hsv=new HorizontalScrollView(activity);
-            hsv.setHorizontalScrollBarEnabled(false);
-            LinearLayout pillRow=new LinearLayout(activity);
-            pillRow.setOrientation(LinearLayout.HORIZONTAL);
-            for(Models.Tag tag:tagObjects){
-                int key=(tag.groupNames!=null&&!tag.groupNames.isEmpty())?tag.groupNames.hashCode():(int)tag.id;
-                int accent=tag.color!=0?tag.color:GROUP_COLORS[Math.abs(key)%GROUP_COLORS.length];
-                TextView pill=new TextView(activity);
-                String label="#"+tag.name;
-                pill.setText(label);
-                pill.setTextSize(12);
-                pill.setTextColor(Color.WHITE);
-                pill.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
-                GradientDrawable pillBg=new GradientDrawable();
-                pillBg.setColor(accent);
-                pillBg.setCornerRadius(Ui.dp(activity,14));
-                pill.setBackground(pillBg);
-                pill.setOnClickListener(v->{
+            if(!folderKey.isEmpty()){
+                card.addView(cardHeading(activity,activity.getString(R.string.details_chips_folder_label)));
+                TextView folderChip=new TextView(activity);
+                folderChip.setTag("folder_chip");
+                String folderChipText="\uD83D\uDCC1 "+folderLabel;
+                folderChip.setText(folderChipText);
+                folderChip.setTextSize(12);
+                folderChip.setTextColor(activity.getColor(R.color.text));
+                folderChip.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
+                GradientDrawable folderBg=new GradientDrawable();
+                int accent=activity.getColor(R.color.accent);
+                folderBg.setColor((accent&0x00FFFFFF)|0x24000000);
+                folderBg.setStroke(Ui.dp(activity,1),(accent&0x00FFFFFF)|0x99000000);
+                folderBg.setCornerRadius(Ui.dp(activity,14));
+                folderChip.setBackground(folderBg);
+                folderChip.setClickable(true);
+                folderChip.setFocusable(true);
+                folderChip.setOnClickListener(v->{
                     LibraryQuery q=new LibraryQuery();
-                    q.mode="tag";q.id=tag.id;
+                    q.mode="folder";q.folder=folderKey;
                     Intent it=new Intent(activity,GalleryActivity.class);
-                    it.putExtra("mode","tag").putExtra("id",tag.id)
-                            .putExtra("title",tag.name).putExtra("query",q.json());
+                    it.putExtra("mode","folder").putExtra("folderPath",folderKey)
+                            .putExtra("title",folderLabel).putExtra("query",q.json());
                     activity.startActivity(it);
                 });
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams flp=new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.rightMargin=Ui.dp(activity,6);
-                pillRow.addView(pill,lp);
+                flp.topMargin=Ui.dp(activity,6);
+                card.addView(folderChip,flp);
             }
-            hsv.addView(pillRow);
-            card.addView(hsv);
+            if(!tagObjects.isEmpty()){
+                TextView tagsHeading=cardHeading(activity,activity.getString(R.string.details_chips_tags_label));
+                LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+                if(!folderKey.isEmpty())hlp.topMargin=Ui.dp(activity,10);
+                card.addView(tagsHeading,hlp);
+                ViewerTagSheet.ChipFlowLayout flow=new ViewerTagSheet.ChipFlowLayout(
+                        activity,Ui.dp(activity,6),Ui.dp(activity,6));
+                for(Models.Tag tag:tagObjects){
+                    int key=(tag.groupNames!=null&&!tag.groupNames.isEmpty())?tag.groupNames.hashCode():(int)tag.id;
+                    int accent=tag.color!=0?tag.color:GROUP_COLORS[Math.abs(key)%GROUP_COLORS.length];
+                    TextView pill=new TextView(activity);
+                    pill.setTag(tag.id);
+                    pill.setText("#"+tag.name);
+                    pill.setTextSize(12);
+                    pill.setTextColor(Color.luminance(accent)>0.35f?0xFF141824:Color.WHITE);
+                    pill.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
+                    GradientDrawable pillBg=new GradientDrawable();
+                    pillBg.setColor(accent);
+                    pillBg.setCornerRadius(Ui.dp(activity,14));
+                    pill.setBackground(pillBg);
+                    pill.setClickable(true);
+                    pill.setFocusable(true);
+                    pill.setOnClickListener(v->{
+                        LibraryQuery q=new LibraryQuery();
+                        q.mode="tag";q.id=tag.id;
+                        Intent it=new Intent(activity,GalleryActivity.class);
+                        it.putExtra("mode","tag").putExtra("id",tag.id)
+                                .putExtra("title",tag.name).putExtra("query",q.json());
+                        activity.startActivity(it);
+                    });
+                    flow.addView(pill,new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+                tlp.topMargin=Ui.dp(activity,6);
+                card.addView(flow,tlp);
+            }
             container.addView(card,cardParams(activity));
         }
 
@@ -460,6 +516,26 @@ final class MediaDetails {
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin=Ui.dp(activity,8);
         return lp;
+    }
+
+    private static View findTitleView(AlertDialog dialog,String expectedTitle){
+        View direct=dialog.findViewById(android.R.id.title);
+        if(direct!=null)return direct;
+        if(dialog.getWindow()==null)return null;
+        return findMatchingTextView(dialog.getWindow().getDecorView(),expectedTitle);
+    }
+
+    private static View findMatchingTextView(View view,String expected){
+        if(view instanceof TextView tv&&expected!=null&&expected.equals(tv.getText()==null?null:tv.getText().toString())){
+            return tv;
+        }
+        if(view instanceof ViewGroup group){
+            for(int i=0;i<group.getChildCount();i++){
+                View found=findMatchingTextView(group.getChildAt(i),expected);
+                if(found!=null)return found;
+            }
+        }
+        return null;
     }
 
     private static void copyText(Context context,String label,String value){
