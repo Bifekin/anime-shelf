@@ -160,6 +160,8 @@
     <string name="image_search_index">Index</string>
     <string name="image_search_index_count">Index %1$d/%2$d</string>
     <string name="image_search_open_original">View original full screen</string>
+    <string name="image_search_larger_file">%1$s (larger)</string>
+    <string name="image_search_smaller_file">%1$s (smaller)</string>
     <string name="image_search_complete_index">Complete index</string>
     <string name="image_search_similarity">Set similarity</string>
     <string-array name="image_search_similarity_levels">

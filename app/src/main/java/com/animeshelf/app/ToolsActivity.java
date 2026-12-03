@@ -181,7 +181,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 if(isFinishing()||isDestroyed())return;
                 LinearLayout view=TagUi.column(this);
                 int pad=Ui.dp(this,20);
-                view.setPadding(pad,Ui.dp(this,8),pad,Ui.dp(this,4));
+                view.setPadding(pad,Ui.dp(this,8),pad,Ui.dp(this,12));
 
                 if(hasLogs){
                     TextView logSubtitle=Ui.muted(this,logs[0].getName());
@@ -192,8 +192,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                     view.addView(logSubtitle);
                 }
 
-                int maxScrollHeight=Math.min(Ui.dp(this,320),
-                        Math.max(Ui.dp(this,180),getResources().getDisplayMetrics().heightPixels*45/100));
+                int maxScrollHeight=Ui.dp(this,Math.min(360,getResources().getConfiguration().screenHeightDp/2));
                 MaxHeightScrollView scroller=new MaxHeightScrollView(this,maxScrollHeight);
                 GradientDrawable cardBg=new GradientDrawable();
                 cardBg.setColor(getColor(R.color.surface));
@@ -234,8 +233,7 @@ public class ToolsActivity extends BaseGalleryActivity {
 
                 AlertDialog.Builder dialog=new AlertDialog.Builder(this)
                         .setTitle(getString(R.string.settings_diagnostics))
-                        .setView(view)
-                        .setPositiveButton(getString(R.string.common_close),null);
+                        .setView(view);
                 if(hasLogs){
                     dialog.setNeutralButton(getString(R.string.settings_diagnostics_clear_short),(d,w)->{
                         for(java.io.File f:logs)f.delete();
@@ -268,7 +266,9 @@ public class ToolsActivity extends BaseGalleryActivity {
             this.maxHeight=maxHeight;
         }
         @Override protected void onMeasure(int widthMeasureSpec,int heightMeasureSpec){
-            int constrained=MeasureSpec.makeMeasureSpec(maxHeight,MeasureSpec.AT_MOST);
+            int available=MeasureSpec.getMode(heightMeasureSpec)==MeasureSpec.UNSPECIFIED?maxHeight:
+                    Math.min(maxHeight,MeasureSpec.getSize(heightMeasureSpec));
+            int constrained=MeasureSpec.makeMeasureSpec(available,MeasureSpec.AT_MOST);
             super.onMeasure(widthMeasureSpec,constrained);
         }
     }
