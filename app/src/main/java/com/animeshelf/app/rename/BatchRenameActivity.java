@@ -382,39 +382,96 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         });
     }
 
-    private void showPreviewDialog(RenamePlan plan) {
-        int changedCount = 0;
-        for (RenamePlan.Entry e : plan.entries) {
-            if (e.changed) changedCount++;
+    public static final int PREVIEW_FILTER_CHANGED = 0;
+    public static final int PREVIEW_FILTER_UNCHANGED = 1;
+    public static final int PREVIEW_FILTER_ALL = 2;
+
+    public AlertDialog showPreviewDialog(RenamePlan plan) {
+        List<IndexedEntry> allEntries = new ArrayList<>(plan.entries.size());
+        List<IndexedEntry> changedEntries = new ArrayList<>();
+        List<IndexedEntry> unchangedEntries = new ArrayList<>();
+        for (int i = 0; i < plan.entries.size(); i++) {
+            IndexedEntry wrapped = new IndexedEntry(i + 1, plan.entries.get(i));
+            allEntries.add(wrapped);
+            if (wrapped.entry.changed) changedEntries.add(wrapped);
+            else unchangedEntries.add(wrapped);
         }
-        int unchangedCount = plan.entries.size() - changedCount;
+        int changedCount = changedEntries.size();
+        int unchangedCount = unchangedEntries.size();
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        TextView summaryBar = new TextView(this);
-        summaryBar.setText("共 " + plan.entries.size() + " 项 · 将修改 " + changedCount + " 项 · 不变 " + unchangedCount + " 项");
-        summaryBar.setTextSize(12);
-        summaryBar.setTextColor(getColor(R.color.muted));
-        summaryBar.setBackgroundColor(getColor(R.color.surface));
-        summaryBar.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), Ui.dp(this, 8));
-        container.addView(summaryBar, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+        filterRow.setBackgroundColor(getColor(R.color.surface));
+        filterRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+
+        TextView chipChanged = previewFilterChip(getString(R.string.rename_preview_filter_changed, changedCount));
+        TextView chipUnchanged = previewFilterChip(getString(R.string.rename_preview_filter_unchanged, unchangedCount));
+        TextView chipAll = previewFilterChip(getString(R.string.rename_preview_filter_all, allEntries.size()));
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        filterRow.addView(chipChanged, chipLp);
+        LinearLayout.LayoutParams chipMidLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        chipMidLp.leftMargin = Ui.dp(this, 6);
+        filterRow.addView(chipUnchanged, chipMidLp);
+        LinearLayout.LayoutParams chipEndLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        chipEndLp.leftMargin = Ui.dp(this, 6);
+        filterRow.addView(chipAll, chipEndLp);
+        container.addView(filterRow, new LinearLayout.LayoutParams(-1, -2));
 
         View topLine = new View(this);
         topLine.setBackgroundColor(getColor(R.color.line));
         container.addView(topLine, new LinearLayout.LayoutParams(-1, Ui.dp(this, 1)));
 
+        TextView emptyView = new TextView(this);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setTextSize(13);
+        emptyView.setTextColor(getColor(R.color.muted));
+        emptyView.setPadding(Ui.dp(this, 20), Ui.dp(this, 28), Ui.dp(this, 20), Ui.dp(this, 28));
+        emptyView.setVisibility(View.GONE);
+        container.addView(emptyView, new LinearLayout.LayoutParams(-1, -2));
+
+        PreviewAdapter adapter = new PreviewAdapter();
         ListView list = new ListView(this);
         list.setDivider(new ColorDrawable(getColor(R.color.line)));
         list.setDividerHeight(Ui.dp(this, 1));
         list.setSelector(android.R.color.transparent);
-        list.setAdapter(new PreviewAdapter(plan.entries));
+        list.setAdapter(adapter);
         int maxListHeight = Math.min(Ui.dp(this, 400),
                 Math.max(Ui.dp(this, 220), getResources().getDisplayMetrics().heightPixels * 52 / 100));
-        container.addView(list, new LinearLayout.LayoutParams(-1,
-                plan.entries.size() <= 4 ? ViewGroup.LayoutParams.WRAP_CONTENT : maxListHeight));
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(-1, maxListHeight);
+        container.addView(list, listLp);
 
-        DisplayOptions.plain(new AlertDialog.Builder(this)
+        java.util.function.IntConsumer selectFilter = mode -> {
+            List<IndexedEntry> shown = mode == PREVIEW_FILTER_CHANGED ? changedEntries
+                    : mode == PREVIEW_FILTER_UNCHANGED ? unchangedEntries : allEntries;
+            adapter.setItems(shown);
+            stylePreviewChip(chipChanged, mode == PREVIEW_FILTER_CHANGED);
+            stylePreviewChip(chipUnchanged, mode == PREVIEW_FILTER_UNCHANGED);
+            stylePreviewChip(chipAll, mode == PREVIEW_FILTER_ALL);
+            if (shown.isEmpty()) {
+                emptyView.setText(mode == PREVIEW_FILTER_UNCHANGED
+                        ? getString(R.string.rename_preview_empty_unchanged)
+                        : getString(R.string.rename_preview_empty_changed));
+                emptyView.setVisibility(View.VISIBLE);
+                list.setVisibility(View.GONE);
+            } else {
+                emptyView.setVisibility(View.GONE);
+                list.setVisibility(View.VISIBLE);
+                listLp.height = shown.size() <= 4 ? ViewGroup.LayoutParams.WRAP_CONTENT : maxListHeight;
+                list.setLayoutParams(listLp);
+                list.setSelection(0);
+            }
+        };
+        chipChanged.setOnClickListener(v -> selectFilter.accept(PREVIEW_FILTER_CHANGED));
+        chipUnchanged.setOnClickListener(v -> selectFilter.accept(PREVIEW_FILTER_UNCHANGED));
+        chipAll.setOnClickListener(v -> selectFilter.accept(PREVIEW_FILTER_ALL));
+        // Default to showing items that will actually change.
+        selectFilter.accept(PREVIEW_FILTER_CHANGED);
+
+        AlertDialog dialog = DisplayOptions.plain(new AlertDialog.Builder(this)
                 .setTitle("重命名预览 · " + plan.entries.size() + " 张")
                 .setView(container)
                 .setPositiveButton("确认重命名", (d, n) -> FileWorkUi.submit(this, "重命名",
@@ -424,18 +481,97 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
                         }))
                 .setNegativeButton("取消", null)
                 .show());
+        Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (confirm != null) {
+            confirm.setEnabled(changedCount > 0);
+            if (changedCount == 0) {
+                confirm.setTextColor(getColor(R.color.muted));
+            }
+        }
+        return dialog;
+    }
+
+    private TextView previewFilterChip(String text) {
+        TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextSize(12);
+        chip.setGravity(Gravity.CENTER);
+        chip.setSingleLine(true);
+        chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chip.setMinHeight(Ui.dp(this, 34));
+        chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        return chip;
+    }
+
+    private void stylePreviewChip(TextView chip, boolean selected) {
+        chip.setSelected(selected);
+        chip.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        if (selected) {
+            chip.setTextColor(getColor(R.color.ink));
+            Ui.bg(chip, getColor(R.color.accent), 8);
+        } else {
+            chip.setTextColor(getColor(R.color.text));
+            Ui.bg(chip, getColor(R.color.surface2), 8);
+        }
+    }
+
+    public static CharSequence highlightFilenameDiff(
+            String prefix,
+            String before,
+            String after,
+            boolean showAfter,
+            int accentColor,
+            int highlightBg) {
+        String target = showAfter ? after : before;
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(prefix);
+        int base = sb.length();
+        sb.append(target);
+        if (before == null || after == null || before.equals(after)) return sb;
+        int minLen = Math.min(before.length(), after.length());
+        int commonPrefix = 0;
+        while (commonPrefix < minLen && before.charAt(commonPrefix) == after.charAt(commonPrefix)) {
+            commonPrefix++;
+        }
+        int commonSuffix = 0;
+        while (commonSuffix < (minLen - commonPrefix)
+                && before.charAt(before.length() - 1 - commonSuffix) == after.charAt(after.length() - 1 - commonSuffix)) {
+            commonSuffix++;
+        }
+        int diffStart = commonPrefix;
+        int diffEnd = target.length() - commonSuffix;
+        if (diffEnd > diffStart) {
+            sb.setSpan(new android.text.style.ForegroundColorSpan(accentColor),
+                    base + diffStart, base + diffEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
+                    base + diffStart, base + diffEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.BackgroundColorSpan(highlightBg),
+                    base + diffStart, base + diffEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private static final class IndexedEntry {
+        final int originalIndex;
+        final RenamePlan.Entry entry;
+        IndexedEntry(int originalIndex, RenamePlan.Entry entry) {
+            this.originalIndex = originalIndex;
+            this.entry = entry;
+        }
     }
 
     private final class PreviewAdapter extends BaseAdapter {
-        private final List<RenamePlan.Entry> items;
+        private List<IndexedEntry> items = Collections.emptyList();
 
-        PreviewAdapter(List<RenamePlan.Entry> items) {
-            this.items = items;
+        void setItems(List<IndexedEntry> next) {
+            this.items = next == null ? Collections.emptyList() : next;
+            notifyDataSetChanged();
         }
 
         @Override public int getCount() { return items.size(); }
-        @Override public RenamePlan.Entry getItem(int position) { return items.get(position); }
-        @Override public long getItemId(int position) { return items.get(position).id; }
+        @Override public RenamePlan.Entry getItem(int position) { return items.get(position).entry; }
+        @Override public long getItemId(int position) { return items.get(position).entry.id; }
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
@@ -483,20 +619,25 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
                 holder = (PreviewHolder) convertView.getTag();
             }
 
-            RenamePlan.Entry entry = items.get(position);
-            holder.indexBadge.setText("#" + (position + 1));
-            holder.beforeText.setText("原：" + entry.before);
-            holder.afterText.setText("新：" + entry.after);
+            IndexedEntry wrapped = items.get(position);
+            RenamePlan.Entry entry = wrapped.entry;
+            int accent = getColor(R.color.accent);
+            int highlightBg = Ui.alpha(accent, 34);
+            holder.indexBadge.setText("#" + wrapped.originalIndex);
             if (entry.changed) {
                 holder.statusBadge.setText("修改");
-                holder.statusBadge.setTextColor(getColor(R.color.accent));
-                Ui.bg(holder.statusBadge, Ui.alpha(getColor(R.color.accent), 32), 6);
+                holder.statusBadge.setTextColor(accent);
+                Ui.bg(holder.statusBadge, Ui.alpha(accent, 32), 6);
+                holder.beforeText.setText(highlightFilenameDiff("原：", entry.before, entry.after, false, accent, highlightBg));
+                holder.afterText.setText(highlightFilenameDiff("新：", entry.before, entry.after, true, accent, highlightBg));
                 holder.afterText.setTextColor(getColor(R.color.text));
-                holder.afterText.setTypeface(Typeface.DEFAULT_BOLD);
+                holder.afterText.setTypeface(Typeface.DEFAULT);
             } else {
                 holder.statusBadge.setText("不变");
                 holder.statusBadge.setTextColor(getColor(R.color.muted));
                 Ui.bg(holder.statusBadge, getColor(R.color.surface2), 6);
+                holder.beforeText.setText("原：" + entry.before);
+                holder.afterText.setText("新：" + entry.after);
                 holder.afterText.setTextColor(getColor(R.color.muted));
                 holder.afterText.setTypeface(Typeface.DEFAULT);
             }

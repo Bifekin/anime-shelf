@@ -8,11 +8,39 @@ import android.widget.*;
 import java.util.*;
 
 public final class MetadataStatusActivity extends BaseGalleryActivity {
-    LinearLayout body;int page,generation;boolean loading,visible;
+    static final int PAGE_SIZE=100;
+    static final long POLL_INTERVAL_MS=900L;
+
+    ScrollView scroll;
+    LinearLayout body,rowsContainer,pagerBar;
+    TextView emptyNote,pageLabel;
+    Button previousBtn,nextBtn;
+    int page,progressGeneration,rowsGeneration;
+    boolean loadingProgress,loadingRows,visible,rowsLoaded;
     Button recovery,batchConflicts;TextView summary,runNote;ImageButton more;MetadataWriteBatch.Run run;long pending,conflicts;
-    String displayed="";final Handler handler=new Handler(Looper.getMainLooper());
-    final Runnable poll=()->load(false);
-    static final class Page {List<MetadataSave.Row> rows;long total,conflicts;MetadataWriteBatch.Run run;}
+    String progressKey="";
+    final List<RowSlot> rowSlots=new ArrayList<>();
+    int progressQueries,rowQueries,rowViewsCreated,rowViewsUpdated;
+    final Handler handler=new Handler(Looper.getMainLooper());
+    final Runnable poll=()->loadProgress(false);
+
+    static final class ProgressData {long total,conflicts;MetadataWriteBatch.Run run;}
+    static final class RowSlot {
+        long id;String name,status,error;
+        final LinearLayout itemView;
+        final TextView titleView,detailView;
+        final View dividerView;
+        RowSlot(LinearLayout itemView,TextView titleView,TextView detailView,View dividerView){
+            this.itemView=itemView;this.titleView=titleView;this.detailView=detailView;this.dividerView=dividerView;
+        }
+        boolean matches(MetadataSave.Row row){
+            return id==row.id
+                    &&Objects.equals(name,row.name)
+                    &&Objects.equals(status,row.status)
+                    &&Objects.equals(error,row.error);
+        }
+    }
+
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);page=saved==null?0:saved.getInt("page");
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
@@ -26,9 +54,26 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         batchConflicts.setOnClickListener(v->conflictMenu());
         heading.addView(batchConflicts);
         recovery=Ui.button(this,"任务操作");recovery.setOnClickListener(v->menu());heading.addView(recovery);root.addView(heading);SettingsUi.divider(root);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
+
+        scroll=new ScrollView(this);
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));
+        emptyNote=SettingsUi.note(this,"");
+        emptyNote.setVisibility(View.GONE);
+        body.addView(emptyNote);
+        rowsContainer=new LinearLayout(this);rowsContainer.setOrientation(LinearLayout.VERTICAL);
+        body.addView(rowsContainer);
+        pagerBar=new LinearLayout(this);pagerBar.setGravity(Gravity.CENTER_VERTICAL);pagerBar.setVisibility(View.GONE);
+        previousBtn=Ui.button(this,"上一页");nextBtn=Ui.button(this,"下一页");
+        pageLabel=Ui.muted(this,"第 1 页");pageLabel.setGravity(Gravity.CENTER);
+        pagerBar.addView(previousBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
+        pagerBar.addView(pageLabel,new LinearLayout.LayoutParams(0,-2,1));
+        pagerBar.addView(nextBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
+        previousBtn.setOnClickListener(v->{page--;rowsLoaded=false;loadRows(true);});
+        nextBtn.setOnClickListener(v->{page++;rowsLoaded=false;loadRows(true);});
+        body.addView(pagerBar);
+        scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
-    void confirmSave(){if(!loading)MetadataSave.confirm(this,run);}
+    void confirmSave(){if(!loadingProgress)MetadataSave.confirm(this,run);}
 
     private void conflictMenu(){
         ToolbarChoices.choose(this,batchConflicts,new String[]{"全部采用图库数据","全部采用外部 XMP"},-1,index->{
@@ -45,7 +90,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
 
     PopupMenu menu(){
         PopupMenu menu=new PopupMenu(this,more);boolean active=run!=null&&run.active(),running=MetadataWriteService.running;
-        menu.getMenu().add(0,0,0,"保存全部未保存改动").setEnabled(!loading&&!running&&!active);
+        menu.getMenu().add(0,0,0,"保存全部未保存改动").setEnabled(!loadingProgress&&!running&&!active);
         if(active){if(running)menu.getMenu().add(0,2,1,"安全暂停");else{menu.getMenu().add(0,1,1,"继续保存");menu.getMenu().add(0,3,2,"结束当前批次");}}
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 0:MetadataSave.show(this,this::reload);break;
@@ -69,27 +114,154 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         }runNote.setText(text);runNote.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
     }
     @Override protected void onResume(){super.onResume();visible=true;reload();}
-    @Override protected void onPause(){visible=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}
-    @Override protected void onFilesChanged(){generation++;loading=false;page=0;reload();}
+    @Override protected void onPause(){visible=false;progressGeneration++;rowsGeneration++;loadingProgress=false;loadingRows=false;handler.removeCallbacks(poll);super.onPause();}
+    @Override protected void onFilesChanged(){progressGeneration++;rowsGeneration++;loadingProgress=false;loadingRows=false;rowsLoaded=false;page=0;reload();}
     @Override protected void onSaveInstanceState(Bundle out){out.putInt("page",page);super.onSaveInstanceState(out);}
-    void reload(){load(true);}
-    void load(boolean force){
-        if(body==null||!visible||loading)return;loading=true;int token=++generation,requestedPage=page;handler.removeCallbacks(poll);
-        TaskUi.worker.execute(()->{try{
-            Page data=new Page();data.rows=MetadataSave.rows(this,requestedPage*100,101);data.run=new MetadataWriteBatch(this).latest();
-            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0)"+MetadataSave.PENDING_FROM,null)){q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);}
-            runOnUiThread(()->{if(!visible||token!=generation||isFinishing()||isDestroyed())return;loading=false;pending=data.total;conflicts=data.conflicts;run=data.run;renderRun();
-                StringBuilder signature=new StringBuilder(requestedPage+"|"+data.total);for(MetadataSave.Row row:data.rows)signature.append('|').append(row.id).append(':').append(row.name).append(':').append(row.status).append(':').append(row.error);
-                if(force||!displayed.equals(signature.toString())){displayed=signature.toString();renderRows(data.rows);}
-                if(MetadataWriteService.running||run!=null&&run.active())handler.postDelayed(poll,900);
-            });
-        }catch(Exception error){runOnUiThread(()->{if(!visible||token!=generation)return;loading=false;summary.setText("暂时无法读取保存状态");runNote.setText(SidecarManager.message(error));runNote.setVisibility(View.VISIBLE);});}});
+
+    void reload(){
+        loadProgress(true);
     }
+
+    /**
+     * Lightweight progress &amp; count refresh: queries only the latest batch record and aggregate
+     * pending/conflict counts. Detail rows are refreshed separately only when forced or when
+     * counts/batch progress actually changed, and periodic polling stops immediately once paused.
+     */
+    void loadProgress(boolean forceRows){
+        if(body==null||!visible||loadingProgress)return;
+        loadingProgress=true;
+        int token=++progressGeneration;
+        handler.removeCallbacks(poll);
+        TaskUi.worker.execute(()->{try{
+            ProgressData data=new ProgressData();
+            data.run=new MetadataWriteBatch(this).latest();
+            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0)"+MetadataSave.PENDING_FROM,null)){
+                q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);
+            }
+            runOnUiThread(()->{
+                if(!visible||token!=progressGeneration||isFinishing()||isDestroyed())return;
+                loadingProgress=false;
+                progressQueries++;
+                pending=data.total;conflicts=data.conflicts;run=data.run;
+                renderRun();
+                String nextKey=progressSignature(data);
+                boolean changed=!nextKey.equals(progressKey);
+                progressKey=nextKey;
+                if(forceRows||!rowsLoaded||changed)loadRows(forceRows);
+                if(MetadataWriteService.running)handler.postDelayed(poll,POLL_INTERVAL_MS);
+            });
+        }catch(Exception error){runOnUiThread(()->{
+            if(!visible||token!=progressGeneration)return;
+            loadingProgress=false;
+            summary.setText("暂时无法读取保存状态");
+            runNote.setText(SidecarManager.message(error));
+            runNote.setVisibility(View.VISIBLE);
+        });}});
+    }
+
+    private static String progressSignature(ProgressData data){
+        MetadataWriteBatch.Run r=data.run;
+        return data.total+"|"+data.conflicts+"|"+(r==null?"none":r.id+":"+r.status+":"+r.processed+":"+r.saved+":"+r.failed);
+    }
+
+    void loadRows(boolean force){
+        if(body==null||!visible)return;
+        if(loadingRows&&!force)return;
+        loadingRows=true;
+        int token=++rowsGeneration,requestedPage=page;
+        TaskUi.worker.execute(()->{try{
+            List<MetadataSave.Row> rows=MetadataSave.rows(this,requestedPage*PAGE_SIZE,PAGE_SIZE+1);
+            runOnUiThread(()->{
+                if(!visible||token!=rowsGeneration||isFinishing()||isDestroyed())return;
+                loadingRows=false;
+                rowsLoaded=true;
+                rowQueries++;
+                renderRows(rows);
+            });
+        }catch(Exception error){runOnUiThread(()->{
+            if(!visible||token!=rowsGeneration)return;
+            loadingRows=false;
+        });}});
+    }
+
+    static String stateLabel(String status){
+        return "CONFLICT".equals(status)?"需要核对"
+                :"FAILED".equals(status)?"保存失败"
+                :"WAITING_FILE".equals(status)?"等待文件任务"
+                :"等待保存";
+    }
+
     void renderRows(List<MetadataSave.Row> rows){
-        body.removeAllViews();if(rows.isEmpty())body.addView(SettingsUi.note(this,page==0?"图库中的新改动会显示在这里。":"本页已处理完，可返回上一页。"));
-        for(MetadataSave.Row row:rows.subList(0,Math.min(100,rows.size()))){String state="CONFLICT".equals(row.status)?"需要核对":"FAILED".equals(row.status)?"保存失败":"WAITING_FILE".equals(row.status)?"等待文件任务":"等待保存";
-            LinearLayout item=SettingsUi.row(this,row.name,state+" · "+row.error,()->new AlertDialog.Builder(this).setTitle(row.name).setMessage(state+"\n\n"+row.error).setPositiveButton("比较并处理",(d,n)->MetadataConflict.show(this,row.id,row.name,this::reload)).setNegativeButton("关闭",null).show());body.addView(item);SettingsUi.divider(body);
+        int visibleCount=Math.min(PAGE_SIZE,rows.size());
+        boolean hasNext=rows.size()>PAGE_SIZE;
+        if(visibleCount==0){
+            emptyNote.setText(page==0?"图库中的新改动会显示在这里。":"本页已处理完，可返回上一页。");
+            emptyNote.setVisibility(View.VISIBLE);
+        }else{
+            emptyNote.setVisibility(View.GONE);
         }
-        if(page>0||rows.size()>100){LinearLayout nav=new LinearLayout(this);nav.setGravity(Gravity.CENTER_VERTICAL);Button previous=Ui.button(this,"上一页"),next=Ui.button(this,"下一页");TextView current=Ui.muted(this,"第 "+(page+1)+" 页");current.setGravity(Gravity.CENTER);previous.setEnabled(page>0);next.setEnabled(rows.size()>100);nav.addView(previous,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));nav.addView(current,new LinearLayout.LayoutParams(0,-2,1));nav.addView(next,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));body.addView(nav);previous.setOnClickListener(v->{page--;reload();});next.setOnClickListener(v->{page++;reload();});}
+
+        // Update existing slots in-place when rows change; avoid body.removeAllViews() so scroll
+        // position stays stable while inspecting conflicts during large batches.
+        for(int i=0;i<visibleCount;i++){
+            MetadataSave.Row row=rows.get(i);
+            RowSlot slot;
+            if(i<rowSlots.size()){
+                slot=rowSlots.get(i);
+                if(slot.matches(row))continue;
+                bindSlot(slot,row);
+                rowViewsUpdated++;
+            }else{
+                slot=createSlot(row);
+                rowSlots.add(slot);
+                rowsContainer.addView(slot.itemView);
+                rowsContainer.addView(slot.dividerView);
+                rowViewsCreated++;
+            }
+        }
+        while(rowSlots.size()>visibleCount){
+            RowSlot removed=rowSlots.remove(rowSlots.size()-1);
+            rowsContainer.removeView(removed.dividerView);
+            rowsContainer.removeView(removed.itemView);
+        }
+
+        boolean showPager=page>0||hasNext;
+        pagerBar.setVisibility(showPager?View.VISIBLE:View.GONE);
+        if(showPager){
+            previousBtn.setEnabled(page>0);
+            nextBtn.setEnabled(hasNext);
+            pageLabel.setText("第 "+(page+1)+" 页");
+        }
+    }
+
+    private RowSlot createSlot(MetadataSave.Row row){
+        String state=stateLabel(row.status);
+        String hint=state+" · "+row.error;
+        LinearLayout item=SettingsUi.row(this,row.name,hint,()->openRowDialog(row.id,row.name,row.status,row.error));
+        TextView titleView=(TextView)item.getChildAt(0);
+        TextView detailView=(TextView)item.getChildAt(1);
+        View divider=new View(this);
+        divider.setBackgroundColor(getColor(R.color.line));
+        divider.setLayoutParams(new LinearLayout.LayoutParams(-1,Ui.dp(this,1)));
+        RowSlot slot=new RowSlot(item,titleView,detailView,divider);
+        slot.id=row.id;slot.name=row.name;slot.status=row.status;slot.error=row.error;
+        return slot;
+    }
+
+    private void bindSlot(RowSlot slot,MetadataSave.Row row){
+        String state=stateLabel(row.status);
+        String hint=state+" · "+row.error;
+        slot.id=row.id;slot.name=row.name;slot.status=row.status;slot.error=row.error;
+        slot.titleView.setText(row.name);
+        slot.detailView.setText(hint);
+        slot.itemView.setContentDescription(row.name+"，"+hint);
+        slot.itemView.setOnClickListener(v->openRowDialog(row.id,row.name,row.status,row.error));
+    }
+
+    private void openRowDialog(long id,String name,String status,String error){
+        String state=stateLabel(status);
+        new AlertDialog.Builder(this).setTitle(name).setMessage(state+"\n\n"+error)
+                .setPositiveButton("比较并处理",(d,n)->MetadataConflict.show(this,id,name,this::reload))
+                .setNegativeButton("关闭",null).show();
     }
 }

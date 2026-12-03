@@ -180,6 +180,18 @@
     <string name="image_search_open_gallery_empty">No matching images to browse</string>
     <string name="image_search_tap_to_open">Tap either image to view full screen</string>
     <string name="image_search_query_not_in_library">Query image is outside the library</string>
+    <string name="image_search_empty_library">No searchable images in library</string>
+    <string name="image_search_empty_index_incomplete">Index incomplete · Tap More options → Complete index</string>
+    <string name="image_search_empty_indexing">Completing index… results will refresh automatically</string>
+    <string name="image_search_empty_lower_similarity">No matches at current similarity · Lower it in More options → Set similarity</string>
+    <string name="image_search_empty_no_match">No similar images</string>
+    <string name="image_search_empty_no_copies">No confirmed same-image versions found</string>
+    <string name="image_search_partial_exact_hint">Exact copy matched · Tap More options → Complete index for more similar images</string>
+    <string name="rename_preview_filter_changed">Will change %1$d</string>
+    <string name="rename_preview_filter_unchanged">Unchanged %1$d</string>
+    <string name="rename_preview_filter_all">All %1$d</string>
+    <string name="rename_preview_empty_changed">No files will be renamed with the current rule</string>
+    <string name="rename_preview_empty_unchanged">All selected files will be renamed</string>
 
     <!-- Wave 7 commercial polish -->
     <string name="action_undo">Undo</string>

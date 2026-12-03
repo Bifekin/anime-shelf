@@ -247,4 +247,136 @@ public class MediaRecyclerViewTest {
         assertFalse(grid.hasPrefix());
         assertEquals(0, grid.prefixCount());
     }
+
+    @Test
+    public void pureAppendUsesFastPathAndOnlyNotifiesInsertedAndAffectedHeader() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerAdapter adapter = new MediaRecyclerAdapter(context);
+
+        List<Models.MediaItem> page1 = sampleItems(10); // 3 days: 4 + 4 + 2 (last day has 2)
+        List<MediaRecyclerAdapter.Entry> entries1 = MediaRecyclerAdapter.buildEntries(
+                page1, 3, "day", "modified", 1, Collections.emptyMap(), TimeZone.getTimeZone("UTC"));
+        adapter.submitList(entries1);
+        int oldSize = entries1.size();
+        int lastHeaderPos = -1;
+        for (int i = entries1.size() - 1; i >= 0; i--) {
+            if (entries1.get(i).header) {
+                lastHeaderPos = i;
+                break;
+            }
+        }
+        assertTrue(lastHeaderPos >= 0);
+        assertEquals(2, entries1.get(lastHeaderPos).count);
+
+        List<int[]> inserted = new ArrayList<>();
+        List<int[]> changed = new ArrayList<>();
+        List<int[]> removed = new ArrayList<>();
+        List<int[]> moved = new ArrayList<>();
+        adapter.registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver() {
+            @Override public void onItemRangeInserted(int positionStart, int itemCount) {
+                inserted.add(new int[]{positionStart, itemCount});
+            }
+            @Override public void onItemRangeChanged(int positionStart, int itemCount, Object payload) {
+                changed.add(new int[]{positionStart, itemCount});
+            }
+            @Override public void onItemRangeRemoved(int positionStart, int itemCount) {
+                removed.add(new int[]{positionStart, itemCount});
+            }
+            @Override public void onItemRangeMoved(int fromPosition, int toPosition, int itemCount) {
+                moved.add(new int[]{fromPosition, toPosition, itemCount});
+            }
+        });
+
+        // Append 6 more items: 2 continue the trailing day group (count 2 -> 4) and 4 form a new day group
+        List<Models.MediaItem> page2 = sampleItems(16);
+        List<MediaRecyclerAdapter.Entry> entries2 = MediaRecyclerAdapter.buildEntries(
+                page2, 3, "day", "modified", 1, Collections.emptyMap(), TimeZone.getTimeZone("UTC"));
+        adapter.submitList(entries2);
+
+        assertTrue("Pure pagination append must use fast path", adapter.lastSubmitUsedFastPath());
+        assertTrue("Pure append must not dispatch removals", removed.isEmpty());
+        assertTrue("Pure append must not dispatch moves", moved.isEmpty());
+        assertEquals("Only the affected trailing group header should be notified changed", 1, changed.size());
+        assertEquals(lastHeaderPos, changed.get(0)[0]);
+        assertEquals(1, changed.get(0)[1]);
+        assertEquals(4, adapter.getItem(lastHeaderPos).count);
+        assertEquals(1, inserted.size());
+        assertEquals(oldSize, inserted.get(0)[0]);
+        assertEquals(entries2.size() - oldSize, inserted.get(0)[1]);
+    }
+
+    @Test
+    public void deepScrollAppendPreservesScrollPositionGroupCountsAndMultiSelection() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerView grid = new MediaRecyclerView(context);
+        MediaAdapter bridge = new MediaAdapter(context);
+        grid.setMediaAdapter(bridge);
+        grid.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY));
+        grid.layout(0, 0, 1080, 1920);
+
+        List<Models.MediaItem> fiveThousand = sampleItems(5000);
+        bridge.setItems(fiveThousand);
+        grid.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY));
+        grid.layout(0, 0, 1080, 1920);
+
+        // Deep scroll & enable multi-selection on visible items
+        grid.scrollToPosition(1200);
+        grid.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY));
+        grid.layout(0, 0, 1080, 1920);
+        long[] anchorBefore = grid.scrollAnchor();
+        assertNotNull(anchorBefore);
+
+        bridge.setSelectionMode(true);
+        bridge.toggle(fiveThousand.get(0).id);
+        bridge.toggle(fiveThousand.get(1000).id);
+        bridge.toggle(fiveThousand.get(4999).id);
+        Set<Long> expectedSelected = new LinkedHashSet<>(bridge.getSelected());
+
+        // Append one more page (240 items) via MediaAdapter.append (same path as PagedGrid)
+        List<Models.MediaItem> all5240 = sampleItems(5240);
+        List<Models.MediaItem> nextPage = all5240.subList(5000, 5240);
+        bridge.append(nextPage);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+        MediaRecyclerAdapter adapter = grid.recyclerAdapter();
+        assertTrue("Appending page at 5k items must use fast append path", adapter.lastSubmitUsedFastPath());
+        assertEquals(5240, bridge.getCount());
+        assertTrue("Multi-select mode must remain active after append", bridge.isSelectionMode());
+        assertEquals("Selected IDs must survive append", expectedSelected, bridge.getSelected());
+        long[] anchorAfter = grid.scrollAnchor();
+        assertNotNull(anchorAfter);
+        assertEquals("Scroll anchor item ID must stay stable across append", anchorBefore[0], anchorAfter[0]);
+    }
+
+    @Test
+    public void sortOrGroupingChangeFallsBackToFullDiff() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerAdapter adapter = new MediaRecyclerAdapter(context);
+        List<Models.MediaItem> items = sampleItems(20);
+        List<MediaRecyclerAdapter.Entry> byDay = MediaRecyclerAdapter.buildEntries(
+                items, 3, "day", "modified", 1, Collections.emptyMap(), TimeZone.getTimeZone("UTC"));
+        adapter.submitList(byDay);
+
+        // Switch grouping from day -> none
+        List<MediaRecyclerAdapter.Entry> flat = MediaRecyclerAdapter.buildEntries(
+                items, 3, "none", "modified", 1, Collections.emptyMap(), TimeZone.getTimeZone("UTC"));
+        adapter.submitList(flat);
+        assertFalse("Grouping change must fall back to full DiffUtil", adapter.lastSubmitUsedFastPath());
+        assertEquals(20, adapter.getItemCount());
+
+        // Reverse sort order
+        List<Models.MediaItem> reversed = new ArrayList<>(items);
+        Collections.reverse(reversed);
+        List<MediaRecyclerAdapter.Entry> reversedEntries = MediaRecyclerAdapter.buildEntries(
+                reversed, 3, "none", "modified", 1, Collections.emptyMap(), TimeZone.getTimeZone("UTC"));
+        adapter.submitList(reversedEntries);
+        assertFalse("Sort order change must fall back to full DiffUtil", adapter.lastSubmitUsedFastPath());
+        assertEquals(reversed.get(0).id, adapter.getItem(0).media.id);
+    }
 }

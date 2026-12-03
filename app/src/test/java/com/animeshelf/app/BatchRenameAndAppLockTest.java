@@ -195,4 +195,107 @@ public class BatchRenameAndAppLockTest {
             }
         }
     }
+
+    @Test
+    public void renamePreviewDefaultsToChangedItemsSupportsFilteringHighlightsDiffAndDisablesZeroChange() throws Exception {
+        LibraryDatabaseTest fixture = new LibraryDatabaseTest();
+        fixture.setup();
+        java.util.List<Long> ids = new java.util.ArrayList<>(100);
+        for (int i = 1; i <= 100; i++) {
+            boolean willChange = (i == 12 || i == 47 || i == 89);
+            String name = willChange
+                    ? String.format("commission_2026_very_long_series_title_draft_%03d.png", i)
+                    : String.format("commission_2026_very_long_series_title_clean_%03d.png", i);
+            ids.add(fixture.media(name).id);
+        }
+        RenameSpec spec = new RenameSpec();
+        spec.pattern = "{name}";
+        spec.find = "_draft_";
+        spec.replace = "_final_";
+        com.animeshelf.app.rename.RenamePlan plan = com.animeshelf.app.rename.RenamePlan.preview(context, ids, spec);
+
+        Intent intent = new Intent(context, BatchRenameActivity.class)
+                .putExtra("selection", SelectionStore.save(context, ids));
+        try (ActivityController<BatchRenameActivity> host = Robolectric.buildActivity(BatchRenameActivity.class, intent).setup()) {
+            BatchRenameActivity activity = host.get();
+            SettingsLayoutTest.settle();
+
+            android.app.AlertDialog dialog = activity.showPreviewDialog(plan);
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+            android.view.View decor = dialog.getWindow().getDecorView();
+
+            android.widget.ListView list = findListView(decor);
+            assertNotNull(list);
+            assertEquals("Preview must default to showing only the 3 changed items", 3, list.getAdapter().getCount());
+
+            // Verify original indices (#12, #47, #89) and highlighted diff spans on long filenames
+            android.view.View firstRow = list.getAdapter().getView(0, null, list);
+            assertNotNull(ActivitySmokeTest.text(firstRow, "#12"));
+            android.widget.TextView afterTv = findTextContaining(firstRow, "新：");
+            assertNotNull(afterTv);
+            assertTrue("Changed filename must highlight differing segment with spans",
+                    afterTv.getText() instanceof android.text.Spanned);
+            android.text.Spanned spanned = (android.text.Spanned) afterTv.getText();
+            android.text.style.BackgroundColorSpan[] bgSpans = spanned.getSpans(0, spanned.length(), android.text.style.BackgroundColorSpan.class);
+            assertEquals(1, bgSpans.length);
+            assertEquals("final", spanned.subSequence(spanned.getSpanStart(bgSpans[0]), spanned.getSpanEnd(bgSpans[0])).toString());
+
+            // Confirm button must be enabled when changedCount > 0
+            assertTrue(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled());
+
+            // Switching to "全部 100" reveals all 100 items
+            android.view.View allChip = ActivitySmokeTest.text(decor, "全部 100");
+            assertNotNull(allChip);
+            allChip.performClick();
+            assertEquals(100, list.getAdapter().getCount());
+
+            // Switching to "不变 97" shows the 97 unchanged items
+            android.view.View unchangedChip = ActivitySmokeTest.text(decor, "不变 97");
+            assertNotNull(unchangedChip);
+            unchangedChip.performClick();
+            assertEquals(97, list.getAdapter().getCount());
+            dialog.dismiss();
+
+            // Zero-change plan must disable the confirm button
+            RenameSpec noOpSpec = new RenameSpec();
+            noOpSpec.pattern = "{name}";
+            noOpSpec.find = "NON_EXISTENT_TOKEN";
+            noOpSpec.replace = "X";
+            com.animeshelf.app.rename.RenamePlan zeroPlan = com.animeshelf.app.rename.RenamePlan.preview(context, ids.subList(0, 10), noOpSpec);
+            android.app.AlertDialog zeroDialog = activity.showPreviewDialog(zeroPlan);
+            assertFalse("Confirm button must be disabled when changed count is zero",
+                    zeroDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled());
+            android.view.View zeroDecor = zeroDialog.getWindow().getDecorView();
+            assertNotNull(ActivitySmokeTest.text(zeroDecor, "当前规则下没有需要修改的文件"));
+            zeroDialog.dismiss();
+        }
+    }
+
+    private static android.widget.ListView findListView(android.view.View root) {
+        if (root instanceof android.widget.ListView) return (android.widget.ListView) root;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.ListView found = findListView(g.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static android.widget.TextView findTextContaining(android.view.View root, String token) {
+        if (root instanceof android.widget.TextView) {
+            CharSequence text = ((android.widget.TextView) root).getText();
+            if (text != null && text.toString().contains(token)) return (android.widget.TextView) root;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.TextView found = findTextContaining(g.getChildAt(i), token);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
 }

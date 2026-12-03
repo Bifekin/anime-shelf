@@ -104,38 +104,44 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
         @Override
         public boolean areItemsTheSame(int oldItemPosition, int newItemPosition) {
-            Entry a = oldList.get(oldItemPosition);
-            Entry b = newList.get(newItemPosition);
-            if (a.isPrefix() || b.isPrefix()) {
-                return a.isPrefix() && b.isPrefix() && a.prefixIndex == b.prefixIndex;
-            }
-            if (a.header != b.header) return false;
-            if (a.header) return Objects.equals(a.key, b.key);
-            return a.media.id == b.media.id;
+            return areEntriesSameItem(oldList.get(oldItemPosition), newList.get(newItemPosition));
         }
 
         @Override
         public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
-            Entry a = oldList.get(oldItemPosition);
-            Entry b = newList.get(newItemPosition);
-            if (a.isPrefix()) {
-                return a.prefixIndex == b.prefixIndex && a.prefixToken == b.prefixToken;
-            }
-            if (a.header) {
-                return a.count == b.count && Objects.equals(a.label, b.label);
-            }
-            Models.MediaItem x = a.media, y = b.media;
-            return a.mediaIndex == b.mediaIndex
-                    && x.dateModified == y.dateModified
-                    && x.size == y.size
-                    && x.rating == y.rating
-                    && x.favorite == y.favorite
-                    && x.hasTags == y.hasTags
-                    && x.metadataPending == y.metadataPending
-                    && x.offline == y.offline
-                    && Objects.equals(x.name, y.name)
-                    && Objects.equals(x.uri, y.uri);
+            return areEntriesSameContent(oldList.get(oldItemPosition), newList.get(newItemPosition));
         }
+    }
+
+    static boolean areEntriesSameItem(Entry a, Entry b) {
+        if (a == b) return true;
+        if (a.isPrefix() || b.isPrefix()) {
+            return a.isPrefix() && b.isPrefix() && a.prefixIndex == b.prefixIndex;
+        }
+        if (a.header != b.header) return false;
+        if (a.header) return Objects.equals(a.key, b.key);
+        return a.media.id == b.media.id;
+    }
+
+    static boolean areEntriesSameContent(Entry a, Entry b) {
+        if (a == b) return true;
+        if (a.isPrefix()) {
+            return a.prefixIndex == b.prefixIndex && a.prefixToken == b.prefixToken;
+        }
+        if (a.header) {
+            return a.count == b.count && Objects.equals(a.label, b.label);
+        }
+        Models.MediaItem x = a.media, y = b.media;
+        return a.mediaIndex == b.mediaIndex
+                && x.dateModified == y.dateModified
+                && x.size == y.size
+                && x.rating == y.rating
+                && x.favorite == y.favorite
+                && x.hasTags == y.hasTags
+                && x.metadataPending == y.metadataPending
+                && x.offline == y.offline
+                && Objects.equals(x.name, y.name)
+                && Objects.equals(x.uri, y.uri);
     }
 
     private final ThumbnailLoader loader;
@@ -155,6 +161,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean showShortPaths;
     private String layoutMode = MediaRecyclerView.LAYOUT_GRID;
     private int cellSide = 320;
+    private boolean lastSubmitFastPath;
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
     private BiConsumer<String, View> onGroupLongClick;
@@ -236,26 +243,74 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
     }
 
+    public boolean lastSubmitUsedFastPath() {
+        return lastSubmitFastPath;
+    }
+
     public void submitList(List<Entry> next) {
         List<Entry> old = this.entries;
         List<Entry> updated = (next == null || next.isEmpty())
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(next));
-        if (old.isEmpty() && updated.isEmpty()) return;
+        if (old.isEmpty() && updated.isEmpty()) {
+            lastSubmitFastPath = true;
+            return;
+        }
         if (old.isEmpty()) {
+            lastSubmitFastPath = true;
             this.entries = updated;
             notifyItemRangeInserted(0, updated.size());
             return;
         }
         if (updated.isEmpty()) {
+            lastSubmitFastPath = true;
             int oldSize = old.size();
             this.entries = updated;
             notifyItemRangeRemoved(0, oldSize);
             return;
         }
+        if (tryFastAppendOrHeaderUpdate(old, updated)) {
+            lastSubmitFastPath = true;
+            return;
+        }
+        lastSubmitFastPath = false;
         DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new EntryDiffCallback(old, updated), true);
         this.entries = updated;
         diff.dispatchUpdatesTo(this);
+    }
+
+    /**
+     * Fast path for pagination appends (and identical-list refreshes): avoids full Myers DiffUtil
+     * when the existing prefix [0, oldSize) preserves exact item identity and only group headers
+     * (e.g. expanded count/label on the trailing group) and/or newly appended tail rows changed.
+     * Any sort change, grouping change, deletion, or mid-list mutation aborts immediately in O(1)
+     * at the first mismatch and falls back to full DiffUtil.
+     */
+    private boolean tryFastAppendOrHeaderUpdate(List<Entry> old, List<Entry> updated) {
+        int oldSize = old.size();
+        int newSize = updated.size();
+        if (newSize < oldSize) return false;
+        List<Integer> changedHeaders = null;
+        for (int i = 0; i < oldSize; i++) {
+            Entry a = old.get(i);
+            Entry b = updated.get(i);
+            if (!areEntriesSameItem(a, b)) return false;
+            if (!areEntriesSameContent(a, b)) {
+                if (!a.header || !b.header) return false;
+                if (changedHeaders == null) changedHeaders = new ArrayList<>(2);
+                changedHeaders.add(i);
+            }
+        }
+        this.entries = updated;
+        if (changedHeaders != null) {
+            for (int pos : changedHeaders) {
+                notifyItemChanged(pos);
+            }
+        }
+        if (newSize > oldSize) {
+            notifyItemRangeInserted(oldSize, newSize - oldSize);
+        }
+        return true;
     }
 
     public void setCellSide(int sidePx) {
