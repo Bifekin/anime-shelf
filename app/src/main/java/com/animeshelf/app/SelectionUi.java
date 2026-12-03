@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
+import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -8,7 +9,16 @@ import java.util.*;
 final class SelectionUi {
     static void count(TextView title,int selected,int total){title.setText(selected+"/"+total);title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或清空选择");}
     static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
-        LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);row.setBackgroundColor(a.getColor(R.color.toolbar));row.setTag(ids);
+        LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        GradientDrawable capsule=new GradientDrawable();
+        capsule.setColor(a.getColor(R.color.toolbar));
+        capsule.setCornerRadius(Ui.dp(a,26));
+        capsule.setStroke(Ui.dp(a,1),0x33ffffff);
+        row.setBackground(capsule);
+        row.setElevation(Ui.dp(a,8));
+        row.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        row.setClipToOutline(true);
+        row.setTag(ids);
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
         String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
         for(int i=0;i<keys.length;i++){final int n=i;ViewerButton button=button(a,icons[i],labels[i]);button.setId(keys[i]);row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));

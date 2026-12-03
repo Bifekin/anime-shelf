@@ -1,0 +1,346 @@
+package com.animeshelf.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.Switch;
+import android.widget.TextView;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.grid.MediaRecyclerAdapter;
+import com.animeshelf.app.grid.MediaRecyclerView;
+import java.lang.reflect.Field;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowPopupMenu;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "zh-rCN-w360dp-h800dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class InteractionEnhancementsTest {
+    private Context context;
+    private AppDatabase db;
+    private long day1a, day1b, day2a;
+
+    @Before
+    public void setup() throws Exception {
+        new ActivitySmokeTest().setup();
+        context = RuntimeEnvironment.getApplication();
+        db = AppDatabase.get(context);
+        context.getSharedPreferences("display", 0).edit().clear().apply();
+
+        long day1 = 1710000000000L; // 2024-03-09
+        long day2 = day1 + 86_400_000L * 2; // 2024-03-11
+        day1a = insertMedia("a1.jpg", day1);
+        day1b = insertMedia("a2.jpg", day1 + 1000L);
+        day2a = insertMedia("b1.jpg", day2);
+    }
+
+    private long insertMedia(String name, long modified) {
+        Models.MediaItem m = new Models.MediaItem();
+        m.name = name;
+        m.uri = "content://enhance/" + name;
+        m.relativePath = "Pictures/Test/";
+        m.dateModified = modified;
+        m.size = 4096;
+        return db.upsertMedia(m);
+    }
+
+    private static Object field(Object owner, String name) throws Exception {
+        Field f = owner.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(owner);
+    }
+
+    private static void drain(PagedGrid pager) throws Exception {
+        for (int i = 0; i < 3; i++) {
+            pager.worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    private static void settle() {
+        for (int i = 0; i < 4; i++) {
+            ActivitySmokeTest.drain();
+        }
+    }
+
+    private static boolean containsEditText(View root) {
+        if (root instanceof EditText) return true;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (containsEditText(g.getChildAt(i))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsExactText(View root, String text) {
+        if (root instanceof TextView && text.contentEquals(((TextView) root).getText())) return true;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (containsExactText(g.getChildAt(i), text)) return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void floatingCapsuleAndResponsiveBottomNavScrollAndSelectionSwap() throws Exception {
+        // Seed enough items so photosGrid is scrollable
+        for (int i = 0; i < 40; i++) {
+            insertMedia("extra_" + i + ".jpg", 1700000000000L + i * 1000L);
+        }
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                MainActivity.class, new Intent(context, MainActivity.class).putExtra("section", 0)).setup()) {
+            MainActivity activity = host.get();
+            PagedGrid pager = (PagedGrid) field(activity, "photosPager");
+            MediaAdapter adapter = (MediaAdapter) field(activity, "photosAdapter");
+            MediaRecyclerView grid = (MediaRecyclerView) field(activity, "photosGrid");
+            LinearLayout selectionBar = (LinearLayout) field(activity, "selectionBar");
+            View bottomNavContainer = activity.findViewById(R.id.bottomNavContainer);
+            drain(pager);
+
+            // Floating rounded capsule style verified
+            assertTrue("Selection bar should use rounded capsule GradientDrawable",
+                    selectionBar.getBackground() instanceof GradientDrawable);
+            assertTrue("Selection bar should have floating elevation", selectionBar.getElevation() > 0f);
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, selectionBar.getLayoutParams().width);
+
+            // Default entry: bottom nav visible
+            assertFalse(activity.isBottomNavAutoHidden());
+            assertEquals(0f, bottomNavContainer.getTranslationY(), 0.01f);
+
+            // Finger-linked 1:1 tracking during DRAGGING
+            List<RecyclerView.OnScrollListener> listeners =
+                    org.robolectric.util.ReflectionHelpers.getField(grid, "mScrollListeners");
+            assertNotNull(listeners);
+            assertFalse(listeners.isEmpty());
+            java.util.function.IntConsumer dispatchState = state -> {
+                for (RecyclerView.OnScrollListener l : listeners) l.onScrollStateChanged(grid, state);
+            };
+            java.util.function.IntConsumer dispatchDy = dy -> {
+                for (RecyclerView.OnScrollListener l : listeners) l.onScrolled(grid, 0, dy);
+            };
+
+            dispatchState.accept(RecyclerView.SCROLL_STATE_DRAGGING);
+            dispatchDy.accept(24);
+            assertEquals(24f, bottomNavContainer.getTranslationY(), 0.5f);
+            dispatchDy.accept(-10);
+            assertEquals(14f, bottomNavContainer.getTranslationY(), 0.5f);
+
+            // Immediate scroll-down hide & scroll-up reveal
+            dispatchState.accept(RecyclerView.SCROLL_STATE_IDLE);
+            dispatchDy.accept(20);
+            assertTrue("Scrolling down should immediately hide bottom nav", activity.isBottomNavAutoHidden());
+            dispatchDy.accept(-20);
+            assertFalse("Scrolling up should immediately reveal bottom nav", activity.isBottomNavAutoHidden());
+
+            // Multi-select swaps bottom nav out for floating capsule, and exiting keeps bottom nav hidden
+            adapter.setSelectionMode(true);
+            adapter.toggle(day1a);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "updateSelectionBar");
+            assertTrue("Entering multi-select should hide bottom nav", activity.isBottomNavAutoHidden());
+            assertEquals(View.VISIBLE, selectionBar.getVisibility());
+
+            adapter.setSelectionMode(false);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity, "updateSelectionBar");
+            assertTrue("Exiting multi-select should keep bottom nav hidden until scroll up",
+                    activity.isBottomNavAutoHidden());
+
+            // Scrolling up after exiting multi-select reveals bottom nav again
+            dispatchDy.accept(-20);
+            assertFalse("Scrolling up after exiting multi-select reveals bottom nav",
+                    activity.isBottomNavAutoHidden());
+        }
+    }
+
+    @Test
+    public void groupHeaderVisibilityToggleAndLongPressSelectAllGroup() throws Exception {
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                MainActivity.class, new Intent(context, MainActivity.class).putExtra("section", 0)).setup()) {
+            MainActivity activity = host.get();
+            PagedGrid pager = (PagedGrid) field(activity, "photosPager");
+            MediaAdapter adapter = (MediaAdapter) field(activity, "photosAdapter");
+            MediaRecyclerView grid = (MediaRecyclerView) field(activity, "photosGrid");
+            drain(pager);
+
+            // Default: group headers shown (2 distinct dates => 2 headers)
+            List<MediaRecyclerAdapter.Entry> entries = grid.recyclerAdapter().getCurrentList();
+            List<MediaRecyclerAdapter.Entry> headers = new ArrayList<>();
+            for (MediaRecyclerAdapter.Entry e : entries) {
+                if (e.header) headers.add(e);
+            }
+            assertEquals(2, headers.size());
+
+            // Simulate long-press on the day1 header (which has 2 items: day1a and day1b)
+            MediaRecyclerAdapter.Entry day1Header = headers.get(1);
+            assertEquals(2, day1Header.count);
+            MediaGroupHeader dummyHeader = new MediaGroupHeader(activity);
+            @SuppressWarnings("unchecked")
+            java.util.function.BiConsumer<String, View> groupListener =
+                    (java.util.function.BiConsumer<String, View>) org.robolectric.util.ReflectionHelpers.getField(
+                            grid.recyclerAdapter(), "onGroupLongClick");
+            assertNotNull("Normal media grid must wire group long-press listener", groupListener);
+            groupListener.accept(day1Header.key, dummyHeader);
+            drain(pager);
+
+            assertTrue("Long-pressing group header should enter multi-select mode", adapter.isSelectionMode());
+            assertEquals(2, adapter.getSelected().size());
+            assertTrue(adapter.getSelected().contains(day1a));
+            assertTrue(adapter.getSelected().contains(day1b));
+            assertFalse(adapter.getSelected().contains(day2a));
+
+            // Now turn OFF showMediaGroupHeaders in prefs and resume -> headers disappear, flat continuous sort
+            host.pause();
+            context.getSharedPreferences("display", 0).edit().putBoolean("showMediaGroupHeaders", false).apply();
+            host.resume();
+            drain(pager);
+
+            List<MediaRecyclerAdapter.Entry> flatEntries = grid.recyclerAdapter().getCurrentList();
+            for (MediaRecyclerAdapter.Entry e : flatEntries) {
+                assertFalse("Group headers must be hidden when showMediaGroupHeaders is false", e.header);
+            }
+            assertEquals(3, flatEntries.size());
+            // Default modified DESC order: day2a, day1b, day1a
+            assertEquals(day2a, flatEntries.get(0).media.id);
+            assertEquals(day1b, flatEntries.get(1).media.id);
+            assertEquals(day1a, flatEntries.get(2).media.id);
+        }
+    }
+
+    @Test
+    public void viewerTagSheetSpaceMaximizedLayoutGroupMemoryAndContinuousAutoAdvance() throws Exception {
+        long t1 = db.createTag("白发");
+        long t2 = db.createTag("双马尾");
+        long t3 = db.createTag("风景");
+        TagColors.save(db, t1, 0xff5eafe8);
+        TagColors.save(db, t2, 0xffdf748c);
+        TagGroups groups = new TagGroups(db);
+        long gCharacter = groups.create("角色特征");
+        long gScene = groups.create("场景");
+        groups.add(gCharacter, t1);
+        groups.add(gCharacter, t2);
+        groups.add(gScene, t3);
+
+        try (ActivityController<ViewerActivity> host = Robolectric.buildActivity(
+                ViewerActivity.class,
+                new Intent(context, ViewerActivity.class).putExtra("ids", new long[]{day1a, day1b, day2a})).setup()) {
+            settle();
+            ViewerActivity viewer = host.get();
+            viewer.openQuickTagSheet();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            View overlay = viewer.findViewById(R.id.tagSheetOverlay);
+            assertNotNull("ViewerTagSheet overlay should be attached", overlay);
+            // Strictly NO search EditText, NO "快速打标" title text
+            assertFalse("ViewerTagSheet must NOT contain a search box", containsEditText(overlay));
+            assertFalse("ViewerTagSheet must NOT contain redundant 快速打标 title",
+                    containsExactText(overlay, "快速打标"));
+
+            // Row 1: x / y + auto-advance switch + full editor button
+            TextView counter = viewer.findViewById(R.id.tagSheetCounter);
+            Switch autoAdvance = viewer.findViewById(R.id.tagSheetAutoAdvance);
+            TextView fullEdit = viewer.findViewById(R.id.tagSheetFullEditor);
+            assertEquals("1 / 3", counter.getText().toString());
+            assertFalse(autoAdvance.isChecked());
+            assertEquals("完整编辑", fullEdit.getText().toString());
+
+            // Row 2: Group selector + Prev/Next
+            TextView groupSelector = viewer.findViewById(R.id.tagSheetGroupSelector);
+            TextView prevBtn = viewer.findViewById(R.id.tagSheetPrev);
+            TextView nextBtn = viewer.findViewById(R.id.tagSheetNext);
+            assertFalse(prevBtn.isEnabled());
+            assertTrue(nextBtn.isEnabled());
+
+            // Switch group to "场景" and verify memory + chip update
+            groupSelector.performClick();
+            PopupMenu groupMenu = ShadowPopupMenu.getLatestPopupMenu();
+            assertNotNull(groupMenu);
+            assertEquals(3, groupMenu.getMenu().size()); // 场景, 角色特征, 全部标签
+            int sceneIdx = -1;
+            int charIdx = -1;
+            for (int i = 0; i < groupMenu.getMenu().size(); i++) {
+                String title = groupMenu.getMenu().getItem(i).getTitle().toString();
+                if ("场景".equals(title)) sceneIdx = i;
+                if ("角色特征".equals(title)) charIdx = i;
+            }
+            assertTrue(sceneIdx >= 0 && charIdx >= 0);
+            groupMenu.getMenu().performIdentifierAction(sceneIdx, 0);
+            assertEquals(gScene, context.getSharedPreferences("display", 0)
+                    .getLong(ViewerTagSheet.PREF_SELECTED_GROUP, -99));
+            ViewGroup chips = viewer.findViewById(R.id.tagSheetChips);
+            assertEquals(1, chips.getChildCount());
+            assertTrue(((TextView) chips.getChildAt(0)).getText().toString().contains("风景"));
+
+            // Switch to "角色特征"
+            groupSelector.performClick();
+            ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(charIdx, 0);
+            assertEquals(2, chips.getChildCount());
+
+            // Tap first chip (auto-advance OFF): saves immediately to DB and stays on image 1
+            TextView chip1 = (TextView) chips.getChildAt(0);
+            long chip1TagId = (Long) chip1.getTag();
+            chip1.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(chip1.isSelected());
+            assertTrue(chip1.getText().toString().startsWith("✓ "));
+            assertEquals(1, db.getTagsForMedia(day1a).size());
+            assertEquals(chip1TagId, db.getTagsForMedia(day1a).get(0).id);
+            assertEquals("1 / 3", counter.getText().toString());
+
+            // Click Next button: smoothly switches to image 2 while keeping sheet open
+            nextBtn.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350));
+            assertNotNull("Sheet must stay open when navigating", viewer.findViewById(R.id.tagSheetOverlay));
+            assertEquals("2 / 3", counter.getText().toString());
+            assertTrue(prevBtn.isEnabled());
+            assertFalse("Image 2 does not have tag yet", chip1.isSelected());
+
+            // Enable auto-advance switch (persists to shared pref with ToolsActivity)
+            autoAdvance.performClick();
+            assertTrue(context.getSharedPreferences("display", 0)
+                    .getBoolean(ViewerTagSheet.PREF_AUTO_ADVANCE, false));
+
+            // Tap chip on image 2 -> immediately saves AND auto-advances to image 3 without closing sheet!
+            chip1.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+            assertEquals(1, db.getTagsForMedia(day1b).size());
+            assertNotNull("Sheet must stay open after auto-advance", viewer.findViewById(R.id.tagSheetOverlay));
+            assertEquals("3 / 3", counter.getText().toString());
+            assertFalse("Next button disabled on last image", nextBtn.isEnabled());
+
+            // Clicking Full edit opens TagEditorActivity
+            fullEdit.performClick();
+            Intent started = Shadows.shadowOf(viewer).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(TagEditorActivity.class.getName(), started.getComponent().getClassName());
+
+            // Pressing back dismisses sheet without finishing ViewerActivity
+            viewer.onBackPressed();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250));
+            assertNull(viewer.findViewById(R.id.tagSheetOverlay));
+            assertFalse(viewer.isFinishing());
+        }
+    }
+}

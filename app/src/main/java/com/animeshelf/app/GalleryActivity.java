@@ -52,6 +52,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private boolean loadingFolder;
     private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
+    private boolean lastShowGroupHeaders=true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -124,17 +125,25 @@ public class GalleryActivity extends BaseGalleryActivity {
             updateSelection();
         });
 
-        selectionBar.removeAllViews();selectionBar.setPadding(0,0,0,0);selectionBar.addView(SelectionUi.bar(this,()->adapter.getSelectedList(),()->pager.query,this::load),new LinearLayout.LayoutParams(-1,-2));
+        selectionBar.removeAllViews();selectionBar.setPadding(0,0,0,0);selectionBar.setBackground(null);selectionBar.addView(SelectionUi.bar(this,()->adapter.getSelectedList(),()->pager.query,this::load),new LinearLayout.LayoutParams(-2,-2));
         selectionTop=SelectionUi.top(this,()->adapter.getSelectedList(),()->pager.query,"trash".equals(filter));((ViewGroup)title.getParent()).addView(selectionTop);
         title.setOnClickListener(v->{if(adapter.isSelectionMode()&&pager!=null)pager.toggleAll();});
         nestedFolder="folder".equals(mode)&&getIntent().getBooleanExtra(NESTED_FOLDER,
                 getIntent().getBooleanExtra("disableCategoryCover",false));
-        if(nestedFolder){breadcrumb=new FolderBreadcrumb(this,this::navigateFolder);if(savedInstanceState!=null){java.util.ArrayList<String> trail=savedInstanceState.getStringArrayList("folderTrail");if(trail!=null)breadcrumb.trail.addAll(trail);}LinearLayout root=(LinearLayout)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);root.addView(breadcrumb,root.indexOfChild(selectionBar));breadcrumb.show(folderPath);}
+        if(nestedFolder){breadcrumb=new FolderBreadcrumb(this,this::navigateFolder);if(savedInstanceState!=null){java.util.ArrayList<String> trail=savedInstanceState.getStringArrayList("folderTrail");if(trail!=null)breadcrumb.trail.addAll(trail);}LinearLayout root=(LinearLayout)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);root.addView(breadcrumb,root.getChildCount());breadcrumb.show(folderPath);}
+        lastShowGroupHeaders=DisplayOptions.showGroupHeaders(this);
         showChildren();
         if(duplicateResults()){
             grid.setOnGroupLongClickListener(this::duplicateGroupMenu);
             openDuplicateResults();
-        }else load();
+        }else{
+            grid.setOnGroupLongClickListener((groupKey,headerView)->{
+                if(pager==null||!pager.ready())return;
+                headerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                pager.selectGroup(groupKey,this::updateSelection);
+            });
+            load();
+        }
     }
 
     @Override
@@ -143,7 +152,13 @@ public class GalleryActivity extends BaseGalleryActivity {
         StartupView.gallery(this,browseQuery(),titleText,nestedFolder);
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
-        if(!firstResume)refreshGallery();
+        boolean showHeaders=DisplayOptions.showGroupHeaders(this);
+        boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
+        lastShowGroupHeaders=showHeaders;
+        if(!firstResume){
+            if(headerPrefChanged&&!duplicateResults())load();
+            else refreshGallery();
+        }
         firstResume=false;
     }
     @Override void clearSubmittedSelection(java.util.Set<Long> ids){

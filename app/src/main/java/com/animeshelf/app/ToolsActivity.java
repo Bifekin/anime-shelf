@@ -51,8 +51,10 @@ public class ToolsActivity extends BaseGalleryActivity {
         button(getString(R.string.settings_startup_view),StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
         displayToggle(getString(R.string.settings_hide_home_shortcuts),getString(R.string.settings_hide_home_shortcuts_hint),"hideHomeShortcuts");
+        displayToggle(getString(R.string.settings_show_media_group_headers),getString(R.string.settings_show_media_group_headers_hint),"showMediaGroupHeaders",true);
         displayToggle(getString(R.string.settings_remember_position),getString(R.string.settings_remember_position_hint),"rememberFolderPosition");
         displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
+        displayToggle(getString(R.string.settings_auto_advance_quick_tag),getString(R.string.settings_auto_advance_quick_tag_hint),"autoAdvanceQuickTag");
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
         button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
@@ -90,6 +92,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         });
     }
     private void displayToggle(String label,String hint,String key){
+        displayToggle(label,hint,key,false);
+    }
+    private void displayToggle(String label,String hint,String key,boolean defaultValue){
         android.content.SharedPreferences settings=getSharedPreferences("display",0);
         Switch control=new Switch(this);
         control.setText(label);
@@ -97,7 +102,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         control.setTextColor(getColor(R.color.text));
         control.setMinHeight(Ui.dp(this,48));
         control.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),0);
-        control.setChecked(settings.getBoolean(key,false));
+        control.setChecked(settings.getBoolean(key,defaultValue));
         control.setOnCheckedChangeListener((button,on)->settings.edit().putBoolean(key,on).apply());
         body.addView(control);
         TextView description=Ui.muted(this,hint);
