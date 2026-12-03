@@ -270,4 +270,9 @@
     <string name="viewer_tag_empty_group">No tags in this group yet. Tap \"Full edit\" to add tags.</string>
     <string name="viewer_tag_sheet_scrim_desc">Tap outside to close tag sheet</string>
     <string name="viewer_tag_group_selector_desc">Select tag group</string>
+    <string name="viewer_tag_sheet_title">Quick Tag</string>
+    <string name="tag_editor_pending_gallery_title">Images to Tag</string>
+    <string name="details_filename_copied">Filename copied</string>
+    <string name="details_chips_folder_label">Folder</string>
+    <string name="details_chips_tags_label">Tags</string>
 </resources>

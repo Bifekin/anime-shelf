@@ -481,7 +481,7 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private void newTagAndApply(List<Long> ids) {AsyncBatch.tag(this,ids,this::load);}
 
-    private void favoriteMedia(List<Long> ids) {BatchMenu.value(this,ids,null,true,this::load);}
+    private void favoriteMedia(List<Long> ids) {SelectionUi.favorite(this,ids,this::load);}
 
     private void deleteMedia(List<Long> ids) {TrashUi.confirm(this,ids);}
 

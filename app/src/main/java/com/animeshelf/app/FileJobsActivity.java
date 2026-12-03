@@ -41,21 +41,62 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             int totalPages=requested==null?Math.max(1,(store.countLogs(requestedUnfinished)+requestedSize-1)/requestedSize):1;
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
             List<FileJobs.Item> details=task==null||VaultMoveJobs.OPERATION.equals(task.operation)?Collections.emptyList():store.visibleItems(requested,requestedIncomplete,requestedPage*200,201);
+            Map<Long,Models.MediaItem> liveMedia=resolveLiveMedia(details.subList(0,Math.min(200,details.size())));
             boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
             runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;loading=false;if(!Objects.equals(requested,selected)||requestedPage!=page||requestedIncomplete!=incomplete||requestedListPage!=listPage||requestedSize!=pageSize||requestedUnfinished!=unfinished){render();return;}
                 boolean updated=newest!=null&&!newest.equals(latestKey);
                 newest=latestKey;
                 if(selected==null&&listPage>0&&(updated||tasks.isEmpty())){listPage=0;render();return;}
-                display(tasks,task,details,running,totalPages,recoverable);});
+                display(tasks,task,details,liveMedia,running,totalPages,recoverable);});
         }catch(Exception e){runOnUiThread(()->{if(token==generation){loading=false;Ui.toast(this,"无法读取文件任务："+SidecarManager.message(e));}});}});
     }
-    void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,boolean running,int totalPages,int recoverable){
+    private Map<Long,Models.MediaItem> resolveLiveMedia(List<FileJobs.Item> items){
+        if(items==null||items.isEmpty())return Collections.emptyMap();
+        Set<Long> unique=new LinkedHashSet<>();
+        for(FileJobs.Item item:items)if(item.media>0)unique.add(item.media);
+        if(unique.isEmpty())return Collections.emptyMap();
+        AppDatabase db=AppDatabase.get(this);
+        Map<Long,Models.MediaItem> found=new HashMap<>(unique.size()*2);
+        List<Long> idList=new ArrayList<>(unique);
+        for(int offset=0;offset<idList.size();offset+=BulkMetadataEdit.PAGE){
+            List<Long> chunk=idList.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,idList.size()));
+            String[] args=new String[chunk.size()];
+            for(int i=0;i<chunk.size();i++)args[i]=Long.toString(chunk.get(i));
+            for(Models.MediaItem m:db.rawMedia(
+                    "SELECT * FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",
+                    args,false)){
+                if(mediaFileExists(m))found.put(m.id,m);
+            }
+        }
+        return found;
+    }
+    private boolean mediaFileExists(Models.MediaItem item){
+        if(item==null||item.offline)return false;
+        if(item.path!=null&&!item.path.isEmpty())return new java.io.File(item.path).isFile();
+        if(item.uri==null||item.uri.isEmpty())return false;
+        try(android.content.res.AssetFileDescriptor afd=getContentResolver().openAssetFileDescriptor(android.net.Uri.parse(item.uri),"r")){
+            return afd!=null;
+        }catch(Exception unavailable){
+            return false;
+        }
+    }
+    private void openTaskMedia(List<Long> viewableIds,long selectedId){
+        if(viewableIds.isEmpty())return;
+        int index=viewableIds.indexOf(selectedId);
+        if(index<0)index=0;
+        String token=SelectionStore.save(this,viewableIds);
+        startActivity(new Intent(this,ViewerActivity.class)
+                .putExtra("selection",token)
+                .putExtra("selectedId",selectedId)
+                .putExtra("index",index));
+    }
+    void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,Map<Long,Models.MediaItem> liveMedia,boolean running,int totalPages,int recoverable){
         boolean stopPending=task!=null&&FileJobs.get(this).stopRequested(task.id);
         StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page).append(incomplete).append(running).append(stopPending).append(listPage).append(pageSize).append(unfinished).append(totalPages).append('/').append(recoverable);
         if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append(task.failed).append(task.updated);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.failed).append(s.updated);
-        for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target);
+        for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target).append(liveMedia.containsKey(i.media)?'1':'0');
         if(rendered.equals(stamp.toString()))return;rendered=stamp.toString();String viewKey=selected+"/"+page+"/"+incomplete+"/"+listPage+"/"+pageSize+"/"+unfinished;ScrollView scroll=(ScrollView)body.getParent();int offset=Objects.equals(viewKey,renderedSelection)?scroll.getScrollY():0;renderedSelection=viewKey;body.removeAllViews();body.post(()->scroll.scrollTo(0,offset));
         if(selected==null){showRecent(tasks,totalPages,recoverable);return;}
         if(task==null){selected=null;rendered="";render();return;}
@@ -89,17 +130,47 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(vaultMove){body.addView(SettingsUi.note(this,"任务编号："+task.id));return;}
         row(incomplete?"显示全部项目":"只看未完成项目",incomplete?"当前隐藏已完成文件":"当前显示任务中的所有文件",()->{incomplete=!incomplete;page=0;render();});
         body.addView(SettingsUi.section(this,"文件项目 · 第 "+(page+1)+" 页"));if(details.isEmpty())body.addView(SettingsUi.note(this,incomplete?"没有未完成的项目":"没有文件项目"));
-        for(FileJobs.Item item:details.subList(0,Math.min(200,details.size()))){
+        List<FileJobs.Item> pageItems=details.subList(0,Math.min(200,details.size()));
+        List<Long> viewableIds=new ArrayList<>();
+        Set<Long> seenViewable=new HashSet<>();
+        for(FileJobs.Item item:pageItems){
+            if(liveMedia.containsKey(item.media)&&seenViewable.add(item.media))viewableIds.add(item.media);
+        }
+        for(FileJobs.Item item:pageItems){
             boolean failed="FAILED".equals(item.status),interrupted="RUNNING".equals(item.status)&&!running;
             boolean hasDetails=failed||interrupted;
             String state="DONE".equals(item.status)?"已完成":failed?"未完成："+item.error
                     :"RUNNING".equals(item.status)?(interrupted?"上次处理已中断":"正在处理"):"等待处理";
             String renamed=item.target!=null&&!item.target.equals(item.name)?"新名称："+item.target+"\n":"";
+            Models.MediaItem media=liveMedia.get(item.media);
+            LinearLayout line=new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+            ImageView thumb=new ImageView(this);
+            thumb.setTag(media!=null?media.id:null);
+            thumb.setBackgroundColor(android.graphics.Color.BLACK);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setContentDescription(item.name);
+            LinearLayout.LayoutParams thumbLp=new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48));
+            thumbLp.leftMargin=Ui.dp(this,16);
+            line.addView(thumb,thumbLp);
+
+            Runnable openViewer=media==null?null:()->openTaskMedia(viewableIds,media.id);
+            if(media!=null){
+                ThumbnailLoader.get(this).load(media,thumb,160);
+                thumb.setClickable(true);
+                thumb.setFocusable(true);
+                thumb.setOnClickListener(v->openViewer.run());
+            }
+
+            Runnable rowClick=hasDetails?()->showItem(task,item):openViewer;
             LinearLayout itemRow=SettingsUi.row(this,item.name,renamed+state+(hasDetails?"\n查看文件位置和处理建议":""),
-                    ()->showItem(task,item));
-            itemRow.setClickable(hasDetails);
-            itemRow.setFocusable(hasDetails);
-            body.addView(itemRow);SettingsUi.divider(body);
+                    rowClick!=null?rowClick:()->{});
+            itemRow.setClickable(rowClick!=null);
+            itemRow.setFocusable(rowClick!=null);
+            line.addView(itemRow,new LinearLayout.LayoutParams(0,-2,1));
+            body.addView(line);SettingsUi.divider(body);
         }
         if(page>0)row("上一页","每页最多 200 个项目",()->{page--;render();});if(details.size()>200)row("下一页","查看后续文件项目",()->{page++;render();});
         body.addView(SettingsUi.note(this,"任务编号："+task.id));

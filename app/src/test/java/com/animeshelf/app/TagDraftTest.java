@@ -103,7 +103,7 @@ public class TagDraftTest {
     @Test public void editorKeepsSelectionAndDraftAcrossSearchAndRecreationWithoutAssigningMedia()throws Exception{
         Bundle saved=new Bundle();
         try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,intent()).setup()){
-            drain();TagEditorActivity a=editor.get();assertEquals(2,a.previews.getChildCount());assertFalse(a.save.isEnabled());a.draft.toggle(some,false);a.stage("新草稿");drain();a.search.setText("作品");a.rebuild();drain();assertTrue(a.draft.dirty());assertTrue(a.save.isEnabled());assertTrue(a.adapter.getCount()>0);editor.saveInstanceState(saved);
+            drain();TagEditorActivity a=editor.get();assertEquals(2,a.previewAdapter.getItemCount());assertFalse(a.save.isEnabled());a.draft.toggle(some,false);a.stage("新草稿");drain();a.search.setText("作品");a.rebuild();drain();assertTrue(a.draft.dirty());assertTrue(a.save.isEnabled());assertTrue(a.adapter.getCount()>0);editor.saveInstanceState(saved);
         }
         try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,intent()).create(saved).start().resume().visible()){
             drain();TagEditorActivity a=editor.get();assertEquals("作品",a.search.getText().toString());assertEquals(TagDraft.ALL,a.draft.state(some));assertTrue("Draft names must survive recreation",a.draft.names.containsKey("新草稿"));assertEquals(4,scalar("SELECT COUNT(*) FROM tags"));a.onBackPressed();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"放弃本次标签更改？"));dialog.getButton(-1).performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue("Discard must finish the editor",a.isFinishing());assertFalse(tags(second).contains(some));
@@ -120,6 +120,44 @@ public class TagDraftTest {
         Intent view=new Intent(context,ViewerActivity.class).putExtra("ids",new long[]{first,second});
         try(ActivityController<ViewerActivity> viewer=Robolectric.buildActivity(ViewerActivity.class,view).setup()){
             viewer.get().findViewById(R.id.btnTag).performClick();Intent started=Shadows.shadowOf(viewer.get()).getNextStartedActivity();assertEquals(TagEditorActivity.class.getName(),started.getComponent().getClassName());assertNotNull(started.getStringExtra("selection"));
+        }
+    }
+    @Test public void thumbnailStripLoadsAllSelectedMediaOpensViewerOnClickAndGalleryOnLongPress(){
+        List<Long> many=new ArrayList<>();
+        many.add(first);many.add(second);
+        for(int i=0;i<8;i++){
+            Models.MediaItem m=new Models.MediaItem();
+            m.uri="content://media/external/images/media/"+(200+i);
+            m.name="batch-"+i+".jpg";
+            m.relativePath="Pictures/Batch/";
+            m.mime="image/jpeg";
+            m.volume="primary";
+            m.dateModified=1700000100000L+i*1000L;
+            many.add(db.upsertMedia(m));
+        }
+        Intent open=new Intent(context,TagEditorActivity.class)
+                .putExtra("selection",SelectionStore.save(context,many));
+        try(ActivityController<TagEditorActivity> editor=Robolectric.buildActivity(TagEditorActivity.class,open).setup()){
+            drain();
+            TagEditorActivity a=editor.get();
+            assertEquals("Strip must show all selected pending images without 8-item cap",10,a.previewAdapter.getItemCount());
+
+            TagEditorActivity.PreviewHolder holder=a.previewAdapter.onCreateViewHolder(a.strip,0);
+            a.previewAdapter.onBindViewHolder(holder,3);
+            assertTrue(holder.image.performClick());
+            Intent viewerIntent=Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(viewerIntent);
+            assertEquals(ViewerActivity.class.getName(),viewerIntent.getComponent().getClassName());
+            assertEquals(many.get(3).longValue(),viewerIntent.getLongExtra("selectedId",0));
+            assertEquals(3,viewerIntent.getIntExtra("index",-1));
+
+            assertTrue(holder.image.performLongClick());
+            drain();
+            Intent galleryIntent=Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(galleryIntent);
+            assertEquals(GalleryActivity.class.getName(),galleryIntent.getComponent().getClassName());
+            LibraryQuery q=LibraryQuery.parse(galleryIntent.getStringExtra("query"));
+            assertEquals(10,q.ids(db).size());
         }
     }
     @After public void close(){ActivitySmokeTest.drain();if(db!=null)db.close();}

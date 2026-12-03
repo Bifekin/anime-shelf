@@ -83,6 +83,7 @@
     <item type="id" name="tagSheetOverlay"/>
     <item type="id" name="tagSheetCard"/>
     <item type="id" name="tagSheetScrim"/>
+    <item type="id" name="tagSheetTitle"/>
     <item type="id" name="tagSheetCounter"/>
     <item type="id" name="tagSheetAutoAdvance"/>
     <item type="id" name="tagSheetFullEditor"/>

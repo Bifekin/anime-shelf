@@ -234,10 +234,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         });
         var display=getSharedPreferences("display",0);
         menu.getMenu().add(0,1,2,getString(R.string.image_search_show_filenames))
-                .setCheckable(true)
-                .setChecked(display.getBoolean("showFilenames",false))
                 .setOnMenuItemClickListener(item->{
-                    display.edit().putBoolean("showFilenames",!item.isChecked()).apply();
+                    boolean next=!display.getBoolean("showFilenames",false);
+                    display.edit().putBoolean("showFilenames",next).apply();
                     grid.refreshPresentation();
                     return true;
                 });

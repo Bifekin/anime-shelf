@@ -748,7 +748,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void newTagAndApply(List<Long> ids) {AsyncBatch.tag(this,ids,this::loadPhotos);}
 
-    private void favoriteMedia(List<Long> ids) {BatchMenu.value(this,ids,null,true,this::loadPhotos);}
+    private void favoriteMedia(List<Long> ids) {SelectionUi.favorite(this,ids,this::loadPhotos);}
 
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 

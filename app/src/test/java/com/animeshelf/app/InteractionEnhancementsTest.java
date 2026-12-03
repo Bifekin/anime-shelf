@@ -1,12 +1,19 @@
 package com.animeshelf.app;
 
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Looper;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.Switch;
@@ -14,9 +21,13 @@ import android.widget.TextView;
 import androidx.recyclerview.widget.RecyclerView;
 import com.animeshelf.app.grid.MediaRecyclerAdapter;
 import com.animeshelf.app.grid.MediaRecyclerView;
+import com.animeshelf.app.rename.RenameDialog;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
@@ -29,7 +40,9 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowPopupMenu;
+import org.robolectric.shadows.ShadowToast;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -211,6 +224,12 @@ public class InteractionEnhancementsTest {
             assertTrue(adapter.getSelected().contains(day1b));
             assertFalse(adapter.getSelected().contains(day2a));
 
+            // Long-pressing the same group header again deselects the group and exits selection mode
+            groupListener.accept(day1Header.key, dummyHeader);
+            drain(pager);
+            assertFalse("Second long-press on selected group must deselect it", adapter.isSelectionMode());
+            assertTrue(adapter.getSelected().isEmpty());
+
             // Now turn OFF showMediaGroupHeaders in prefs and resume -> headers disappear, flat continuous sort
             host.pause();
             context.getSharedPreferences("display", 0).edit().putBoolean("showMediaGroupHeaders", false).apply();
@@ -253,15 +272,19 @@ public class InteractionEnhancementsTest {
 
             View overlay = viewer.findViewById(R.id.tagSheetOverlay);
             assertNotNull("ViewerTagSheet overlay should be attached", overlay);
-            // Strictly NO search EditText, NO "快速打标" title text
+            // Strictly NO search EditText, has "快速打标签" title to the left of x / y counter
             assertFalse("ViewerTagSheet must NOT contain a search box", containsEditText(overlay));
-            assertFalse("ViewerTagSheet must NOT contain redundant 快速打标 title",
-                    containsExactText(overlay, "快速打标"));
+            TextView sheetTitle = viewer.findViewById(R.id.tagSheetTitle);
+            assertNotNull("ViewerTagSheet should show 快速打标签 title", sheetTitle);
+            assertEquals("快速打标签", sheetTitle.getText().toString());
 
-            // Row 1: x / y + auto-advance switch + full editor button
+            // Row 1: 快速打标签 + x / y + auto-advance switch + full editor button
             TextView counter = viewer.findViewById(R.id.tagSheetCounter);
             Switch autoAdvance = viewer.findViewById(R.id.tagSheetAutoAdvance);
             TextView fullEdit = viewer.findViewById(R.id.tagSheetFullEditor);
+            ViewGroup row1 = (ViewGroup) sheetTitle.getParent();
+            assertEquals(row1, counter.getParent());
+            assertTrue("Title must appear left of counter", row1.indexOfChild(sheetTitle) < row1.indexOfChild(counter));
             assertEquals("1 / 3", counter.getText().toString());
             assertFalse(autoAdvance.isChecked());
             assertEquals("完整编辑", fullEdit.getText().toString());
@@ -291,20 +314,21 @@ public class InteractionEnhancementsTest {
                     .getLong(ViewerTagSheet.PREF_SELECTED_GROUP, -99));
             ViewGroup chips = viewer.findViewById(R.id.tagSheetChips);
             assertEquals(1, chips.getChildCount());
-            assertTrue(((TextView) chips.getChildAt(0)).getText().toString().contains("风景"));
+            assertEquals("风景", ((TextView) chips.getChildAt(0)).getText().toString());
 
             // Switch to "角色特征"
             groupSelector.performClick();
             ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(charIdx, 0);
             assertEquals(2, chips.getChildCount());
 
-            // Tap first chip (auto-advance OFF): saves immediately to DB and stays on image 1
+            // Tap first chip (auto-advance OFF): compact chip with NO dot/checkmark icon, saves immediately to DB
             TextView chip1 = (TextView) chips.getChildAt(0);
             long chip1TagId = (Long) chip1.getTag();
+            assertFalse("Unselected chip must not contain ● prefix", chip1.getText().toString().startsWith("●"));
             chip1.performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(chip1.isSelected());
-            assertTrue(chip1.getText().toString().startsWith("✓ "));
+            assertFalse("Selected chip must not contain ✓ prefix", chip1.getText().toString().startsWith("✓"));
             assertEquals(1, db.getTagsForMedia(day1a).size());
             assertEquals(chip1TagId, db.getTagsForMedia(day1a).get(0).id);
             assertEquals("1 / 3", counter.getText().toString());
@@ -342,5 +366,156 @@ public class InteractionEnhancementsTest {
             assertNull(viewer.findViewById(R.id.tagSheetOverlay));
             assertFalse(viewer.isFinishing());
         }
+    }
+
+    @Test
+    public void multiSelectFavoriteShowsToastOnlyWithoutExtraDialogOrSnackbar() throws Exception {
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            ShadowToast.reset();
+            ShadowAlertDialog.reset();
+            SelectionUi.favorite(a, Arrays.asList(day1a, day1b), null);
+            ActivitySmokeTest.drain();
+            assertTrue(db.getMedia(day1a).favorite);
+            assertTrue(db.getMedia(day1b).favorite);
+            assertNotNull("Favorite action should show a toast", ShadowToast.getTextOfLatestToast());
+            assertNull("Favorite action must not pop up an extra dialog", ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse("Favorite action must not show an extra undo banner",
+                    containsExactText(a.findViewById(android.R.id.content), a.getString(R.string.action_undo)));
+        }
+    }
+
+    @Test
+    public void mediaDetailsLongPressTitleCopiesFilenameAndFolderAndTagChipsOpenGallery() throws Exception {
+        long tagId = db.createTag("风景");
+        db.addTagToMedia(day1a, tagId, "MANUAL", 1.0);
+        Models.MediaItem media = db.getMedia(day1a);
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            MediaDetails details = MediaDetails.read(a, db, media);
+            details.show(a);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            View decor = dialog.getWindow().getDecorView();
+
+            // Long-pressing the title copies the filename
+            View titleView = ActivitySmokeTest.text(decor, media.name);
+            assertNotNull("Dialog title should be found", titleView);
+            assertTrue("Long-press on title must copy filename", titleView.performLongClick());
+            ClipboardManager cb = a.getSystemService(ClipboardManager.class);
+            assertNotNull(cb.getPrimaryClip());
+            assertEquals(media.name, cb.getPrimaryClip().getItemAt(0).getText().toString());
+
+            // Click folder chip -> opens GalleryActivity in folder mode
+            View folderChip = decor.findViewWithTag("folder_chip");
+            assertNotNull("Details must contain clickable folder chip", folderChip);
+            assertTrue(folderChip.performClick());
+            Intent folderIntent = Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(folderIntent);
+            assertEquals(GalleryActivity.class.getName(), folderIntent.getComponent().getClassName());
+            assertEquals("folder", folderIntent.getStringExtra("mode"));
+
+            // Click tag chip -> opens GalleryActivity in tag mode
+            View tagChip = decor.findViewWithTag(tagId);
+            assertNotNull("Details must contain clickable tag chip", tagChip);
+            assertTrue(tagChip.performClick());
+            Intent tagIntent = Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(tagIntent);
+            assertEquals(GalleryActivity.class.getName(), tagIntent.getComponent().getClassName());
+            assertEquals("tag", tagIntent.getStringExtra("mode"));
+            assertEquals(tagId, tagIntent.getLongExtra("id", 0));
+        }
+    }
+
+    @Test
+    public void tagBrowserGroupTitleMatchesMainToolbarTitleSize() {
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity main = host.get();
+            TextView mainTitle = main.findViewById(R.id.title);
+            TagBrowser browser = new TagBrowser(main, db, TagGroups.ALL, id -> {});
+            assertEquals(mainTitle.getTextSize(), browser.groupButton.getTextSize(), 0.5f);
+            assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 18,
+                    main.getResources().getDisplayMetrics()), browser.groupButton.getTextSize(), 0.5f);
+        }
+    }
+
+    @Test
+    public void renameDialogFieldUsesWrapContentAndAtLeast52dpHeight() {
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            LinearLayout body = new LinearLayout(a);
+            body.setOrientation(LinearLayout.VERTICAL);
+            EditText input = RenameDialog.field(a, body, "新文件名", "1234567890", false);
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, input.getLayoutParams().height);
+            assertTrue(input.getMinimumHeight() >= Ui.dp(a, 52));
+            assertTrue(input.getIncludeFontPadding());
+        }
+    }
+
+    @Test
+    public void fileJobsDetailShowsBlackPlaceholderForMissingMediaAndOpensViewerForLiveMedia() throws Exception {
+        File liveFile = new File(context.getCacheDir(), "file-job-live.jpg");
+        try (FileOutputStream out = new FileOutputStream(liveFile)) {
+            out.write(new byte[]{1, 2, 3, 4});
+        }
+        Models.MediaItem live = new Models.MediaItem();
+        live.uri = "content://media/external/images/media/901";
+        live.name = "live_photo.jpg";
+        live.relativePath = "Pictures/Jobs/";
+        live.path = liveFile.getAbsolutePath();
+        live.mime = "image/jpeg";
+        live.volume = "primary";
+        live.dateModified = 1710200000000L;
+        long liveId = db.upsertMedia(live);
+
+        Models.MediaItem deleted = new Models.MediaItem();
+        deleted.uri = "content://media/external/images/media/902";
+        deleted.name = "deleted_photo.jpg";
+        deleted.relativePath = "Pictures/Jobs/";
+        deleted.path = new File(context.getCacheDir(), "does-not-exist-902.jpg").getAbsolutePath();
+        deleted.mime = "image/jpeg";
+        deleted.volume = "primary";
+        deleted.dateModified = 1710200001000L;
+        long deletedId = db.upsertMedia(deleted);
+
+        FileJobs jobs = FileJobs.get(context);
+        String taskId = jobs.create("COPY", Arrays.asList(liveId, deletedId), null);
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{deletedId});
+
+        try (ActivityController<FileJobsActivity> host = Robolectric.buildActivity(
+                FileJobsActivity.class, new Intent(context, FileJobsActivity.class).putExtra("task", taskId)).setup()) {
+            ActivitySmokeTest.drain();
+            FileJobsActivity a = host.get();
+
+            ImageView liveThumb = findImageByDesc(a.body, live.name);
+            ImageView deletedThumb = findImageByDesc(a.body, deleted.name);
+            assertNotNull("Live file item must show left thumbnail", liveThumb);
+            assertNotNull("Deleted file item must still show left thumbnail placeholder", deletedThumb);
+            assertEquals(Color.BLACK, ((ColorDrawable) deletedThumb.getBackground()).getColor());
+            assertFalse("Deleted media thumbnail must not open viewer", deletedThumb.isClickable());
+            assertTrue("Live media thumbnail must be clickable", liveThumb.isClickable());
+
+            assertTrue(liveThumb.performClick());
+            Intent started = Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(ViewerActivity.class.getName(), started.getComponent().getClassName());
+            assertEquals(liveId, started.getLongExtra("selectedId", 0));
+        } finally {
+            assertTrue(liveFile.delete() || !liveFile.exists());
+        }
+    }
+
+    private static ImageView findImageByDesc(View root, String desc) {
+        if (root instanceof ImageView iv && iv.getContentDescription() != null
+                && desc.equals(iv.getContentDescription().toString())) return iv;
+        if (root instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                ImageView found = findImageByDesc(group.getChildAt(i), desc);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 }

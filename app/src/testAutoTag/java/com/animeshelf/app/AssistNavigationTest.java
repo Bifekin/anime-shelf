@@ -344,7 +344,12 @@ public class AssistNavigationTest {
     @Test public void mappingCancelReturnsOneLevelAndKeepsTheCheckedModels()throws Exception{
         long tag=f.db.createTag("天空");f.store.link("blue_sky",tag);f.store.link("sky",tag);f.image("a");
         try(var host=f.open()){
-            AssistMappingManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();row(list(root),"天空 ← 2 个模型标签");AlertDialog edit=dialog();
+            AssistMappingManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();
+            View rootDecor=root.getWindow().getDecorView();
+            assertNotNull(containing(rootDecor,"映射关系多对一"));
+            assertNotNull(ActivitySmokeTest.text(rootDecor,"图库标签"));
+            assertNotNull(ActivitySmokeTest.text(rootDecor,"模型特征（标签）"));
+            row(list(root),"天空");AlertDialog edit=dialog();
             ListView models=list(edit);models.performItemClick(null,0,0);action("更改图库标签");AlertDialog chooser=dialog();
             assertNotNull(containing(chooser.getWindow().getDecorView(),"为当前所选的模型标签更改图库标签"));chooser.cancel();settle();visible(edit);assertTrue(models.isItemChecked(0));
             ActivitySmokeTest.text(edit.getWindow().getDecorView(),"添加模型标签").performClick();settle();AlertDialog add=dialog();assertNotNull(containing(add.getWindow().getDecorView(),"为当前图库标签增加模型标签映射"));add.getButton(-2).performClick();settle();visible(edit);
@@ -357,7 +362,58 @@ public class AssistNavigationTest {
             AssistMappingManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();root.getButton(-1).performClick();settle();AlertDialog features=dialog();
             EditText search=child(features.getWindow().getDecorView(),EditText.class);search.setText("blue_sky");settle();row(list(features),"蓝天 · blue_sky");settle();AlertDialog tags=dialog();
             tags.getButton(-2).performClick();settle();visible(features);assertEquals("blue_sky",search.getText().toString());row(list(features),"蓝天 · blue_sky");settle();row(list(dialog()),"天空");settle();
-            assertEquals(Long.valueOf(tag),f.store.mappings().get("blue_sky"));row(list(dialog()),"天空 ← 1 个模型标签");
+            assertEquals(Long.valueOf(tag),f.store.mappings().get("blue_sky"));row(list(dialog()),"天空 blue_sky");
+        }
+    }
+    @Test public void discoveryCreateAndConfirmClosesPreviewStackAndPreservesScrollPosition()throws Exception{
+        List<String> scores=new ArrayList<>();
+        int score=245;
+        for(AssistRank.Feature feature:AssistRank.load(f.context)){
+            if(feature.category==0&&!feature.key.equals("kimono")){
+                if(scores.size()==8)scores.add("kimono="+(score--));
+                scores.add(feature.key+"="+(score--));
+                if(scores.size()==20)break;
+            }
+        }
+        f.image("a",scores.toArray(new String[0]));
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,393,335);
+            ListView rows=child(root,ListView.class);
+            row(rows,"发现新特征");
+            settle();
+            rows.forceLayout();
+            GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+            int kimonoPos=indexOf(rows,"和服 · ");
+            rows.setSelectionFromTop(kimonoPos,0);
+            rows.forceLayout();
+            GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+            int beforeFirst=rows.getFirstVisiblePosition();
+            assertTrue("Expected scrolled position inside discovery section",beforeFirst>=kimonoPos&&beforeFirst>0);
+
+            row(rows,"和服 · ");
+            settle();
+            AlertDialog preview=dialog();
+            assertNotNull(containing(preview.getWindow().getDecorView(),"推荐图片"));
+
+            action("新建标签");
+            settle();
+            AlertDialog inputDialog=dialog();
+            inputDialog.getButton(-1).performClick();
+            settle();
+
+            AlertDialog reviewDialog=dialog();
+            assertNotNull(containing(reviewDialog.getWindow().getDecorView(),"核对标签"));
+            action("加入本批");
+            settle();
+            rows.forceLayout();
+            GalleryInteractionTest.layout(rows,rows.getWidth(),rows.getHeight());
+
+            assertFalse("Preview dialog must not re-appear after 加入本批",preview.isShowing());
+            assertFalse("Review dialog must be dismissed after 加入本批",reviewDialog.isShowing());
+            assertTrue("List must not reset to top after confirming a new tag (was "+beforeFirst+", now "+rows.getFirstVisiblePosition()+")",
+                    rows.getFirstVisiblePosition()>=beforeFirst-1&&rows.getFirstVisiblePosition()>0);
+            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));
         }
     }
     @Test public void ignoreManagerCancelReturnsThroughChooserAndConfirmationWithoutSaving()throws Exception{
@@ -499,7 +555,7 @@ public class AssistNavigationTest {
                 panel.dialog.dismiss();
             }
             long tag=f.db.createTag("天空");for(String feature:List.of("blue_sky","sky","cloud"))f.store.link(feature,tag);
-            AssistMappingManager.open(activity,f.store,()->{});settle();AlertDialog groups=dialog();row(list(groups),"天空 ← 3 个模型标签");AlertDialog mapping=dialog();
+            AssistMappingManager.open(activity,f.store,()->{});settle();AlertDialog groups=dialog();row(list(groups),"天空");AlertDialog mapping=dialog();
             assertTrue(mapping.getWindow().getAttributes().height<Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp*.82f));
             GalleryInteractionTest.layout(mapping.getWindow().getDecorView(),mapping.getWindow().getAttributes().width,mapping.getWindow().getAttributes().height);
             View change=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"更改图库标签"),add=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"添加模型标签"),remove=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"移除所选映射");

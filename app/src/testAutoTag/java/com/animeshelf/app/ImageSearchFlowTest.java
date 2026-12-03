@@ -552,7 +552,7 @@ public class ImageSearchFlowTest {
             assertNotNull(AssistNavigationTest.item(popup.getMenu(),"设置相似度"));
             var toggle=AssistNavigationTest.item(popup.getMenu(),"切换文件名可见");
             assertNotNull(toggle);
-            assertFalse(toggle.isChecked());
+            assertFalse(toggle.isCheckable());
             assertTrue(popup.getMenu().performIdentifierAction(toggle.getItemId(),0));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(context.getSharedPreferences("display",0).getBoolean("showFilenames",false));
@@ -564,7 +564,7 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             toggle=AssistNavigationTest.item(popup.getMenu(),"切换文件名可见");
-            assertTrue(toggle.isChecked());
+            assertFalse(toggle.isCheckable());
             assertTrue(popup.getMenu().performIdentifierAction(toggle.getItemId(),0));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertFalse(context.getSharedPreferences("display",0).getBoolean("showFilenames",false));

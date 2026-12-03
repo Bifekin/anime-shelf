@@ -269,4 +269,9 @@
     <string name="viewer_tag_empty_group">当前标签组暂无标签，可点击“完整编辑”创建</string>
     <string name="viewer_tag_sheet_scrim_desc">点击空白处关闭标签抽屉</string>
     <string name="viewer_tag_group_selector_desc">选择标签组</string>
+    <string name="viewer_tag_sheet_title">快速打标签</string>
+    <string name="tag_editor_pending_gallery_title">待标注图片</string>
+    <string name="details_filename_copied">已复制文件名</string>
+    <string name="details_chips_folder_label">所属文件夹</string>
+    <string name="details_chips_tags_label">标签</string>
 </resources>
