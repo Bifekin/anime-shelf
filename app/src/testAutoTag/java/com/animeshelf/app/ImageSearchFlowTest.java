@@ -280,8 +280,9 @@ public class ImageSearchFlowTest {
         menu.performIdentifierAction(AssistNavigationTest.item(menu,"设置相似度").getItemId(),0);
         AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
         assertEquals(current.ordinal(),dialog.getListView().getCheckedItemPosition());
+        Object work=ReflectionHelpers.getField(activity,"searchWork");
         dialog.getListView().performItemClick(null,next.ordinal(),next.ordinal());
-        settleSearch(activity);
+        assertSame("Switching thresholds must reuse the completed search",work,ReflectionHelpers.getField(activity,"searchWork"));
     }
 
     @Test public void uncorroboratedWeakScoresAndHashDoNotQualify() {
@@ -651,6 +652,35 @@ public class ImageSearchFlowTest {
         assertEquals(resized,view.region());
         dragCrop(view,10,10,40,50,MotionEvent.ACTION_UP);
         assertEquals(new RectF(.05f,.05f,.2f,.25f),view.region());
+    }
+
+    @Test public void cropPreviewWrapsBothWideAndTallImages() {
+        ImageSearchPreview view=new ImageSearchPreview(context);
+        int limit=View.MeasureSpec.makeMeasureSpec(300,View.MeasureSpec.AT_MOST);
+        for (int[] shape:new int[][]{{400,100},{100,400}}) {
+            android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(shape[0],shape[1],android.graphics.Bitmap.Config.ARGB_8888);
+            view.show(image,null,true);
+            view.measure(limit,limit);
+            assertTrue(view.getMeasuredWidth()>0&&view.getMeasuredHeight()>0);
+            assertTrue(Math.abs(view.getMeasuredWidth()*shape[1]-view.getMeasuredHeight()*shape[0])<=Math.max(shape[0],shape[1]));
+        }
+    }
+
+    @Test public void comparisonMarksOnlyFileSizeWhenDimensionsMatch() {
+        Models.MediaItem first=image("larger","Pictures/A/"),second=image("smaller","Pictures/B/");
+        first.size=2049;
+        second.size=2048;
+        try (var host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            android.text.Spanned meta=ReflectionHelpers.callInstanceMethod(host.get(),"comparisonMeta",
+                    ReflectionHelpers.ClassParameter.from(Models.MediaItem.class,first),
+                    ReflectionHelpers.ClassParameter.from(Models.MediaItem.class,second),
+                    ReflectionHelpers.ClassParameter.from(int.class,android.graphics.Color.RED));
+            assertTrue(meta.toString().contains("较大"));
+            assertTrue(meta.toString().contains(java.text.NumberFormat.getIntegerInstance().format(first.size)+" B"));
+            android.text.style.StyleSpan[] spans=meta.getSpans(0,meta.length(),android.text.style.StyleSpan.class);
+            assertEquals(1,spans.length);
+            assertTrue(meta.getSpanStart(spans[0])>meta.toString().indexOf(" · "));
+        }
     }
 
     private static void dragCrop(ImageSearchPreview view,int x,int y,int endX,int endY,int action) {

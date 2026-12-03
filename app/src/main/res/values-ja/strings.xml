@@ -160,6 +160,8 @@
     <string name="image_search_index">索引</string>
     <string name="image_search_index_count">索引 %1$d/%2$d</string>
     <string name="image_search_open_original">元画像を全画面で表示</string>
+    <string name="image_search_larger_file">%1$s（大きい）</string>
+    <string name="image_search_smaller_file">%1$s（小さい）</string>
     <string name="image_search_complete_index">未登録の画像を索引に追加</string>
     <string name="image_search_similarity">類似度を設定</string>
     <string-array name="image_search_similarity_levels">

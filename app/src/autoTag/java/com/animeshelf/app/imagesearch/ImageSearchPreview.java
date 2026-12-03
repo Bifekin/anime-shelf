@@ -33,10 +33,28 @@ public final class ImageSearchPreview extends View {
         this.image=image;
         this.box=box==null?null:new RectF(box);
         this.editable=editable;
+        if (editable) requestLayout();
         invalidate();
     }
 
     public RectF region() { return box==null?null:new RectF(box); }
+
+    int cropHeightLimit() {
+        return Ui.dp(getContext(),Math.max(1,getResources().getConfiguration().screenHeightDp*60/100));
+    }
+
+    @Override protected void onMeasure(int widthSpec,int heightSpec) {
+        if (!editable||image==null) {
+            super.onMeasure(widthSpec,heightSpec);
+            return;
+        }
+        int maxWidth=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?image.getWidth():MeasureSpec.getSize(widthSpec);
+        int maxHeight=cropHeightLimit();
+        if (MeasureSpec.getMode(heightSpec)!=MeasureSpec.UNSPECIFIED) maxHeight=Math.min(maxHeight,MeasureSpec.getSize(heightSpec));
+        float scale=Math.min(maxWidth/(float)image.getWidth(),maxHeight/(float)image.getHeight());
+        setMeasuredDimension(resolveSize(Math.round(image.getWidth()*scale),widthSpec),
+                resolveSize(Math.round(image.getHeight()*scale),heightSpec));
+    }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);

@@ -80,6 +80,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private long comparisonId,restoreComparisonId;
     private TextView resultsStatus;
     private LinearLayout queryActions,tabs;
+    private List<ImageSearchEngine.Hit> allMatches=java.util.Collections.emptyList();
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
     private boolean onlyCopies,active,wasIndexing,needsModels;
     private int lastReady=-1;
@@ -357,6 +358,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (id==0 && external==null) return;
         if (searchWork!=null) searchWork.cancel(true);
         ++generation;
+        allMatches=java.util.Collections.emptyList();
         int request=++previewGeneration;
         worker.execute(()->{
             try {
@@ -378,7 +380,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     preview=null;
                     sourceMedia=null;
                     showPreview();
-                    results.clear();
+                    results=java.util.Collections.emptyList();
                     searchStatus=SidecarManager.message(error);
                     render(null);
                 });
@@ -400,11 +402,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (preview==null) return;
         ImageSearchPreview selector=new ImageSearchPreview(this);
         selector.setContentDescription(getString(R.string.image_crop_hint));
-        selector.setMinimumHeight(dp(Math.min(420,getResources().getConfiguration().screenHeightDp/2)));
         selector.show(preview,crop,true);
         LinearLayout content=TagUi.column(this);
-        content.addView(selector,new LinearLayout.LayoutParams(-1,0,1));
-        content.setMinimumHeight(selector.getMinimumHeight());
+        LinearLayout.LayoutParams imageParams=new LinearLayout.LayoutParams(-2,-2);
+        imageParams.gravity=Gravity.CENTER_HORIZONTAL;
+        content.addView(selector,imageParams);
         content.addView(SettingsUi.note(this,getString(R.string.image_crop_hint)));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("框选区域").setView(content)
                 .setNeutralButton(R.string.image_crop_redraw,null)
@@ -425,12 +427,17 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             });
         });
         dialog.show();
+        if (dialog.getWindow()!=null) {
+            int available=dp(getResources().getConfiguration().screenWidthDp)-dp(16);
+            int fittedWidth=Math.round(selector.cropHeightLimit()*(preview.getWidth()/(float)preview.getHeight()));
+            int width=Math.max(dp(320),Math.min(dp(640),fittedWidth+dp(32)));
+            dialog.getWindow().setLayout(Math.min(available,width),LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
     }
 
-
     private void validateResults() {
-        if (results.isEmpty()) return;
-        List<ImageSearchEngine.Hit> displayed=results;
+        if (allMatches.isEmpty()) return;
+        List<ImageSearchEngine.Hit> displayed=allMatches;
         worker.execute(()->{
             try {
                 List<Long> ids=new ArrayList<>();
@@ -441,9 +448,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 for (ImageSearchEngine.Hit hit:displayed)
                     if (AutoTagStore.same(hit.media(),current.get(hit.media().id))) valid.add(hit);
                 runOnUiThread(()->{
-                    if (isDestroyed() || displayed!=results || valid.size()==displayed.size()) return;
+                    if (isDestroyed() || displayed!=allMatches || valid.size()==displayed.size()) return;
                     long[] anchor=grid.scrollAnchor();
-                    results=valid;
+                    allMatches=valid;
+                    results=ImageSearchEngine.forLevel(allMatches,similarity);
                     render(anchor);
                 });
             } catch (RuntimeException error) {
@@ -496,7 +504,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if (similarity==levels[which]) return;
                     similarity=levels[which];
                     getSharedPreferences("imageSearch",0).edit().putString("similarity",similarity.name()).apply();
-                    search(false);
+                    results=ImageSearchEngine.forLevel(allMatches,similarity);
+                    render(null);
                 }).setNegativeButton(android.R.string.cancel,null).show();
     }
 
@@ -535,7 +544,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void search(boolean keepAnchor) {
         if (searchWork!=null) searchWork.cancel(true);
         int request=++generation;
-        ImageSearchEngine.SimilarityLevel level=similarity;
+        allMatches=java.util.Collections.emptyList();
         Uri uri=source;
         long id=sourceId;
         LibraryQuery requested=scope;
@@ -552,11 +561,12 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         searchWork=worker.submit(()->{
             try {
                 ImageSearchIndex.Coverage count=engine.index.coverage(requested);
-                List<ImageSearchEngine.Hit> found=engine.search(uri,id,selected,requested,level,Thread.currentThread()::isInterrupted);
+                List<ImageSearchEngine.Hit> found=engine.searchAll(uri,id,selected,requested,count,Thread.currentThread()::isInterrupted);
                 runOnUiThread(()->{
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
-                    results=found;
+                    allMatches=found;
+                    results=ImageSearchEngine.forLevel(found,similarity);
                     if (count.ready()==0&&count.total()>0) {
                         searchStatus=found.isEmpty()
                                 ?(needsModels?"准备模型并扫描后即可搜索":"扫描后即可搜索图库")
@@ -675,19 +685,16 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
         String queryPath=comparisonPath(sourceMedia,uri);
         String resultPath=comparisonPath(media,resultUri);
-        boolean dimsDiffer=sourceMedia!=null&&media!=null
-                &&sourceMedia.width>0&&sourceMedia.height>0&&media.width>0&&media.height>0
-                &&(sourceMedia.width!=media.width||sourceMedia.height!=media.height);
         LinearLayout pathCard=TagUi.column(this);
         GradientDrawable cardBg=new GradientDrawable();
         cardBg.setColor(getColor(R.color.surface));
         cardBg.setCornerRadius(dp(12));
         cardBg.setStroke(dp(1),getColor(R.color.line));
         pathCard.setBackground(cardBg);
-        pathCard.addView(comparisonPathRow("查询图",queryPath,resultPath,comparisonMeta(sourceMedia),queryColor,dimsDiffer),
+        pathCard.addView(comparisonPathRow("查询图",queryPath,resultPath,comparisonMeta(sourceMedia,media,queryColor),queryColor),
                 new LinearLayout.LayoutParams(-1,-2));
         SettingsUi.divider(pathCard);
-        pathCard.addView(comparisonPathRow("图库图",resultPath,queryPath,comparisonMeta(media),resultColor,dimsDiffer),
+        pathCard.addView(comparisonPathRow("图库图",resultPath,queryPath,comparisonMeta(media,sourceMedia,resultColor),resultColor),
                 new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);
         cardParams.setMargins(dp(12),0,dp(12),dp(12));
@@ -777,12 +784,33 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         return TextUtils.isEmpty(path)?"路径不可用":path;
     }
 
-    private static String comparisonMeta(Models.MediaItem media) {
+    private CharSequence comparisonMeta(Models.MediaItem media,Models.MediaItem other,int accent) {
         if (media==null) return "";
-        String dims=media.width>0&&media.height>0?media.width+" × "+media.height:"";
-        String bytes=media.size>0?Ui.size(media.size):"";
-        if (!dims.isEmpty()&&!bytes.isEmpty()) return dims+" · "+bytes;
-        return !dims.isEmpty()?dims:bytes;
+        SpannableStringBuilder text=new SpannableStringBuilder();
+        if (media.width>0&&media.height>0) {
+            boolean differs=other!=null&&other.width>0&&other.height>0&&(other.width!=media.width||other.height!=media.height);
+            appendComparisonValue(text,media.width+" × "+media.height,differs,accent);
+        }
+        if (media.size>0) {
+            if (text.length()>0) text.append(" · ");
+            String size=Ui.size(media.size);
+            boolean differs=other!=null&&other.size>0&&media.size!=other.size;
+            if (differs) {
+                if (size.equals(Ui.size(other.size))) size=java.text.NumberFormat.getIntegerInstance().format(media.size)+" B";
+                size=getString(media.size>other.size?R.string.image_search_larger_file:R.string.image_search_smaller_file,size);
+            }
+            appendComparisonValue(text,size,differs,accent);
+        }
+        return text;
+    }
+
+    private static void appendComparisonValue(SpannableStringBuilder text,String value,boolean differs,int accent) {
+        int start=text.length();
+        text.append(value);
+        if (differs) {
+            text.setSpan(new ForegroundColorSpan(accent),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new StyleSpan(Typeface.BOLD),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
     }
 
     static CharSequence diffPath(String text,String other,int commonColor,int diffColor,int diffBgColor) {
@@ -809,7 +837,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         return sb;
     }
 
-    private LinearLayout comparisonPathRow(String label,String path,String otherPath,String meta,int accentColor,boolean highlightMeta) {
+    private LinearLayout comparisonPathRow(String label,String path,String otherPath,CharSequence meta,int accentColor) {
         LinearLayout row=TagUi.column(this);
         row.setPadding(dp(12),dp(10),dp(12),dp(10));
         LinearLayout header=new LinearLayout(this);
@@ -822,11 +850,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         badge.setPadding(dp(7),dp(2),dp(7),dp(2));
         badge.setBackground(Ui.roundRect(Ui.alpha(accentColor,32),dp(6)));
         header.addView(badge,new LinearLayout.LayoutParams(-2,-2));
-        if (!meta.isEmpty()) {
-            TextView metaView=Ui.muted(this,meta);
+        if (meta.length()>0) {
+            TextView metaView=Ui.muted(this,"");
+            metaView.setText(meta);
             metaView.setTextSize(11.5f);
-            metaView.setTextColor(highlightMeta?accentColor:getColor(R.color.settings_secondary));
-            if (highlightMeta) metaView.setTypeface(Typeface.DEFAULT_BOLD);
+            metaView.setTextColor(getColor(R.color.settings_secondary));
             LinearLayout.LayoutParams metaParams=new LinearLayout.LayoutParams(-2,-2);
             metaParams.setMarginStart(dp(8));
             header.addView(metaView,metaParams);

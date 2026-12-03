@@ -248,6 +248,7 @@ public class UiPolishAndBackupStatsTest {
             AlertDialog diagDialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(diagDialog);
             View diagRoot = diagDialog.getWindow().getDecorView();
+            assertNull(SettingsLayoutTest.text(diagRoot, tools.getString(R.string.common_close)));
             ScrollView scroller = findFirst(diagRoot, ScrollView.class);
             assertNotNull(scroller);
             assertEquals("Diagnostics ScrollView should wrap content to avoid blank void",

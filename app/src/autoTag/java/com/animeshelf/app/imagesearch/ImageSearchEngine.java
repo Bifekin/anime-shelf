@@ -47,7 +47,7 @@ public final class ImageSearchEngine {
     public final ImageSearchIndex index;
 
     public record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
-                      VisualAlignment.Box matchBox, float rank) {}
+                      VisualAlignment.Box matchBox, float rank, SimilarityLevel strictestLevel) {}
     public record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
                             float copy, float rank) {}
     public enum SimilarityLevel { HIGH, MEDIUM, LOW }
@@ -162,7 +162,7 @@ public final class ImageSearchEngine {
         for (Models.MediaItem matched:index.exactDigestMatches(scope,sourceId,sourceDigest)) {
             check(stop);
             if (exactHits.size()>=LIMIT) break;
-            exactHits.put(matched.id,new Hit(matched,true,"文件内容一致",WHOLE,WHOLE,5));
+            exactHits.put(matched.id,new Hit(matched,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
         }
         long sourceBytes=resolveBytes(sourceItem,source);
         if (sourceBytes>0 && exactHits.size()<LIMIT) {
@@ -175,7 +175,7 @@ public final class ImageSearchEngine {
                 String candDigest=hashItemOrUri(candidate,Uri.parse(candidate.uri),stop,buffer);
                 check(stop);
                 if (sourceDigest.equals(candDigest)) {
-                    exactHits.put(candidate.id,new Hit(candidate,true,"文件内容一致",WHOLE,WHOLE,5));
+                    exactHits.put(candidate.id,new Hit(candidate,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
                 }
             }
         }
@@ -188,6 +188,21 @@ public final class ImageSearchEngine {
 
     public List<Hit> search(Uri source,long sourceId,RectF region,LibraryQuery scope,
                             SimilarityLevel level,BooleanSupplier stop) throws Exception {
+        return forLevel(searchAll(source,sourceId,region,scope,index.coverage(scope),stop),level);
+    }
+
+    static List<Hit> forLevel(List<Hit> hits,SimilarityLevel level) {
+        if (level==SimilarityLevel.LOW) return hits;
+        List<Hit> shown=new ArrayList<>();
+        for (Hit hit:hits) {
+            if (hit.strictestLevel().ordinal()<=level.ordinal()) shown.add(hit);
+            if (shown.size()==LIMIT) break;
+        }
+        return shown;
+    }
+
+    List<Hit> searchAll(Uri source,long sourceId,RectF region,LibraryQuery scope,
+                        ImageSearchIndex.Coverage coverage,BooleanSupplier stop) throws Exception {
         Models.MediaItem sourceItem=sourceId==0?null:index.media(sourceId);
         if (sourceId!=0 && sourceItem==null) throw new IOException("查询图已移出普通图库");
         ImageSearchIndex.Features query=sourceId>0&&region==null?index.cached(sourceId):null;
@@ -204,7 +219,6 @@ public final class ImageSearchEngine {
                 :new java.util.LinkedHashMap<>();
 
         // Phase 2: Visual & semantic matching across indexed images in scope.
-        ImageSearchIndex.Coverage coverage=index.coverage(scope);
         boolean hasModels=true;
         if (coverage.ready()==0) {
             List<Hit> directOnly=new ArrayList<>(exactHits.values());
@@ -246,12 +260,12 @@ public final class ImageSearchEngine {
             Models.MediaItem item=items.get(candidate.id);
             if (item==null) continue;
             if (candidate.exact) {
-                hits.add(new Hit(item,true,"文件内容一致",WHOLE,WHOLE,5));
+                hits.add(new Hit(item,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
                 continue;
             }
             VisualFingerprint.Similarity f=candidate.fingerprint;
             if (region==null && f!=null && f.identical() && (!hasModels || candidate.copy>=.75f)) {
-                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f));
+                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f,SimilarityLevel.HIGH));
                 continue;
             }
             VisualAlignment.Evidence evidence=null;
@@ -274,7 +288,8 @@ public final class ImageSearchEngine {
                 }
             }
             boolean same=region==null && VisualAlignment.copyEvidence(f,evidence,candidate.copy);
-            if (!same && !hasDisplayEvidence(level,region!=null,f,evidence,candidate.semantic,candidate.copy)) continue;
+            SimilarityLevel strictest=same?SimilarityLevel.HIGH:strictestLevel(region!=null,f,evidence,candidate.semantic,candidate.copy);
+            if (strictest==null) continue;
             VisualAlignment.Box queryBox=null, matchBox=null;
             String explanation="视觉相近";
             float rank=candidate.rank;
@@ -285,10 +300,10 @@ public final class ImageSearchEngine {
                 rank+=.55f+.65f*evidence.agreement()+.35f*evidence.coverage();
             } else if (candidate.copy>=.69f || same) explanation="画面高度相近";
             if (same) rank+=1.15f;
-            hits.add(new Hit(item,same,explanation,queryBox,matchBox,rank));
+            hits.add(new Hit(item,same,explanation,queryBox,matchBox,rank,strictest));
         }
         hits.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
-        return level==SimilarityLevel.LOW?hits:new ArrayList<>(hits.subList(0,Math.min(LIMIT,hits.size())));
+        return hits;
     }
 
     public static boolean hasDisplayEvidence(boolean crop,VisualFingerprint.Similarity fingerprint,
@@ -298,16 +313,20 @@ public final class ImageSearchEngine {
 
     public static boolean hasDisplayEvidence(SimilarityLevel level,boolean crop,VisualFingerprint.Similarity f,
                                              VisualAlignment.Evidence alignment,float semantic,float copy) {
-        boolean medium=hasDisplayEvidence(crop,f,alignment,semantic,copy);
-        if (level==SimilarityLevel.MEDIUM) return medium;
-        if (level==SimilarityLevel.HIGH) {
-            return medium&&(semantic>=(crop?.93f:.90f)||copy>=.82f
-                    ||(semantic>=.76f&&copy>=.54f)
-                    ||(alignment!=null&&alignment.inliers()>=12&&alignment.agreement()>=.72f));
+        SimilarityLevel strictest=strictestLevel(crop,f,alignment,semantic,copy);
+        return strictest!=null&&strictest.ordinal()<=level.ordinal();
+    }
+
+    private static SimilarityLevel strictestLevel(boolean crop,VisualFingerprint.Similarity f,
+                                                 VisualAlignment.Evidence alignment,float semantic,float copy) {
+        if (hasDisplayEvidence(crop,f,alignment,semantic,copy)) {
+            boolean high=semantic>=(crop?.93f:.90f)||copy>=.82f||(semantic>=.76f&&copy>=.54f)
+                    ||(alignment!=null&&alignment.inliers()>=12&&alignment.agreement()>=.72f);
+            return high?SimilarityLevel.HIGH:SimilarityLevel.MEDIUM;
         }
-        return medium||semantic>=(crop?.69f:.67f)||copy>=(crop?.48f:.50f)
-                ||(semantic>=.50f&&copy>=.25f)
-                ||(!crop&&f.wholeDistance()<=8&&f.colors()>=.90f);
+        boolean low=semantic>=(crop?.69f:.67f)||copy>=(crop?.48f:.50f)||(semantic>=.50f&&copy>=.25f)
+                ||(!crop&&f!=null&&f.wholeDistance()<=8&&f.colors()>=.90f);
+        return low?SimilarityLevel.LOW:null;
     }
 
     private VisualFingerprint.Frame frame(Uri uri, RectF region) throws IOException {
