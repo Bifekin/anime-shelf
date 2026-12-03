@@ -404,10 +404,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         selector.setContentDescription(getString(R.string.image_crop_hint));
         selector.show(preview,crop,true);
         LinearLayout content=TagUi.column(this);
+        content.setPadding(0,dp(8),0,dp(4));
         LinearLayout.LayoutParams imageParams=new LinearLayout.LayoutParams(-2,-2);
         imageParams.gravity=Gravity.CENTER_HORIZONTAL;
         content.addView(selector,imageParams);
-        content.addView(SettingsUi.note(this,getString(R.string.image_crop_hint)));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("框选区域").setView(content)
                 .setNeutralButton(R.string.image_crop_redraw,null)
                 .setNegativeButton("取消",null).setPositiveButton("搜索此区域",null).create();
@@ -815,9 +815,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             if (text.length()>0) text.append(" · ");
             String size=Ui.size(media.size);
             boolean differs=other!=null&&other.size>0&&media.size!=other.size;
-            if (differs) {
-                if (size.equals(Ui.size(other.size))) size=java.text.NumberFormat.getIntegerInstance().format(media.size)+" B";
-                size=getString(media.size>other.size?R.string.image_search_larger_file:R.string.image_search_smaller_file,size);
+            if (differs&&size.equals(Ui.size(other.size))) {
+                size=java.text.NumberFormat.getIntegerInstance().format(media.size)+" B";
             }
             appendComparisonValue(text,size,differs,accent);
         }

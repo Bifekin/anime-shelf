@@ -80,9 +80,9 @@ public final class MediaBrowseUi {
     }
     static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Consumer<PopupMenu> customize){
         PopupMenu popup=new PopupMenu(a,anchor);
-        popup.getMenu().add(0,0,0,"更改视图");
-        popup.getMenu().add(0,1,1,"切换文件名可见");
-        popup.getMenu().add(0,2,2,"设置自定义排序");
+        popup.getMenu().add(0,0,1,"更改视图");
+        popup.getMenu().add(0,1,2,"切换文件名可见");
+        popup.getMenu().add(0,2,3,"设置自定义排序");
         if("pending".equals(query.filter)){
             popup.getMenu().add(0,5,5,"元数据任务");
         }
