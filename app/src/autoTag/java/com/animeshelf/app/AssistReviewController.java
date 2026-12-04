@@ -73,11 +73,13 @@ final class AssistReviewController {
         state.ignored.values().removeIf(row -> rules.stream().anyMatch(rule -> rule.matches(row)
                 || (rule.tag() > 0 && row.feature != null && links.getOrDefault(row.feature.key(), 0L) == rule.tag())));
         AssistRank.Result current = activity.currentResult();
+        int stagedCount = state.staged.size();
         for (var group : List.of(current.known, current.novel, current.characters, current.artists, current.ratings)) {
             for (var row : group) {
                 if (rules.stream().anyMatch(rule -> rule.matches(row))) state.staged.remove(row.key());
             }
         }
+        if (stagedCount != state.staged.size()) activity.persistReviewDraft();
     }
 
     void chooseKnown(AssistRank.Row row) {
@@ -127,7 +129,7 @@ final class AssistReviewController {
             if (!activity.requireRecommendations()) return true;
             close.run();
             state.ignored.put(row.key(), row);
-            state.staged.remove(row.key());
+            if (state.staged.remove(row.key()) != null) activity.persistReviewDraft();
             activity.render();
             return true;
         });
@@ -254,7 +256,7 @@ final class AssistReviewController {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确定", (d, w) -> activity.work(() -> { currentStore.reject(feature, tag, rejected, false); return true; }, done -> {
                     parent.dialog.dismiss();
-                    state.staged.remove(row.key());
+                    if (state.staged.remove(row.key()) != null) activity.persistReviewDraft();
                     activity.refresh();
                 })).create();
         parent.navigation.push(confirm);
@@ -442,6 +444,7 @@ final class AssistReviewController {
             } else {
                 state.staged.put(stageKey, new AssistStore.Confirmation(tag, artist || rating ? feature : null, name, additions, false));
             }
+            activity.persistReviewDraft();
             navigation.close();
             activity.render();
         }).open("不符合", () -> reject(row, review.picked(), review))

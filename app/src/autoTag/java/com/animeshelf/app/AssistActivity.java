@@ -22,6 +22,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.Collections;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -56,6 +58,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private ProgressBar refreshProgress;
     private LinearLayout refreshBar;
     private Runnable afterRefresh;
+    private boolean restoreReviewDraft;
     private volatile int generation;
 
     private final BroadcastReceiver changes = new BroadcastReceiver() {
@@ -96,6 +99,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         } else {
             state = new AssistStateHolder();
             state.restoreFrom(savedState);
+            restoreReviewDraft = savedState != null;
         }
         state.loadPreferences(this);
 
@@ -331,6 +335,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         int request = ++generation, sorting = state.recommendationSort;
         AssistStore currentStore = store;
         String displayed = displayedRecommendationKey;
+        boolean restoreDraft = restoreReviewDraft;
         TaskUi.recommendationWorker.execute(() -> {
             if (request != generation) return;
             try {
@@ -369,6 +374,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 AssistRank.order(found, sorting);
                 List<AssistStore.Rejection> exclusions = currentStore.rejections(current, currentFeatures);
                 List<AssistStore.Ignore> global = currentStore.ignores();
+                Map<String, AssistStore.Confirmation> draft = restoreDraft ? readReviewDraft(currentStore, current) : Map.of();
                 AutoTagStore.Scan job = currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 if (current.size() >= 512) {
                     Log.i("AssistRecommendations", "Open " + current.size() + " images"
@@ -383,6 +389,10 @@ public final class AssistActivity extends BaseGalleryActivity {
                         images = current;
                         result = found;
                         state.rejected = exclusions;
+                        if (restoreDraft) {
+                            restoreReviewDraft = false;
+                            state.staged.putAll(draft);
+                        }
                         review.syncGlobalIgnores(global, found.links);
                         displayedRecommendationKey = recommendations.key();
                         render();
@@ -405,6 +415,33 @@ public final class AssistActivity extends BaseGalleryActivity {
                 });
             }
         });
+    }
+
+    void persistReviewDraft() {
+        persistReviewDraft(new LinkedHashMap<>(state.staged));
+    }
+
+    private void persistReviewDraft(Map<String, AssistStore.Confirmation> snapshot) {
+        Context app = getApplicationContext();
+        String session = state.reviewSession, scope = selection;
+        AssistEngine model = engine;
+        TaskUi.annotationWorker.execute(() -> {
+            try {
+                AssistReviewDraft.save(app, session, scope, model, snapshot);
+            } catch (java.io.IOException error) {
+                Log.w("AssistRecommendations", "Could not save the review draft", error);
+                runOnUiThread(() -> { if (alive()) Ui.toast(this, "无法保存核对草稿"); });
+            }
+        });
+    }
+
+    private Map<String, AssistStore.Confirmation> readReviewDraft(AssistStore current, List<Models.MediaItem> media) {
+        try {
+            return AssistReviewDraft.read(this, state.reviewSession, selection, current, media);
+        } catch (java.io.IOException error) {
+            Log.w("AssistRecommendations", "Could not restore the review draft", error);
+            return Map.of();
+        }
     }
 
     private void showRankProgress(int request, int done, int total) {
@@ -524,6 +561,9 @@ public final class AssistActivity extends BaseGalleryActivity {
         if (state == null || state.staged.isEmpty()) { super.onBackPressed(); return; }
         new AlertDialog.Builder(this).setTitle("放弃尚未应用的推荐？")
                 .setNegativeButton("继续核对", null)
-                .setPositiveButton("放弃", (d, w) -> finish()).show();
+                .setPositiveButton("放弃", (d, w) -> {
+                    persistReviewDraft(Map.of());
+                    finish();
+                }).show();
     }
 }

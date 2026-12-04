@@ -311,6 +311,58 @@ public class AssistReviewTest {
         assertFalse(new File(context.getCacheDir(),"assist-summary-HARUKA.bin").exists());
     }
 
+    @Test public void candidateIndexSurvivesReopeningAndRepairsCorruptPayloads()throws Exception{
+        Models.MediaItem item=image("persistent","blue_sky=240","hatsune_miku=229","rating_e=200");
+        List<Models.MediaItem> media=List.of(item);
+        assertNotNull(store.rankBatch(media,false).candidates().get(item.id));
+        byte[] dense=store.score(item.id);
+        db.close();
+        db=AppDatabase.get(context);
+        store=new AssistStore(db);
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        AssistRank.Result fromIndex=AssistRank.recommend(store,features,media,()->false);
+        assertEquals(1,fromIndex.indexed);
+        assertNull(store.rankBatch(media,false).scores().get(item.id));
+
+        db.getWritableDatabase().execSQL("UPDATE assist_haruka_scores_candidates SET payload=x'00' WHERE media_id=?",
+                new Object[]{item.id});
+        AssistRank.Result repaired=AssistRank.recommend(store,features,media,()->false);
+        assertEquals(fromIndex.novel.get(0).scores,repaired.novel.get(0).scores);
+        assertEquals(fromIndex.characters.get(0).scores,repaired.characters.get(0).scores);
+        assertEquals(fromIndex.ratings.get(0).scores,repaired.ratings.get(0).scores);
+        assertTrue(store.rankBatch(media,false).candidates().get(item.id).length>1);
+        assertArrayEquals(dense,store.score(item.id));
+    }
+
+    @Test public void upgradeBackfillsOldScoresAndRejectsAnIndexFromAnOverwrittenScore()throws Exception{
+        Models.MediaItem item=image("previousSchema","blue_sky=240");
+        List<Models.MediaItem> media=List.of(item);
+        byte[] dense=store.score(item.id);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("DROP TABLE assist_haruka_scores_candidates");
+        sql.execSQL("DROP TABLE assist_pixai_scores_candidates");
+        sql.setVersion(19);
+        db.close();
+        db=AppDatabase.get(context);
+        sql=db.getWritableDatabase();
+        store=new AssistStore(db);
+        assertEquals(20,sql.getVersion());
+        assertArrayEquals(dense,store.rankBatch(media,false).scores().get(item.id));
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        AssistRank.Result converted=AssistRank.recommend(store,features,media,()->false);
+        assertEquals(Map.of(item.id,240),converted.novel.get(0).scores);
+        byte[] oldIndex=store.rankBatch(media,false).candidates().get(item.id);
+        assertNotNull(oldIndex);
+        assertArrayEquals(dense,store.score(item.id));
+
+        byte[] replacement=AssistStore.pack(new byte[AssistEngine.HARUKA.outputs]);
+        sql.execSQL("UPDATE assist_haruka_scores SET scores=? WHERE media_id=?",new Object[]{replacement,item.id});
+        store.fillCandidates(List.of(new AssistStore.CandidateUpdate(item.id,dense,oldIndex)));
+        assertNull(store.rankBatch(media,false).candidates().get(item.id));
+        assertTrue(AssistRank.recommend(store,features,media,()->false).novel.isEmpty());
+        assertNotNull(store.rankBatch(media,false).candidates().get(item.id));
+    }
+
     @Test public void sessionScoresKeepCandidatesBelowTheVisibleCutoffForRuleChanges()throws Exception{
         List<AssistRank.Feature> features=AssistRank.load(context);
         List<AssistRank.Feature> possible=features.stream().filter(AssistRank::selectable)
@@ -373,6 +425,40 @@ public class AssistReviewTest {
             assertEquals(1,count.getInt(0));
         }
         assertEquals(Set.of(first,second),store.tagsFor(item.id,false));
+    }
+
+    @Test @Config(sdk=34) public void compactSummarySupportsMoreThanTwoAndAHalfMillionScores()throws Exception{
+        List<AssistRank.Feature> vocabulary=AssistRank.load(context);
+        List<AssistRank.Feature> general=vocabulary.stream().filter(AssistRank::selectable).limit(26).toList();
+        AssistRank.Result result=new AssistRank.Result();
+        result.indexed=100_000;
+        long firstId=10_000_000_000L,step=11_111L;
+        for(AssistRank.Feature feature:general){
+            AssistRank.Row row=new AssistRank.Row(0,feature,feature.label);
+            for(int i=0;i<result.indexed;i++)row.add(firstId+i*step,280);
+            result.novel.add(row);
+        }
+        android.util.AtomicFile file=new android.util.AtomicFile(new File(context.getCacheDir(),"dense-summary-test"));
+        Class<?> cache=AssistRecommendationCache.class;
+        var write=cache.getDeclaredMethod("write",android.util.AtomicFile.class,AssistEngine.class,
+                String.class,String.class,AssistRank.Result.class);
+        write.setAccessible(true);
+        assertEquals(true,write.invoke(null,file,AssistEngine.HARUKA,"stamp","images",result));
+        assertTrue(file.getBaseFile().length()<12*1024*1024);
+
+        var read=cache.getDeclaredMethod("read",android.util.AtomicFile.class,AssistEngine.class,
+                String.class,String.class,List.class,int.class);
+        read.setAccessible(true);
+        AssistRank.Result restored=(AssistRank.Result)read.invoke(null,file,AssistEngine.HARUKA,
+                "stamp","images",vocabulary,result.indexed);
+        assertNotNull(restored);
+        assertEquals(result.indexed,restored.indexed);
+        assertEquals(result.novel.size(),restored.novel.size());
+        long lastId=firstId+(result.indexed-1L)*step;
+        for(AssistRank.Row row:restored.novel){
+            assertEquals(result.indexed,row.scores.size());
+            assertEquals(Integer.valueOf(280),row.scores.get(lastId));
+        }
     }
 
     @Test public void largeSummaryReopensFromDiskAndUpdatesAfterTheLibraryChanges()throws Exception{

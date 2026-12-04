@@ -10,6 +10,8 @@ import java.util.zip.*;
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
 public final class AssistStore {
     static final int READ_PAGE=512;
+    private static final int CANDIDATE_FORMAT=1;
+    static final String MISSING_CANDIDATE_SCORE="CASE WHEN c.media_id IS NULL THEN w.scores END";
     final AppDatabase library;
     final AutoTagStore index;
     final AssistEngine engine;
@@ -54,6 +56,9 @@ public final class AssistStore {
         }
     }
     String join(){return " LEFT JOIN "+engine.table+" w ON "+revision(engine);}
+    String candidateJoin(){
+        return " LEFT JOIN "+candidateTable(engine)+" c ON c.media_id=w.media_id AND c.format="+CANDIDATE_FORMAT;
+    }
     SQLiteDatabase db(){return library.getWritableDatabase();}
     static void installScores(SQLiteDatabase db){
         for(AssistEngine engine:AssistEngine.values()){
@@ -64,8 +69,22 @@ public final class AssistStore {
                     +"(media_id) WHERE uri='"+ModelRecommendationArchive.PENDING+"'");
         }
     }
+    private static String candidateTable(AssistEngine engine){return engine.table+"_candidates";}
+
+    static void installCandidates(SQLiteDatabase db){
+        for(AssistEngine engine:AssistEngine.values()){
+            String table=candidateTable(engine);
+            db.execSQL("CREATE TABLE IF NOT EXISTS "+table+"(media_id INTEGER PRIMARY KEY REFERENCES "
+                    +engine.table+"(media_id) ON DELETE CASCADE,format INTEGER NOT NULL,payload BLOB NOT NULL)");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS "+table+"_invalidate AFTER UPDATE OF scores,model ON "
+                    +engine.table+" WHEN OLD.scores IS NOT NEW.scores OR OLD.model IS NOT NEW.model BEGIN "
+                    +" DELETE FROM "+table+" WHERE media_id=NEW.media_id; END");
+        }
+    }
+
     static void install(SQLiteDatabase db){
         installScores(db);
+        installCandidates(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_mapping(feature TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_mapping_tag ON assist_mapping(tag_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
@@ -152,12 +171,18 @@ public final class AssistStore {
         }catch(DataFormatException error){return false;}
     }
     boolean cache(Models.MediaItem item,String digest,byte[] packed,String token){
+        byte[] candidate=null;
+        try{candidate=AssistRank.encodeCandidates(library.appContext(),engine,packed);}
+        catch(java.io.IOException error){android.util.Log.w("AssistRecommendations","Could not prepare candidate vocabulary",error);}
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
             AutoTagStore.Scan scan=attempt(token);if(scan==null||!"RUNNING".equals(scan.state)||!index.current(item))return false;
             ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",engine.id);row.put("uri",item.uri);row.put("bytes",item.size);
             row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);row.put("digest",digest);row.put("scores",packed);
-            sql.insertWithOnConflict(engine.table,null,row,SQLiteDatabase.CONFLICT_REPLACE);sql.setTransactionSuccessful();return true;
+            sql.insertWithOnConflict(engine.table,null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            if(candidate!=null)sql.execSQL("INSERT INTO "+candidateTable(engine)+"(media_id,format,payload) VALUES(?,?,?)",
+                    new Object[]{item.id,CANDIDATE_FORMAT,candidate});
+            sql.setTransactionSuccessful();return true;
         }finally{sql.endTransaction();}
     }
     byte[] digest(String digest){
@@ -184,27 +209,38 @@ public final class AssistStore {
         }
         return result;
     }
-    record RecommendationBatch(Map<Long,byte[]> scores,Map<Long,Set<Long>> tags,
+    record RecommendationBatch(Map<Long,byte[]> scores,Map<Long,byte[]> candidates,Map<Long,Set<Long>> tags,
                                Map<Long,Set<Long>> excluded,Map<Long,Set<String>> rejected) {}
 
     RecommendationBatch recommendationBatch(List<Models.MediaItem> media){
-        return recommendationBatch(media,true);
+        return recommendationBatch(media,true,false);
     }
 
-    RecommendationBatch recommendationBatch(List<Models.MediaItem> media,boolean includeScores){
-        if(media==null||media.isEmpty())return new RecommendationBatch(Map.of(),Map.of(),Map.of(),Map.of());
-        Map<Long,byte[]> scores=new HashMap<>();
+    RecommendationBatch rankBatch(List<Models.MediaItem> media,boolean memoHit){
+        return recommendationBatch(media,!memoHit,!memoHit);
+    }
+
+    private RecommendationBatch recommendationBatch(List<Models.MediaItem> media,boolean includeScores,boolean useIndex){
+        if(media==null||media.isEmpty())return new RecommendationBatch(Map.of(),Map.of(),Map.of(),Map.of(),Map.of());
+        Map<Long,byte[]> scores=new HashMap<>(),candidates=new HashMap<>();
+        String columns="m.id";
+        String from=join();
+        if(useIndex){
+            columns+=","+MISSING_CANDIDATE_SCORE+",c.payload";
+            from+=candidateJoin();
+        }else if(includeScores)columns+=",w.scores";
         Map<Long,Set<Long>> tags=new HashMap<>(),excluded=new HashMap<>();
         Map<Long,Set<String>> rejected=new HashMap<>();
         for(int offset=0;offset<media.size();offset+=READ_PAGE){
             List<Models.MediaItem> part=media.subList(offset,Math.min(offset+READ_PAGE,media.size()));
             String[] args=part.stream().map(item->String.valueOf(item.id)).toArray(String[]::new);
             List<Long> found=new ArrayList<>();
-            try(Cursor rows=db().rawQuery("SELECT m.id"+(includeScores?",w.scores":"")+" FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+            try(Cursor rows=db().rawQuery("SELECT "+columns+" FROM media m"+from+" WHERE "+AutoTagStore.LIVE
                     +" AND w.media_id IS NOT NULL AND m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
                     long id=rows.getLong(0);
                     scores.put(id,includeScores?rows.getBlob(1):null);
+                    if(useIndex&&!rows.isNull(2))candidates.put(id,rows.getBlob(2));
                     found.add(id);
                 }
             }
@@ -215,7 +251,32 @@ public final class AssistStore {
             excluded.putAll(relations("autotag_excluded","tag_id",in,foundArgs,rows->rows.getLong(1)));
             rejected.putAll(relations("assist_rejected","feature",in,foundArgs,rows->rows.getString(1)));
         }
-        return new RecommendationBatch(scores,tags,excluded,rejected);
+        return new RecommendationBatch(scores,candidates,tags,excluded,rejected);
+    }
+
+    record CandidateUpdate(long id,byte[] source,byte[] payload) {}
+
+    void fillCandidates(List<CandidateUpdate> updates){
+        if(updates.isEmpty())return;
+        SQLiteDatabase sql=db();
+        try{
+            sql.beginTransactionNonExclusive();
+            try(SQLiteStatement insert=sql.compileStatement("INSERT OR REPLACE INTO "+candidateTable(engine)
+                    +"(media_id,format,payload) SELECT media_id,?,? FROM "+engine.table
+                    +" WHERE media_id=? AND model=? AND scores=?")){
+                for(CandidateUpdate item:updates){
+                    insert.bindLong(1,CANDIDATE_FORMAT);
+                    insert.bindBlob(2,item.payload());
+                    insert.bindLong(3,item.id());
+                    insert.bindString(4,engine.id);
+                    insert.bindBlob(5,item.source());
+                    insert.executeInsert();
+                }
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+        }catch(android.database.sqlite.SQLiteFullException|android.database.sqlite.SQLiteDiskIOException error){
+            android.util.Log.w("AssistRecommendations","Could not store candidate index page",error);
+        }
     }
 
     private <T> Map<Long,Set<T>> relations(String table,String column,String where,String[] args,
