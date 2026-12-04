@@ -23,7 +23,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     }
     @Override protected void onResume(){super.onResume();reload();}
     @Override protected void onFilesChanged(){reload();}
-    void reload(){int token=++generation;TaskUi.worker.execute(()->{List<Row> data=new ArrayList<>();
+    void reload(){int token=++generation;TaskUi.interactionWorker.execute(()->{List<Row> data=new ArrayList<>();
         if(groups){for(TagGroups.Group g:new TagGroups(db).groups()){Row row=new Row();row.id=g.id;row.name=g.name;row.count=g.count;data.add(row);}}
         else for(Models.Tag t:new TagGroups(db).tags(TagGroups.ALL,"",0)){Row row=new Row();row.id=t.id;row.name=t.name;row.count=t.count;row.color=t.color;data.add(row);}
         runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;rows.clear();rows.addAll(data);adapter.notifyDataSetChanged();});

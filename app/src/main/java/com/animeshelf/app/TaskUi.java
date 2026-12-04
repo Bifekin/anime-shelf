@@ -7,16 +7,29 @@ import java.util.concurrent.*;
 public final class TaskUi {
     public interface Load<T>{T run()throws Exception;}
     public static <T> void load(Activity a,String title,Load<T> task,java.util.function.Consumer<T> result){
+        loadOn(worker,a,title,task,result);
+    }
+    static <T> void loadRead(Activity a,String title,Load<T> task,java.util.function.Consumer<T> result){
+        loadOn(interactionWorker,a,title,task,result);
+    }
+    private static <T> void loadOn(ExecutorService executor,Activity a,String title,Load<T> task,
+                                   java.util.function.Consumer<T> result){
         ProgressDialog dialog=ProgressDialog.show(a,title,"正在读取…",true,false);
-        worker.execute(()->{
+        executor.execute(()->{
             try{T value=task.run();a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();result.accept(value);}});}
             catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new AlertDialog.Builder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}
         });
     }
-    public static final ExecutorService worker=Executors.newSingleThreadExecutor();
-    static final ExecutorService recommendationWorker=Executors.newSingleThreadExecutor();
-    static final ExecutorService associationWorker=Executors.newSingleThreadExecutor();
-    static final ExecutorService annotationWorker=Executors.newSingleThreadExecutor();
+    public static final ExecutorService worker=serial("LibraryTasks");
+    static final ExecutorService interactionWorker=serial("LibraryReads");
+    static final ExecutorService recommendationWorker=serial("ModelRecommendations");
+    static final ExecutorService associationWorker=serial("ModelAssociations");
+    static final ExecutorService annotationWorker=serial("ModelAnnotations");
+    static final ExecutorService presentationWorker=serial("ListUpdates");
+
+    static ExecutorService serial(String name){
+        return Executors.newSingleThreadExecutor(task->new Thread(task,"AnimeShelf-"+name));
+    }
     static void notice(Activity a,String title,Work work,Runnable refresh){worker.execute(()->{try{
         String result=work.run(new Progress(null,null));a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();Ui.toast(a.getApplicationContext(),result);});
     }catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed())android.widget.Toast.makeText(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG).show();});}});}

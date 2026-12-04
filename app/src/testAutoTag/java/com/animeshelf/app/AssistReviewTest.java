@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import static com.animeshelf.app.AssistRecyclerTestUi.*;
+
 import android.app.*;
 import android.content.*;
 import android.view.*;
@@ -51,6 +53,12 @@ public class AssistReviewTest {
         for(int i=0;i<list.getCount();i++)if(list.getAdapter().getItem(i).toString().contains(text)){list.performItemClick(null,i,list.getAdapter().getItemId(i));return;}
         fail("Missing row: "+text);
     }
+    static void row(Rows rows,String text){
+        for(int i=1;i<rows.count();i++)if(rows.textAt(i).contains(text)){
+            assertTrue(rows.tap(i));return;
+        }
+        fail("Missing row: "+text);
+    }
     static void action(String name){View button=ActivitySmokeTest.text(dialog().getWindow().getDecorView(),name);assertNotNull("Missing action "+name,button);button.performClick();settle();}
     static AlertDialog dialog(){return ShadowAlertDialog.getLatestAlertDialog();}
     static TextView containing(View root,String text){
@@ -65,14 +73,14 @@ public class AssistReviewTest {
         Models.MediaItem a=image("a","blue_sky=240","kimono=240"),b=image("b","blue_sky=240","kimono=240");
         db.addTagToMedia(b.id,sky,"MANUAL",1);db.addTagToMedia(a.id,original,"MANUAL",1);
         try(var host=open()){
-            AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
             View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
             row(rows,"蓝天 · ");settle();action("加入本批");
-            assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.getItemAtPosition(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
+            assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.textAt(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
             row(rows,"发现新特征");row(rows,"和服 · ");action("新建标签");
             dialog().getButton(-1).performClick();settle();action("加入本批");
-            assertEquals("和服 · 2/2 · 已核对 2 张",rows.getItemAtPosition(AssistNavigationTest.indexOf(rows,"和服 · ")));
+            assertEquals("和服 · 2/2 · 已核对 2 张",rows.textAt(AssistNavigationTest.indexOf(rows,"和服 · ")));
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
             assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
@@ -103,16 +111,16 @@ public class AssistReviewTest {
     @Test public void compactIgnoreMenuKeepsTheThumbnailWindowUntilAnActionIsChosen()throws Exception{
         image("a","kimono=240");
         try(var host=open()){
-            View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
-            assertNotNull(child(preview.getWindow().getDecorView(),GridView.class));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
+            assertNotNull(reviewGrid(preview.getWindow().getDecorView()));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
             assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
             description(preview.getWindow().getDecorView(),"关闭核对窗口").performClick();settle();assertFalse(preview.isShowing());assertSame(preview,dialog());
             row(rows,"和服 · ");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
             action("忽略标签");org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(101,0);settle();assertFalse(preview.isShowing());
-            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertTrue(java.util.stream.IntStream.range(0,rows.getCount())
-                    .anyMatch(i->"▾ 发现新特征 (0)".equals(rows.getAdapter().getItem(i))));
+            assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertTrue(java.util.stream.IntStream.range(0,rows.count())
+                    .anyMatch(i->"▾ 发现新特征 (0)".equals(rows.textAt(i))));
         }
     }
     @Test public void cachedPageHidesHardwareHistoryButCurrentProbeRetainsItsReport()throws Exception{
@@ -172,7 +180,7 @@ public class AssistReviewTest {
         image("translation","1girl=250","dutch_angle=248","blue_sky=246","remilia_scarlet=254","c.c.=240","dairi=255");
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);
-            ListView list=child(root,ListView.class);
+            Rows list=recommendationRows(root);
             row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
             assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
             MenuItem confidence=settingMenuItem(root,"显示置信度");
@@ -180,7 +188,7 @@ public class AssistReviewTest {
             assertTrue(confidence.isCheckable());
             assertTrue(confidence.isChecked());
             int role=AssistNavigationTest.indexOf(list,"remilia scarlet · ");
-            ViewGroup roleRow=(ViewGroup)list.getAdapter().getView(role,null,list);
+            ViewGroup roleRow=(ViewGroup)list.bind(role,null);
             assertSideText(roleRow,1,null);
             assertSideText(roleRow,2,"100%");
             GalleryInteractionTest.layout(roleRow,360,80);
@@ -191,7 +199,7 @@ public class AssistReviewTest {
             assertTrue(translation.isCheckable());
             assertFalse(translation.isChecked());
             toggleSetting(translation);
-            assertSame(roleRow,list.getAdapter().getView(role,roleRow,list));
+            assertSame(roleRow,list.bind(role,roleRow));
             assertSideText(roleRow,1,"蕾米莉亚·斯卡雷特");
             assertSideText(roleRow,2,"100%");
             GalleryInteractionTest.layout(roleRow,360,80);
@@ -216,7 +224,7 @@ public class AssistReviewTest {
             assertSideText((ViewGroup)recommendationCell(list,"dairi · "),1,null);
 
             toggleSetting(settingMenuItem(root,"显示置信度"));
-            assertSame(roleRow,list.getAdapter().getView(role,roleRow,list));
+            assertSame(roleRow,list.bind(role,roleRow));
             assertSideText(roleRow,1,"蕾米莉亚·斯卡雷特");
             assertSideText(roleRow,2,null);
             GalleryInteractionTest.layout(roleRow,360,80);
@@ -224,13 +232,13 @@ public class AssistReviewTest {
             assertTrue(recommendationCell(list,"dairi · ") instanceof TextView);
 
             toggleSetting(settingMenuItem(root,"翻译模型标签"));
-            View plain=list.getAdapter().getView(role,roleRow,list);
+            View plain=list.bind(role,roleRow);
             assertTrue(plain instanceof TextView);
             assertEquals("remilia scarlet · 1/1",((TextView)plain).getText().toString());
         }
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);
-            ListView list=child(root,ListView.class);
+            Rows list=recommendationRows(root);
             row(list,"角色候选");
             assertTrue(recommendationCell(list,"remilia scarlet · ") instanceof TextView);
             assertFalse(settingMenuItem(root,"翻译模型标签").isChecked());
@@ -254,10 +262,10 @@ public class AssistReviewTest {
         assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));
         popup.dismiss();settle();
     }
-    private static View recommendationCell(ListView list,String label){
-        for(int i=0;i<list.getCount();i++){
-            if(list.getAdapter().getItem(i).toString().startsWith(label))
-                return list.getAdapter().getView(i,null,list);
+    private static View recommendationCell(Rows list,String label){
+        for(int i=1;i<list.count();i++){
+            if(list.textAt(i).startsWith(label))
+                return list.bind(i,null);
         }
         throw new AssertionError("找不到推荐标签 "+label);
     }
@@ -390,24 +398,48 @@ public class AssistReviewTest {
         assertEquals(fresh.indexed,reused.indexed);
     }
 
+    @Test public void togglingOneThumbnailPublishesOnlyItsSelectionPayload()throws Exception{
+        db.createTag("蓝天");
+        image("a","blue_sky=240");
+        image("b","blue_sky=230");
+        try(var host=open()){
+            row(recommendationRows(host.get().findViewById(android.R.id.content)),"蓝天 · ");
+            settle();
+            Grid grid=reviewGrid(dialog().getWindow().getDecorView());
+            List<Integer> changed=new ArrayList<>();
+            grid.adapter.registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver(){
+                @Override public void onChanged(){fail("A selection change must not refresh the whole grid");}
+                @Override public void onItemRangeChanged(int positionStart,int itemCount,Object payload){
+                    assertNotNull(payload);
+                    assertEquals(1,itemCount);
+                    changed.add(positionStart);
+                }
+            });
+            assertTrue(grid.hold(1));
+            assertEquals(List.of(1),changed);
+            assertTrue(grid.bind(0).getContentDescription().toString().contains("已选"));
+            assertTrue(grid.bind(1).getContentDescription().toString().contains("未选"));
+        }
+    }
+
     @Test public void reviewLoadsUnmatchedImagesOnlyOnDemandAndRetainsThemWhenReopened()throws Exception{
         db.createTag("蓝天");
         image("hit","blue_sky=240");
         image("other","kimono=240");
         try(var host=open()){
-            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
             row(rows,"蓝天 · ");
             settle();
-            GridView grid=child(dialog().getWindow().getDecorView(),GridView.class);
-            assertEquals(1,grid.getAdapter().getCount());
+            Grid grid=reviewGrid(dialog().getWindow().getDecorView());
+            assertEquals(1,grid.count());
             action("查看其余图片");
-            assertEquals(2,grid.getAdapter().getCount());
+            assertEquals(2,grid.count());
             action("全选");
             action("加入本批");
             assertNotNull(host.get().state.staged.values().stream().filter(c->c.images.size()==2).findFirst().orElse(null));
             row(rows,"蓝天 · ");
             settle();
-            assertEquals(2,child(dialog().getWindow().getDecorView(),GridView.class).getAdapter().getCount());
+            assertEquals(2,reviewGrid(dialog().getWindow().getDecorView()).count());
         }
     }
 
@@ -561,7 +593,7 @@ public class AssistReviewTest {
         long sky=db.createTag("蓝天"),extra=db.createTag("其他");Models.MediaItem a=image("a","blue_sky=240","sky=240"),b=image("b","blue_sky=240","sky=240");
         db.addTagToMedia(b.id,sky,"MANUAL",1);
         try(var host=open()){
-            View root=host.get().findViewById(android.R.id.content);ListView rows=child(root,ListView.class);
+            View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"蓝天 · ");settle();action("加入本批");
             row(rows,"发现新特征");row(rows,"天空 · ");action("新建标签");
             child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();action("加入本批");

@@ -16,12 +16,15 @@ public final class TagGroupUi {
         chooseFilter(a,a.findViewById(R.id.title)==null?a.getWindow().getDecorView():a.findViewById(R.id.title),current,selected);
     }
     public static android.widget.PopupWindow chooseFilter(Activity a,android.view.View anchor,long current,Consumer<Long> selected){
-        List<Long> ids=new ArrayList<>();List<String> names=new ArrayList<>();ids.add(TagGroups.ALL);names.add("全部标签");ids.add(TagGroups.UNGROUPED);names.add("未分组标签");for(TagGroups.Group g:store(a).filterGroups()){ids.add(g.id);names.add(g.name);}
+        return chooseFilter(a,anchor,current,store(a).filterGroups(),selected);
+    }
+    static android.widget.PopupWindow chooseFilter(Activity a,android.view.View anchor,long current,List<TagGroups.Group> groups,Consumer<Long> selected){
+        List<Long> ids=new ArrayList<>();List<String> names=new ArrayList<>();ids.add(TagGroups.ALL);names.add("全部标签");ids.add(TagGroups.UNGROUPED);names.add("未分组标签");for(TagGroups.Group g:groups){ids.add(g.id);names.add(g.name);}
         return ToolbarChoices.choose(a,anchor,names.toArray(new String[0]),ids.indexOf(current),index->selected.accept(ids.get(index)));
     }
     /** Annotation shortcuts contain only real groups and do not reserve space for check marks. */
-    static android.widget.PopupMenu chooseAnnotationGroup(Activity a,android.view.View anchor,Consumer<TagGroups.Group> selected){
-        List<TagGroups.Group> groups=store(a).groups();if(groups.isEmpty())return null;
+    static android.widget.PopupMenu chooseAnnotationGroup(Activity a,android.view.View anchor,List<TagGroups.Group> groups,Consumer<TagGroups.Group> selected){
+        if(groups.isEmpty())return null;
         android.widget.PopupMenu menu=new android.widget.PopupMenu(a,anchor);
         for(int i=0;i<groups.size();i++)menu.getMenu().add(0,i,i,groups.get(i).name);
         menu.setOnMenuItemClickListener(item->{selected.accept(groups.get(item.getItemId()));return true;});menu.show();return menu;

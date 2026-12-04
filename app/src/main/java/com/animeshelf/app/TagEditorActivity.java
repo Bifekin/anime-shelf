@@ -27,6 +27,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     private SharedPreferences displayPrefs;
     private Paint compactPaint,regularPaint;
     private List<TagChipAdapter.Row> renderedRows;
+    private List<TagGroups.Group> annotationGroups=Collections.emptyList();
     private String renderedQuery="";
     private int renderedWidth=-1,renderedCurrentLayout=-1,renderedGroupLayout=-1,renderedAllLayout=-1;
     static void open(Activity a,List<Long> selection){open(a,selection,0,false);}
@@ -178,7 +179,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         TagColors.edit(this,id,color->{if(alive()&&draft.tags.containsKey(id)){draft.tags.get(id).color=color;rebuild();}});
     }
     boolean alive(){return !isFinishing()&&!isDestroyed();}
-    void load(){TaskUi.worker.execute(()->{try{
+    void load(){TaskUi.interactionWorker.execute(()->{try{
         AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);
         List<Models.MediaItem> images=new ArrayList<>(ids.size());
         Map<Long,Models.MediaItem> byId=new HashMap<>(ids.size()*2);
@@ -355,11 +356,11 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         return "tagEditorAllLayout";
     }
     void updateSearchUi(){String text=search.getText().toString().trim();clear.setVisibility(search.length()>0?View.VISIBLE:View.GONE);boolean searching=!text.isEmpty();strip.setVisibility(searching?View.GONE:View.VISIBLE);boolean canAdd=draft!=null&&!saving&&!removeOnly&&searching&&!draft.names.containsKey(text);addTag.setVisibility(canAdd?View.VISIBLE:View.GONE);addTag.setText("＋  添加“"+text+"”");addTag.setContentDescription("添加标签："+text);}
-    void chooseGroup(View anchor){if(draft==null||saving)return;TagGroupUi.chooseAnnotationGroup(this,anchor,selected->refreshGroups(selected.id));}
+    void chooseGroup(View anchor){if(draft==null||saving)return;TagGroupUi.chooseAnnotationGroup(this,anchor,annotationGroups,selected->refreshGroups(selected.id));}
     void refreshGroups(long preferred){
-        int token=++groupGeneration;TaskUi.worker.execute(()->{try{
+        int token=++groupGeneration;TaskUi.interactionWorker.execute(()->{try{
             TagGroups store=new TagGroups(AppDatabase.get(this));List<TagGroups.Group> groups=store.groups();TagGroups.Group choice=null;for(TagGroups.Group g:groups)if(g.id==preferred)choice=g;if(choice==null&&!groups.isEmpty())choice=groups.get(0);final TagGroups.Group active=choice;List<Long> ids=active==null?Collections.emptyList():store.shortcuts(active.id);
-            runOnUiThread(()->{if(!alive()||token!=groupGeneration)return;group=active==null?0:active.id;activeGroupName=active==null?"":active.name;hasGroups=!groups.isEmpty();shortcutIds.clear();shortcutIds.addAll(ids);displayPrefs.edit().putLong("tagEditorGroup",group).apply();rebuild();});
+            runOnUiThread(()->{if(!alive()||token!=groupGeneration)return;annotationGroups=groups;group=active==null?0:active.id;activeGroupName=active==null?"":active.name;hasGroups=!groups.isEmpty();shortcutIds.clear();shortcutIds.addAll(ids);displayPrefs.edit().putLong("tagEditorGroup",group).apply();rebuild();});
         }catch(Exception error){runOnUiThread(()->{if(alive()&&token==groupGeneration)Ui.toast(this,SidecarManager.message(error));});}});
     }
     private void applySectionView(String section,int columns,int headerTop){
@@ -412,8 +413,38 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         menu.setOnMenuItemClickListener(item->{int n=item.getItemId();if(n==0)chooseGroup(save);if(n==2)bulkInput();if(n==3){draft.changes.clear();rebuild();}if(n==4)TaskUi.load(this,"读取上一张标签",()->AppDatabase.get(this).getTagsForMedia(previous),tags->{for(Models.Tag tag:tags)draft.add(tag.name);rebuild();});return true;});menu.show();
     }
     void bulkInput(){
-        LinearLayout body=TagUi.column(this);body.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));EditText value=TagUi.field(this,"每行一个标签");value.setSingleLine(false);value.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);value.setMinLines(4);value.setGravity(Gravity.TOP);body.addView(value);
-        AlertDialog dialog=TagUi.dialog(this,removeOnly?"批量移除标签":"批量添加标签","内容先加入草稿，点击保存后生效").setView(body).setPositiveButton("加入草稿",null).setNegativeButton("取消",null).create();dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{try{LinkedHashSet<String> names=BatchTagEditor.parse(AppDatabase.get(this),value.getText().toString());if(names.isEmpty())throw new IllegalArgumentException("请输入标签");for(String name:names){if(removeOnly){Long id=draft.names.get(name);if(id!=null)draft.set(id,TagDraft.REMOVE);}else draft.add(name);}dialog.dismiss();rebuild();}catch(Exception error){value.setError(SidecarManager.message(error));}}));dialog.show();
+        LinearLayout body=TagUi.column(this);body.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));
+        EditText value=TagUi.field(this,"每行一个标签");value.setSingleLine(false);
+        value.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        value.setMinLines(4);value.setGravity(Gravity.TOP);body.addView(value);
+        AlertDialog dialog=TagUi.dialog(this,removeOnly?"批量移除标签":"批量添加标签","内容先加入草稿，点击保存后生效")
+                .setView(body).setPositiveButton("加入草稿",null).setNegativeButton("取消",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{
+            String text=value.getText().toString();
+            Button submit=dialog.getButton(-1);
+            submit.setEnabled(false);
+            TaskUi.interactionWorker.execute(()->{
+                try{
+                    Set<String> names=BatchTagEditor.parse(AppDatabase.get(this),text);
+                    if(names.isEmpty())throw new IllegalArgumentException("请输入标签");
+                    runOnUiThread(()->{
+                        if(!alive()||!dialog.isShowing()||draft==null)return;
+                        submit.setEnabled(true);
+                        for(String name:names){
+                            if(removeOnly){
+                                Long id=draft.names.get(name);
+                                if(id!=null)draft.set(id,TagDraft.REMOVE);
+                            }else draft.add(name);
+                        }
+                        dialog.dismiss();rebuild();
+                    });
+                }catch(Exception error){runOnUiThread(()->{
+                    if(!alive()||!dialog.isShowing())return;
+                    submit.setEnabled(true);value.setError(SidecarManager.message(error));
+                });}
+            });
+        }));
+        dialog.show();
     }
     void commit(){
         if(draft==null||!draft.dirty()||saving)return;saving=true;save.setEnabled(false);cancelPendingSearch();

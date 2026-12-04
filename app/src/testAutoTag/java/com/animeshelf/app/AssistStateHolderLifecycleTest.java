@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import static com.animeshelf.app.AssistRecyclerTestUi.*;
+
 import android.app.Activity;
 import android.content.Context;
 import android.os.Bundle;
@@ -96,8 +98,7 @@ public class AssistStateHolderLifecycleTest {
         try(ActivityController<AssistActivity> first=fixture.open()){
             AssistActivity activity=first.get();
             intent=activity.getIntent();
-            android.widget.ListView rows=AssistReviewTest.child(
-                    activity.findViewById(android.R.id.content),android.widget.ListView.class);
+            Rows rows=recommendationRows(activity.findViewById(android.R.id.content));
             AssistReviewTest.row(rows,"和服 · ");
             AssistReviewTest.settle();
             AssistReviewTest.action("加入本批");

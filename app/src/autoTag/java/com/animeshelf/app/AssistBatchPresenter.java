@@ -11,10 +11,10 @@ import android.text.style.RelativeSizeSpan;
 import android.view.Menu;
 import android.view.SubMenu;
 import android.view.View;
-import android.widget.AbsListView;
 import android.widget.Button;
 import android.widget.ImageButton;
-import android.widget.ListView;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -40,19 +40,17 @@ final class AssistBatchPresenter {
     private ImageButton apply;
     private TextView confirmed;
     private TextView batchStatus;
-    private ListView rows;
+    private RecyclerView rows;
+    private LinearLayoutManager layout;
     private AssistRecommendationAdapter recommendationRows;
     private TextView pinnedGroup;
     private int pinnedPosition = -1;
     private NavigableMap<Integer, String> groups = new TreeMap<>();
-    private List<String> renderedRowKeys = java.util.Collections.emptyList();
+    private boolean publishing;
 
     private final Set<String> hiddenKeys = new HashSet<>();
     private final Set<String> hiddenFeatures = new HashSet<>();
     private final Set<Long> hiddenTags = new HashSet<>();
-    private final Map<Integer, Integer> libraryTitles = new HashMap<>();
-    private final Map<Integer, String> referenceTitles = new HashMap<>();
-    private final Map<Integer, String> confidenceScores = new HashMap<>();
 
     private AutoTagStore.Scan scanJob;
     private boolean applying;
@@ -64,33 +62,26 @@ final class AssistBatchPresenter {
         this.review = review;
     }
 
-    void bindViews(TextView status, Button scan, ImageButton apply, TextView confirmed,
-                   TextView batchStatus, ListView rows, TextView pinnedGroup) {
-        this.status = status;
-        this.scan = scan;
-        this.apply = apply;
-        this.confirmed = confirmed;
-        this.batchStatus = batchStatus;
-        this.rows = rows;
-        this.pinnedGroup = pinnedGroup;
-        this.recommendationRows = new AssistRecommendationAdapter(activity);
+    void bindViews(TextView status,Button scan,ImageButton apply,TextView confirmed,
+                   TextView batchStatus,RecyclerView rows,View introduction,TextView pinnedGroup){
+        this.status=status;
+        this.scan=scan;
+        this.apply=apply;
+        this.confirmed=confirmed;
+        this.batchStatus=batchStatus;
+        this.rows=rows;
+        this.layout=(LinearLayoutManager)rows.getLayoutManager();
+        this.pinnedGroup=pinnedGroup;
+        recommendationRows=new AssistRecommendationAdapter(activity,introduction);
         rows.setAdapter(recommendationRows);
-        pinnedGroup.setOnClickListener(v -> {
-            if (pinnedPosition >= 0) rows.performItemClick(null, pinnedPosition, rows.getItemIdAtPosition(pinnedPosition));
-        });
-        rows.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
-            @Override public void onScroll(AbsListView view, int first, int visible, int count) { updatePinnedGroup(); }
+        pinnedGroup.setOnClickListener(v->recommendationRows.activate(pinnedPosition,false));
+        rows.addOnScrollListener(new RecyclerView.OnScrollListener(){
+            @Override public void onScrolled(RecyclerView view,int dx,int dy){updatePinnedGroup();}
         });
     }
 
-    boolean isApplying() { return applying; }
-
-    TextView createGroupView() {
-        return recommendationRows != null
-                ? recommendationRows.createGroupView()
-                : new AssistRecommendationAdapter(activity).createGroupView();
-    }
+    boolean isApplying(){return applying;}
+    boolean isPublishing(){return publishing;}
 
     void showStatus(String message) {
         if (status != null) status.setText(message);
@@ -159,148 +150,124 @@ final class AssistBatchPresenter {
     }
 
     void render(int groupOffset) {
-        AssistRank.Result result = activity.currentResult();
-        libraryTitles.clear();
-        referenceTitles.clear();
-        confidenceScores.clear();
+        AssistRank.Result result=activity.currentResult();
         hiddenKeys.clear();
         hiddenFeatures.clear();
         hiddenTags.clear();
         hiddenKeys.addAll(state.ignored.keySet());
-        for (var row : state.ignored.values()) {
-            if (row.tag > 0) hiddenTags.add(row.tag);
-            if (row.feature != null) {
+        for(var row:state.ignored.values()){
+            if(row.tag>0)hiddenTags.add(row.tag);
+            if(row.feature!=null){
                 hiddenFeatures.add(row.feature.key());
-                long target = result.links.getOrDefault(row.feature.key(), 0L);
-                if (target > 0) hiddenTags.add(target);
+                long target=result.links.getOrDefault(row.feature.key(),0L);
+                if(target>0)hiddenTags.add(target);
             }
         }
-        for (var rule : state.globalIgnores) {
-            if (rule.tag() > 0) hiddenTags.add(rule.tag());
+        for(var rule:state.globalIgnores){
+            if(rule.tag()>0)hiddenTags.add(rule.tag());
             else hiddenFeatures.add(rule.feature());
         }
 
-        List<String> labels = new ArrayList<>();
-        List<String> rowKeys = new ArrayList<>();
-        List<Runnable> actions = new ArrayList<>();
-        NavigableMap<Integer, String> headers = new TreeMap<>();
-        Map<Integer, AssistRank.Row> knownRows = new HashMap<>();
-        Set<Integer> previews = new HashSet<>();
-
-        int known = (int) result.known.stream().filter(this::visible).count();
-        addGroup(headers, labels, rowKeys, actions, "known", "推荐标签 (" + known + ")", state.showRecommendations, () -> state.showRecommendations = !state.showRecommendations);
-        if (state.showRecommendations) {
-            for (AssistRank.Row row : result.known) if (visible(row)) {
-                knownRows.put(labels.size(), row);
-                append(labels, rowKeys, actions, "known", row, () -> review.chooseKnown(row));
+        List<AssistRecommendationAdapter.Line> lines=new ArrayList<>();
+        NavigableMap<Integer,String> headers=new TreeMap<>();
+        int known=(int)result.known.stream().filter(this::visible).count();
+        addGroup(lines,headers,"known","推荐标签 ("+known+")",state.showRecommendations,()->state.showRecommendations=!state.showRecommendations);
+        if(state.showRecommendations){
+            for(AssistRank.Row row:result.known)if(visible(row)){
+                append(lines,"known",row,guarded(()->review.chooseKnown(row)),guarded(()->review.discover(row)));
             }
-            if (known == 0) { labels.add("暂无可直接应用的已有标签"); rowKeys.add("p:known:empty"); actions.add(() -> {}); }
+            if(known==0)message(lines,"known:empty","暂无可直接应用的已有标签",null);
         }
-        int novel = (int) result.novel.stream().filter(this::visible).count();
-        addGroup(headers, labels, rowKeys, actions, "novel", "发现新特征 (" + novel + ")", state.discovery, () -> state.discovery = !state.discovery);
-        if (state.discovery) for (AssistRank.Row row : result.novel) if (visible(row)) {
-            previews.add(labels.size());
-            append(labels, rowKeys, actions, "novel", row, () -> review.discover(row));
-        }
-
-        int roleCount = (int) result.characters.stream().filter(this::visible).count();
-        addGroup(headers, labels, rowKeys, actions, "char", "角色候选 (" + roleCount + ")", state.showCharacters, () -> state.showCharacters = !state.showCharacters);
-        if (state.showCharacters) {
-            if (roleCount == 0) { labels.add("没有把握足够的角色候选"); rowKeys.add("p:char:empty"); actions.add(() -> {}); }
-            for (AssistRank.Row row : result.characters) if (visible(row)) append(labels, rowKeys, actions, "char", row, () -> review.discover(row));
+        int novel=(int)result.novel.stream().filter(this::visible).count();
+        addGroup(lines,headers,"novel","发现新特征 ("+novel+")",state.discovery,()->state.discovery=!state.discovery);
+        if(state.discovery)for(AssistRank.Row row:result.novel)if(visible(row)){
+            append(lines,"novel",row,()->review.discover(row),null);
         }
 
-        int artistCount = (int) result.artists.stream().filter(this::visible).count();
-        addGroup(headers, labels, rowKeys, actions, "artist", "画师候选 (" + artistCount + ")", state.showArtists, () -> state.showArtists = !state.showArtists);
-        if (state.showArtists) {
-            if (!activity.currentEngine().supportsArtists()) {
-                labels.add("切换到 Haruka 或 PixAI");
-                rowKeys.add("p:artist:switch");
-                actions.add(this::chooseEngine);
-            } else {
-                labels.add(artistCount == 0 ? "没有把握足够的画师候选" : "按画风推测，请核对署名或来源");
-                rowKeys.add("p:artist:note");
-                actions.add(() -> {});
-                for (AssistRank.Row row : result.artists) if (visible(row)) append(labels, rowKeys, actions, "artist", row, () -> review.discover(row));
+        int roles=(int)result.characters.stream().filter(this::visible).count();
+        addGroup(lines,headers,"char","角色候选 ("+roles+")",state.showCharacters,()->state.showCharacters=!state.showCharacters);
+        if(state.showCharacters){
+            if(roles==0)message(lines,"char:empty","没有把握足够的角色候选",null);
+            for(AssistRank.Row row:result.characters)if(visible(row)){
+                append(lines,"char",row,guarded(()->review.discover(row)),null);
             }
         }
 
-        int ratingCount = (int) result.ratings.stream().filter(this::visible).count();
-        addGroup(headers, labels, rowKeys, actions, "rating", "分级候选 (" + ratingCount + ")", state.showRatings, () -> state.showRatings = !state.showRatings);
-        if (state.showRatings) {
-            if (ratingCount == 0) { labels.add("暂无 R16 / R18 候选"); rowKeys.add("p:rating:empty"); actions.add(() -> {}); }
-            for (AssistRank.Row row : result.ratings) if (visible(row)) append(labels, rowKeys, actions, "rating", row, () -> review.discover(row));
+        int artists=(int)result.artists.stream().filter(this::visible).count();
+        addGroup(lines,headers,"artist","画师候选 ("+artists+")",state.showArtists,()->state.showArtists=!state.showArtists);
+        if(state.showArtists){
+            if(!activity.currentEngine().supportsArtists()){
+                message(lines,"artist:switch","切换到 Haruka 或 PixAI",guarded(this::chooseEngine));
+            }else{
+                message(lines,"artist:note",artists==0?"没有把握足够的画师候选":"按画风推测，请核对署名或来源",null);
+                for(AssistRank.Row row:result.artists)if(visible(row)){
+                    append(lines,"artist",row,guarded(()->review.discover(row)),null);
+                }
+            }
         }
 
-        addGroup(headers, labels, rowKeys, actions, "rejected", "不符合标签 (" + state.rejected.size() + ")", state.showRejected, () -> state.showRejected = !state.showRejected);
-        if (state.showRejected) for (AssistStore.Rejection rejection : state.rejected) {
-            labels.add(rejection.title() + " · 不符合 " + rejection.images().size() + " 张");
-            rowKeys.add("x:rejected:" + rejection.feature() + ":" + rejection.tag());
-            actions.add(() -> review.restoreRejected(rejection));
-        }
-        addGroup(headers, labels, rowKeys, actions, "localIgnored", "本次忽略标签 (" + state.ignored.size() + ")", state.showLocalIgnored, () -> state.showLocalIgnored = !state.showLocalIgnored);
-        if (state.showLocalIgnored) for (AssistRank.Row row : state.ignored.values()) {
-            labels.add(row.title + " · 本次忽略");
-            rowKeys.add("x:localIgnored:" + row.key());
-            actions.add(() -> review.restoreLocalIgnore(row));
-        }
-        addGroup(headers, labels, rowKeys, actions, "globalIgnored", "全局忽略标签 (" + state.globalIgnores.size() + ")", state.showGlobalIgnored, () -> state.showGlobalIgnored = !state.showGlobalIgnored);
-        if (state.showGlobalIgnored) for (AssistStore.Ignore rule : state.globalIgnores) {
-            labels.add(rule.title() + " · 全局忽略");
-            rowKeys.add("x:globalIgnored:" + rule.tag() + ":" + rule.feature());
-            actions.add(() -> review.restoreGlobalIgnore(rule));
+        int ratings=(int)result.ratings.stream().filter(this::visible).count();
+        addGroup(lines,headers,"rating","分级候选 ("+ratings+")",state.showRatings,()->state.showRatings=!state.showRatings);
+        if(state.showRatings){
+            if(ratings==0)message(lines,"rating:empty","暂无 R16 / R18 候选",null);
+            for(AssistRank.Row row:result.ratings)if(visible(row)){
+                append(lines,"rating",row,guarded(()->review.discover(row)),null);
+            }
         }
 
-        int headerCount = rows.getHeaderViewsCount();
-        int first = rows.getFirstVisiblePosition();
-        View anchorView = rows.getChildAt(0);
-        int top = anchorView == null ? 0 : anchorView.getTop() - rows.getPaddingTop();
-        int anchoredIndex = groupOffset < 0 ? resolveAnchorPosition(first, headerCount, renderedRowKeys, rowKeys) : -1;
-        groups = headers;
-        renderedRowKeys = rowKeys;
-        recommendationRows.update(headers, labels, libraryTitles, referenceTitles, confidenceScores);
-        int maxIndex = Math.max(0, headerCount + labels.size() - 1);
-        if (groupOffset >= 0) {
-            rows.setSelectionFromTop(Math.min(groupOffset + headerCount, maxIndex), 0);
-        } else if (first == 0 && top >= 0) {
-            rows.setSelectionFromTop(0, 0);
-        } else if (anchoredIndex >= 0) {
-            rows.setSelectionFromTop(Math.min(anchoredIndex, maxIndex), top);
-        } else if (first > 0 || anchorView != null) {
-            rows.setSelectionFromTop(Math.min(first, maxIndex), top);
+        addGroup(lines,headers,"rejected","不符合标签 ("+state.rejected.size()+")",state.showRejected,()->state.showRejected=!state.showRejected);
+        if(state.showRejected)for(AssistStore.Rejection rejection:state.rejected){
+            message(lines,"rejected:"+rejection.feature()+":"+rejection.tag(),
+                    rejection.title()+" · 不符合 "+rejection.images().size()+" 张",guarded(()->review.restoreRejected(rejection)));
         }
-        rows.setOnItemClickListener((parent, view, position, id) -> {
-            int item = position - headerCount;
-            if (item >= 0 && item < actions.size()
-                    && (headers.containsKey(item) || previews.contains(item) || activity.requireRecommendations())) actions.get(item).run();
-        });
-        rows.setOnItemLongClickListener((parent, view, position, id) -> {
-            AssistRank.Row row = knownRows.get(position - headerCount);
-            if (activity.isBusy() || row == null) return false;
-            review.discover(row);
-            return true;
+        addGroup(lines,headers,"localIgnored","本次忽略标签 ("+state.ignored.size()+")",state.showLocalIgnored,()->state.showLocalIgnored=!state.showLocalIgnored);
+        if(state.showLocalIgnored)for(AssistRank.Row row:state.ignored.values()){
+            message(lines,"localIgnored:"+row.key(),row.title+" · 本次忽略",guarded(()->review.restoreLocalIgnore(row)));
+        }
+        addGroup(lines,headers,"globalIgnored","全局忽略标签 ("+state.globalIgnores.size()+")",state.showGlobalIgnored,()->state.showGlobalIgnored=!state.showGlobalIgnored);
+        if(state.showGlobalIgnored)for(AssistStore.Ignore rule:state.globalIgnores){
+            message(lines,"globalIgnored:"+rule.tag()+":"+rule.feature(),rule.title()+" · 全局忽略",guarded(()->review.restoreGlobalIgnore(rule)));
+        }
+
+        publishing=true;
+        recommendationRows.submit(lines,applyChange->{
+            int first=layout.findFirstVisibleItemPosition();
+            View anchor=layout.findViewByPosition(first);
+            int top=anchor==null?0:layout.getDecoratedTop(anchor)-rows.getPaddingTop();
+            int target=groupOffset>=0?groupOffset:resolveAnchor(first,recommendationRows.lines(),lines);
+            groups=headers;
+            applyChange.run();
+            if(target>=0)layout.scrollToPositionWithOffset(Math.min(target,recommendationRows.getItemCount()-1),groupOffset>=0?0:top);
+            publishing=false;
+            updateBatchActions();
+            rows.post(this::updatePinnedGroup);
         });
         updateBatchActions();
     }
 
-    private static int resolveAnchorPosition(int first, int headerCount, List<String> oldKeys, List<String> newKeys) {
-        int oldIdx = first - headerCount;
-        if (oldIdx < 0 || oldIdx >= oldKeys.size() || newKeys.isEmpty()) return -1;
-        Map<String, Integer> lookup = new HashMap<>(newKeys.size() * 2);
-        for (int i = 0; i < newKeys.size(); i++) lookup.putIfAbsent(newKeys.get(i), i);
-        Integer exact = lookup.get(oldKeys.get(oldIdx));
-        if (exact != null) return exact + headerCount;
-        for (int d = 1; d <= 6; d++) {
-            if (oldIdx + d < oldKeys.size()) {
-                Integer next = lookup.get(oldKeys.get(oldIdx + d));
-                if (next != null) return next + headerCount;
+    private static int resolveAnchor(int first,List<AssistRecommendationAdapter.Line> before,List<AssistRecommendationAdapter.Line> next){
+        if(first<=0)return first;
+        int index=first-1;
+        if(index>=before.size())return first;
+        Map<String,Integer> positions=new HashMap<>(next.size());
+        for(int i=0;i<next.size();i++)positions.put(next.get(i).key(),i+1);
+        Integer exact=positions.get(before.get(index).key());
+        if(exact!=null)return exact;
+        for(int d=1;d<=6;d++){
+            if(index+d<before.size()){
+                Integer forward=positions.get(before.get(index+d).key());
+                if(forward!=null)return forward;
             }
-            if (oldIdx - d >= 0) {
-                Integer prev = lookup.get(oldKeys.get(oldIdx - d));
-                if (prev != null) return prev + headerCount;
+            if(index-d>=0){
+                Integer previous=positions.get(before.get(index-d).key());
+                if(previous!=null)return previous;
             }
         }
-        return -1;
+        return first;
+    }
+
+    private Runnable guarded(Runnable action){
+        return ()->{if(activity.requireRecommendations())action.run();};
     }
 
     private boolean visible(AssistRank.Row row) {
@@ -308,64 +275,61 @@ final class AssistBatchPresenter {
                 && (row.feature == null || !hiddenFeatures.contains(row.feature.key()));
     }
 
-    private void append(List<String> labels, List<String> rowKeys, List<Runnable> actions, String section, AssistRank.Row row, Runnable action) {
-        if (row.tag > 0) libraryTitles.put(labels.size(), row.title.length());
-        else if (state.translateModelTags && activity.currentEngine() == AssistEngine.HARUKA
-                && state.translations != null && row.feature != null
-                && (AssistRank.selectable(row.feature) || AssistRank.role(row.feature))) {
-            String reference = state.translations[row.feature.id];
-            if (reference != null && !reference.equals(row.title)) referenceTitles.put(labels.size(), reference);
+    private void append(List<AssistRecommendationAdapter.Line> lines,String section,AssistRank.Row row,
+                        Runnable action,Runnable longPress){
+        int tintEnd=row.tag>0?row.title.length():0;
+        String translated=null;
+        if(tintEnd==0&&state.translateModelTags&&activity.currentEngine()==AssistEngine.HARUKA
+                &&state.translations!=null&&row.feature!=null&&(AssistRank.selectable(row.feature)||AssistRank.role(row.feature))){
+            String reference=state.translations[row.feature.id];
+            if(reference!=null&&!reference.equals(row.title))translated=reference;
         }
-        if (state.showConfidence && AssistReviewController.scoredCandidate(row)) {
-            confidenceScores.put(labels.size(), AssistRank.percent(
-                    row.scores.mean()));
-        }
-        AssistStore.Confirmation confirmation = state.staged.get(row.key());
-        String reviewed = confirmation != null && confirmation.tag == row.tag && !confirmation.images.isEmpty()
-                ? " · 已核对 " + confirmation.images.size() + " 张" : "";
-        labels.add(row.title + " · " + row.scores.size() + "/" + activity.currentImages().size() + reviewed);
-        rowKeys.add("r:" + section + ":" + row.key());
-        actions.add(action);
+        String confidence=state.showConfidence&&AssistReviewController.scoredCandidate(row)
+                ?AssistRank.percent(row.scores.mean()):null;
+        AssistStore.Confirmation confirmation=state.staged.get(row.key());
+        String reviewed=confirmation!=null&&confirmation.tag==row.tag&&!confirmation.images.isEmpty()
+                ?" · 已核对 "+confirmation.images.size()+" 张":"";
+        String text=row.title+" · "+row.scores.size()+"/"+activity.currentImages().size()+reviewed;
+        lines.add(new AssistRecommendationAdapter.Line("r:"+section+":"+row.key(),text,false,tintEnd,translated,confidence,action,longPress));
     }
 
-    private void addGroup(Map<Integer, String> headers, List<String> labels, List<String> rowKeys, List<Runnable> actions,
-                          String section, String title, boolean expanded, Runnable toggle) {
-        int position = labels.size();
-        String text = (expanded ? "▾ " : "▸ ") + title;
-        headers.put(position, text);
-        labels.add(text);
-        rowKeys.add("g:" + section);
-        actions.add(() -> {
-            int header = position + rows.getHeaderViewsCount();
-            int first = rows.getFirstVisiblePosition();
-            View heading = rows.getChildAt(header - first);
-            boolean aboveTop = header < first || (heading != null && heading.getTop() < rows.getPaddingTop());
+    private static void message(List<AssistRecommendationAdapter.Line> lines,String key,String title,Runnable click){
+        lines.add(new AssistRecommendationAdapter.Line("p:"+key,title,false,0,null,null,click,null));
+    }
+
+    private void addGroup(List<AssistRecommendationAdapter.Line> lines,Map<Integer,String> headers,
+                          String section,String title,boolean expanded,Runnable toggle){
+        int position=lines.size()+1;
+        String text=(expanded?"▾ ":"▸ ")+title;
+        headers.put(position,text);
+        lines.add(new AssistRecommendationAdapter.Line("g:"+section,text,true,0,null,null,()->{
+            int first=layout.findFirstVisibleItemPosition();
+            View heading=layout.findViewByPosition(position);
+            boolean aboveTop=position<first||(heading!=null&&layout.getDecoratedTop(heading)<rows.getPaddingTop());
             toggle.run();
-            render(expanded && aboveTop ? position : -1);
-        });
+            render(expanded&&aboveTop?position:-1);
+        },null));
     }
 
-    private void updatePinnedGroup() {
-        if (pinnedGroup == null) return;
-        int headerCount = rows.getHeaderViewsCount();
-        int first = rows.getFirstVisiblePosition();
-        var group = groups.floorEntry(first - headerCount);
-        int listTop = rows.getPaddingTop();
-        View firstRow = rows.getChildAt(0);
-        if (group == null || firstRow == null || (first == group.getKey() + headerCount && firstRow.getTop() >= listTop)) {
-            pinnedPosition = -1;
+    private void updatePinnedGroup(){
+        if(pinnedGroup==null)return;
+        int first=layout.findFirstVisibleItemPosition();
+        var group=groups.floorEntry(first);
+        int listTop=rows.getPaddingTop();
+        View firstRow=layout.findViewByPosition(first);
+        if(group==null||firstRow==null||(first==group.getKey()&&layout.getDecoratedTop(firstRow)>=listTop)){
+            pinnedPosition=-1;
             pinnedGroup.setVisibility(View.INVISIBLE);
             return;
         }
-        pinnedPosition = group.getKey() + headerCount;
-        if (!group.getValue().contentEquals(pinnedGroup.getText())) pinnedGroup.setText(group.getValue());
+        pinnedPosition=group.getKey();
+        if(!group.getValue().contentEquals(pinnedGroup.getText()))pinnedGroup.setText(group.getValue());
         pinnedGroup.setVisibility(View.VISIBLE);
-        Integer next = groups.higherKey(group.getKey());
-        int childIndex = next == null ? -1 : next + headerCount - first;
-        View nextHeader = childIndex < 0 ? null : rows.getChildAt(childIndex);
-        int headerHeight = Math.max(Ui.dp(activity, 44), pinnedGroup.getHeight());
-        int pushed = nextHeader == null ? 0 : Math.min(0, nextHeader.getTop() - listTop - headerHeight);
-        pinnedGroup.setTranslationY(listTop + pushed);
+        Integer next=groups.higherKey(group.getKey());
+        View nextHeader=next==null?null:layout.findViewByPosition(next);
+        int height=Math.max(Ui.dp(activity,44),pinnedGroup.getHeight());
+        int pushed=nextHeader==null?0:Math.min(0,layout.getDecoratedTop(nextHeader)-listTop-height);
+        pinnedGroup.setTranslationY(listTop+pushed);
     }
 
     void updateBatchActions() {

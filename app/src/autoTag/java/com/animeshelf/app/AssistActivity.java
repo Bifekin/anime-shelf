@@ -17,7 +17,8 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
-import android.widget.ListView;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.Collections;
@@ -49,7 +50,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private TextView status;
     private Button scan, retry;
     private ImageButton apply;
-    private ListView rows;
+    private RecyclerView rows;
 
     private boolean readFailed;
     private String displayedRecommendationKey;
@@ -164,11 +165,17 @@ public final class AssistActivity extends BaseGalleryActivity {
         scan.setOnClickListener(v -> scan());
 
         FrameLayout listBody = new FrameLayout(this);
-        rows = new ListView(this);
-        rows.setDividerHeight(Ui.dp(this, 1));
-        rows.addHeaderView(introduction, "", false);
+        rows = new RecyclerView(this);
+        rows.setLayoutManager(new LinearLayoutManager(this));
+        rows.setItemAnimator(null);
+        androidx.recyclerview.widget.DividerItemDecoration divider =
+                new androidx.recyclerview.widget.DividerItemDecoration(this, RecyclerView.VERTICAL);
+        divider.setDrawable(new android.graphics.drawable.ColorDrawable(getColor(R.color.line)) {
+            @Override public int getIntrinsicHeight() { return Ui.dp(AssistActivity.this, 1); }
+        });
+        rows.addItemDecoration(divider);
         listBody.addView(rows, new FrameLayout.LayoutParams(-1, -1));
-        TextView pinnedGroup = presenter.createGroupView();
+        TextView pinnedGroup = AssistRecommendationAdapter.createGroupView(this);
         pinnedGroup.setVisibility(View.INVISIBLE);
         listBody.addView(pinnedGroup, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         listBody.addView(refreshBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -197,14 +204,14 @@ public final class AssistActivity extends BaseGalleryActivity {
         confirmed.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         root.addView(confirmed);
 
-        presenter.bindViews(status, scan, apply, confirmed, batchStatus, rows, pinnedGroup);
+        presenter.bindViews(status, scan, apply, confirmed, batchStatus, rows, introduction, pinnedGroup);
         presenter.showStatus("正在读取本批图片…");
         render();
     }
 
     boolean alive() { return !isFinishing() && !isDestroyed(); }
     boolean isBusy() { return refreshing || mutationRunning(); }
-    boolean recommendationsReady() { return !isBusy() && !readFailed; }
+    boolean recommendationsReady() { return !isBusy() && !readFailed && !presenter.isPublishing(); }
 
     boolean requireRecommendations() {
         if (recommendationsReady()) return true;
@@ -518,18 +525,18 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     <T> void work(Callable<T> action, Consumer<T> done) {
-        if (requireRecommendations()) submitWork(action, done);
+        if (requireRecommendations()) submitWork(TaskUi.worker, action, done);
     }
 
     <T> void read(Callable<T> action, Consumer<T> done) {
         if (mutationRunning()) return;
-        submitWork(action, done);
+        submitWork(TaskUi.interactionWorker, action, done);
     }
 
-    private <T> void submitWork(Callable<T> action, Consumer<T> done) {
+    private <T> void submitWork(java.util.concurrent.ExecutorService executor, Callable<T> action, Consumer<T> done) {
         busy = true;
         apply.setEnabled(false);
-        TaskUi.worker.execute(() -> {
+        executor.execute(() -> {
             try {
                 T value = action.call();
                 runOnUiThread(() -> {
