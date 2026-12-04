@@ -87,6 +87,41 @@ public class AssistStateHolderLifecycleTest {
     }
 
     @Test
+    public void restoredActivityRecoversStagedImagesThatStillMatchTheDraft() throws Exception {
+        long tag=fixture.db.createTag("和服");
+        Models.MediaItem same=fixture.image("kept", "kimono=240");
+        Models.MediaItem changed=fixture.image("changed", "kimono=240");
+        Bundle saved=new Bundle();
+        android.content.Intent intent;
+        try(ActivityController<AssistActivity> first=fixture.open()){
+            AssistActivity activity=first.get();
+            intent=activity.getIntent();
+            android.widget.ListView rows=AssistReviewTest.child(
+                    activity.findViewById(android.R.id.content),android.widget.ListView.class);
+            AssistReviewTest.row(rows,"和服 · ");
+            AssistReviewTest.settle();
+            AssistReviewTest.action("加入本批");
+            assertEquals(2,activity.state.staged.get("t"+tag).images.size());
+            first.saveInstanceState(saved);
+        }
+        fixture.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",
+                new Object[]{changed.id});
+        try(ActivityController<AssistActivity> reopened=Robolectric.buildActivity(AssistActivity.class,intent)
+                .create(saved).start().resume()){
+            AssistReviewTest.settle();
+            AssistActivity activity=reopened.get();
+            var confirmation=activity.state.staged.get("t"+tag);
+            assertNotNull(confirmation);
+            assertEquals(java.util.List.of(same.id),confirmation.images.stream().map(image->image.id).toList());
+            activity.onBackPressed();
+            AssistReviewTest.dialog().getButton(-1).performClick();
+            AssistReviewTest.settle();
+            assertTrue(AssistReviewDraft.read(activity,activity.state.reviewSession,fixture.selection,fixture.store,
+                    java.util.List.of(same)).isEmpty());
+        }
+    }
+
+    @Test
     public void assistActivityRetainsStateAcrossRotationAndRecreatesCleanlyFromBundle() throws Exception {
         Models.MediaItem img = fixture.image("a", "kimono=240");
         try (ActivityController<AssistActivity> first = fixture.open()) {

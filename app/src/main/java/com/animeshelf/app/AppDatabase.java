@@ -14,7 +14,7 @@ import java.util.Map;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 19;
+    static final int DB_VERSION = 20;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -192,6 +192,10 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<17)TagColors.fillMissing(db);
         if(oldVersion<18)LibrarySchema.install(db);
         if(oldVersion<19)LibrarySchema.install(db);
+        if(oldVersion<20&&BuildConfig.AUTO_TAG){
+            AssistStore.installScores(db);
+            AssistStore.installCandidates(db);
+        }
     }
 
     // ------------------------------------------------------------

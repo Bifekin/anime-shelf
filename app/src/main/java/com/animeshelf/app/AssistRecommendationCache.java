@@ -12,7 +12,9 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=2, MIN_MEDIA=512, MAX_ENTRIES=2_500_000, MAX_BYTES=32*1024*1024;
+    private static final int FORMAT=3, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
+    // Up to 18 general, 3 character, 1 artist, 2 rating and 4 personal results per image.
+    private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+10;
 
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");
@@ -201,6 +203,27 @@ final class AssistRecommendationCache {
         return feature.id+1;
     }
 
+    private static void writeDelta(DataOutputStream out,long delta)throws IOException{
+        while(delta>=128){
+            out.writeByte((int)delta&127|128);
+            delta>>>=7;
+        }
+        out.writeByte((int)delta);
+    }
+
+    private static long readId(DataInputStream in,long previous)throws IOException{
+        long delta=0;
+        for(int shift=0;shift<63;shift+=7){
+            int value=in.readUnsignedByte();
+            delta|=(long)(value&127)<<shift;
+            if((value&128)==0){
+                if(delta==0||delta>Long.MAX_VALUE-previous)break;
+                return previous+delta;
+            }
+        }
+        throw new IOException("Invalid recommendation media ID");
+    }
+
     private static AssistRank.Result read(AtomicFile file,AssistEngine engine,String stamp,String ids,
                                          List<AssistRank.Feature> features,int mediaCount){
         if(file.getBaseFile().length()>MAX_BYTES)return null;
@@ -209,19 +232,27 @@ final class AssistRecommendationCache {
                     ||!stamp.equals(in.readUTF())||!ids.equals(in.readUTF()))return null;
             AssistRank.Result result=new AssistRank.Result();
             result.indexed=count(in,mediaCount);
-            int links=count(in,MAX_ENTRIES), remaining=MAX_ENTRIES-links;
+            int links=count(in,MAX_LINKS);
+            long remaining=(long)result.indexed*MAX_SCORES_PER_IMAGE;
+            int remainingRows=features.size()+102;
             java.util.Map<String,Long> mapped=new java.util.HashMap<>();
             for(int i=0;i<links;i++)mapped.put(in.readUTF(),in.readLong());
             result.links=mapped;
             for(List<AssistRank.Row> group:groups(result)){
-                int rows=count(in,remaining);
-                remaining-=rows;
+                int rows=count(in,remainingRows);
+                remainingRows-=rows;
                 for(int i=0;i<rows;i++){
                     long tag=in.readLong();
                     AssistRank.Row row=new AssistRank.Row(tag,feature(features,in.readInt()),in.readUTF());
-                    int scores=count(in,Math.min(remaining,mediaCount));
+                    int scores=count(in,(int)Math.min(remaining,result.indexed));
                     remaining-=scores;
-                    for(int j=0;j<scores;j++)row.scores.put(in.readLong(),in.readInt());
+                    long id=0;
+                    for(int j=0;j<scores;j++){
+                        id=readId(in,id);
+                        int score=in.readUnsignedShort();
+                        if(score>Short.MAX_VALUE)throw new IOException("Invalid recommendation score");
+                        row.add(id,score);
+                    }
                     group.add(row);
                 }
             }
@@ -230,12 +261,6 @@ final class AssistRecommendationCache {
     }
 
     private static boolean write(AtomicFile file,AssistEngine engine,String stamp,String ids,AssistRank.Result result){
-        long entries=result.links.size();
-        for(List<AssistRank.Row> group:groups(result)){
-            entries+=group.size();
-            for(AssistRank.Row row:group)entries+=row.scores.size();
-        }
-        if(entries>MAX_ENTRIES)return false;
         FileOutputStream raw=null;
         try{
             raw=file.startWrite();
@@ -258,9 +283,12 @@ final class AssistRecommendationCache {
                     out.writeInt(featureCode(row.feature));
                     out.writeUTF(row.title);
                     out.writeInt(row.scores.size());
-                    for(var score:row.scores.entrySet()){
-                        out.writeLong(score.getKey());
-                        out.writeInt(score.getValue());
+                    long previous=0;
+                    for(int i=0;i<row.scores.size();i++){
+                        long id=row.scores.idAt(i);
+                        writeDelta(out,id-previous);
+                        out.writeShort(row.scores.scoreAt(i));
+                        previous=id;
                     }
                 }
             }
@@ -270,6 +298,7 @@ final class AssistRecommendationCache {
             return true;
         }catch(IOException error){
             if(raw!=null)file.failWrite(raw);
+            android.util.Log.w("AssistRecommendations","Could not write recommendation summary",error);
             return false;
         }
     }

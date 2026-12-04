@@ -54,7 +54,7 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(19, AppDatabase.DB_VERSION);
+            assertEquals(20, AppDatabase.DB_VERSION);
 
             String[] requiredIndexes = {
                     "idx_media_live_modified",

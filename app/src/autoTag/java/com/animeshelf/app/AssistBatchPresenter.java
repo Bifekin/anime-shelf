@@ -318,7 +318,7 @@ final class AssistBatchPresenter {
         }
         if (state.showConfidence && AssistReviewController.scoredCandidate(row)) {
             confidenceScores.put(labels.size(), AssistRank.percent(
-                    row.scores.values().stream().mapToInt(Integer::intValue).average().orElse(0)));
+                    row.scores.mean()));
         }
         AssistStore.Confirmation confirmation = state.staged.get(row.key());
         String reviewed = confirmation != null && confirmation.tag == row.tag && !confirmation.images.isEmpty()
@@ -504,6 +504,7 @@ final class AssistBatchPresenter {
                         return n;
                     }, n -> {
                         selected.forEach(state.staged::remove);
+                        activity.persistReviewDraft();
                         if (n > 0) {
                             for (AssistStore.Confirmation choice : pending) state.createdTags.remove(choice.tag);
                             activity.reportChange();
