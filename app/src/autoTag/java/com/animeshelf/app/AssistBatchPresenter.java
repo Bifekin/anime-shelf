@@ -185,6 +185,7 @@ final class AssistBatchPresenter {
         List<Runnable> actions = new ArrayList<>();
         NavigableMap<Integer, String> headers = new TreeMap<>();
         Map<Integer, AssistRank.Row> knownRows = new HashMap<>();
+        Set<Integer> previews = new HashSet<>();
 
         int known = (int) result.known.stream().filter(this::visible).count();
         addGroup(headers, labels, rowKeys, actions, "known", "推荐标签 (" + known + ")", state.showRecommendations, () -> state.showRecommendations = !state.showRecommendations);
@@ -197,7 +198,10 @@ final class AssistBatchPresenter {
         }
         int novel = (int) result.novel.stream().filter(this::visible).count();
         addGroup(headers, labels, rowKeys, actions, "novel", "发现新特征 (" + novel + ")", state.discovery, () -> state.discovery = !state.discovery);
-        if (state.discovery) for (AssistRank.Row row : result.novel) if (visible(row)) append(labels, rowKeys, actions, "novel", row, () -> review.discover(row));
+        if (state.discovery) for (AssistRank.Row row : result.novel) if (visible(row)) {
+            previews.add(labels.size());
+            append(labels, rowKeys, actions, "novel", row, () -> review.discover(row));
+        }
 
         int roleCount = (int) result.characters.stream().filter(this::visible).count();
         addGroup(headers, labels, rowKeys, actions, "char", "角色候选 (" + roleCount + ")", state.showCharacters, () -> state.showCharacters = !state.showCharacters);
@@ -267,7 +271,8 @@ final class AssistBatchPresenter {
         }
         rows.setOnItemClickListener((parent, view, position, id) -> {
             int item = position - headerCount;
-            if (!activity.isBusy() && item >= 0 && item < actions.size()) actions.get(item).run();
+            if (item >= 0 && item < actions.size()
+                    && (headers.containsKey(item) || previews.contains(item) || activity.requireRecommendations())) actions.get(item).run();
         });
         rows.setOnItemLongClickListener((parent, view, position, id) -> {
             AssistRank.Row row = knownRows.get(position - headerCount);
@@ -366,7 +371,7 @@ final class AssistBatchPresenter {
     void updateBatchActions() {
         long n = state.staged.values().stream().filter(c -> !c.images.isEmpty()).map(c -> c.name).distinct().count();
         confirmed.setText("已确认标签 · " + n + " 项");
-        apply.setEnabled(!activity.isBusy() && !applying && n > 0);
+        apply.setEnabled(activity.recommendationsReady() && n > 0);
         apply.setAlpha(apply.isEnabled() ? 1f : .4f);
     }
 
@@ -410,7 +415,10 @@ final class AssistBatchPresenter {
         }
         menuHeading(m.getMenu(), 2, "全局");
         m.getMenu().add(2, m.getMenu().size() + 1, 0, "模型-图库标签映射")
-                .setOnMenuItemClickListener(i -> { AssistMappingManager.open(activity, activity.currentStore(), activity::definitionChanged); return true; });
+                .setOnMenuItemClickListener(i -> {
+                    if (activity.requireRecommendations()) AssistMappingManager.open(activity, activity.currentStore(), activity::definitionChanged);
+                    return true;
+                });
         m.getMenu().add(2, m.getMenu().size() + 1, 0, "全局忽略标签管理")
                 .setOnMenuItemClickListener(i -> { review.manageIgnores(); return true; });
         if (activity.currentEngine() == AssistEngine.HARUKA) {
@@ -474,7 +482,7 @@ final class AssistBatchPresenter {
     }
 
     void apply() {
-        if (state.staged.isEmpty() || activity.isBusy() || applying) return;
+        if (state.staged.isEmpty() || !activity.requireRecommendations()) return;
         Map<String, AssistStore.Confirmation> selected = new LinkedHashMap<>(state.staged);
         List<AssistStore.Confirmation> pending = new ArrayList<>(selected.values());
         Set<Long> created = new HashSet<>(state.createdTags);
@@ -510,7 +518,7 @@ final class AssistBatchPresenter {
     void undoBatch() {
         if (applying) { Ui.toast(activity, "正在应用标签，请稍候"); return; }
         AssistStore currentStore = activity.currentStore();
-        activity.work(() -> currentStore.lastBatch(state.reviewSession), summary -> {
+        activity.read(() -> currentStore.lastBatch(state.reviewSession), summary -> {
             if (summary.tags().isEmpty()) { Ui.toast(activity, "本次进入推荐页后没有可撤销的标注"); return; }
             AssistImageSheet sheet = review.sheet("撤销上一批标签标注", summary.images(), null);
             sheet.details("本次进入推荐页的第 " + summary.ordinal() + " 批 · " + summary.images().size()
@@ -528,17 +536,23 @@ final class AssistBatchPresenter {
     }
 
     private <T> void batchWork(String statusText, AssistActivity.Callable<T> action, Consumer<T> done) {
-        if (applying) return;
+        if (!activity.requireRecommendations()) return;
         setApplying(statusText);
         TaskUi.annotationWorker.execute(() -> {
             try {
                 T value = action.call();
-                activity.runOnUiThread(() -> { if (activity.alive()) { setApplying(null); done.accept(value); } });
+                activity.runOnUiThread(() -> {
+                    if (!activity.alive()) return;
+                    setApplying(null);
+                    done.accept(value);
+                    activity.resumeQueuedRefresh();
+                });
             } catch (Exception error) {
                 activity.runOnUiThread(() -> {
                     if (activity.alive()) {
                         setApplying(null);
                         Ui.toast(activity, SidecarManager.message(error));
+                        activity.resumeQueuedRefresh();
                     }
                 });
             }

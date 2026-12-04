@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.Collections;
 import java.util.List;
@@ -40,6 +41,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private AssistStore store;
     private AssistEngine engine;
     private AssistRank.Result result = new AssistRank.Result();
+    private final AssistRank.ScoreMemo scoreMemo = new AssistRank.ScoreMemo();
 
     // Retained field names accessed by regression tests
     private TextView status;
@@ -49,11 +51,18 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     private boolean readFailed;
     private String displayedRecommendationKey;
-    private boolean busy, registered;
+    private boolean busy, registered, refreshing, refreshQueued;
+    private TextView refreshStatus;
+    private ProgressBar refreshProgress;
+    private LinearLayout refreshBar;
+    private Runnable afterRefresh;
     private volatile int generation;
 
     private final BroadcastReceiver changes = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { refresh(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            if (AssistScanService.running && !AssistScanService.pausing) progress();
+            else refresh();
+        }
     };
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -113,6 +122,16 @@ public final class AssistActivity extends BaseGalleryActivity {
 
         LinearLayout toolbar = Ui.toolbar(this, "推荐标签", null, null);
         root.addView(toolbar);
+        refreshBar = TagUi.column(this);
+        refreshBar.setBackgroundColor(getColor(R.color.surface));
+        refreshStatus = SettingsUi.note(this, "");
+        refreshStatus.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4));
+        refreshStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        refreshBar.addView(refreshStatus);
+        refreshProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        refreshProgress.setMax(100);
+        refreshBar.addView(refreshProgress, new LinearLayout.LayoutParams(-1, Ui.dp(this, 2)));
+        refreshBar.setVisibility(View.GONE);
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
         apply = ToolbarIcons.button(this, "check", "应用已确认标签", () -> presenter.apply());
         apply.setImageDrawable(new ToolbarIcons.Icon("check", Color.WHITE));
@@ -148,6 +167,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         TextView pinnedGroup = presenter.createGroupView();
         pinnedGroup.setVisibility(View.INVISIBLE);
         listBody.addView(pinnedGroup, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        listBody.addView(refreshBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         root.addView(listBody, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout associationBar = new LinearLayout(this);
@@ -179,7 +199,22 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     boolean alive() { return !isFinishing() && !isDestroyed(); }
-    boolean isBusy() { return busy; }
+    boolean isBusy() { return refreshing || mutationRunning(); }
+    boolean recommendationsReady() { return !isBusy() && !readFailed; }
+
+    boolean requireRecommendations() {
+        if (recommendationsReady()) return true;
+        Ui.toast(this, readFailed ? "请先重试读取推荐" : "正在更新推荐或处理标签，请稍候");
+        return false;
+    }
+
+    private boolean mutationRunning() {
+        return busy || review.isAssociationRunning() || presenter.isApplying();
+    }
+
+    void resumeQueuedRefresh() {
+        if (refreshQueued) refresh();
+    }
     AssistStore currentStore() { return store; }
     AssistEngine currentEngine() { return engine; }
     AssistRank.Result currentResult() { return result; }
@@ -196,6 +231,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void switchEngine(AssistEngine next) {
+        if (!requireRecommendations()) return;
         try {
             loadEngine(next);
             next.select(this);
@@ -259,7 +295,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         setResult(RESULT_OK);
     }
 
-    void definitionChanged() {
+    void definitionChanged() { definitionChanged(null); }
+
+    void definitionChanged(Runnable next) {
+        afterRefresh = next;
         reportChange();
         sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
         refresh();
@@ -276,11 +315,18 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     void refresh() {
         if (!alive()) return;
-        boolean retrying = readFailed;
-        if (retrying) {
-            presenter.showStatus("正在重新读取推荐…");
-            retry.setEnabled(false);
+        if (refreshing || mutationRunning()) {
+            refreshQueued = true;
+            return;
         }
+        refreshQueued = false;
+        refreshing = true;
+        boolean retrying = readFailed;
+        if (retrying) retry.setEnabled(false);
+        refreshStatus.setText(retrying ? "正在重试读取推荐…" : "正在读取推荐…");
+        refreshProgress.setIndeterminate(true);
+        refreshBar.setVisibility(View.VISIBLE);
+        presenter.updateBatchActions();
         presenter.updateScanAction(readFailed);
         int request = ++generation, sorting = state.recommendationSort;
         AssistStore currentStore = store;
@@ -293,19 +339,30 @@ public final class AssistActivity extends BaseGalleryActivity {
                 List<Models.MediaItem> current = currentStore.index.reviewMedia(ids);
                 if (request != generation) return;
                 long loaded = SystemClock.elapsedRealtime();
-                AssistRecommendationCache.Snapshot snapshot = AssistRecommendationCache.snapshot(currentStore, current);
+                AssistRecommendationCache.Snapshot snapshot = AssistRecommendationCache.sessionSnapshot(currentStore, current);
                 if (!retrying && snapshot != null && snapshot.key().equals(displayed) && snapshot.current(currentStore)) {
                     AutoTagStore.Scan job = currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                     runOnUiThread(() -> {
                         if (alive() && request == generation) {
                             images = current;
                             presenter.showProgress(job, readFailed);
+                            finishRefresh();
                         }
                     });
                     return;
                 }
                 AssistRecommendationCache.Loaded recommendations = AssistRecommendationCache.load(
-                        this, currentStore, currentFeatures, current, snapshot, () -> request != generation);
+                        this, currentStore, currentFeatures, current, snapshot, () -> request != generation,
+                        scoreMemo, done -> showRankProgress(request, done, current.size()));
+                if (recommendations.key() == null && !AssistScanService.running) {
+                    runOnUiThread(() -> {
+                        if (alive() && request == generation) {
+                            refreshQueued = true;
+                            finishRefresh();
+                        }
+                    });
+                    return;
+                }
                 AssistRank.Result found = recommendations.result();
                 long ranked = SystemClock.elapsedRealtime();
                 if (request != generation) return;
@@ -330,6 +387,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                         displayedRecommendationKey = recommendations.key();
                         render();
                         presenter.showProgress(job, readFailed);
+                        finishRefresh();
                     }
                 });
             } catch (Exception e) {
@@ -341,10 +399,36 @@ public final class AssistActivity extends BaseGalleryActivity {
                         retry.setEnabled(true);
                         retry.setVisibility(View.VISIBLE);
                         presenter.updateScanAction(readFailed);
+                        refreshQueued = false;
+                        finishRefresh();
                     }
                 });
             }
         });
+    }
+
+    private void showRankProgress(int request, int done, int total) {
+        if (total == 0) return;
+        int percent = (int)(100L * done / total);
+        runOnUiThread(() -> {
+            if (!alive() || !refreshing || request != generation) return;
+            refreshProgress.setIndeterminate(false);
+            refreshProgress.setProgress(percent);
+            refreshStatus.setText("正在整理候选 · " + percent + "%");
+        });
+    }
+
+    private void finishRefresh() {
+        refreshing = false;
+        refreshBar.setVisibility(View.GONE);
+        presenter.updateBatchActions();
+        if (refreshQueued) {
+            refresh();
+        } else if (!readFailed && afterRefresh != null) {
+            Runnable next = afterRefresh;
+            afterRefresh = null;
+            next.run();
+        }
     }
 
     void progress() {
@@ -369,7 +453,7 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     private void scan() {
         if (AssistScanService.running) { AssistScanService.requestPause(this); return; }
-        if (readFailed || result.indexed >= images.size()) return;
+        if (!requireRecommendations() || result.indexed >= images.size()) return;
         if (!AssistModel.installed(this, engine)) {
             modelDialog(this, engine,
                     () -> AssistScanService.launch(this, spec, null, false),
@@ -397,15 +481,35 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     <T> void work(Callable<T> action, Consumer<T> done) {
-        if (busy) return;
+        if (requireRecommendations()) submitWork(action, done);
+    }
+
+    <T> void read(Callable<T> action, Consumer<T> done) {
+        if (mutationRunning()) return;
+        submitWork(action, done);
+    }
+
+    private <T> void submitWork(Callable<T> action, Consumer<T> done) {
         busy = true;
         apply.setEnabled(false);
         TaskUi.worker.execute(() -> {
             try {
                 T value = action.call();
-                runOnUiThread(() -> { if (alive()) { busy = false; render(); done.accept(value); } });
+                runOnUiThread(() -> {
+                    if (!alive()) return;
+                    busy = false;
+                    presenter.updateBatchActions();
+                    done.accept(value);
+                    resumeQueuedRefresh();
+                });
             } catch (Exception error) {
-                runOnUiThread(() -> { if (alive()) { busy = false; render(); Ui.toast(this, SidecarManager.message(error)); } });
+                runOnUiThread(() -> {
+                    if (!alive()) return;
+                    busy = false;
+                    presenter.updateBatchActions();
+                    Ui.toast(this, SidecarManager.message(error));
+                    resumeQueuedRefresh();
+                });
             }
         });
     }

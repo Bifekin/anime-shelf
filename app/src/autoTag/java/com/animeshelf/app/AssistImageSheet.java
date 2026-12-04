@@ -28,11 +28,12 @@ final class AssistImageSheet {
     private final List<Models.MediaItem> visible=new ArrayList<>();
     private final HorizontalScrollView quickBar;
     private final LinearLayout quickActions;
+    private final Button more;
     private int filterMode=FILTER_ALL;
     private boolean quickBuilt;
     private TextView filterUnlabeledButton,filterSelectedButton;
     AssistImageSheet(Activity activity,String title,List<Models.MediaItem> images,Set<Long> checked,LongConsumer preview){
-        this.activity=activity;this.images=images;this.checked=checked;
+        this.activity=activity;this.images=new ArrayList<>(images);this.checked=checked;
         this.visible.addAll(images);
         if(checked!=null){Set<Long> valid=new HashSet<>();for(Models.MediaItem image:images)valid.add(image.id);checked.retainAll(valid);}
         body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8));
@@ -45,6 +46,9 @@ final class AssistImageSheet {
         quickActions=new LinearLayout(activity);quickActions.setOrientation(LinearLayout.HORIZONTAL);quickActions.setGravity(Gravity.CENTER_VERTICAL);
         quickBar.addView(quickActions,new FrameLayout.LayoutParams(-2,-2));
         body.addView(quickBar,new LinearLayout.LayoutParams(-1,-2));
+        more=Ui.button(activity,"查看其余图片");
+        more.setVisibility(View.GONE);
+        body.addView(more,new LinearLayout.LayoutParams(-1,-2));
         grid=new GridView(activity);grid.setNumColumns(3);grid.setHorizontalSpacing(Ui.dp(activity,3));grid.setVerticalSpacing(Ui.dp(activity,3));
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);body.addView(actions);
@@ -209,6 +213,26 @@ final class AssistImageSheet {
         editablePreview=open;
         return this;
     }
+    void more(Runnable load){
+        more.setVisibility(View.VISIBLE);
+        more.setOnClickListener(v->load.run());
+    }
+
+    void append(AssistStore.ReviewImages page,boolean hasMore){
+        images.addAll(page.eligible());
+        existing.addAll(page.tagged());
+        more.setText("继续查看其余图片");
+        more.setVisibility(hasMore?View.VISIBLE:View.GONE);
+        quickActions.removeAllViews();
+        filterSelectedButton=null;
+        filterUnlabeledButton=null;
+        quickBuilt=false;
+        buildQuickActions();
+        applyFilter();
+        updateChecks();
+        sizeGrid();
+    }
+
     AssistImageSheet scores(Map<Long,Integer> scores){this.scores=scores;return this;}
     AssistImageSheet action(String label,Runnable callback){labels.add(label);callbacks.add(v->callback.run());return this;}
     AssistImageSheet open(String label,Runnable callback){return popup(label,v->callback.run());}
@@ -243,12 +267,16 @@ final class AssistImageSheet {
             button.setOnClickListener(v->{if(!attached.contains(index))dialog.dismiss();callbacks.get(index).accept(v);});
         }
         sync();navigation.push(dialog);
-        if(images.isEmpty())grid.setVisibility(View.GONE);
+        sizeGrid();
+        return dialog;
+    }
+
+    private void sizeGrid(){
+        grid.setVisibility(images.isEmpty()?View.GONE:View.VISIBLE);
         AssistDialogs.fit(activity,dialog,grid,Ui.dp(activity,64),.9f);
         int edge=Math.max(Ui.dp(activity,64),(grid.getMeasuredWidth()-2*grid.getHorizontalSpacing())/3);
         long rows=(images.size()+2L)/3;
         int content=(int)Math.min(Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp),rows*edge+Math.max(0,rows-1)*grid.getVerticalSpacing());
         AssistDialogs.fit(activity,dialog,grid,content,.9f);
-        return dialog;
     }
 }

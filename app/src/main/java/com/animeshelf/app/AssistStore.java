@@ -188,6 +188,10 @@ public final class AssistStore {
                                Map<Long,Set<Long>> excluded,Map<Long,Set<String>> rejected) {}
 
     RecommendationBatch recommendationBatch(List<Models.MediaItem> media){
+        return recommendationBatch(media,true);
+    }
+
+    RecommendationBatch recommendationBatch(List<Models.MediaItem> media,boolean includeScores){
         if(media==null||media.isEmpty())return new RecommendationBatch(Map.of(),Map.of(),Map.of(),Map.of());
         Map<Long,byte[]> scores=new HashMap<>();
         Map<Long,Set<Long>> tags=new HashMap<>(),excluded=new HashMap<>();
@@ -196,11 +200,11 @@ public final class AssistStore {
             List<Models.MediaItem> part=media.subList(offset,Math.min(offset+READ_PAGE,media.size()));
             String[] args=part.stream().map(item->String.valueOf(item.id)).toArray(String[]::new);
             List<Long> found=new ArrayList<>();
-            try(Cursor rows=db().rawQuery("SELECT m.id,w.scores FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
+            try(Cursor rows=db().rawQuery("SELECT m.id"+(includeScores?",w.scores":"")+" FROM media m"+join()+" WHERE "+AutoTagStore.LIVE
                     +" AND w.media_id IS NOT NULL AND m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
                     long id=rows.getLong(0);
-                    scores.put(id,rows.getBlob(1));
+                    scores.put(id,includeScores?rows.getBlob(1):null);
                     found.add(id);
                 }
             }

@@ -311,6 +311,70 @@ public class AssistReviewTest {
         assertFalse(new File(context.getCacheDir(),"assist-summary-HARUKA.bin").exists());
     }
 
+    @Test public void sessionScoresKeepCandidatesBelowTheVisibleCutoffForRuleChanges()throws Exception{
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        List<AssistRank.Feature> possible=features.stream().filter(AssistRank::selectable)
+                .limit(AssistRank.LIMIT_PER_IMAGE+1).toList();
+        String[] scores=new String[possible.size()];
+        for(int i=0;i<scores.length;i++)scores[i]=possible.get(i).key+"="+(235-i);
+        image("ranked",scores);
+        AssistRank.ScoreMemo memo=new AssistRank.ScoreMemo();
+        AssistRecommendationCache.Snapshot before=AssistRecommendationCache.sessionSnapshot(store,images);
+        AssistRank.Result first=AssistRecommendationCache.load(context,store,features,images,before,()->false,memo,null).result();
+        assertEquals(AssistRank.LIMIT_PER_IMAGE,first.novel.size());
+        String replenished=possible.get(possible.size()-1).key();
+        assertTrue(first.novel.stream().noneMatch(row->row.feature.key().equals(replenished)));
+
+        AssistRank.Row ignored=first.novel.get(0);
+        store.ignore(new AssistStore.Ignore(0,ignored.feature.key(),ignored.title),true);
+        AssistRecommendationCache.Snapshot after=AssistRecommendationCache.sessionSnapshot(store,images);
+        assertEquals(before.ids(),after.ids());
+        assertNotEquals(before.stamp(),after.stamp());
+        AssistRank.Result reused=AssistRecommendationCache.load(context,store,features,images,after,()->false,memo,null).result();
+        AssistRank.Result fresh=AssistRank.recommend(store,features,images,()->false);
+        assertTrue(reused.novel.stream().anyMatch(row->row.feature.key().equals(replenished)));
+        assertEquals(fresh.novel.stream().map(row->Map.entry(row.key(),row.scores)).toList(),
+                reused.novel.stream().map(row->Map.entry(row.key(),row.scores)).toList());
+        assertEquals(fresh.indexed,reused.indexed);
+    }
+
+    @Test public void reviewLoadsUnmatchedImagesOnlyOnDemandAndRetainsThemWhenReopened()throws Exception{
+        db.createTag("蓝天");
+        image("hit","blue_sky=240");
+        image("other","kimono=240");
+        try(var host=open()){
+            ListView rows=child(host.get().findViewById(android.R.id.content),ListView.class);
+            row(rows,"蓝天 · ");
+            settle();
+            GridView grid=child(dialog().getWindow().getDecorView(),GridView.class);
+            assertEquals(1,grid.getAdapter().getCount());
+            action("查看其余图片");
+            assertEquals(2,grid.getAdapter().getCount());
+            action("全选");
+            action("加入本批");
+            assertNotNull(host.get().state.staged.values().stream().filter(c->c.images.size()==2).findFirst().orElse(null));
+            row(rows,"蓝天 · ");
+            settle();
+            assertEquals(2,child(dialog().getWindow().getDecorView(),GridView.class).getAdapter().getCount());
+        }
+    }
+
+    @Test public void bulkTagsUpdateTheRecommendationRevisionOnce()throws Exception{
+        Models.MediaItem item=image("bulk","blue_sky=240");
+        long first=db.createTag("批量一"),second=db.createTag("批量二");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("CREATE TABLE rank_revision_probe(hits INTEGER)");
+        sql.execSQL("INSERT INTO rank_revision_probe VALUES (0)");
+        sql.execSQL("CREATE TRIGGER count_revision_updates AFTER UPDATE ON assist_rank_revision BEGIN"
+                +" UPDATE rank_revision_probe SET hits=hits+1; END");
+        BulkMetadataEdit.tags(db,List.of(item.id),List.of(first,second),List.of(),null);
+        try(var count=sql.rawQuery("SELECT hits FROM rank_revision_probe",null)){
+            assertTrue(count.moveToFirst());
+            assertEquals(1,count.getInt(0));
+        }
+        assertEquals(Set.of(first,second),store.tagsFor(item.id,false));
+    }
+
     @Test public void largeSummaryReopensFromDiskAndUpdatesAfterTheLibraryChanges()throws Exception{
         Models.MediaItem a=image("first-page","blue_sky=240","hatsune_miku=229","rating_e=200");
         long sky=db.createTag("蓝天");

@@ -17,12 +17,13 @@ final class AssistRecommendationCache {
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");
         db.execSQL("INSERT OR IGNORE INTO assist_rank_revision(id,stamp) VALUES(1,lower(hex(randomblob(16))))");
-        for(String table:List.of("tags","tag_aliases","tag_groups","tag_group_items","media_tags","autotag_excluded",
+        for(String table:List.of("tags","tag_aliases","tag_groups","tag_group_items","autotag_excluded",
                 "assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features")){
             watch(db,table,"INSERT","");
             watch(db,table,"UPDATE","");
             watch(db,table,"DELETE","");
         }
+        installMediaTagWatch(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_media_stamp(media_id INTEGER PRIMARY KEY"
                 +" REFERENCES media(id) ON DELETE CASCADE, stamp TEXT NOT NULL)");
         for(AssistEngine engine:AssistEngine.values()){
@@ -62,6 +63,27 @@ final class AssistRecommendationCache {
         watch(db,table,operation,columns,"");
     }
 
+    private static void installMediaTagWatch(SQLiteDatabase db){
+        db.beginTransactionNonExclusive();
+        try{
+            for(String operation:List.of("INSERT","UPDATE","DELETE")){
+                removeOldWatch(db,"media_tags",operation);
+                watch(db,"media_tags",operation,"",
+                        " WHEN NOT EXISTS(SELECT 1 FROM library_settings WHERE [key]='assist_rank_bulk_tags')");
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+
+    static void beginBulkTags(SQLiteDatabase db){
+        db.execSQL("INSERT INTO library_settings([key],value) VALUES('assist_rank_bulk_tags','1')");
+    }
+
+    static void endBulkTags(SQLiteDatabase db){
+        db.execSQL("DELETE FROM library_settings WHERE [key]='assist_rank_bulk_tags'");
+        db.execSQL("UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1");
+    }
+
     private static void watch(SQLiteDatabase db,String table,String operation,String columns,String condition){
         db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_"+table+"_"+operation+" AFTER "
                 +operation+columns+" ON "+table+condition
@@ -83,6 +105,10 @@ final class AssistRecommendationCache {
 
     static Snapshot snapshot(AssistStore store,List<Models.MediaItem> media){
         if(media.size()<MIN_MEDIA)return null;
+        return sessionSnapshot(store,media);
+    }
+
+    static Snapshot sessionSnapshot(AssistStore store,List<Models.MediaItem> media){
         List<Models.MediaItem> ordered=new java.util.ArrayList<>(media);
         ordered.sort(java.util.Comparator.comparingLong(image->image.id));
         return new Snapshot(ordered,revision(store.db()),selectionKey(store.db(),ordered));
@@ -95,20 +121,29 @@ final class AssistRecommendationCache {
 
     static Loaded load(Context context,AssistStore store,List<AssistRank.Feature> features,
                        List<Models.MediaItem> media,Snapshot scope,BooleanSupplier stopped){
+        return load(context,store,features,media,scope,stopped,null,null);
+    }
+
+    static Loaded load(Context context,AssistStore store,List<AssistRank.Feature> features,
+                       List<Models.MediaItem> media,Snapshot scope,BooleanSupplier stopped,
+                       AssistRank.ScoreMemo memo,java.util.function.IntConsumer progress){
         if(stopped.getAsBoolean())return new Loaded(new AssistRank.Result(),null);
-        if(scope==null)return new Loaded(AssistRank.recommend(store,features,media,stopped),null);
-        AtomicFile file=new AtomicFile(new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin"));
-        AssistRank.Result cached=read(file,store.engine,scope.stamp(),scope.ids(),features,scope.ordered().size());
+        if(scope==null)return new Loaded(AssistRank.recommend(store,features,media,stopped,true,null,progress),null);
+        AtomicFile file=media.size()<MIN_MEDIA?null:
+                new AtomicFile(new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin"));
+        AssistRank.Result cached=file==null?null:read(file,store.engine,scope.stamp(),scope.ids(),features,scope.ordered().size());
         if(cached!=null&&scope.current(store)){
             android.util.Log.i("AssistRecommendations","Summary hit for "+scope.ordered().size()+" images");
             return new Loaded(cached,scope.key());
         }
         long start=android.os.SystemClock.elapsedRealtime();
-        AssistRank.Result result=AssistRank.recommend(store,features,scope.ordered(),stopped);
+        if(memo!=null)memo.prepare(store.engine.id+"|"+scope.ids());
+        AssistRank.Result result=AssistRank.recommend(store,features,scope.ordered(),stopped,true,memo,progress);
         boolean stable=!stopped.getAsBoolean()&&scope.current(store);
+        if(memo!=null)memo.finish(stable);
         if(!stopped.getAsBoolean()){
-            boolean stored=stable&&write(file,store.engine,scope.stamp(),scope.ids(),result);
-            android.util.Log.i("AssistRecommendations","Summary rebuilt for "+scope.ordered().size()+" images in "
+            boolean stored=stable&&file!=null&&write(file,store.engine,scope.stamp(),scope.ids(),result);
+            if(file!=null)android.util.Log.i("AssistRecommendations","Summary rebuilt for "+scope.ordered().size()+" images in "
                     +(android.os.SystemClock.elapsedRealtime()-start)+" ms (stable="+stable+", stored="+stored+")");
         }
         return new Loaded(result,stable?scope.key():null);
