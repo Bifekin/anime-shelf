@@ -66,6 +66,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         super.onOpen(db);
         if(!db.isReadOnly() && !openedOnce){
             openedOnce=true;
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
             if(BuildConfig.AUTO_TAG){
@@ -382,28 +383,38 @@ public class AppDatabase extends SQLiteOpenHelper {
         return rawMedia(sql, new String[]{key, String.valueOf(limit)});
     }
 
+    static String missingFolderKeys(String columns,int limit) {
+        String select="SELECT "+columns+" FROM media INDEXED BY media_missing_folder_key WHERE ";
+        return select+"folder_key IS NULL UNION ALL "+select+"folder_key='' LIMIT "+limit;
+    }
+
     private void backfillFolderKeys() {
-        Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id, relative_path FROM media WHERE folder_key IS NULL OR folder_key=''",
-                null);
-        List<Object[]> pending = new ArrayList<>();
-        while (c.moveToNext()) {
-            pending.add(new Object[]{c.getLong(0), c.getString(1)});
+        SQLiteDatabase db=getWritableDatabase();
+        try(Cursor check=db.rawQuery(missingFolderKeys("1",1),null)){
+            if(!check.moveToFirst())return;
         }
-        c.close();
-        if (pending.isEmpty()) return;
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            for (Object[] row : pending) {
-                ContentValues v = new ContentValues();
-                v.put("folder_key", FolderUtils.normalize((String) row[1]));
-                db.update("media", v, "id=?", new String[]{String.valueOf(row[0])});
+        db.beginTransactionNonExclusive();
+        try(android.database.sqlite.SQLiteStatement update=db.compileStatement("UPDATE media SET folder_key=? WHERE id=?")){
+            List<Long> ids=new ArrayList<>(512);
+            List<String> keys=new ArrayList<>(512);
+            while(true){
+                ids.clear();
+                keys.clear();
+                try(Cursor rows=db.rawQuery(missingFolderKeys("id,relative_path",512),null)){
+                    while(rows.moveToNext()){
+                        ids.add(rows.getLong(0));
+                        keys.add(FolderUtils.normalize(rows.getString(1)));
+                    }
+                }
+                if(ids.isEmpty())break;
+                for(int n=0;n<ids.size();n++){
+                    update.bindString(1,keys.get(n));
+                    update.bindLong(2,ids.get(n));
+                    update.executeUpdateDelete();
+                }
             }
             db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
+        }finally{db.endTransaction();}
     }
 
     public List<Models.FolderNode> getFolderTree(){return getFolderTree(true);}
@@ -484,12 +495,13 @@ public class AppDatabase extends SQLiteOpenHelper {
     // ------------------------------------------------------------
 
     public List<Models.Album> getAlbums() {
-        String sql = "SELECT a.*, " +
-                "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt, " +
-                "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified, " +
-                "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
-                "FROM albums a ORDER BY a.sort_order ASC, a.name COLLATE NOCASE ASC";
+        String sql = "WITH members AS (SELECT ai.album_id,COUNT(*) AS count,MAX(m.date_modified) AS modified"
+                +" FROM album_items ai JOIN media m ON m.id=ai.media_id"
+                +" WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 GROUP BY ai.album_id),"
+                +" children AS (SELECT parent_id,COUNT(*) AS count FROM albums WHERE parent_id IS NOT NULL GROUP BY parent_id)"
+                +" SELECT a.*,COALESCE(members.count,0) AS cnt,members.modified,COALESCE(children.count,0) AS child_cnt"
+                +" FROM albums a LEFT JOIN members ON members.album_id=a.id LEFT JOIN children ON children.parent_id=a.id"
+                +" ORDER BY a.sort_order ASC,a.name COLLATE NOCASE ASC";
         List<Models.Album> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(sql, null);
         while (c.moveToNext()) {
@@ -645,10 +657,10 @@ public class AppDatabase extends SQLiteOpenHelper {
     // ------------------------------------------------------------
 
     public List<Models.Tag> getTags() {
-        String sql = "SELECT t.*, " +
-                "(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id " +
-                " WHERE mt.tag_id=t.id AND m.deleted=0) AS cnt " +
-                "FROM tags t ORDER BY t.parent_id, cnt DESC, t.name COLLATE NOCASE ASC";
+        String sql = "WITH counts AS (SELECT mt.tag_id,COUNT(*) AS count FROM media_tags mt"
+                +" JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 GROUP BY mt.tag_id)"
+                +" SELECT t.*,COALESCE(counts.count,0) AS cnt FROM tags t LEFT JOIN counts ON counts.tag_id=t.id"
+                +" ORDER BY t.parent_id,cnt DESC,t.name COLLATE NOCASE ASC";
         List<Models.Tag> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(sql, null);
         while (c.moveToNext()) {

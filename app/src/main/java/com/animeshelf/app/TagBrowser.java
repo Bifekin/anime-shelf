@@ -10,9 +10,9 @@ import java.util.function.Consumer;
 /** F-Stop inspired cover catalog with independent grouping, sorting and presentation. */
 public final class TagBrowser extends LinearLayout {
     private static final int INLINE_FILTER_LIMIT=512;
-    static final java.util.concurrent.ExecutorService catalogWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
-    static final java.util.concurrent.ExecutorService filterWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
-    static final java.util.concurrent.ExecutorService coverWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    static final java.util.concurrent.ExecutorService catalogWorker=TaskUi.interactionWorker;
+    static final java.util.concurrent.ExecutorService filterWorker=TaskUi.serial("TagFiltering");
+    static final java.util.concurrent.ExecutorService coverWorker=TaskUi.serial("TagCovers");
     final Activity activity;final AppDatabase db;final SharedPreferences prefs;final GridView grid;final TagAdapter adapter;
     final TextView count,empty;final Button groupButton;final EditText search;
     long catalogGroup=TagGroups.ALL;
@@ -25,6 +25,7 @@ public final class TagBrowser extends LinearLayout {
     private Set<Long> visibleIds=Collections.emptySet();
     String groupLabel;
     List<Models.Tag> catalog=Collections.emptyList();
+    private List<TagGroups.Group> filterGroups=Collections.emptyList();
     Map<Long,List<String>> searchTerms=Collections.emptyMap();
     TagHeader header;boolean searchExpanded;
     final Consumer<Long> groupChanged;long group;volatile int generation;boolean disposed;
@@ -58,7 +59,7 @@ public final class TagBrowser extends LinearLayout {
     void detachHeader(){if(header!=null)header.detach();}
     boolean searchVisible(){return searchExpanded;}
     PopupWindow chooseGroup(){
-        return TagGroupUi.chooseFilter(activity,groupButton,group,id->{
+        return TagGroupUi.chooseFilter(activity,groupButton,group,filterGroups,id->{
             if(group!=id){
                 group=id;
                 groupLabel=initialLabel(id);
@@ -145,7 +146,9 @@ public final class TagBrowser extends LinearLayout {
         catalogWorker.execute(()->{
             if(generation!=token)return;
             try{
-                String name=requested<=0?initialLabel(requested):new TagGroups(db).name(requested);
+                TagGroups tagGroups=new TagGroups(db);
+                String name=requested<=0?initialLabel(requested):tagGroups.name(requested);
+                List<TagGroups.Group> choices=tagGroups.filterGroups();
                 long loaded=name==null?TagGroups.ALL:requested;
                 String label=name==null?initialLabel(loaded):name;
                 List<Models.Tag> rows=TagCatalog.readCatalog(db,loaded,untagged);
@@ -160,6 +163,7 @@ public final class TagBrowser extends LinearLayout {
                     if(disposed||generation!=token||activity.isFinishing())return;
                     if(group!=loaded){group=loaded;groupChanged.accept(group);}
                     groupLabel=label;
+                    filterGroups=choices;
                     catalogGroup=loaded;
                     catalog=rows;
                     catalogOrder=order;

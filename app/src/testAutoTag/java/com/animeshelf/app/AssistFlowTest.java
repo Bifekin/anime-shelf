@@ -1,12 +1,12 @@
 package com.animeshelf.app;
 
+import static com.animeshelf.app.AssistRecyclerTestUi.*;
+
 import android.content.*;
 import android.database.Cursor;
 import android.app.AlertDialog;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.GridView;
-import android.widget.ListView;
 import java.util.*;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -126,12 +126,12 @@ public class AssistFlowTest {
         Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id)));
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();
-            ListView rows=child(screen.findViewById(android.R.id.content),ListView.class);clickRow(rows,"发现新特征");clickRow(rows,"双马尾");
+            Rows rows=recommendationRows(screen.findViewById(android.R.id.content));clickRow(rows,"发现新特征");clickRow(rows,"双马尾");
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            GridView matches=child(dialog.getWindow().getDecorView(),GridView.class);
-            assertEquals(1,matches.getAdapter().getCount());assertEquals(a.id,matches.getAdapter().getItemId(0));
+            Grid matches=reviewGrid(dialog.getWindow().getDecorView());
+            assertEquals(1,matches.count());assertEquals(a.id,matches.idAt(0));
             assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"跳过"));
-            matches.performItemClick(null,0,a.id);
+            matches.tap(0);
             Intent viewer=org.robolectric.Shadows.shadowOf(screen).getNextStartedActivity();
             assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());assertTrue(viewer.getBooleanExtra("readOnlyReview",false));
             assertEquals(List.of(a.id),SelectionStore.read(context,viewer.getStringExtra("selection")));
@@ -144,11 +144,11 @@ public class AssistFlowTest {
         if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){T found=child(group.getChildAt(i),type);if(found!=null)return found;}
         return null;
     }
-    private static void clickRow(ListView list,String prefix){
-        for(int i=0;i<list.getAdapter().getCount();i++)if(list.getAdapter().getItem(i).toString().contains(prefix)){
-            assertTrue(list.performItemClick(null,i,list.getAdapter().getItemId(i)));return;
+    private static void clickRow(Rows rows,String prefix){
+        for(int i=1;i<rows.count();i++)if(rows.textAt(i).contains(prefix)){
+            assertTrue(rows.tap(i));return;
         }
-        fail("No row for "+prefix);
+        fail("Missing row "+prefix);
     }
     @Test public void oldIndexSupportsNewMappingAndPauseOnlyLeavesMissingOrChanged()throws Exception{
         Models.MediaItem a=picture("a","Pictures/A/","kimono=245"),b=picture("b","Pictures/B/","kimono=233");
@@ -290,10 +290,10 @@ public class AssistFlowTest {
         Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id,c.id)));
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();View root=screen.findViewById(android.R.id.content);
-            ListView rows=child(root,ListView.class);clickRow(rows,"分级候选");clickRow(rows,"R18 · 2");
+            Rows rows=recommendationRows(root);clickRow(rows,"分级候选");clickRow(rows,"R18 · 2");
             ActivitySmokeTest.drain();AlertDialog grid=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            GridView matches=child(grid.getWindow().getDecorView(),GridView.class);assertEquals(2,matches.getAdapter().getCount());
-            assertTrue(matches.getOnItemLongClickListener().onItemLongClick(matches,null,1,b.id));
+            Grid matches=reviewGrid(grid.getWindow().getDecorView());assertEquals(2,matches.count());
+            assertTrue(matches.hold(1));
             AssistReviewTest.action("加入本批");
             assertTrue(tags(a).isEmpty());assertTrue(tags(b).isEmpty());
             AssistReviewTest.description(root,"应用已确认标签").performClick();ActivitySmokeTest.drain();

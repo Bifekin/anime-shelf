@@ -4,6 +4,8 @@ import android.app.*;
 import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import java.util.*;
 import java.util.function.LongConsumer;
 
@@ -16,7 +18,8 @@ final class AssistImageSheet {
     final Set<Long> checked;
     final AlertDialog dialog;
     final LinearLayout body,actions;
-    final GridView grid;
+    final RecyclerView grid;
+    private final AssistThumbnailAdapter thumbnails;
     final TextView count;
     AssistDialogs.Navigator navigation=new AssistDialogs.Navigator();
     Set<Long> existing=Collections.emptySet();
@@ -25,7 +28,6 @@ final class AssistImageSheet {
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
-    private final List<Models.MediaItem> visible=new ArrayList<>();
     private final HorizontalScrollView quickBar;
     private final LinearLayout quickActions;
     private final Button more;
@@ -34,7 +36,6 @@ final class AssistImageSheet {
     private TextView filterUnlabeledButton,filterSelectedButton;
     AssistImageSheet(Activity activity,String title,List<Models.MediaItem> images,Set<Long> checked,LongConsumer preview){
         this.activity=activity;this.images=new ArrayList<>(images);this.checked=checked;
-        this.visible.addAll(images);
         if(checked!=null){Set<Long> valid=new HashSet<>();for(Models.MediaItem image:images)valid.add(image.id);checked.retainAll(valid);}
         body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8));
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
@@ -49,54 +50,33 @@ final class AssistImageSheet {
         more=Ui.button(activity,"查看其余图片");
         more.setVisibility(View.GONE);
         body.addView(more,new LinearLayout.LayoutParams(-1,-2));
-        grid=new GridView(activity);grid.setNumColumns(3);grid.setHorizontalSpacing(Ui.dp(activity,3));grid.setVerticalSpacing(Ui.dp(activity,3));
+        grid=new RecyclerView(activity);
+        grid.setLayoutManager(new GridLayoutManager(activity,AssistThumbnailAdapter.COLUMNS));
+        grid.setItemAnimator(null);
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);body.addView(actions);
         dialog=new AlertDialog.Builder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
-        BaseAdapter adapter=new BaseAdapter(){
-            public int getCount(){return visible.size();}public Models.MediaItem getItem(int position){return visible.get(position);}public long getItemId(int position){return getItem(position).id;}
-            public View getView(int position,View recycled,ViewGroup parent){
-                FrameLayout tile=(FrameLayout)recycled;
-                if(tile==null){
-                    tile=new FrameLayout(activity);ImageView picture=new ImageView(activity);picture.setScaleType(ImageView.ScaleType.CENTER_CROP);tile.addView(picture,new FrameLayout.LayoutParams(-1,-1));
-                    TextView tick=new TextView(activity);tick.setText("✓");tick.setTextSize(18);tick.setGravity(Gravity.CENTER);tick.setTextColor(0xffffffff);tick.setBackgroundColor(activity.getColor(R.color.toolbar));tile.addView(tick,new FrameLayout.LayoutParams(Ui.dp(activity,28),Ui.dp(activity,28),Gravity.TOP|Gravity.END));
-                    TextView already=new TextView(activity);already.setText("已有标签");already.setTextSize(11);already.setTextColor(0xffffffff);already.setBackgroundColor(0xaa202020);already.setPadding(Ui.dp(activity,4),Ui.dp(activity,2),Ui.dp(activity,4),Ui.dp(activity,2));tile.addView(already,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.START));
-                    TextView score=new TextView(activity);score.setTextSize(12);score.setTextColor(0xffffffff);
-                    score.setBackgroundColor(0xbb202020);score.setPadding(Ui.dp(activity,5),Ui.dp(activity,2),Ui.dp(activity,5),Ui.dp(activity,2));
-                    tile.addView(score,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));
-                }
-                Models.MediaItem image=getItem(position);int edge=Math.max(Ui.dp(activity,64),grid.getColumnWidth());tile.setLayoutParams(new AbsListView.LayoutParams(-1,edge));
-                boolean selected=checked!=null&&checked.contains(image.id),have=existing.contains(image.id);
-                Integer raw=scores.get(image.id);
-                TextView score=(TextView)tile.getChildAt(3);
-                String percent=raw==null?"":AssistRank.percent(raw);
-                score.setText(percent);score.setVisibility(raw==null?View.GONE:View.VISIBLE);
-                tile.setContentDescription(image.name+(checked==null?"":selected?"，已选":"，未选")+(have?"，已有此标签":"")+(raw==null?"":"，模型分 "+percent));
-                View tick=tile.getChildAt(1);
-                FrameLayout.LayoutParams tickSize=(FrameLayout.LayoutParams)tick.getLayoutParams();
-                int gravity=(raw==null?Gravity.TOP:Gravity.BOTTOM)|Gravity.END;
-                if(tickSize.gravity!=gravity){tickSize.gravity=gravity;tick.setLayoutParams(tickSize);}
-                tick.setVisibility(selected?View.VISIBLE:View.GONE);
-                tile.getChildAt(2).setVisibility(have?View.VISIBLE:View.GONE);
-                ThumbnailLoader.get(activity).load(image,(ImageView)tile.getChildAt(0),Math.min(edge,256));return tile;
-            }
-        };
-        grid.setAdapter(adapter);grid.setOnItemClickListener((p,v,position,id)->{
-            if(editablePreview!=null)editablePreview.accept(id);
+        thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->checked!=null&&checked.contains(id),
+                id->existing.contains(id),id->scores.get(id),(position,longPress)->{
+            long id=thumbnailsId(position);
+            if(longPress){
+                if(editablePreview!=null)toggle(position,id);
+                else preview.accept(id);
+            }else if(editablePreview!=null)editablePreview.accept(id);
             else if(checked==null)preview.accept(id);
-            else toggle(id);
+            else toggle(position,id);
         });
-        if(checked!=null)grid.setOnItemLongClickListener((p,v,position,id)->{
-            if(editablePreview!=null)toggle(id);
-            else preview.accept(id);
-            return true;
-        });
+        grid.setAdapter(thumbnails);
         sync();
     }
 
-    private void toggle(long id){
+    private long thumbnailsId(int position){return thumbnails.getItemId(position);}
+
+    private void toggle(int position,long id){
         if(!checked.remove(id))checked.add(id);
-        updateChecks();
+        if(filterMode==FILTER_SELECTED&&!checked.contains(id))thumbnails.hide(position);
+        else thumbnails.checkChanged(position);
+        sync();
     }
 
     void select(Collection<Long> selected){
@@ -108,7 +88,7 @@ final class AssistImageSheet {
     }
 
     private void updateChecks(){
-        ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
+        thumbnails.checksChanged();
         sync();
     }
 
@@ -167,11 +147,11 @@ final class AssistImageSheet {
     private void selectVisible(boolean selectAll){
         if(checked==null)return;
         if(selectAll){
-            for(Models.MediaItem item:visible)checked.add(item.id);
+            for(Models.MediaItem item:thumbnails.items())checked.add(item.id);
         }else if(filterMode==FILTER_ALL){
             checked.clear();
         }else{
-            for(Models.MediaItem item:visible)checked.remove(item.id);
+            for(Models.MediaItem item:thumbnails.items())checked.remove(item.id);
         }
         if(filterMode==FILTER_SELECTED)applyFilter();
         updateChecks();
@@ -196,12 +176,13 @@ final class AssistImageSheet {
     }
 
     private void applyFilter(){
-        visible.clear();
+        List<Models.MediaItem> visible=new ArrayList<>();
         for(Models.MediaItem item:images){
             if(filterMode==FILTER_UNLABELED&&existing.contains(item.id))continue;
             if(filterMode==FILTER_SELECTED&&(checked==null||!checked.contains(item.id)))continue;
             visible.add(item);
         }
+        thumbnails.show(visible);
     }
 
     private void updateFilterChips(){
@@ -252,7 +233,7 @@ final class AssistImageSheet {
         return selected;
     }
     void sync(){
-        String filtered=filterMode==FILTER_ALL?"":" · 显示 "+visible.size()+" 张";
+        String filtered=filterMode==FILTER_ALL?"":" · 显示 "+thumbnails.getItemCount()+" 张";
         count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
                 +filtered
                 +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
@@ -274,9 +255,10 @@ final class AssistImageSheet {
     private void sizeGrid(){
         grid.setVisibility(images.isEmpty()?View.GONE:View.VISIBLE);
         AssistDialogs.fit(activity,dialog,grid,Ui.dp(activity,64),.9f);
-        int edge=Math.max(Ui.dp(activity,64),(grid.getMeasuredWidth()-2*grid.getHorizontalSpacing())/3);
-        long rows=(images.size()+2L)/3;
-        int content=(int)Math.min(Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp),rows*edge+Math.max(0,rows-1)*grid.getVerticalSpacing());
+        int columns=AssistThumbnailAdapter.COLUMNS;
+        long rows=(images.size()+columns-1L)/columns;
+        int content=(int)Math.min(Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp),
+                rows*thumbnails.edge()+Math.max(0,rows-1)*thumbnails.gap());
         AssistDialogs.fit(activity,dialog,grid,content,.9f);
     }
 }

@@ -9,132 +9,168 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AbsListView;
-import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.recyclerview.widget.DiffUtil;
+import androidx.recyclerview.widget.RecyclerView;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.NavigableMap;
-import java.util.TreeMap;
+import java.util.Objects;
+import java.util.function.Consumer;
 
-/** Adapter for AssistActivity grouped recommendations with optional translation and confidence badges. */
-final class AssistRecommendationAdapter extends ArrayAdapter<String> {
-    private final Activity activity;
-    private NavigableMap<Integer, String> groups = new TreeMap<>();
-    private Map<Integer, Integer> existingNames = Collections.emptyMap();
-    private Map<Integer, String> references = Collections.emptyMap();
-    private Map<Integer, String> scores = Collections.emptyMap();
+/** The text and actions of each recommendation are published together. */
+final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecommendationAdapter.Holder> {
+    private static final int INTRO=0, GROUP=1, PLAIN=2, ANNOTATED=3;
+    private static final int INLINE_DIFF_LIMIT=256;
 
-    AssistRecommendationAdapter(Activity activity) {
-        super(activity, android.R.layout.simple_list_item_1);
-        this.activity = activity;
+    record Line(String key,String text,boolean group,int tintEnd,String reference,String score,
+                Runnable click,Runnable longClick) {
+        int type() { return group ? GROUP : reference!=null||score!=null ? ANNOTATED : PLAIN; }
+
+        boolean sameContent(Line other) {
+            return group==other.group&&tintEnd==other.tintEnd&&text.equals(other.text)
+                    &&Objects.equals(reference,other.reference)&&Objects.equals(score,other.score)
+                    &&(click==null)==(other.click==null)&&(longClick==null)==(other.longClick==null);
+        }
     }
 
-    TextView createGroupView() {
-        TextView view = Ui.title(activity, "", 15);
-        view.setMinHeight(Ui.dp(activity, 44));
+    private final Activity activity;
+    private final View introduction;
+    private List<Line> lines=Collections.emptyList();
+    private volatile int generation;
+
+    AssistRecommendationAdapter(Activity activity,View introduction) {
+        this.activity=activity;
+        this.introduction=introduction;
+    }
+
+    static TextView createGroupView(Context context) {
+        TextView view=Ui.title(context,"",15);
+        view.setMinHeight(Ui.dp(context,44));
         view.setGravity(Gravity.CENTER_VERTICAL);
-        view.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 6), Ui.dp(activity, 16), Ui.dp(activity, 6));
-        view.setBackgroundColor(activity.getColor(R.color.surface2));
+        view.setPadding(Ui.dp(context,16),Ui.dp(context,6),Ui.dp(context,16),Ui.dp(context,6));
+        view.setBackgroundColor(context.getColor(R.color.surface2));
+        view.setAccessibilityHeading(true);
         return view;
     }
 
-    void update(NavigableMap<Integer, String> headers, List<String> labels,
-                Map<Integer, Integer> existing, Map<Integer, String> translated,
-                Map<Integer, String> confidence) {
-        groups = headers;
-        existingNames = new HashMap<>(existing);
-        references = new HashMap<>(translated);
-        scores = new HashMap<>(confidence);
-        setNotifyOnChange(false);
-        clear();
-        addAll(labels);
-        notifyDataSetChanged();
+    List<Line> lines() { return lines; }
+
+    void submit(List<Line> next,Consumer<Runnable> publish) {
+        List<Line> before=lines;
+        int request=++generation;
+        Runnable calculate=()->{
+            if(request!=generation)return;
+            DiffUtil.DiffResult diff=DiffUtil.calculateDiff(new DiffUtil.Callback(){
+                @Override public int getOldListSize(){return before.size()+1;}
+                @Override public int getNewListSize(){return next.size()+1;}
+                @Override public boolean areItemsTheSame(int oldAt,int newAt){
+                    if(oldAt==0||newAt==0)return oldAt==newAt;
+                    return before.get(oldAt-1).key().equals(next.get(newAt-1).key());
+                }
+                @Override public boolean areContentsTheSame(int oldAt,int newAt){
+                    return oldAt==0||before.get(oldAt-1).sameContent(next.get(newAt-1));
+                }
+            },false);
+            activity.runOnUiThread(()->{
+                if(request!=generation||activity.isFinishing()||activity.isDestroyed())return;
+                publish.accept(()->{
+                    lines=next;
+                    diff.dispatchUpdatesTo(this);
+                });
+            });
+        };
+        if(Math.max(before.size(),next.size())<=INLINE_DIFF_LIMIT)calculate.run();
+        else TaskUi.presentationWorker.execute(calculate);
     }
 
-    @Override public int getViewTypeCount() { return 3; }
+    @Override public int getItemCount(){return lines.size()+1;}
+    @Override public int getItemViewType(int position){return position==0?INTRO:lines.get(position-1).type();}
 
-    @Override public int getItemViewType(int position) {
-        return groups.containsKey(position) ? 2
-                : (references.containsKey(position) || scores.containsKey(position) ? 1 : 0);
+    boolean activate(int position,boolean longPress){
+        if(position<=0||position>=getItemCount())return false;
+        Line line=lines.get(position-1);
+        Runnable action=longPress?line.longClick():line.click();
+        if(action==null)return false;
+        action.run();
+        return true;
     }
 
-    @Override public View getView(int position, View view, ViewGroup parent) {
-        String header = groups.get(position);
-        if (header != null) {
-            TextView heading = view instanceof TextView ? (TextView) view : createGroupView();
-            heading.setText(header);
-            return heading;
+    @Override public Holder onCreateViewHolder(ViewGroup parent,int type){
+        if(type==INTRO)return new Holder(introduction);
+        Context context=parent.getContext();
+        View content;
+        if(type==GROUP)content=createGroupView(context);
+        else if(type==ANNOTATED)content=new AnnotatedRow(context);
+        else content=plainRow(context,parent);
+        content.setLayoutParams(new RecyclerView.LayoutParams(-1,-2));
+        Holder holder=new Holder(content);
+        content.setOnClickListener(v->activate(holder.getBindingAdapterPosition(),false));
+        content.setOnLongClickListener(v->activate(holder.getBindingAdapterPosition(),true));
+        return holder;
+    }
+
+    private static TextView plainRow(Context context,ViewGroup parent) {
+        TextView view=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,parent,false);
+        view.setTextColor(context.getColor(R.color.text));
+        view.setSingleLine(false);
+        view.setEllipsize(null);
+        return view;
+    }
+
+    @Override public void onBindViewHolder(Holder holder,int position){
+        if(position==0)return;
+        Line row=lines.get(position-1);
+        CharSequence label=row.text();
+        if(row.tintEnd()>0){
+            SpannableString styled=new SpannableString(label);
+            styled.setSpan(new ForegroundColorSpan(activity.getColor(R.color.dialog_action)),
+                    0,row.tintEnd(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label=styled;
         }
-        CharSequence label = getItem(position);
-        Integer end = existingNames.get(position);
-        if (end != null) {
-            SpannableString text = new SpannableString(label);
-            text.setSpan(new ForegroundColorSpan(activity.getColor(R.color.dialog_action)),
-                    0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            label = text;
-        }
-        String reference = references.get(position), confidence = scores.get(position);
-        if (reference != null || confidence != null) {
-            AnnotatedRow cell = view instanceof AnnotatedRow ? (AnnotatedRow) view : new AnnotatedRow(activity);
-            cell.bind(label, reference, confidence);
-            return cell;
-        }
-        TextView cell = (TextView) super.getView(position, view instanceof TextView ? view : null, parent);
-        if (cell != view) {
-            cell.setTextColor(activity.getColor(R.color.text));
-            cell.setSingleLine(false);
-            cell.setEllipsize(null);
-        }
-        cell.setText(label);
-        cell.requestLayout();
-        return cell;
+        holder.itemView.setClickable(row.click()!=null);
+        holder.itemView.setLongClickable(row.longClick()!=null);
+        if(holder.itemView instanceof AnnotatedRow annotated)annotated.bind(label,row.reference(),row.score());
+        else ((TextView)holder.itemView).setText(label);
+    }
+
+    static final class Holder extends RecyclerView.ViewHolder {
+        Holder(View view){super(view);}
     }
 
     private static final class AnnotatedRow extends LinearLayout {
-        final TextView title, reference, confidence;
-        private final int inset, gap, vertical;
+        private final TextView title,reference,confidence;
+        private final int inset,gap,vertical;
 
-        AnnotatedRow(Context context) {
+        AnnotatedRow(Context context){
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
             setBaselineAligned(false);
-            setLayoutParams(new AbsListView.LayoutParams(-1, -2));
-            inset = Ui.dp(context, 16);
-            gap = Ui.dp(context, 4);
-            vertical = Ui.dp(context, 8);
-            title = (TextView) LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1, this, false);
-            title.setTextColor(context.getColor(R.color.text));
-            title.setSingleLine(false);
-            title.setEllipsize(null);
-            title.setPaddingRelative(inset, vertical, gap, vertical);
-            addView(title, new LinearLayout.LayoutParams(0, -2, 2));
-            reference = Ui.muted(context, "");
+            inset=Ui.dp(context,16);
+            gap=Ui.dp(context,4);
+            vertical=Ui.dp(context,8);
+            title=plainRow(context,this);
+            title.setPaddingRelative(inset,vertical,gap,vertical);
+            addView(title,new LinearLayout.LayoutParams(0,-2,2));
+            reference=Ui.muted(context,"");
             reference.setGravity(Gravity.END);
-            addView(reference, new LinearLayout.LayoutParams(0, -2, 1));
-            confidence = Ui.muted(context, "");
+            addView(reference,new LinearLayout.LayoutParams(0,-2,1));
+            confidence=Ui.muted(context,"");
             confidence.setTextSize(11);
             confidence.setSingleLine(true);
             confidence.setTextColor(context.getColor(R.color.recommendation_confidence));
-            confidence.setPaddingRelative(gap, vertical, inset, vertical);
-            addView(confidence, new LinearLayout.LayoutParams(-2, -2));
+            confidence.setPaddingRelative(gap,vertical,inset,vertical);
+            addView(confidence,new LinearLayout.LayoutParams(-2,-2));
         }
 
-        void bind(CharSequence label, String translated, String score) {
+        void bind(CharSequence label,String translated,String score){
             title.setText(label);
             reference.setText(translated);
-            reference.setPaddingRelative(gap, vertical, score == null ? inset : gap, vertical);
-            reference.setVisibility(translated == null ? View.GONE : View.VISIBLE);
+            reference.setPaddingRelative(gap,vertical,score==null?inset:gap,vertical);
+            reference.setVisibility(translated==null?View.GONE:View.VISIBLE);
             confidence.setText(score);
-            confidence.setContentDescription(score == null ? null : "平均置信度 " + score);
-            confidence.setVisibility(score == null ? View.GONE : View.VISIBLE);
-            title.forceLayout();
-            reference.forceLayout();
-            confidence.forceLayout();
-            requestLayout();
+            confidence.setContentDescription(score==null?null:"平均置信度 "+score);
+            confidence.setVisibility(score==null?View.GONE:View.VISIBLE);
         }
     }
 }

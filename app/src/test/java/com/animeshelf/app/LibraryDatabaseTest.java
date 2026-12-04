@@ -31,10 +31,45 @@ public class LibraryDatabaseTest {
     }
     Models.MediaItem media(String name)throws Exception{
         File file=new File(directory,name);Files.write(file.toPath(),("bytes:"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getAbsolutePath();m.uri=Uri.fromFile(file).toString();m.relativePath="Test/";m.volume="primary";m.mime="image/png";m.size=file.length();m.width=100;m.height=200;m.dateAdded=1000;m.dateModified=1000;m.id=db.upsertMedia(m);return db.getMedia(m.id);
+        Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getAbsolutePath();m.uri=file.toURI().toASCIIString();m.relativePath="Test/";m.volume="primary";m.mime="image/png";m.size=file.length();m.width=100;m.height=200;m.dateAdded=1000;m.dateModified=1000;m.id=db.upsertMedia(m);return db.getMedia(m.id);
     }
     int scalar(String sql){try(Cursor q=db.getReadableDatabase().rawQuery(sql,null)){q.moveToFirst();return q.getInt(0);}}
     String state(long id){try(Cursor q=db.getReadableDatabase().rawQuery("SELECT status FROM sidecar_jobs WHERE media_id=?",new String[]{""+id})){return q.moveToFirst()?q.getString(0):"";}}
+    @Test public void catalogAggregatesPreserveEmptyGroupsAndVisibilityRules()throws Exception{
+        Models.MediaItem live=media("live.png"),offline=media("offline.png"),deleted=media("deleted.png");
+        long tag=db.createTag("计数标签"),emptyTag=db.createTag("空标签");
+        long parent=db.createAlbum("父相册",null,false,null),child=db.createAlbum("空子相册",parent,false,null);
+        db.addToAlbum(parent,List.of(live.id,offline.id,deleted.id));
+        for(long id:List.of(live.id,offline.id,deleted.id))db.addTagToMedia(id,tag,"MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1,date_modified=2000 WHERE id=?",new Object[]{offline.id});
+        db.softDelete(deleted.id);
+
+        List<Models.Tag> tags=db.getTags();
+        assertEquals(2,tags.stream().filter(t->t.id==tag).findFirst().orElseThrow().count);
+        assertEquals(0,tags.stream().filter(t->t.id==emptyTag).findFirst().orElseThrow().count);
+        List<Models.Album> albums=db.getAlbums();
+        Models.Album listed=albums.stream().filter(a->a.id==parent).findFirst().orElseThrow();
+        assertEquals(1,listed.childCount);
+        assertEquals(1,listed.count);
+        assertEquals(live.dateModified,listed.modified);
+        assertEquals(0,albums.stream().filter(a->a.id==child).findFirst().orElseThrow().count);
+    }
+
+    @Test public void folderLookupRepairsLateMissingKeysUsingThePartialIndex()throws Exception{
+        Models.MediaItem image=media("late-key.png");
+        assertEquals(image.id,db.getMediaByFolder("Test",5).get(0).id);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET folder_key='',relative_path='Pictures/Legacy/' WHERE id=?",new Object[]{image.id});
+        assertEquals(image.id,db.getMediaByFolder("Pictures/Legacy",5).get(0).id);
+        sql.execSQL("UPDATE media SET folder_key=NULL,relative_path='Pictures/Imported/' WHERE id=?",new Object[]{image.id});
+        assertEquals(image.id,db.getMediaByFolder("Pictures/Imported",5).get(0).id);
+        int indexedBranches=0;
+        try(Cursor rows=sql.rawQuery("EXPLAIN QUERY PLAN "+AppDatabase.missingFolderKeys("1",1),null)){
+            while(rows.moveToNext())if(rows.getString(3).contains("media_missing_folder_key"))indexedBranches++;
+        }
+        assertEquals(2,indexedBranches);
+    }
+
     @Test public void sidecarQueueAndExternalRemovals()throws Exception{
         Models.MediaItem m=media("one.png");db.addTagToMedia(m.id,"角色 A","MANUAL",1);db.setRating(m.id,5);db.setFavorite(m.id,true);
         assertEquals("PENDING",state(m.id));SidecarManager manager=new SidecarManager(context,db);assertTrue(manager.exportById(m.id));assertEquals("SAVED",state(m.id));
@@ -138,7 +173,7 @@ public class LibraryDatabaseTest {
         assertArrayEquals(new byte[]{2},Files.readAllBytes(source.toPath()));assertArrayEquals(new byte[]{1},Files.readAllBytes(target.toPath()));
     }
     @Test public void fileSharingOnlyExposesIndexedReadOnlyMedia()throws Exception{
-        Models.MediaItem m=media("share.png");ShareProvider provider=new ShareProvider();android.content.pm.ProviderInfo info=new android.content.pm.ProviderInfo();info.authority="com.animeshelf.app.share";info.grantUriPermissions=true;provider.attachInfo(context,info);
+        Models.MediaItem m=media("share.png");ShareProvider provider=new ShareProvider();android.content.pm.ProviderInfo info=new android.content.pm.ProviderInfo();info.authority=BuildConfig.APPLICATION_ID+".share";info.grantUriPermissions=true;provider.attachInfo(context,info);
         Uri uri=ShareProvider.shareUri(context,m);assertEquals("content",uri.getScheme());
         try(android.os.ParcelFileDescriptor fd=provider.openFile(uri,"r")){assertTrue(fd.getFileDescriptor().valid());}
         try{provider.openFile(uri,"rw");fail("write must be rejected");}catch(FileNotFoundException expected){}
