@@ -7,6 +7,7 @@ import java.util.*;
 /** Set-based annotation changes. Tag drafts retain their enclosing all-or-nothing transaction. */
 final class BulkMetadataEdit {
     static final int PAGE=128;
+    private static final int TAG_PAGE=512;
     static String marks(int count){return String.join(",",Collections.nCopies(count,"?"));}
     static void validate(AppDatabase db,List<Long> ids,TaskUi.Progress progress)throws Exception{
         for(int start=0;start<ids.size();start+=PAGE){if(progress!=null)progress.check();List<Long> part=ids.subList(start,Math.min(start+PAGE,ids.size()));String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
@@ -14,14 +15,16 @@ final class BulkMetadataEdit {
         }
     }
     static int tags(AppDatabase db,List<Long> ids,List<Long> add,List<Long> remove,TaskUi.Progress progress)throws Exception{
-        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransactionNonExclusive();try{
             validate(db,ids,progress);
+            boolean refreshRecommendations=BuildConfig.AUTO_TAG&&!ids.isEmpty()&&(!add.isEmpty()||!remove.isEmpty());
+            if(refreshRecommendations)AssistRecommendationCache.beginBulkTags(sql);
             sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS bulk_metadata_changed(id INTEGER PRIMARY KEY)");
             String previous;try(Cursor q=sql.rawQuery("SELECT value FROM library_settings WHERE key='sync_import'",null)){q.moveToFirst();previous=q.getString(0);}
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-            for(int start=0;start<ids.size();start+=PAGE){
+            for(int start=0;start<ids.size();start+=TAG_PAGE){
                 if(progress!=null){progress.check();progress.set("正在更新图库 "+start+" / "+ids.size());}
-                List<Long> part=ids.subList(start,Math.min(start+PAGE,ids.size()));String in=marks(part.size());List<Object> media=new ArrayList<>(part);
+                List<Long> part=ids.subList(start,Math.min(start+TAG_PAGE,ids.size()));String in=marks(part.size());List<Object> media=new ArrayList<>(part);
                 sql.execSQL("DELETE FROM bulk_metadata_changed");
                 for(long tag:remove){List<Object> args=new ArrayList<>();args.add(tag);args.addAll(media);
                     sql.execSQL("INSERT OR IGNORE INTO bulk_metadata_changed SELECT media_id FROM media_tags WHERE tag_id=? AND media_id IN("+in+")",args.toArray());
@@ -40,6 +43,7 @@ final class BulkMetadataEdit {
                 sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id IN(SELECT id FROM bulk_metadata_changed)");
             }
             sql.execSQL("DELETE FROM bulk_metadata_changed");sql.execSQL("UPDATE library_settings SET value=? WHERE key='sync_import'",new Object[]{previous});
+            if(refreshRecommendations)AssistRecommendationCache.endBulkTags(sql);
             if(progress!=null)progress.check();sql.setTransactionSuccessful();return ids.size();
         }finally{sql.endTransaction();}
     }

@@ -109,7 +109,7 @@ final class AssistRank {
         void add(long id,int score){scores.merge(id,score,Math::max);}
         String key(){return rowKey(tag,feature);}
     }
-    private static String rowKey(long tag,Feature feature){
+    static String rowKey(long tag,Feature feature){
         if(feature!=null&&(artist(feature)||ratingCandidate(feature)))return feature.key();
         return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);
     }
@@ -144,24 +144,108 @@ final class AssistRank {
         for(List<Row> group:groups)group.sort(order);
     }
     private static final class Profile {
-        final byte[] scores;
         final int[] top;
         final float norm;
+
         Profile(byte[] scores,List<Feature> features){
-            this.scores=scores;int[] buffer=new int[128];int n=0;float squared=0;
-            for(Feature f:features)if(selectable(f)&&value(scores,f.id)>60){
-                if(n==buffer.length)buffer=Arrays.copyOf(buffer,n*2);
-                int v=value(scores,f.id)-60;buffer[n++]=f.id;squared+=v*v;
-            }
-            top=Arrays.copyOf(buffer,n);norm=(float)Math.sqrt(squared);
+            this(profileScores(scores,features));
         }
+
+        Profile(int[] top){
+            this.top=top;
+            float squared=0;
+            for(int packed:top){
+                int value=packedScore(packed)-60;
+                squared+=value*value;
+            }
+            norm=(float)Math.sqrt(squared);
+        }
+
         float similarity(Profile other){
             if(norm==0||other.norm==0)return 0;
             float dot=0;
-            for(int i:top)dot+=(value(scores,i)-60)*Math.max(0,value(other.scores,i)-60);
+            int otherIndex=0;
+            for(int packed:top){
+                int id=featureId(packed);
+                while(otherIndex<other.top.length&&featureId(other.top[otherIndex])<id)otherIndex++;
+                if(otherIndex==other.top.length)break;
+                int match=other.top[otherIndex];
+                if(featureId(match)==id)dot+=(packedScore(packed)-60)*(packedScore(match)-60);
+            }
             return dot/(norm*other.norm);
         }
     }
+
+    private static int pack(int id,int score){return id<<8|score;}
+    private static int featureId(int packed){return packed>>>8;}
+    private static int packedScore(int packed){return packed&255;}
+
+    private static int[] profileScores(byte[] raw,List<Feature> features){
+        int[] packed=new int[32];
+        int count=0;
+        for(Feature f:features)if(selectable(f)&&value(raw,f.id)>60){
+            if(count==packed.length)packed=Arrays.copyOf(packed,count*2);
+            packed[count++]=pack(f.id,value(raw,f.id));
+        }
+        packed=Arrays.copyOf(packed,count);
+        Arrays.sort(packed);
+        return packed;
+    }
+
+    private static int[] aboveThreshold(byte[] raw,int[] ids,int threshold){
+        int[] packed=new int[16];
+        int count=0;
+        for(int id:ids){
+            int score=raw[id]&255;
+            if(score<threshold)continue;
+            if(count==packed.length)packed=Arrays.copyOf(packed,count*2);
+            packed[count++]=pack(id,score);
+        }
+        return Arrays.copyOf(packed,count);
+    }
+
+    private record ScoreRow(Profile general,int[] characters,int artist,int r16,int r18) {
+        static ScoreRow read(AssistEngine engine,byte[] raw,int[] general,int[] characters,int[] artists,List<Feature> rating){
+            int author=artistIndex(engine,raw,artists);
+            int r16=0,r18=0;
+            for(Prediction prediction:ratings(raw,rating)){
+                if(prediction.feature()==R16)r16=prediction.score();
+                else r18=prediction.score();
+            }
+            return new ScoreRow(new Profile(aboveThreshold(raw,general,61)),
+                    aboveThreshold(raw,characters,engine.role),author<0?-1:pack(author,value(raw,author)),r16,r18);
+        }
+    }
+
+    /** A bounded per-session cache for score data whose eligibility can be recalculated after a library edit. */
+    static final class ScoreMemo {
+        private static final int MAX_BYTES=24*1024*1024;
+        private final Map<Long,ScoreRow> rows=new HashMap<>();
+        private String key;
+        private int bytes;
+        private boolean complete,overflow;
+
+        void prepare(String scopeKey){
+            if(complete&&scopeKey.equals(key))return;
+            rows.clear();
+            key=scopeKey;
+            bytes=0;
+            complete=false;
+            overflow=false;
+        }
+
+        private void add(long id,ScoreRow row){
+            if(overflow)return;
+            bytes+=160+Integer.BYTES*(row.general.top.length+row.characters.length);
+            if(bytes>MAX_BYTES){
+                rows.clear();
+                overflow=true;
+            }else rows.put(id,row);
+        }
+
+        void finish(boolean stable){complete=stable&&!overflow;}
+    }
+
     private static final class Samples {
         final List<Profile> positive=new ArrayList<>(),negative=new ArrayList<>();
         float fit(Profile profile){
@@ -256,6 +340,11 @@ final class AssistRank {
         return recommend(store,features,images,stopped,true);
     }
     static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped,boolean applyIgnores){
+        return recommend(store,features,images,stopped,applyIgnores,null,null);
+    }
+
+    static Result recommend(AssistStore store,List<Feature> features,List<Models.MediaItem> images,BooleanSupplier stopped,
+                            boolean applyIgnores,ScoreMemo memo,java.util.function.IntConsumer progress){
         TagDraft tags=TagDraft.load(store.library,Collections.emptyList());
         Map<String,Long> links=matched(store,tags,features);
         Set<Long> ignoredTags=new HashSet<>();Set<String> ignoredFeatures=new HashSet<>();
@@ -299,60 +388,72 @@ final class AssistRank {
         int[] characterIds=characterFeatures.stream().mapToInt(feature->feature.id).toArray();
         int[] artistIds=artistFeatures.stream().mapToInt(feature->feature.id).toArray();
         byte[] raw=new byte[features.size()];
-        Comparator<Feature> scores=Comparator.comparingInt(f->value(raw,f.id));
-        PriorityQueue<Feature> top=new PriorityQueue<>(scores);
-        PriorityQueue<Feature> characters=new PriorityQueue<>(scores.thenComparingInt(f->f.id));
-        int generalThreshold=store.engine.general,roleThreshold=store.engine.role;
+        PriorityQueue<Integer> top=new PriorityQueue<>(Comparator.comparingInt(AssistRank::packedScore));
+        PriorityQueue<Integer> characters=new PriorityQueue<>(Comparator.comparingInt(AssistRank::packedScore)
+                .thenComparingInt(AssistRank::featureId));
+        boolean reused=memo!=null&&memo.complete;
+        int generalThreshold=store.engine.general;
         java.util.zip.Inflater inflater=new java.util.zip.Inflater();
         try{
-            for(int offset=0;offset<images.size();offset+=BulkMetadataEdit.PAGE){
+            for(int offset=0;offset<images.size();offset+=AssistStore.READ_PAGE){
                 if(stopped.getAsBoolean())return new Result();
-                List<Models.MediaItem> page=images.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,images.size()));
-                AssistStore.RecommendationBatch batch=store.recommendationBatch(page);
+                if(progress!=null)progress.accept(offset);
+                List<Models.MediaItem> page=images.subList(offset,Math.min(offset+AssistStore.READ_PAGE,images.size()));
+                AssistStore.RecommendationBatch batch=store.recommendationBatch(page,!reused);
                 for(Models.MediaItem image:page){
                     if(stopped.getAsBoolean())return new Result();
-                    if(!AssistStore.unpackInto(batch.scores().get(image.id),raw,inflater))continue;
+                    if(!batch.scores().containsKey(image.id))continue;
+                    ScoreRow scores;
+                    if(reused){
+                        scores=memo.rows.get(image.id);
+                        if(scores==null)continue;
+                    }else{
+                        if(!AssistStore.unpackInto(batch.scores().get(image.id),raw,inflater))continue;
+                        scores=ScoreRow.read(store.engine,raw,generalIds,characterIds,artistIds,ratingFeatures);
+                        if(memo!=null)memo.add(image.id,scores);
+                    }
                     result.indexed++;
                     Set<Long> have=batch.tags().getOrDefault(image.id,Collections.emptySet());
                     Set<Long> excluded=batch.excluded().getOrDefault(image.id,Collections.emptySet());
                     Set<String> rejected=batch.rejected().getOrDefault(image.id,Collections.emptySet());
-                    Profile profile=samples.isEmpty()?null:new Profile(raw,generalFeatures);
+                    Profile profile=scores.general;
                     top.clear();
-                    for(int featureId:generalIds)if((raw[featureId]&255)>=generalThreshold){
-                        Feature f=byId[featureId];
+                    for(int packed:scores.general.top)if(packedScore(packed)>=generalThreshold){
+                        Feature f=byId[featureId(packed)];
                         if(ignoredFeatures.contains(f.key)||rejected.contains(f.key))continue;
                         Long id=links.get(f.key);
                         if(id!=null&&(ignoredTags.contains(id)||have.contains(id)||excluded.contains(id)||manual.contains(id)||roles.contains(id)))continue;
-                        top.add(f);if(top.size()>LIMIT_PER_IMAGE)top.poll();
+                        top.add(packed);if(top.size()>LIMIT_PER_IMAGE)top.poll();
                     }
-                    for(Feature f:top){
+                    for(int packed:top){
+                        Feature f=byId[featureId(packed)];
                         long id=links.getOrDefault(f.key,0L);
                         String name=id==0?f.label:tags.label(id);if(name==null)continue;
                         Samples s=samples.get(id);float fit=s==null?0:s.fit(profile);
                         if("JK".equalsIgnoreCase(name)&&(!preferences.getOrDefault(id,true)||s==null||s.positive.isEmpty()||fit<.59f))continue;
-                        int score=value(raw,f.id)+(s==null?0:Math.round((fit-.35f)*48));
+                        int score=packedScore(packed)+(s==null?0:Math.round((fit-.35f)*48));
                         if(score<generalThreshold)continue;
                         addRow(rows,id,f,name,image.id,score);
                     }
                     characters.clear();
-                    for(int featureId:characterIds)if((raw[featureId]&255)>=roleThreshold){
-                        Feature f=byId[featureId];
+                    for(int packed:scores.characters){
+                        Feature f=byId[featureId(packed)];
                         if(ignoredFeatures.contains(f.key())||rejected.contains(f.key()))continue;
                         long tag=links.getOrDefault(f.key(),0L);
                         if(tag>0&&(ignoredTags.contains(tag)||have.contains(tag)||excluded.contains(tag)||manual.contains(tag)))continue;
-                        characters.add(f);if(characters.size()>3)characters.poll();
+                        characters.add(packed);if(characters.size()>3)characters.poll();
                     }
-                    for(Feature f:characters){
+                    for(int packed:characters){
+                        Feature f=byId[featureId(packed)];
                         long tag=links.getOrDefault(f.key(),0L);String name=tag==0?f.label:tags.label(tag);
                         if(name==null)continue;
-                        addRow(rows,tag,f,name,image.id,value(raw,f.id));
+                        addRow(rows,tag,f,name,image.id,packedScore(packed));
                     }
-                    int authorId=Collections.disjoint(have,authors)?artistIndex(store.engine,raw,artistIds):-1;
-                    Feature author=authorId<0?null:byId[authorId];
+                    Feature author=scores.artist<0||!Collections.disjoint(have,authors)?null:byId[featureId(scores.artist)];
                     if(author!=null&&!ignoredFeatures.contains(author.key())&&!rejected.contains(author.key())){
                         long tag=links.getOrDefault(author.key(),0L);String name=tag==0?author.label:tags.label(tag);
                         if(name!=null&&!reservedRating(name)&&(tag==0||!ignoredTags.contains(tag)&&!have.contains(tag)&&!excluded.contains(tag)&&!roles.contains(tag))){
-                            addRow(rows,tag,author,name,image.id,value(raw,author.id));
+                            addRow(rows,tag,author,name,image.id,packedScore(scores.artist));
                         }
                     }
                     Map<Long,Integer> personal=new HashMap<>();
@@ -365,7 +466,8 @@ final class AssistRank {
                         String name=tags.label(e.getKey());if(name==null)return;
                         addRow(rows,e.getKey(),null,name,image.id,e.getValue());
                     });
-                    addRatings(rows,image.id,raw,ratingFeatures,r16,r18,have,excluded,rejected,ignoredTags,ignoredFeatures);
+                    if(scores.r18>0)addRating(rows,image.id,R18,r18,scores.r18,have,excluded,rejected,ignoredTags,ignoredFeatures);
+                    if(scores.r16>0)addRating(rows,image.id,R16,r16,scores.r16,have,excluded,rejected,ignoredTags,ignoredFeatures);
                 }
             }
         }finally{inflater.end();}
@@ -378,13 +480,6 @@ final class AssistRank {
         result.known.sort(order);result.novel.sort(order);result.characters.sort(order);result.artists.sort(order);
         result.ratings.sort(order);
         return result;
-    }
-    private static void addRatings(Map<String,Row> rows,long image,byte[] raw,List<Feature> features,long r16,long r18,
-                                   Set<Long> have,Set<Long> excluded,Set<String> rejected,Set<Long> ignoredTags,Set<String> ignoredFeatures){
-        for(Prediction prediction:ratings(raw,features)){
-            Feature level=prediction.feature();
-            addRating(rows,image,level,level==R18?r18:r16,prediction.score(),have,excluded,rejected,ignoredTags,ignoredFeatures);
-        }
     }
     private static List<Prediction> ratings(byte[] raw,List<Feature> features){
         int explicit=0,questionable=0,sensitive=0;
