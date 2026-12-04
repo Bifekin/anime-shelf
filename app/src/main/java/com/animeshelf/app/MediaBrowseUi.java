@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.content.Context;
 import android.graphics.Color;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -13,7 +12,6 @@ import java.util.function.Consumer;
 
 /** Shared controls for actual media results, independent of their category. */
 public final class MediaBrowseUi {
-    final Activity activity;
     final TextView title;
     final ImageButton button;
     final EditText input;
@@ -27,7 +25,7 @@ public final class MediaBrowseUi {
 
     public MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,String subject,
                   String description,Consumer<String> changed) {
-        this.activity=a;this.title=title;this.button=button;this.expanded=expanded;
+        this.title=title;this.button=button;this.expanded=expanded;
         this.subject=subject;input=searchInput(a,subject,description,value);
         LinearLayout row=(LinearLayout)title.getParent();row.addView(input,row.indexOfChild(title)+1,new LinearLayout.LayoutParams(0,Ui.dp(a,40),1));
         input.addTextChangedListener(new TextWatcher(){
@@ -57,11 +55,25 @@ public final class MediaBrowseUi {
         expanded=!expanded;
         if(!expanded){hideKeyboard();input.setText("");input.clearFocus();}
         render();
-        if(expanded){input.requestFocus();input.post(()->{if(input.isAttachedToWindow()&&expanded&&!selecting&&!activity.isFinishing())keyboard().showSoftInput(input,InputMethodManager.SHOW_IMPLICIT);});}
+        if(expanded)focusSearch(input);
     }
     void selecting(boolean value){if(value&&!selecting){hideKeyboard();input.clearFocus();}selecting=value;render();}
-    private InputMethodManager keyboard(){return (InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);}
-    private void hideKeyboard(){keyboard().hideSoftInputFromWindow(input.getWindowToken(),0);}
+    static void focusSearch(EditText field){
+        if(!field.requestFocus())return;
+        field.post(()->{
+            if(field.isShown()&&field.hasFocus()&&field.hasWindowFocus()){
+                field.getContext().getSystemService(InputMethodManager.class)
+                        .showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+    }
+
+    static void hideSearchKeyboard(EditText field){
+        field.getContext().getSystemService(InputMethodManager.class)
+                .hideSoftInputFromWindow(field.getWindowToken(),0);
+    }
+
+    private void hideKeyboard(){hideSearchKeyboard(input);}
     private void render(){
         title.setVisibility(expanded&&!selecting?View.GONE:View.VISIBLE);
         input.setVisibility(expanded&&!selecting?View.VISIBLE:View.GONE);

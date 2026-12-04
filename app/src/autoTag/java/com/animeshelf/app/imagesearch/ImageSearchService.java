@@ -21,6 +21,7 @@ import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
+import com.animeshelf.app.R;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.TaskFeedback;
 import com.animeshelf.app.TaskUi;
@@ -39,6 +40,18 @@ public final class ImageSearchService extends Service {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     public static volatile String liveToken;
     public static volatile boolean pausing;
+    private static volatile Progress liveProgress;
+
+    public record Progress(String token,String scope,ImageSearchIndex.Coverage coverage,int added,int failed) {
+        public String summary(Context context) {
+            return context.getString(R.string.image_search_index_progress,coverage.ready(),coverage.total(),added);
+        }
+    }
+
+    public static Progress progress() {
+        Progress snapshot=liveProgress;
+        return snapshot!=null&&snapshot.token().equals(liveToken)?snapshot:null;
+    }
 
     public static boolean running() { return liveToken!=null; }
     public static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
@@ -97,6 +110,7 @@ public final class ImageSearchService extends Service {
         PendingIntent open=PendingIntent.getActivity(this,NOTICE,intent,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
                 .setContentTitle("图像搜索索引").setContentText(detail).setContentIntent(open)
+                .setStyle(new Notification.BigTextStyle().bigText(detail))
                 .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing).build();
     }
 
@@ -121,15 +135,19 @@ public final class ImageSearchService extends Service {
         };
         try {
             tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
-            AutoTagScanService.changed(this);
             LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
-            total=engine.index.coverage(query).total();
+            ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
+            total=coverage.total();
+            if (setup==null) tasks.progress(token,done,failed,total);
+            liveProgress=new Progress(token,scope,coverage,done,failed);
+            AutoTagScanService.changed(this);
+            TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this),true));
             if (setup!=null) {
                 if (!ImageSearchModel.install(this,setup,imported,stop,percent->{
                     if (percent%5==0) {
                         tasks.preparing(token,percent);
                         AutoTagScanService.changed(this);
-                        TaskFeedback.post(this,null,NOTICE,notification("正在准备 "+setup.label+" · "+percent+"%",true));
+                        TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this)+" · 正在准备 "+setup.label+" "+percent+"%",true));
                     }
                 })) {
                     if (!stop.getAsBoolean()) throw new IOException("无法保存 "+setup.label+" 模型");
@@ -154,8 +172,9 @@ public final class ImageSearchService extends Service {
                         if (!AutoTagScanService.waitForIdle(this,stop)) break;
                         after=item.id;
                         try {
-                            if (engine.build(item,model,token,buffer,stop)) done++;
-                            else {
+                            ImageSearchEngine.BuildResult result=engine.build(item,model,token,buffer,stop);
+                            if (result==ImageSearchEngine.BuildResult.INDEXED) done++;
+                            else if (result==ImageSearchEngine.BuildResult.STALE && !stop.getAsBoolean()) {
                                 failed++;
                                 android.util.Log.w("ImageSearch","Skipped indexing media "+item.id+" (file or metadata changed during scan)");
                             }
@@ -165,16 +184,22 @@ public final class ImageSearchService extends Service {
                         }
                         long now=SystemClock.elapsedRealtime();
                         if (now-reported>=1000) {
+                            coverage=engine.index.coverage(query);
+                            total=coverage.total();
+                            Progress snapshot=new Progress(token,scope,coverage,done,failed);
                             tasks.progress(token,done,failed,total);
+                            liveProgress=snapshot;
                             AutoTagScanService.changed(this);
-                            TaskFeedback.post(this,null,NOTICE,notification("本次已索引 "+done+" 张 · 失败 "+failed+" 张",true));
+                            TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
+                                    +(failed==0?"":" · 失败 "+failed+" 张"),true));
                             reported=now;
                         }
                     }
                 }
             }
             if (!stop.getAsBoolean()) {
-                ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
+                coverage=engine.index.coverage(query);
+                total=coverage.total();
                 state=coverage.ready()==coverage.total()?"DONE":"PARTIAL";
                 message="已索引 "+coverage.ready()+" / "+coverage.total()+" 张";
             }
@@ -189,6 +214,7 @@ public final class ImageSearchService extends Service {
                 tasks.progress(token,done,failed,total);
                 tasks.finish(token,state,message);
             } finally {
+                liveProgress=null;
                 liveToken=null;
                 AutoTagScanService.changed(this);
                 stopForeground(STOP_FOREGROUND_REMOVE);

@@ -165,6 +165,7 @@
     <string name="image_search_original">原图</string>
     <string name="image_search_index">索引</string>
     <string name="image_search_index_count">索引 %1$d/%2$d</string>
+    <string name="image_search_index_progress">已索引 %1$d / %2$d 张 · 本次新增 %3$d 张</string>
     <string name="image_search_open_original">查看原图大图</string>
     <string name="image_search_complete_index">补齐索引</string>
     <string name="image_search_similarity">设置相似度</string>

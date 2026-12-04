@@ -905,6 +905,27 @@ public class ImageSearchFlowTest {
         }
     }
 
+    @Test public void liveIndexProgressKeepsPreviousCoverageSeparateFromNewIndices() throws Exception {
+        String token="live-index-progress";
+        String scope=new LibraryQuery().json();
+        ModelTasks tasks=new ModelTasks(db);
+        tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
+        tasks.progress(token,1,0,5);
+        ImageSearchService.liveToken=token;
+        ReflectionHelpers.setStaticField(ImageSearchService.class,"liveProgress",
+                new ImageSearchService.Progress(token,scope,new ImageSearchIndex.Coverage(5,3),1,0));
+        try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
+            ImageSearchActivity activity=host.get();
+            settleSearch(activity);
+            android.widget.TextView progress=ReflectionHelpers.getField(activity,"indexProgress");
+            assertEquals(View.VISIBLE,progress.getVisibility());
+            assertEquals(activity.getString(R.string.image_search_index_progress,3,5,1)+" · 正在扫描",progress.getText().toString());
+        } finally {
+            ImageSearchService.liveToken=null;
+            ReflectionHelpers.setStaticField(ImageSearchService.class,"liveProgress",null);
+        }
+    }
+
     private static void settleSearch(ImageSearchActivity activity) throws Exception {
         ExecutorService worker=ReflectionHelpers.getField(activity,"worker");
         for (int i=0;i<3;i++) {

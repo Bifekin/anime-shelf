@@ -25,6 +25,23 @@ public class DestinationPicker50Test {
  ActivityController<DestinationPickerActivity> open(String action){return Robolectric.buildActivity(DestinationPickerActivity.class,new Intent(c,DestinationPickerActivity.class).putExtra("action",action)).setup();}
  void settle(DestinationPickerActivity p)throws Exception{for(int n=0;n<5;n++){p.io.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
  String token(File file){return file.toURI().toASCIIString();}
+ @Test public void destinationSearchFocusesTheFieldAndBackClearsTheQuery()throws Exception{
+  for(String action:List.of("move","copy")){
+   try(ActivityController<DestinationPickerActivity> host=open(action)){
+    DestinationPickerActivity picker=host.get();settle(picker);
+    picker.search.performClick();
+    assertEquals(View.VISIBLE,picker.filter.getVisibility());
+    assertTrue(picker.filter.hasFocus());
+    picker.filter.setText("no matching folder");settle(picker);
+    assertTrue(picker.rows.isEmpty());
+    picker.onBackPressed();settle(picker);
+    assertEquals(View.GONE,picker.filter.getVisibility());
+    assertEquals("",picker.query);
+    assertEquals(2,picker.rows.size());
+    assertFalse(picker.isFinishing());
+   }
+  }
+ }
  @Test public void nestedPickerRemembersMoveAndCopySeparatelyAndFallsBackForMissingDirectory()throws Exception{
   c.getSharedPreferences("display",0).edit().putBoolean("destinationNested",true).commit();
   try(ActivityController<DestinationPickerActivity> h=open("move")){DestinationPickerActivity p=h.get();settle(p);p.enter(token(a));settle(p);p.confirm();settle(p);assertTrue(p.isFinishing());}
