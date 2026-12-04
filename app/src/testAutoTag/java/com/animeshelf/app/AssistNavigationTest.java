@@ -24,8 +24,54 @@ public class AssistNavigationTest {
     static MenuItem item(Menu menu,String title){for(int n=0;n<menu.size();n++){MenuItem row=menu.getItem(n);if(title.contentEquals(row.getTitle()))return row;}throw new AssertionError("Missing menu item "+title);}
     static void popup(String title){PopupMenu popup=ShadowPopupMenu.getLatestPopupMenu();MenuItem item=item(popup.getMenu(),title);assertTrue(popup.getMenu().performIdentifierAction(item.getItemId(),0));settle();}
     static ListView list(AlertDialog dialog){return child(dialog.getWindow().getDecorView(),ListView.class);}
+    private static <T extends View> List<T> collect(View root, Class<T> type){
+        List<T> views = new ArrayList<>();
+        if(type.isInstance(root))views.add(type.cast(root));
+        if(root instanceof ViewGroup group)for(int n=0;n<group.getChildCount();n++){
+            views.addAll(collect(group.getChildAt(n),type));
+        }
+        return views;
+    }
+    private static List<String> labels(PopupMenu menu){
+        List<String> titles=new ArrayList<>();
+        for(int n=0;n<menu.getMenu().size();n++)titles.add(menu.getMenu().getItem(n).getTitle().toString());
+        return titles;
+    }
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
     private void ignoreLocal(Rows rows){row(rows,"发现新特征");row(rows,"和服 · ");action("忽略标签");popup("本次忽略");}
+    @Test public void recommendationSearchKeepsMatchingGroupsAndRestoresNormalExpansion()throws Exception{
+        f.db.createTag("蓝天");
+        f.image("a","blue_sky=240","kimono=240","hatsune_miku=245");
+        try(var host=f.open()){
+            AssistActivity activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            Rows rows=recommendationRows(root);
+            assertTrue(indexOf(rows,"▸ 发现新特征")>=0);
+            description(root,"搜索推荐标签").performClick();
+            EditText query=child(root,EditText.class);
+            assertEquals(View.VISIBLE,query.getVisibility());
+            assertTrue(query.hasFocus());
+            query.setText("不存在");
+            query.setText("KIMONO");
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(90));
+            settle();
+            assertEquals(3,rows.count());
+            assertTrue(rows.textAt(1).contains("▾ 发现新特征 (1)"));
+            assertTrue(rows.textAt(2).contains("和服"));
+            query.setText("hatsune miku");
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(90));
+            settle();
+            assertEquals(3,rows.count());
+            assertTrue(rows.textAt(1).contains("角色候选 (1)"));
+            assertTrue(rows.textAt(2).contains("初音未来"));
+            activity.onBackPressed();
+            settle();
+            assertFalse(activity.isFinishing());
+            assertEquals(View.GONE,query.getVisibility());
+            assertTrue(indexOf(rows,"▸ 发现新特征")>=0);
+            assertTrue(indexOf(rows,"蓝天 · ")>0);
+        }
+    }
     @Test public void expandingAnInlineGroupKeepsItsPositionAndNeutralHeading()throws Exception{
         f.db.createTag("蓝天");f.image("a","blue_sky=240","kimono=240");
         try(var host=f.open()){
@@ -241,7 +287,7 @@ public class AssistNavigationTest {
         if(show){
             assertNotNull(badge);
             assertEquals(View.VISIBLE,badge.getVisibility());
-            assertEquals(Gravity.TOP|Gravity.END,((FrameLayout.LayoutParams)badge.getLayoutParams()).gravity);
+            assertEquals(Gravity.BOTTOM|Gravity.END,((FrameLayout.LayoutParams)badge.getLayoutParams()).gravity);
         }else assertNull(badge);
         sheet.dismiss();
         settle();
@@ -359,19 +405,81 @@ public class AssistNavigationTest {
             assertNotNull(ActivitySmokeTest.text(rootDecor,"模型特征（标签）"));
             ListView table=child(rootDecor,ListView.class);
             row(table,"天空");AlertDialog edit=dialog();
-            ListView models=list(edit);models.performItemClick(null,0,0);action("更改图库标签");AlertDialog chooser=dialog();
-            assertNotNull(containing(chooser.getWindow().getDecorView(),"为当前所选的模型标签更改图库标签"));chooser.cancel();settle();visible(edit);assertTrue(models.isItemChecked(0));
-            ActivitySmokeTest.text(edit.getWindow().getDecorView(),"添加模型标签").performClick();settle();AlertDialog add=dialog();assertNotNull(containing(add.getWindow().getDecorView(),"为当前图库标签增加模型标签映射"));add.getButton(-2).performClick();settle();visible(edit);
+
+            assertNotNull(containing(edit.getWindow().getDecorView(),"当前图库标签：天空"));
+            ListView models=list(edit);
+            assertEquals("天空 ← blue_sky",models.getAdapter().getItem(0).toString());
+            models.performItemClick(null,0,0);action("更改映射对象");
+            AlertDialog chooser=dialog();
+            View chooserView=chooser.getWindow().getDecorView();
+            assertNotNull(containing(chooserView,"为已选映射中的模型特征"));
+            EditText tagSearch=child(chooserView,EditText.class);
+            assertEquals(View.GONE,tagSearch.getVisibility());
+            description(chooserView,"搜索图库标签").performClick();
+            assertTrue(tagSearch.hasFocus());
+            tagSearch.setText("天空");
+            settle();
+            assertNotNull(containing(chooserView,"匹配 1/1 项"));
+            assertNull(containing(chooserView,"为已选映射中的模型特征"));
+            chooser.cancel();settle();visible(edit);assertTrue(models.isItemChecked(0));
+            description(edit.getWindow().getDecorView(),"添加映射").performClick();
+            settle();
+            AlertDialog add=dialog();
+            View addRoot=add.getWindow().getDecorView();
+            assertNotNull(containing(addRoot,"选择需要映射到当前图库标签的模型特征（标签）"));
+            description(addRoot,"搜索模型特征").performClick();
+            EditText featureSearch=child(addRoot,EditText.class);
+            featureSearch.setText("blue_sky");
+            settle();
+            assertNotNull(containing(addRoot,"匹配 "));
+            add.getButton(-2).performClick();settle();visible(edit);
+            action("删除映射");
+            AlertDialog deletion=dialog();
+            assertNotNull(containing(deletion.getWindow().getDecorView(),"删除 1 项映射"));
+            deletion.cancel();settle();visible(edit);
             edit.cancel();settle();assertFalse(edit.isShowing());assertFalse(page.get().isFinishing());assertEquals(2,f.store.mappings().size());
         }
     }
-    @Test public void newMappingCancelKeepsItsParentAndSavingReturnsToTheGroupList()throws Exception{
-        long tag=f.db.createTag("天空");f.image("a");
+    @Test public void newMappingKeepsTwoIndependentSearchesAndWritesOnlyOnConfirm()throws Exception{
+        long tag=f.db.createTag("天空");f.db.createTag("风景");f.image("a");
         try(var page=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
             settle();
-            page.get().openMoreMenu();popup("新增映射");AlertDialog features=dialog();
-            EditText search=child(features.getWindow().getDecorView(),EditText.class);search.setText("blue_sky");settle();row(list(features),"蓝天 · blue_sky");settle();AlertDialog tags=dialog();
-            tags.getButton(-2).performClick();settle();visible(features);assertEquals("blue_sky",search.getText().toString());row(list(features),"蓝天 · blue_sky");settle();row(list(dialog()),"天空");settle();
+            page.get().openMoreMenu();popup("新增映射");
+            AlertDialog first=dialog();
+            View firstRoot=first.getWindow().getDecorView();
+            assertNotNull(containing(firstRoot,"新增图库-模型标签映射"));
+            List<ListView> firstLists=collect(firstRoot,ListView.class);
+            assertEquals(2,firstLists.size());
+            GalleryInteractionTest.layout(firstRoot,first.getWindow().getAttributes().width,first.getWindow().getAttributes().height);
+            assertTrue(firstLists.get(0).getHeight()>0);
+            assertTrue(firstLists.get(1).getHeight()>0);
+            assertTrue(Math.abs(firstLists.get(0).getWidth()-firstLists.get(1).getWidth())<=1);
+            row(firstLists.get(0),"天空");
+            assertFalse(first.getButton(-1).isEnabled());
+            first.getButton(-2).performClick();
+            settle();
+            assertTrue(f.store.mappings().isEmpty());
+            page.get().openMoreMenu();popup("新增映射");
+            AlertDialog add=dialog();
+            View view=add.getWindow().getDecorView();
+            List<EditText> fields=collect(view,EditText.class);
+            List<ListView> lists=collect(view,ListView.class);
+            fields.get(1).setText("blue_sky");
+            settle();
+            int matches=lists.get(1).getCount();
+            fields.get(0).setText("天空");
+            settle();
+            assertEquals(1,lists.get(0).getCount());
+            assertTrue(matches>0);
+            assertEquals(matches,lists.get(1).getCount());
+            row(lists.get(0),"天空");
+            row(lists.get(1),"蓝天 · blue_sky");
+            assertNotNull(containing(view,"←"));
+            assertTrue(add.getButton(-1).isEnabled());
+            assertTrue(f.store.mappings().isEmpty());
+            add.getButton(-1).performClick();
+            settle();
+            assertEquals("新增映射成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
             assertEquals(Long.valueOf(tag),f.store.mappings().get("blue_sky"));
             ListView table=child(page.get().getWindow().getDecorView(),ListView.class);
             assertEquals("天空 blue_sky",table.getAdapter().getItem(0).toString());
@@ -388,6 +496,17 @@ public class AssistNavigationTest {
             View root=activity.getWindow().getDecorView();
             ListView table=child(root,ListView.class);
             assertEquals(3,table.getCount());
+            assertEquals(List.of("新增映射","修改映射","删除映射"),labels(activity.openMoreMenu()));
+            ShadowPopupMenu.getLatestPopupMenu().dismiss();
+            assertNotNull(ActivitySmokeTest.text(root,"图库标签 ↑"));
+            ActivitySmokeTest.text(root,"图库标签 ↑").performClick();
+            assertNotNull(ActivitySmokeTest.text(root,"图库标签 ↑"));
+            ActivitySmokeTest.text(root,"图库标签 ↑").performClick();
+            assertNotNull(ActivitySmokeTest.text(root,"图库标签 ↓"));
+            ActivitySmokeTest.text(root,"模型特征（标签）").performClick();
+            assertTrue(table.getAdapter().getItem(0).toString().startsWith("天空 "));
+            ActivitySmokeTest.text(root,"模型特征（标签） ↑").performClick();
+            assertTrue(table.getAdapter().getItem(0).toString().startsWith("风景 "));
 
             // Sort by feature count descending
             PopupWindow sortPopup=activity.openSort();
@@ -425,18 +544,25 @@ public class AssistNavigationTest {
             AlertDialog picker=dialog();
             row(list(picker),"夜景");
             AlertDialog edit=dialog();
-            assertNotNull(ActivitySmokeTest.text(edit.getWindow().getDecorView(),"更改图库标签"));
+            assertNotNull(ActivitySmokeTest.text(edit.getWindow().getDecorView(),"更改映射对象"));
             edit.cancel();settle();
 
             // More menu -> 删除映射 enters selection mode -> select row -> 删除所选 -> confirm
             activity.openMoreMenu();popup("删除映射");
             table.performItemClick(null,0,table.getAdapter().getItemId(0));
+            assertEquals(List.of("修改所选","删除所选","全选"),labels(activity.openMoreMenu()));
+            ShadowPopupMenu.getLatestPopupMenu().dismiss();
+            table.performItemClick(null,1,table.getAdapter().getItemId(1));
+            assertEquals(List.of("删除所选","全选"),labels(activity.openMoreMenu()));
+            ShadowPopupMenu.getLatestPopupMenu().dismiss();
+            table.performItemClick(null,1,table.getAdapter().getItemId(1));
             activity.openMoreMenu();popup("删除所选");
             AlertDialog confirm=dialog();
             confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();
             assertEquals(2,table.getCount());
             assertFalse(f.store.mappings().containsKey("scenery"));
+            assertEquals("删除映射成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
         }
     }
     @Test public void discoveryCreateAndConfirmClosesPreviewStackAndPreservesScrollPosition()throws Exception{
@@ -502,7 +628,7 @@ public class AssistNavigationTest {
         f.image("a");try(var host=f.open()){
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
-            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","模型-图库标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
+            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","图库-模型标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }
     }
@@ -639,8 +765,14 @@ public class AssistNavigationTest {
                 row(table,"天空");AlertDialog mapping=dialog();
                 assertTrue(mapping.getWindow().getAttributes().height<Ui.dp(mappingHost.get(),mappingHost.get().getResources().getConfiguration().screenHeightDp*.82f));
                 GalleryInteractionTest.layout(mapping.getWindow().getDecorView(),mapping.getWindow().getAttributes().width,mapping.getWindow().getAttributes().height);
-                View change=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"更改图库标签"),add=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"添加模型标签"),remove=ActivitySmokeTest.text(mapping.getWindow().getDecorView(),"移除所选映射");
-                assertTrue(change.getLeft()<add.getLeft());assertTrue(add.getLeft()<remove.getLeft());assertEquals(change.getTop(),remove.getTop());mapping.cancel();settle();
+                View root=mapping.getWindow().getDecorView();
+                View change=ActivitySmokeTest.text(root,"更改映射对象"),add=description(root,"添加映射"),remove=ActivitySmokeTest.text(root,"删除映射");
+                assertNotNull(add);
+                assertEquals(add.getRight(),((View)add.getParent()).getWidth());
+                assertTrue(change.getLeft()<remove.getLeft());
+                assertEquals(change.getTop(),remove.getTop());
+                assertTrue(add.getParent()!=change.getParent());
+                mapping.cancel();settle();
             }
         }
     }

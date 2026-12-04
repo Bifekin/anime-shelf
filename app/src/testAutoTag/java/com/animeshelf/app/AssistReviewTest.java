@@ -398,6 +398,21 @@ public class AssistReviewTest {
         assertEquals(fresh.indexed,reused.indexed);
     }
 
+    @Test public void confidenceAndSelectionStayInSeparateCorners()throws Exception{
+        image("a","hatsune_miku=245");
+        try(var host=open()){
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"角色候选");
+            row(rows,"初音未来 · ");
+            Grid grid=reviewGrid(dialog().getWindow().getDecorView());
+            AssistThumbnailAdapter.Tile tile=grid.adapter.onCreateViewHolder(grid.view,0);
+            grid.adapter.onBindViewHolder(tile,0);
+            assertEquals(View.VISIBLE,tile.score.getVisibility());
+            assertEquals(Gravity.BOTTOM|Gravity.END,((FrameLayout.LayoutParams)tile.score.getLayoutParams()).gravity);
+            assertEquals(Gravity.TOP|Gravity.END,((FrameLayout.LayoutParams)tile.tick.getLayoutParams()).gravity);
+        }
+    }
+
     @Test public void togglingOneThumbnailPublishesOnlyItsSelectionPayload()throws Exception{
         db.createTag("蓝天");
         image("a","blue_sky=240");
@@ -432,8 +447,15 @@ public class AssistReviewTest {
             settle();
             Grid grid=reviewGrid(dialog().getWindow().getDecorView());
             assertEquals(1,grid.count());
+            View panel=dialog().getWindow().getDecorView();
+            View more=ActivitySmokeTest.text(panel,"查看其余图片");
+            assertNotNull(more);
             action("查看其余图片");
             assertEquals(2,grid.count());
+            ActivitySmokeTest.text(panel,"仅已选").performClick();
+            assertEquals(1,grid.count());
+            assertNotNull(containing(panel,"仅显示已选 1 张"));
+            ActivitySmokeTest.text(panel,"仅已选").performClick();
             action("全选");
             action("加入本批");
             assertNotNull(host.get().state.staged.values().stream().filter(c->c.images.size()==2).findFirst().orElse(null));

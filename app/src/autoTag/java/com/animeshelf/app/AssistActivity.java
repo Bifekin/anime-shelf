@@ -51,6 +51,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private Button scan, retry;
     private ImageButton apply;
     private RecyclerView rows;
+    private MediaBrowseUi search;
 
     private boolean readFailed;
     private String displayedRecommendationKey;
@@ -138,6 +139,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshBar.addView(refreshProgress, new LinearLayout.LayoutParams(-1, Ui.dp(this, 2)));
         refreshBar.setVisibility(View.GONE);
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
+        ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
+        toolbar.addView(searchButton);
         apply = ToolbarIcons.button(this, "check", "应用已确认标签", () -> presenter.apply());
         apply.setImageDrawable(new ToolbarIcons.Icon("check", Color.WHITE));
         toolbar.addView(apply);
@@ -205,6 +208,12 @@ public final class AssistActivity extends BaseGalleryActivity {
         root.addView(confirmed);
 
         presenter.bindViews(status, scan, apply, confirmed, batchStatus, rows, introduction, pinnedGroup);
+        TextView title = (TextView) toolbar.getChildAt(1);
+        String query = savedState == null ? "" : savedState.getString("recommendationQuery", "");
+        boolean searching = savedState != null && savedState.getBoolean("recommendationSearch");
+        presenter.restoreSearch(query);
+        search = new MediaBrowseUi(this, title, searchButton, query, searching, "推荐标签",
+                "按标签名称实时搜索", presenter::search);
         presenter.showStatus("正在读取本批图片…");
         render();
     }
@@ -287,6 +296,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override
     protected void onDestroy() {
         generation++;
+        if (presenter != null) presenter.cancelSearch();
         super.onDestroy();
     }
 
@@ -298,6 +308,10 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         if (state != null) state.saveTo(out);
+        if (search != null) {
+            out.putBoolean("recommendationSearch", search.expanded());
+            out.putString("recommendationQuery", search.input.getText().toString());
+        }
         super.onSaveInstanceState(out);
     }
 
@@ -560,6 +574,10 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     @Override
     public void onBackPressed() {
+        if (search != null && search.expanded()) {
+            search.toggle();
+            return;
+        }
         if (presenter != null && presenter.isApplying()) {
             Ui.toast(this, "正在应用标签，请稍候");
             return;

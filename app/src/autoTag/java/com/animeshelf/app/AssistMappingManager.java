@@ -2,6 +2,10 @@ package com.animeshelf.app;
 
 import android.app.*;
 import android.content.Intent;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.widget.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -18,6 +22,7 @@ final class AssistMappingManager {
     private final AssistStore store;
     private final Runnable changed;
     private AssistDialogs.Navigator navigation = new AssistDialogs.Navigator();
+    private boolean saving;
 
     AssistMappingManager(Activity activity, AssistStore store, Runnable changed) {
         this.activity = activity;
@@ -76,8 +81,79 @@ final class AssistMappingManager {
     }
 
     void addNew() {
-        freshNav();
-        pickFeature(null);
+        AssistDialogs.Navigator nav = freshNav();
+        TaskUi.loadRead(activity, "读取映射选项", () -> new MappingOptions(libraryTags(), modelFeatures()),
+                options -> showNewMapping(nav, options));
+    }
+
+    private record MappingOptions(List<Models.Tag> tags, List<AssistRank.Feature> features) {}
+
+    private void showNewMapping(AssistDialogs.Navigator nav, MappingOptions options) {
+        if (!nav.active()) return;
+        LinearLayout body = dialogBody();
+        LinearLayout header = titleRow(body);
+        TextView title = Ui.title(activity, "新增图库-模型标签映射", 17);
+        title.setMaxLines(2);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1.1f));
+
+        LinearLayout preview = new LinearLayout(activity);
+        preview.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        TextView tagName = previewName(R.color.dialog_action);
+        TextView arrow = Ui.muted(activity, " ← ");
+        TextView featureName = previewName(R.color.semantic_success);
+        preview.addView(tagName, new LinearLayout.LayoutParams(0, -2, 1));
+        preview.addView(arrow);
+        preview.addView(featureName, new LinearLayout.LayoutParams(0, -2, 1));
+        preview.setVisibility(View.GONE);
+        header.addView(preview, new LinearLayout.LayoutParams(0, -2, 1));
+
+        LinearLayout columns = new LinearLayout(activity);
+        body.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
+        Models.Tag[] tag = {null};
+        AssistRank.Feature[] feature = {null};
+        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body)
+                .setNegativeButton("取消", null).setPositiveButton("确认", null).create();
+        Runnable update = () -> {
+            tagName.setText(tag[0] == null ? "" : tag[0].name);
+            featureName.setText(feature[0] == null ? "" : feature[0].label);
+            preview.setVisibility(tag[0] == null && feature[0] == null ? View.GONE : View.VISIBLE);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(tag[0] != null && feature[0] != null);
+        };
+        AssistMappingChoices<Models.Tag> tags = new AssistMappingChoices<>(activity, options.tags(), t -> t.name,
+                "搜索图库标签", "", t -> { tag[0] = t; update.run(); });
+        AssistMappingChoices<AssistRank.Feature> features = new AssistMappingChoices<>(activity, options.features(),
+                AssistMappingManager::featureLabel, "搜索模型特征", "", f -> { feature[0] = f; update.run(); });
+        addColumn(columns, "图库标签", tags);
+        View divider = new View(activity);
+        divider.setBackgroundColor(activity.getColor(R.color.line));
+        columns.addView(divider, new LinearLayout.LayoutParams(Ui.dp(activity, 1), -1));
+        addColumn(columns, "模型特征（标签）", features);
+
+        nav.push(dialog);
+        body.requestFocus();
+        update.run();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v ->
+                save("新增", Set.of(feature[0].key()), tag[0]));
+        fitChoices(dialog, columns);
+    }
+
+    private TextView previewName(int color) {
+        TextView view = Ui.title(activity, "", 12);
+        view.setTextColor(activity.getColor(color));
+        view.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        view.setMaxLines(2);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        return view;
+    }
+
+    private void addColumn(LinearLayout columns, String name, AssistMappingChoices<?> choices) {
+        LinearLayout column = TagUi.column(activity);
+        column.setPadding(Ui.dp(activity, 5), 0, Ui.dp(activity, 5), 0);
+        column.addView(Ui.title(activity, name, 14));
+        column.addView(choices.query, new LinearLayout.LayoutParams(-1, -2));
+        choices.addResults(column);
+        choices.list.setOnItemClickListener((parent, view, position, id) -> choices.pick(position, true));
+        columns.addView(column, new LinearLayout.LayoutParams(0, -1, 1));
     }
 
     void chooseToEdit(List<Group> groups) {
@@ -88,7 +164,7 @@ final class AssistMappingManager {
         AssistDialogs.search(activity, freshNav(), "选择要修改的映射",
                 "按图库标签或模型特征查找，点击一行进入修改。",
                 groups,
-                group -> group.tag().name + " · " + String.join("、", group.features()),
+                group -> group.tag().name + " ← " + String.join("、", group.features()),
                 group -> edit(group, false));
     }
 
@@ -98,13 +174,18 @@ final class AssistMappingManager {
 
     private void edit(Group group, boolean resetNav) {
         if (resetNav) freshNav();
+        AssistDialogs.Navigator nav = navigation;
         Set<String> selected = new LinkedHashSet<>();
         String[] labels = group.features().stream()
-                .map(feature -> feature + " → " + group.tag().name)
+                .map(feature -> group.tag().name + " ← " + feature)
                 .toArray(String[]::new);
-        LinearLayout body = TagUi.column(activity);
-        body.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), Ui.dp(activity, 4));
-        body.addView(Ui.muted(activity, "选择要更改或移除的模型标签，可上下滚动浏览。"));
+        LinearLayout body = dialogBody();
+        LinearLayout header = titleRow(body);
+        TextView title = Ui.title(activity, "当前图库标签：" + group.tag().name, 18);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(ToolbarIcons.button(activity, "add", "添加映射", () -> addFeature(nav, group.tag())));
         ListView list = new ListView(activity);
         list.setFastScrollEnabled(true);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
@@ -115,37 +196,33 @@ final class AssistMappingManager {
         });
         LinearLayout footer = new LinearLayout(activity);
         body.addView(footer);
-        Button change = AssistDialogs.button(activity, "更改图库标签");
-        Button add = AssistDialogs.button(activity, "添加模型标签");
-        Button remove = AssistDialogs.button(activity, "移除所选映射");
-        for (Button button : List.of(change, add, remove)) {
-            footer.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle(group.tag().name + " · 模型标签映射")
-                .setView(body)
-                .create();
+        Button change = AssistDialogs.button(activity, "更改映射对象");
+        Button remove = AssistDialogs.button(activity, "删除映射");
+        footer.addView(change, new LinearLayout.LayoutParams(0, -2, 1));
+        footer.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
+        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body).create();
         change.setOnClickListener(v -> {
-            if (selected.isEmpty()) {
-                Ui.toast(activity, "请先选择模型标签");
-                return;
-            }
-            pickTag("为当前所选的模型标签更改图库标签，选择要映射的图库标签。",
-                    tag -> save(new LinkedHashSet<>(selected), tag));
+            Set<String> features = new LinkedHashSet<>(selected.isEmpty() ? group.features() : selected);
+            String hint = features.size() == group.features().size()
+                    ? "为当前所有映射中的模型特征（标签）选择要映射的图库标签"
+                    : "为已选映射中的模型特征（标签）选择要映射的图库标签";
+            TaskUi.loadRead(activity, "读取图库标签", this::libraryTags,
+                    tags -> choose(nav, "修改映射", hint, "图库标签", tags, t -> t.name,
+                            tag -> save("修改", features, tag)));
         });
-        add.setOnClickListener(v -> pickFeature(group.tag()));
         remove.setOnClickListener(v -> {
             if (selected.isEmpty()) {
-                Ui.toast(activity, "请先选择模型标签");
+                Ui.toast(activity, "请先选择要删除的映射");
                 return;
             }
+            Set<String> features = new LinkedHashSet<>(selected);
             AlertDialog confirmation = new AlertDialog.Builder(activity)
-                    .setTitle("移除 " + selected.size() + " 项映射")
+                    .setTitle("删除 " + features.size() + " 项映射")
                     .setMessage("图库标签及已有图片标注会保留。")
                     .setNegativeButton("取消", null)
-                    .setPositiveButton("确定", (d, w) -> unmapFeatures(new LinkedHashSet<>(selected)))
+                    .setPositiveButton("确定", (d, w) -> unmapFeatures(features))
                     .create();
-            navigation.push(confirmation);
+            nav.push(confirmation);
         });
         navigation.push(dialog);
         AssistDialogs.fitList(activity, dialog, list, .82f);
@@ -167,73 +244,131 @@ final class AssistMappingManager {
         freshNav().push(confirmation);
     }
 
-    private void pickFeature(Models.Tag target) {
-        TaskUi.load(activity, "读取模型标签", () -> {
-            Map<String, AssistRank.Feature> unique = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-            for (AssistEngine engine : AssistEngine.values()) {
-                for (AssistRank.Feature feature : AssistRank.load(activity, engine)) {
-                    if (AssistRank.linkable(feature)) unique.putIfAbsent(feature.key(), feature);
-                }
-            }
-            return new ArrayList<>(unique.values());
-        }, features -> AssistDialogs.search(
-                activity,
-                navigation,
-                "选择模型标签",
-                target == null
-                        ? "选择需要关联到图库标签的模型标签。"
-                        : "为当前图库标签增加模型标签映射，选择需要映射的模型标签。",
-                features,
-                feature -> feature.label + " · " + feature.key(),
-                feature -> {
-                    if (target == null) {
-                        pickTag("选择该模型标签要映射的图库标签。", tag -> save(Set.of(feature.key()), tag));
-                    } else {
-                        save(Set.of(feature.key()), target);
-                    }
-                }));
+    private void addFeature(AssistDialogs.Navigator nav, Models.Tag tag) {
+        TaskUi.loadRead(activity, "读取模型标签", this::modelFeatures, features ->
+                choose(nav, "添加映射", "选择需要映射到当前图库标签的模型特征（标签）",
+                        "模型特征", features, AssistMappingManager::featureLabel,
+                        feature -> save("新增", Set.of(feature.key()), tag)));
     }
 
-    private void pickTag(String hint, Consumer<Models.Tag> picked) {
-        TaskUi.load(activity, "读取图库标签",
-                () -> new ArrayList<>(TagDraft.load(store.library, List.of()).tags.values()),
-                tags -> {
-                    tags.removeIf(tag -> AssistRank.reservedRating(tag.name));
-                    AssistDialogs.search(activity, navigation, "选择图库标签", hint, tags, tag -> tag.name, picked);
-                });
+    private List<AssistRank.Feature> modelFeatures() throws Exception {
+        Map<String, AssistRank.Feature> unique = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (AssistEngine engine : AssistEngine.values()) {
+            for (AssistRank.Feature feature : AssistRank.load(activity, engine)) {
+                if (AssistRank.linkable(feature)) unique.putIfAbsent(feature.key(), feature);
+            }
+        }
+        return new ArrayList<>(unique.values());
     }
 
-    private void save(Set<String> features, Models.Tag target) {
-        TaskUi.load(activity, "保存标签映射", () -> {
-            var sql = store.db();
-            sql.beginTransactionNonExclusive();
-            try {
-                for (String feature : features) store.link(feature, target.id);
-                sql.setTransactionSuccessful();
-                return true;
-            } finally {
-                sql.endTransaction();
+    private List<Models.Tag> libraryTags() {
+        List<Models.Tag> tags = new ArrayList<>(TagDraft.load(store.library, List.of()).tags.values());
+        tags.removeIf(tag -> AssistRank.reservedRating(tag.name));
+        return tags;
+    }
+
+    private static String featureLabel(AssistRank.Feature feature) {
+        return feature.label + " · " + feature.key();
+    }
+
+    private LinearLayout dialogBody() {
+        LinearLayout body = TagUi.column(activity);
+        body.setPadding(Ui.dp(activity, 12), Ui.dp(activity, 6), Ui.dp(activity, 12), Ui.dp(activity, 4));
+        body.setFocusableInTouchMode(true);
+        return body;
+    }
+
+    private LinearLayout titleRow(LinearLayout body) {
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(Ui.dp(activity, 48));
+        body.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        return header;
+    }
+
+    private <T> void choose(AssistDialogs.Navigator nav, String title, String hint, String subject,
+                            List<T> values, java.util.function.Function<T, String> label, Consumer<T> picked) {
+        if (!nav.active()) return;
+        LinearLayout body = dialogBody(), header = titleRow(body);
+        TextView heading = Ui.title(activity, title, 18);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        AssistMappingChoices<T> choices = new AssistMappingChoices<>(activity, values, label, "搜索" + subject,
+                hint, picked);
+        choices.query.setVisibility(View.GONE);
+        header.addView(choices.query, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton search = ToolbarIcons.button(activity, "search", "搜索" + subject, () -> {});
+        header.addView(search);
+        search.setOnClickListener(v -> {
+            boolean expand = choices.query.getVisibility() == View.GONE;
+            heading.setVisibility(expand ? View.GONE : View.VISIBLE);
+            choices.query.setVisibility(expand ? View.VISIBLE : View.GONE);
+            search.setImageDrawable(new ToolbarIcons.Icon(expand ? "close" : "search", activity.getColor(R.color.text)));
+            search.setContentDescription(expand ? "关闭搜索" : "搜索" + subject);
+            if (expand) MediaBrowseUi.focusSearch(choices.query);
+            else {
+                MediaBrowseUi.hideSearchKeyboard(choices.query);
+                choices.query.clearFocus();
+                choices.query.setText("");
             }
-        }, done -> {
-            navigation.close();
-            changed.run();
+        });
+        choices.addResults(body);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body).setNegativeButton("取消", null).create();
+        nav.push(dialog);
+        body.requestFocus();
+        fitChoices(dialog, choices.list);
+    }
+
+    private void fitChoices(AlertDialog dialog, View area) {
+        AssistDialogs.fit(activity, dialog, area, Ui.dp(activity, 416), .85f);
+        LinearLayout.LayoutParams bounds = (LinearLayout.LayoutParams) area.getLayoutParams();
+        bounds.height = 0;
+        bounds.weight = 1;
+        area.setLayoutParams(bounds);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+
+    private void save(String action, Set<String> features, Models.Tag target) {
+        mutate(action, () -> {
+            for (String feature : features) store.link(feature, target.id);
         });
     }
 
     private void unmapFeatures(Set<String> features) {
-        TaskUi.load(activity, "保存映射", () -> {
-            var sql = store.db();
-            sql.beginTransactionNonExclusive();
-            try {
-                for (String feature : features) store.unmapFeature(feature);
-                sql.setTransactionSuccessful();
-                return true;
-            } finally {
-                sql.endTransaction();
-            }
-        }, done -> {
-            navigation.close();
-            changed.run();
+        mutate("删除", () -> {
+            for (String feature : features) store.unmapFeature(feature);
         });
     }
+
+    private void mutate(String action, Runnable write) {
+        if (saving) return;
+        saving = true;
+        AssistDialogs.Navigator nav = navigation;
+        TaskUi.worker.execute(() -> {
+            String error = null;
+            try {
+                var sql = store.db();
+                sql.beginTransactionNonExclusive();
+                try {
+                    write.run();
+                    sql.setTransactionSuccessful();
+                } finally {
+                    sql.endTransaction();
+                }
+            } catch (Exception failure) {
+                error = SidecarManager.message(failure);
+            }
+            String message = error;
+            activity.runOnUiThread(() -> {
+                saving = false;
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (message == null) {
+                    nav.close();
+                    changed.run();
+                    Ui.toast(activity, action + "映射成功");
+                } else Ui.toast(activity, action + "映射失败：" + message);
+            });
+        });
+    }
+
 }
