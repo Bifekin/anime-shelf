@@ -21,8 +21,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
@@ -47,6 +49,12 @@ final class AssistBatchPresenter {
     private int pinnedPosition = -1;
     private NavigableMap<Integer, String> groups = new TreeMap<>();
     private boolean publishing;
+    private String query = "";
+    private final Set<String> collapsedSearchGroups = new HashSet<>();
+    private final Map<AssistRank.Row, String> rowSearch = new IdentityHashMap<>();
+    private AssistRank.Result indexedResult;
+    private String[] indexedTranslations;
+    private Runnable pendingSearch;
 
     private final Set<String> hiddenKeys = new HashSet<>();
     private final Set<String> hiddenFeatures = new HashSet<>();
@@ -149,8 +157,63 @@ final class AssistBatchPresenter {
                 .setNegativeButton("导入文件", (d, w) -> local.run()).show();
     }
 
+    void restoreSearch(String text) {
+        query = normalized(text.trim());
+    }
+
+    void search(String text) {
+        cancelSearch();
+        String next = normalized(text.trim());
+        if (next.equals(query)) return;
+        pendingSearch = () -> {
+            pendingSearch = null;
+            if (!activity.alive()) return;
+            query = next;
+            collapsedSearchGroups.clear();
+            render(0);
+        };
+        if (next.isEmpty()) pendingSearch.run();
+        else rows.postDelayed(pendingSearch, 65);
+    }
+
+    void cancelSearch() {
+        if (pendingSearch != null) {
+            rows.removeCallbacks(pendingSearch);
+            pendingSearch = null;
+        }
+    }
+
+    private static String normalized(String text) {
+        return text.toLowerCase(Locale.ROOT).replace('_', ' ');
+    }
+
+    private boolean matches(String text) {
+        return text != null && normalized(text).contains(query);
+    }
+
+    private boolean matchesRow(AssistRank.Row row) {
+        return query.isEmpty() || rowSearch.computeIfAbsent(row, item -> {
+            var feature = item.feature;
+            if (feature == null) return normalized(item.title);
+            String translated = indexedTranslations != null && feature.id >= 0 && feature.id < indexedTranslations.length
+                    ? indexedTranslations[feature.id] : null;
+            return normalized(item.title + "\n" + feature.label + "\n" + feature.key()
+                    + (translated == null ? "" : "\n" + translated));
+        }).contains(query);
+    }
+
+    private boolean expanded(String section, boolean normal) {
+        return query.isEmpty() ? normal : !collapsedSearchGroups.contains(section);
+    }
+
     void render(int groupOffset) {
         AssistRank.Result result=activity.currentResult();
+        String[] translations=state.translateModelTags?state.translations:null;
+        if(result!=indexedResult||translations!=indexedTranslations){
+            indexedResult=result;
+            indexedTranslations=translations;
+            rowSearch.clear();
+        }
         hiddenKeys.clear();
         hiddenFeatures.clear();
         hiddenTags.clear();
@@ -170,36 +233,42 @@ final class AssistBatchPresenter {
 
         List<AssistRecommendationAdapter.Line> lines=new ArrayList<>();
         NavigableMap<Integer,String> headers=new TreeMap<>();
+        boolean searching = !query.isEmpty();
         int known=(int)result.known.stream().filter(this::visible).count();
-        addGroup(lines,headers,"known","推荐标签 ("+known+")",state.showRecommendations,()->state.showRecommendations=!state.showRecommendations);
-        if(state.showRecommendations){
+        boolean knownOpen = expanded("known", state.showRecommendations);
+        if(!searching||known>0)addGroup(lines,headers,"known","推荐标签 ("+known+")",knownOpen,()->state.showRecommendations=!state.showRecommendations);
+        if(knownOpen){
             for(AssistRank.Row row:result.known)if(visible(row)){
                 append(lines,"known",row,guarded(()->review.chooseKnown(row)),guarded(()->review.discover(row)));
             }
-            if(known==0)message(lines,"known:empty","暂无可直接应用的已有标签",null);
+            if(!searching&&known==0)message(lines,"known:empty","暂无可直接应用的已有标签",null);
         }
+
         int novel=(int)result.novel.stream().filter(this::visible).count();
-        addGroup(lines,headers,"novel","发现新特征 ("+novel+")",state.discovery,()->state.discovery=!state.discovery);
-        if(state.discovery)for(AssistRank.Row row:result.novel)if(visible(row)){
+        boolean novelOpen = expanded("novel", state.discovery);
+        if(!searching||novel>0)addGroup(lines,headers,"novel","发现新特征 ("+novel+")",novelOpen,()->state.discovery=!state.discovery);
+        if(novelOpen)for(AssistRank.Row row:result.novel)if(visible(row)){
             append(lines,"novel",row,()->review.discover(row),null);
         }
 
         int roles=(int)result.characters.stream().filter(this::visible).count();
-        addGroup(lines,headers,"char","角色候选 ("+roles+")",state.showCharacters,()->state.showCharacters=!state.showCharacters);
-        if(state.showCharacters){
-            if(roles==0)message(lines,"char:empty","没有把握足够的角色候选",null);
+        boolean rolesOpen = expanded("char", state.showCharacters);
+        if(!searching||roles>0)addGroup(lines,headers,"char","角色候选 ("+roles+")",rolesOpen,()->state.showCharacters=!state.showCharacters);
+        if(rolesOpen){
+            if(!searching&&roles==0)message(lines,"char:empty","没有把握足够的角色候选",null);
             for(AssistRank.Row row:result.characters)if(visible(row)){
                 append(lines,"char",row,guarded(()->review.discover(row)),null);
             }
         }
 
         int artists=(int)result.artists.stream().filter(this::visible).count();
-        addGroup(lines,headers,"artist","画师候选 ("+artists+")",state.showArtists,()->state.showArtists=!state.showArtists);
-        if(state.showArtists){
+        boolean artistsOpen = expanded("artist", state.showArtists);
+        if(!searching||artists>0)addGroup(lines,headers,"artist","画师候选 ("+artists+")",artistsOpen,()->state.showArtists=!state.showArtists);
+        if(artistsOpen){
             if(!activity.currentEngine().supportsArtists()){
-                message(lines,"artist:switch","切换到 Haruka 或 PixAI",guarded(this::chooseEngine));
+                if(!searching)message(lines,"artist:switch","切换到 Haruka 或 PixAI",guarded(this::chooseEngine));
             }else{
-                message(lines,"artist:note",artists==0?"没有把握足够的画师候选":"按画风推测，请核对署名或来源",null);
+                if(!searching)message(lines,"artist:note",artists==0?"没有把握足够的画师候选":"按画风推测，请核对署名或来源",null);
                 for(AssistRank.Row row:result.artists)if(visible(row)){
                     append(lines,"artist",row,guarded(()->review.discover(row)),null);
                 }
@@ -207,27 +276,32 @@ final class AssistBatchPresenter {
         }
 
         int ratings=(int)result.ratings.stream().filter(this::visible).count();
-        addGroup(lines,headers,"rating","分级候选 ("+ratings+")",state.showRatings,()->state.showRatings=!state.showRatings);
-        if(state.showRatings){
-            if(ratings==0)message(lines,"rating:empty","暂无 R16 / R18 候选",null);
+        boolean ratingsOpen = expanded("rating", state.showRatings);
+        if(!searching||ratings>0)addGroup(lines,headers,"rating","分级候选 ("+ratings+")",ratingsOpen,()->state.showRatings=!state.showRatings);
+        if(ratingsOpen){
+            if(!searching&&ratings==0)message(lines,"rating:empty","暂无 R16 / R18 候选",null);
             for(AssistRank.Row row:result.ratings)if(visible(row)){
                 append(lines,"rating",row,guarded(()->review.discover(row)),null);
             }
         }
 
-        addGroup(lines,headers,"rejected","不符合标签 ("+state.rejected.size()+")",state.showRejected,()->state.showRejected=!state.showRejected);
-        if(state.showRejected)for(AssistStore.Rejection rejection:state.rejected){
+        var rejected=searching?state.rejected.stream().filter(r->matches(r.title())||matches(r.feature())).toList():state.rejected;
+        if(!searching||!rejected.isEmpty())addGroup(lines,headers,"rejected","不符合标签 ("+rejected.size()+")",expanded("rejected",state.showRejected),()->state.showRejected=!state.showRejected);
+        if(expanded("rejected",state.showRejected))for(AssistStore.Rejection rejection:rejected){
             message(lines,"rejected:"+rejection.feature()+":"+rejection.tag(),
                     rejection.title()+" · 不符合 "+rejection.images().size()+" 张",guarded(()->review.restoreRejected(rejection)));
         }
-        addGroup(lines,headers,"localIgnored","本次忽略标签 ("+state.ignored.size()+")",state.showLocalIgnored,()->state.showLocalIgnored=!state.showLocalIgnored);
-        if(state.showLocalIgnored)for(AssistRank.Row row:state.ignored.values()){
+        var local=searching?state.ignored.values().stream().filter(this::matchesRow).toList():state.ignored.values();
+        if(!searching||!local.isEmpty())addGroup(lines,headers,"localIgnored","本次忽略标签 ("+local.size()+")",expanded("localIgnored",state.showLocalIgnored),()->state.showLocalIgnored=!state.showLocalIgnored);
+        if(expanded("localIgnored",state.showLocalIgnored))for(AssistRank.Row row:local){
             message(lines,"localIgnored:"+row.key(),row.title+" · 本次忽略",guarded(()->review.restoreLocalIgnore(row)));
         }
-        addGroup(lines,headers,"globalIgnored","全局忽略标签 ("+state.globalIgnores.size()+")",state.showGlobalIgnored,()->state.showGlobalIgnored=!state.showGlobalIgnored);
-        if(state.showGlobalIgnored)for(AssistStore.Ignore rule:state.globalIgnores){
+        var global=searching?state.globalIgnores.stream().filter(r->matches(r.title())||matches(r.feature())).toList():state.globalIgnores;
+        if(!searching||!global.isEmpty())addGroup(lines,headers,"globalIgnored","全局忽略标签 ("+global.size()+")",expanded("globalIgnored",state.showGlobalIgnored),()->state.showGlobalIgnored=!state.showGlobalIgnored);
+        if(expanded("globalIgnored",state.showGlobalIgnored))for(AssistStore.Ignore rule:global){
             message(lines,"globalIgnored:"+rule.tag()+":"+rule.feature(),rule.title()+" · 全局忽略",guarded(()->review.restoreGlobalIgnore(rule)));
         }
+        if(searching&&lines.isEmpty())message(lines,"search:empty","没有匹配的推荐标签",null);
 
         publishing=true;
         recommendationRows.submit(lines,applyChange->{
@@ -272,7 +346,7 @@ final class AssistBatchPresenter {
 
     private boolean visible(AssistRank.Row row) {
         return !hiddenKeys.contains(row.key()) && !hiddenTags.contains(row.tag)
-                && (row.feature == null || !hiddenFeatures.contains(row.feature.key()));
+                && (row.feature == null || !hiddenFeatures.contains(row.feature.key())) && matchesRow(row);
     }
 
     private void append(List<AssistRecommendationAdapter.Line> lines,String section,AssistRank.Row row,
@@ -306,7 +380,9 @@ final class AssistBatchPresenter {
             int first=layout.findFirstVisibleItemPosition();
             View heading=layout.findViewByPosition(position);
             boolean aboveTop=position<first||(heading!=null&&layout.getDecoratedTop(heading)<rows.getPaddingTop());
-            toggle.run();
+            if(query.isEmpty())toggle.run();
+            else if(expanded)collapsedSearchGroups.add(section);
+            else collapsedSearchGroups.remove(section);
             render(expanded&&aboveTop?position:-1);
         },null));
     }
@@ -378,7 +454,7 @@ final class AssistBatchPresenter {
                     .setOnMenuItemClickListener(i -> { TagInference.settings(activity); return true; });
         }
         menuHeading(m.getMenu(), 2, "全局");
-        m.getMenu().add(2, m.getMenu().size() + 1, 0, "模型-图库标签映射")
+        m.getMenu().add(2, m.getMenu().size() + 1, 0, "图库-模型标签映射")
                 .setOnMenuItemClickListener(i -> {
                     if (activity.requireRecommendations()) AssistMappingManager.open(activity, activity.currentStore(), activity::definitionChanged);
                     return true;

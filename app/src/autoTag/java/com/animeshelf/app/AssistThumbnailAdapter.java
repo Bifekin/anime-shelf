@@ -119,12 +119,6 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
         tile.score.setText(percent);
         tile.score.setVisibility(raw==null?View.GONE:View.VISIBLE);
         tile.already.setVisibility(tagged?View.VISIBLE:View.GONE);
-        FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)tile.tick.getLayoutParams();
-        int gravity=(raw==null?Gravity.TOP:Gravity.BOTTOM)|Gravity.END;
-        if(params.gravity!=gravity){
-            params.gravity=gravity;
-            tile.tick.setLayoutParams(params);
-        }
         tile.name=image.name;
         tile.details=(tagged?"，已有此标签":"")+(raw==null?"":"，模型分 "+percent);
         bindChecked(tile,image.id);
@@ -174,7 +168,7 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
             score.setTextColor(0xffffffff);
             score.setBackgroundColor(0xbb202020);
             score.setPadding(Ui.dp(context,5),Ui.dp(context,2),Ui.dp(context,5),Ui.dp(context,2));
-            box.addView(score,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));
+            box.addView(score,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.END));
         }
     }
 

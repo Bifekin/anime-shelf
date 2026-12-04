@@ -124,9 +124,10 @@ public class AssistSessionTest {
         try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
             settle();
             ListView groups=child(host.get().getWindow().getDecorView(),ListView.class);row(groups,"天空 blue_sky、sky");
-            child(dialog().getWindow().getDecorView(),ListView.class).performItemClick(null,0,0);action("更改图库标签");row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
+            child(dialog().getWindow().getDecorView(),ListView.class).performItemClick(null,0,0);action("更改映射对象");row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
             assertEquals(2,AssistMappingManager.groups(f.store).size());assertEquals(Set.of(tag),f.store.tagsFor(image.id,false));
             assertEquals(Long.valueOf(other),f.store.mappings().get("blue_sky"));assertEquals(Long.valueOf(tag),f.store.mappings().get("sky"));
+            assertEquals("修改映射成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
         }
     }
     @Test public void characterAndArtistRowsUseTheSamePreviewSurface()throws Exception{

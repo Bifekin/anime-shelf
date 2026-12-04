@@ -28,6 +28,7 @@ final class AssistImageSheet {
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
+    private final LinearLayout quickRow;
     private final HorizontalScrollView quickBar;
     private final LinearLayout quickActions;
     private final Button more;
@@ -42,14 +43,21 @@ final class AssistImageSheet {
         TextView heading=Ui.title(activity,title,18);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton close=ToolbarIcons.button(activity,"close","关闭核对窗口",()->{});header.addView(close);body.addView(header);
         count=Ui.muted(activity,"");count.setPadding(0,Ui.dp(activity,4),0,Ui.dp(activity,8));body.addView(count);
-        quickBar=new HorizontalScrollView(activity);quickBar.setHorizontalScrollBarEnabled(false);quickBar.setVisibility(View.GONE);
-        quickBar.setPadding(0,0,0,Ui.dp(activity,6));
-        quickActions=new LinearLayout(activity);quickActions.setOrientation(LinearLayout.HORIZONTAL);quickActions.setGravity(Gravity.CENTER_VERTICAL);
+        quickRow=new LinearLayout(activity);
+        quickRow.setGravity(Gravity.CENTER_VERTICAL);
+        quickRow.setPadding(0,0,0,Ui.dp(activity,6));
+        quickRow.setVisibility(View.GONE);
+        quickBar=new HorizontalScrollView(activity);
+        quickBar.setHorizontalScrollBarEnabled(false);
+        quickBar.setVisibility(View.INVISIBLE);
+        quickActions=new LinearLayout(activity);
+        quickActions.setGravity(Gravity.CENTER_VERTICAL);
         quickBar.addView(quickActions,new FrameLayout.LayoutParams(-2,-2));
-        body.addView(quickBar,new LinearLayout.LayoutParams(-1,-2));
-        more=Ui.button(activity,"查看其余图片");
+        quickRow.addView(quickBar,new LinearLayout.LayoutParams(0,-2,1));
+        more=AssistDialogs.button(activity,"查看其余图片");
         more.setVisibility(View.GONE);
-        body.addView(more,new LinearLayout.LayoutParams(-1,-2));
+        quickRow.addView(more,new LinearLayout.LayoutParams(-2,-2));
+        body.addView(quickRow,new LinearLayout.LayoutParams(-1,-2));
         grid=new RecyclerView(activity);
         grid.setLayoutManager(new GridLayoutManager(activity,AssistThumbnailAdapter.COLUMNS));
         grid.setItemAnimator(null);
@@ -105,10 +113,12 @@ final class AssistImageSheet {
         if(quickBuilt)return;
         quickBuilt=true;
         if(checked==null||images.size()<=1){
-            quickBar.setVisibility(View.GONE);
+            quickBar.setVisibility(View.INVISIBLE);
+            updateQuickRow();
             return;
         }
         quickBar.setVisibility(View.VISIBLE);
+        updateQuickRow();
         quickChip("全选",()->selectVisible(true));
         quickChip("清空",()->selectVisible(false));
         if(hasHighConfidence())quickChip("高置信",this::selectHighConfidence);
@@ -196,13 +206,13 @@ final class AssistImageSheet {
     }
     void more(Runnable load){
         more.setVisibility(View.VISIBLE);
+        updateQuickRow();
         more.setOnClickListener(v->load.run());
     }
 
     void append(AssistStore.ReviewImages page,boolean hasMore){
         images.addAll(page.eligible());
         existing.addAll(page.tagged());
-        more.setText("继续查看其余图片");
         more.setVisibility(hasMore?View.VISIBLE:View.GONE);
         quickActions.removeAllViews();
         filterSelectedButton=null;
@@ -214,6 +224,11 @@ final class AssistImageSheet {
         sizeGrid();
     }
 
+    private void updateQuickRow(){
+        quickRow.setVisibility(quickBar.getVisibility()==View.VISIBLE||more.getVisibility()==View.VISIBLE
+                ?View.VISIBLE:View.GONE);
+    }
+
     AssistImageSheet scores(Map<Long,Integer> scores){this.scores=scores;return this;}
     AssistImageSheet action(String label,Runnable callback){labels.add(label);callbacks.add(v->callback.run());return this;}
     AssistImageSheet open(String label,Runnable callback){return popup(label,v->callback.run());}
@@ -221,7 +236,7 @@ final class AssistImageSheet {
     AssistImageSheet details(String text){
         ScrollView scroll=new ScrollView(activity);TextView description=Ui.muted(activity,text);scroll.addView(description);
         int height=Math.min(110,Math.max(44,text.split("\n").length*18));
-        int insertAt=body.indexOfChild(quickBar);
+        int insertAt=body.indexOfChild(quickRow);
         body.addView(scroll,insertAt>=0?insertAt:2,new LinearLayout.LayoutParams(-1,Ui.dp(activity,height)));return this;
     }
     List<Models.MediaItem> picked(){return picked(false);}
@@ -233,10 +248,13 @@ final class AssistImageSheet {
         return selected;
     }
     void sync(){
-        String filtered=filterMode==FILTER_ALL?"":" · 显示 "+thumbnails.getItemCount()+" 张";
+        String filtered=switch(filterMode){
+            case FILTER_SELECTED -> " · 仅显示已选 "+thumbnails.getItemCount()+" 张";
+            case FILTER_UNLABELED -> " · 仅显示未标 "+thumbnails.getItemCount()+" 张";
+            default -> "";
+        };
         count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
                 +filtered
-                +(editablePreview==null?" · 点选调整，长按预览":" · 点缩略图查看大图，长按选中或取消")
                 +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));
     }
     AlertDialog show(){return show(navigation);}

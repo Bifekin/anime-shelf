@@ -100,7 +100,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         setContentView(root);
         Ui.blueChrome(this, root);
 
-        LinearLayout toolbar = Ui.toolbar(this, "模型-图库标签映射", null, null);
+        LinearLayout toolbar = Ui.toolbar(this, "图库-模型标签映射", null, null);
         toolbar.getChildAt(0).setOnClickListener(v -> handleBackNavigation());
         titleView = (TextView) toolbar.getChildAt(1);
         titleView.setOnClickListener(v -> {
@@ -239,6 +239,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         headerTagView.setTextColor(getColor(R.color.text));
         headerTagView.setTextSize(13);
         headerTagView.setTypeface(null, Typeface.BOLD);
+        headerTagView.setFocusable(true);
+        headerTagView.setOnClickListener(v -> sortBy("tag"));
         headerTagView.setPadding(padH, padV, Ui.dp(this, 8), padV);
 
         View vDivider = new View(this);
@@ -249,6 +251,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         headerFeatureView.setTextColor(getColor(R.color.text));
         headerFeatureView.setTextSize(13);
         headerFeatureView.setTypeface(null, Typeface.BOLD);
+        headerFeatureView.setFocusable(true);
+        headerFeatureView.setOnClickListener(v -> sortBy("feature"));
         headerFeatureView.setPadding(padH, padV, padH, padV);
 
         header.addView(headerTagView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -339,7 +343,21 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         return false;
     }
 
+    private void sortBy(String key) {
+        SharedPreferences prefs = getSharedPreferences("display", 0);
+        String category = AssistMappingManager.SORT_CATEGORY;
+        String current = prefs.getString(category + "Sort", null);
+        boolean ascending = !key.equals(current) || !prefs.getBoolean(category + "Ascending", true);
+        prefs.edit().putString(category + "Sort", key).putBoolean(category + "Ascending", ascending).apply();
+        applyFilterAndSort();
+    }
+
     private void updateHeaderIndicators(String sortKey, boolean ascending) {
+        boolean tagActive = !"feature".equals(sortKey);
+        headerTagView.setSelected(tagActive);
+        headerFeatureView.setSelected(!tagActive);
+        headerTagView.setTextColor(getColor(tagActive ? R.color.dialog_action : R.color.text));
+        headerFeatureView.setTextColor(getColor(tagActive ? R.color.text : R.color.dialog_action));
         String arrow = ascending ? " ↑" : " ↓";
         if ("tag".equals(sortKey)) {
             headerTagView.setText("图库标签" + arrow);
@@ -361,7 +379,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         for (AssistMappingManager.Group g : allGroups) totalFeatures += g.features().size();
         if (query.isEmpty()) {
             summaryView.setText("共 " + allGroups.size() + " 个图库标签 · " + totalFeatures
-                    + " 个模型特征 · 映射关系多对一，点击行修改，长按多选");
+                    + " 个模型特征 · 映射关系多对一");
         } else {
             summaryView.setText("匹配 " + visibleGroups.size() + " / " + allGroups.size() + " 个图库标签");
         }
@@ -402,38 +420,24 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         Menu items = menu.getMenu();
         if (selecting) {
             List<AssistMappingManager.Group> chosen = selectedGroups();
-            items.add(0, 1, 0, "修改所选").setEnabled(chosen.size() == 1);
+            if (chosen.size() == 1) {
+                items.add(0, 1, 0, "修改所选").setOnMenuItemClickListener(item -> {
+                    manager.edit(chosen.get(0));
+                    return true;
+                });
+            }
             items.add(0, 2, 1, "删除所选").setEnabled(!chosen.isEmpty());
-            boolean allSelected = !visibleGroups.isEmpty() && allVisibleSelected();
-            items.add(0, 3, 2, allSelected ? "取消全选" : "全选").setEnabled(!visibleGroups.isEmpty());
-            items.add(0, 4, 3, "新增映射");
-            items.add(0, 5, 4, "退出选择");
+            items.add(0, 3, 2, allVisibleSelected() ? "取消全选" : "全选").setEnabled(!visibleGroups.isEmpty());
             menu.setOnMenuItemClickListener(item -> {
-                switch (item.getItemId()) {
-                    case 1:
-                        if (chosen.size() == 1) manager.edit(chosen.get(0));
-                        return true;
-                    case 2:
-                        manager.confirmDeleteGroups(chosen);
-                        return true;
-                    case 3:
-                        toggleSelectAllVisible();
-                        return true;
-                    case 4:
-                        manager.addNew();
-                        return true;
-                    case 5:
-                        exitSelectionMode();
-                        return true;
-                    default:
-                        return false;
-                }
+                if (item.getItemId() == 2) manager.confirmDeleteGroups(chosen);
+                else if (item.getItemId() == 3) toggleSelectAllVisible();
+                else return false;
+                return true;
             });
         } else {
             items.add(0, 1, 0, "新增映射");
             items.add(0, 2, 1, "修改映射").setEnabled(!allGroups.isEmpty());
             items.add(0, 3, 2, "删除映射").setEnabled(!allGroups.isEmpty());
-            items.add(0, 4, 3, "批量选择").setEnabled(!allGroups.isEmpty());
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1:
@@ -444,9 +448,6 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                         return true;
                     case 3:
                         enterSelectionMode("请选择要删除的映射行，点击右上角更多选项确认删除");
-                        return true;
-                    case 4:
-                        enterSelectionMode(null);
                         return true;
                     default:
                         return false;
@@ -512,7 +513,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private void renderToolbar() {
         boolean showSearch = searchExpanded && !selecting;
-        titleView.setText(selecting ? "已选 " + selectedTagIds.size() + " 项" : "模型-图库标签映射");
+        titleView.setText(selecting ? "已选 " + selectedTagIds.size() + " 项" : "图库-模型标签映射");
         titleView.setVisibility(showSearch ? View.GONE : View.VISIBLE);
         searchInput.setVisibility(showSearch ? View.VISIBLE : View.GONE);
         searchButton.setVisibility(selecting ? View.GONE : View.VISIBLE);
