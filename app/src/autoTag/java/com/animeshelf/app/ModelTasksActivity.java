@@ -46,8 +46,12 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         },()->{generation++;loading=false;go(selected,0);});
     }
     private void go(long id,int next){selected=id;page=next;stamp="";scroll.scrollTo(0,0);load();}
-    private record Entry(AutoTagStore.Scan task,String title,String scope,String status,boolean live,boolean pausing) {
+    private record Entry(AutoTagStore.Scan task,String title,String scope,String status,boolean live,boolean pausing,String indexProgress) {
         String progress(){
+            if(indexProgress!=null){
+                return (task.preparing>=0?"正在准备模型 · "+task.preparing+"%\n":"")+indexProgress
+                        +(task.failed==0?"":" · 未能处理 "+task.failed+" 张");
+            }
             if(live&&task.preparing>=0)return "正在准备模型"+(task.preparing>0?" · "+task.preparing+"%":"");
             if(task.total==0&&task.done==0&&task.failed==0&&!"DONE".equals(task.state))return "尚无处理进度";
             return (recognition(task)?"已识别 "+task.done+" / "+task.total+" 张":"本次已新增索引 "+task.done+" 张 · 范围 "+task.total+" 张")
@@ -98,7 +102,9 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 if(tag!=null)scope+=" · 标签「"+tag.name+"」";
             }
         }catch(Exception ignored){}
-        return new Entry(task,title,scope,status,live,pausing);
+        ImageSearchService.Progress snapshot=imageSearch&&live?ImageSearchService.progress():null;
+        String progress=snapshot!=null&&task.token.equals(snapshot.token())?snapshot.summary(this):null;
+        return new Entry(task,title,scope,status,live,pausing,progress);
     }
     private static boolean recognition(AutoTagStore.Scan task){return ModelTasks.RECOGNITION.equals(task.kind);}
     private static boolean imageSearch(AutoTagStore.Scan task){return ModelTasks.IMAGE_SEARCH.equals(task.kind);}

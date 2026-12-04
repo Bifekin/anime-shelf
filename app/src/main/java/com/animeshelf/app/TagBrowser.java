@@ -300,7 +300,16 @@ public final class TagBrowser extends LinearLayout {
         });
     }
 
-    public void toggleSearch(){searchExpanded=!searchExpanded;if(header!=null)header.render();android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);if(!searchExpanded){search.setText("");keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);search.clearFocus();}else{search.requestFocus();search.post(()->keyboard.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));}}
+    public void toggleSearch(){
+        searchExpanded=!searchExpanded;
+        if(header!=null)header.render();
+        if(searchExpanded)MediaBrowseUi.focusSearch(search);
+        else{
+            MediaBrowseUi.hideSearchKeyboard(search);
+            search.setText("");
+            search.clearFocus();
+        }
+    }
     PopupWindow sort(){
         return ToolbarChoices.sort(activity,activity.findViewById(R.id.btnSort),"tag",
                 new String[]{"name","count","created","custom"},new String[]{"名称","媒体文件数量","创建时间","自定义排序"},true,()->sortRows(true));

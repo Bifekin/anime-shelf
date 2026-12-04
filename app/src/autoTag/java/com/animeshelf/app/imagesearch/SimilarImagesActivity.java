@@ -177,7 +177,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private void renderStatus(){
         var current=progress;
-        String detail=saved==null?"正在读取索引…":"已索引 "+saved.coverage().ready()+" / "+saved.coverage().total()+" 张";
+        ImageSearchService.Progress indexing=ImageSearchService.progress();
+        String detail;
+        if(indexing!=null&&indexing.scope().equals(scope.json()))detail=indexing.summary(this);
+        else detail=saved==null?"正在读取索引…":"已索引 "+saved.coverage().ready()+" / "+saved.coverage().total()+" 张";
         if(resultsLoaded&&resultError==null)detail+=" · "+grid.sectionCount()+" 组相似图像";
         if(running){
             if(stopping)detail+="\n正在停止查找…";

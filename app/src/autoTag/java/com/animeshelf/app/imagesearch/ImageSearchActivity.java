@@ -75,7 +75,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private ImageButton moreButton;
     private Button pickButton,resetCrop,similarButton,copiesButton;
     private ImageSearchEngine.SimilarityLevel similarity;
-    private TextView indexStatus;
+    private TextView indexStatus,indexProgress;
     private boolean canScan;
     private long comparisonId,restoreComparisonId;
     private TextView resultsStatus;
@@ -127,6 +127,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         moreButton.setImageDrawable(new ToolbarIcons.Icon("more",Color.WHITE));
         bar.addView(moreButton,new LinearLayout.LayoutParams(dp(48),-1));
         root.addView(bar);
+        indexProgress=SettingsUi.note(this,"");
+        indexProgress.setPadding(dp(16),dp(6),dp(16),dp(6));
+        indexProgress.setVisibility(View.GONE);
+        root.addView(indexProgress);
 
         LinearLayout queryRow=new LinearLayout(this);
         queryRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -462,9 +466,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void updateCoverage() {
         worker.execute(()->{
             try {
-                ImageSearchIndex.Coverage count=engine.index.coverage(scope);
                 ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
                 AutoTagStore.Scan task=new ModelTasks(engine.index.library).latest(ModelTasks.IMAGE_SEARCH,scope.json());
+                ImageSearchService.Progress snapshot=ImageSearchService.progress();
+                boolean tracked=task!=null&&snapshot!=null&&task.token.equals(snapshot.token());
+                ImageSearchIndex.Coverage count=tracked?snapshot.coverage():engine.index.coverage(scope);
                 runOnUiThread(()->{
                     if (isDestroyed()) return;
                     boolean running=task!=null&&task.token.equals(ImageSearchService.liveToken);
@@ -475,7 +481,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     lastTotal=count.total();
                     canScan=running||count.total()>count.ready()||needsModels&&count.total()>0;
                     String detail="已索引 "+count.ready()+" / "+count.total()+" 张";
-                    if (running) detail+=task.preparing>=0?" · 准备模型 "+task.preparing+"%":" · 正在扫描";
+                    if (running) {
+                        detail=getString(R.string.image_search_index_progress,count.ready(),count.total(),tracked?snapshot.added():task.done);
+                        if (ImageSearchService.pausing) detail+=" · 正在暂停…";
+                        else if (task.preparing>=0) detail+=" · 准备模型 "+task.preparing+"%";
+                        else detail+=" · 正在扫描";
+                        if (tracked&&snapshot.failed()>0) detail+=" · "+snapshot.failed()+" 张未能处理";
+                    }
                     else if (count.total()==0) detail+=" · 图库中暂无可搜索图片";
                     else if (task!=null&&"ERROR".equals(task.state)) detail+="\n"+task.message;
                     else if (missing!=null) detail+=" · 请准备 "+missing.label+" 模型";
@@ -483,6 +495,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     else if (count.ready()==0) detail+=" · 图库尚未扫描";
                     indexStatus.setText(getString(R.string.image_search_index_count,count.ready(),count.total()));
                     indexStatus.setContentDescription(detail);
+                    indexStatus.setVisibility(running?View.GONE:View.VISIBLE);
+                    indexProgress.setText(running?detail:"");
+                    indexProgress.setVisibility(running?View.VISIBLE:View.GONE);
                     updateSearchStatus();
                     if (finished && preview!=null) search(true);
                 });
@@ -490,6 +505,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 runOnUiThread(()->{
                     if (isDestroyed()) return;
                     canScan=false;
+                    indexProgress.setVisibility(View.GONE);
+                    indexStatus.setVisibility(View.VISIBLE);
                     indexStatus.setText(R.string.image_search_index);
                     indexStatus.setContentDescription(getString(R.string.image_search_index_error,SidecarManager.message(error)));
                 });

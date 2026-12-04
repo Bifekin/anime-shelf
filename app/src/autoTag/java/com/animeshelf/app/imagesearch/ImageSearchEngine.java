@@ -78,7 +78,9 @@ public final class ImageSearchEngine {
         return new Stamp(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtim.tv_sec,stat.st_mtim.tv_nsec);
     }
 
-    public boolean build(Models.MediaItem item, ImageSearchModel model, String taskToken, byte[] buffer, BooleanSupplier stop) throws Exception {
+    enum BuildResult { INDEXED, SKIPPED, STALE }
+
+    BuildResult build(Models.MediaItem item, ImageSearchModel model, String taskToken, byte[] buffer, BooleanSupplier stop) throws Exception {
         Uri uri=Uri.parse(item.uri);
         Stamp before=stamp(uri);
         if (before!=null && item.size>0 && item.size!=before.bytes)
@@ -91,11 +93,11 @@ public final class ImageSearchEngine {
             try { features=extract(uri,null,digest,model,false); }
             catch (ImageSearchPixels.Animated ignore) {
                 check(stop);
-                return stable(uri,before) && index.save(item,null,taskToken);
+                return stable(uri,before) && index.save(item,null,taskToken) ? BuildResult.SKIPPED : BuildResult.STALE;
             }
         }
         check(stop);
-        return stable(uri,before) && index.save(item,features,taskToken);
+        return stable(uri,before) && index.save(item,features,taskToken) ? BuildResult.INDEXED : BuildResult.STALE;
     }
 
     private boolean stable(Uri uri, Stamp before) {

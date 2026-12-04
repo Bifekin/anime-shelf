@@ -7,7 +7,6 @@ import android.os.OperationCanceledException;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
@@ -23,6 +22,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private Button open;
     private String term="";
     private int generation;
+    private boolean focusSearchOnEntry;
     private CancellationSignal summaryCancellation,opening;
 
     @Override protected void onCreate(Bundle state){
@@ -54,7 +54,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         page.addView(open);
         setContentView(page);
         SettingsUi.chrome(this,page);
-        page.requestFocus();
+        focusSearchOnEntry=state==null;
+        if(!focusSearchOnEntry)page.requestFocus();
 
         var saved=getSharedPreferences("globalSearch",0);
         term=state==null?saved.getString("term",""):state.getString("term","");
@@ -79,11 +80,19 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         else search();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus&&focusSearchOnEntry){
+            focusSearchOnEntry=false;
+            MediaBrowseUi.focusSearch(input);
+        }
+    }
+
     private void submit(){
         String text=input.getText().toString().trim();
         if(!text.equals(term))selected.clear();
         term=text;
-        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
+        MediaBrowseUi.hideSearchKeyboard(input);
         input.clearFocus();
         persist();
         search();

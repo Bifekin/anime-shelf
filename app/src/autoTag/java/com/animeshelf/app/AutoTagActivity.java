@@ -136,9 +136,13 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void pickExamples(){chooseScope(true);}
     private void filterExamples(){
         EditText input=TagUi.field(this,"输入文件名的一部分");input.setText(pickerFilename);
-        new AlertDialog.Builder(this).setTitle("筛选示例图片").setView(input)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("筛选示例图片").setView(input)
                 .setPositiveButton("筛选",(d,w)->setExampleFilter(input.getText().toString().trim()))
-                .setNeutralButton("清除",(d,w)->setExampleFilter("")).setNegativeButton("取消",null).show();
+                .setNeutralButton("清除",(d,w)->setExampleFilter("")).setNegativeButton("取消",null).create();
+        input.requestFocus();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                |android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.show();
     }
     private void setExampleFilter(String filename){
         pickerFilename=filename;pickerScope.filename=filename;page=0;loadPage();

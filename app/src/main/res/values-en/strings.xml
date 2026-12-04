@@ -159,6 +159,7 @@
     <string name="image_search_original">Original</string>
     <string name="image_search_index">Index</string>
     <string name="image_search_index_count">Index %1$d/%2$d</string>
+    <string name="image_search_index_progress">Indexed %1$d / %2$d · %3$d added this run</string>
     <string name="image_search_open_original">View original full screen</string>
     <string name="image_search_complete_index">Complete index</string>
     <string name="image_search_similarity">Set similarity</string>
