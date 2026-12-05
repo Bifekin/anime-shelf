@@ -96,7 +96,7 @@ final class AssistReviewController {
             if (row.scores.containsKey(image.id)) matches.add(image);
         }
         matches.sort(Comparator.<Models.MediaItem>comparingInt(image -> row.scores.get(image.id)).reversed());
-        AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null);
+        AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null).copyTitle(row.title);
         boolean artist = AssistRank.artist(row.feature);
         String create = artist ? "新建画师标签" : AssistRank.role(row.feature) ? "新建角色标签" : "新建标签";
         sheet.open("新建标签", () -> AssistDialogs.input(activity, sheet.navigation, create, row.title, (form, value) -> {
@@ -431,7 +431,7 @@ final class AssistReviewController {
                 state.reviewDrafts.remove(draftKey);
             }
         }
-        AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked);
+        AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked).copyTitle(name);
         review.existing = found.tagged();
         loadRemaining(review, row, tag, feature);
         review.editInViewer(id -> openReviewViewer(review, draftKey, name, id));

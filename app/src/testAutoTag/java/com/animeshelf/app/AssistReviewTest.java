@@ -159,6 +159,13 @@ public class AssistReviewTest {
             Button scan=org.robolectric.util.ReflectionHelpers.getField(activity,"scan");
             assertEquals(View.VISIBLE,scan.getVisibility());
             assertEquals("识别这批图片",scan.getText());
+            View root=activity.findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,320,580);
+            View introduction=(View)scan.getParent();
+            assertEquals(320,introduction.getWidth());
+            assertEquals(scan.getLeft(),introduction.getWidth()-scan.getRight());
+            assertTrue(scan.getTop()>0);
+            assertTrue(scan.getBottom()<=introduction.getHeight());
             scan.performClick();
             assertTrue(Shadows.shadowOf(dialog()).getTitle().toString().startsWith("准备 "));
             dialog().dismiss();
@@ -396,6 +403,25 @@ public class AssistReviewTest {
         assertEquals(fresh.novel.stream().map(row->Map.entry(row.key(),row.scores)).toList(),
                 reused.novel.stream().map(row->Map.entry(row.key(),row.scores)).toList());
         assertEquals(fresh.indexed,reused.indexed);
+    }
+
+    @Test public void longPressingCandidateAndReviewTitlesCopiesOnlyTheTagName()throws Exception{
+        db.createTag("蓝天");
+        image("a","blue_sky=240","kimono=242");
+        try(var host=open()){
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"蓝天 · ");
+            settle();
+            var clipboard=host.get().getSystemService(android.content.ClipboardManager.class);
+            assertTrue(description(dialog().getWindow().getDecorView(),"蓝天 · 核对标签").performLongClick());
+            assertEquals("蓝天",clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            dialog().dismiss();
+            row(rows,"发现新特征");
+            row(rows,"和服 · ");
+            settle();
+            assertTrue(description(dialog().getWindow().getDecorView(),"和服 · 推荐图片").performLongClick());
+            assertEquals("和服",clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+        }
     }
 
     @Test public void confidenceAndSelectionStayInSeparateCorners()throws Exception{

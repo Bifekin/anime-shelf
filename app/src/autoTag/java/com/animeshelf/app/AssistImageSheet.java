@@ -20,6 +20,7 @@ final class AssistImageSheet {
     final LinearLayout body,actions;
     final RecyclerView grid;
     private final AssistThumbnailAdapter thumbnails;
+    private final TextView heading;
     final TextView count;
     AssistDialogs.Navigator navigation=new AssistDialogs.Navigator();
     Set<Long> existing=Collections.emptySet();
@@ -40,7 +41,7 @@ final class AssistImageSheet {
         if(checked!=null){Set<Long> valid=new HashSet<>();for(Models.MediaItem image:images)valid.add(image.id);checked.retainAll(valid);}
         body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8));
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading=Ui.title(activity,title,18);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        heading=Ui.title(activity,title,18);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton close=ToolbarIcons.button(activity,"close","关闭核对窗口",()->{});header.addView(close);body.addView(header);
         count=Ui.muted(activity,"");count.setPadding(0,Ui.dp(activity,4),0,Ui.dp(activity,8));body.addView(count);
         quickRow=new LinearLayout(activity);
@@ -76,6 +77,17 @@ final class AssistImageSheet {
         });
         grid.setAdapter(thumbnails);
         sync();
+    }
+
+    AssistImageSheet copyTitle(String label){
+        heading.setOnLongClickListener(v->{
+            var clipboard=activity.getSystemService(android.content.ClipboardManager.class);
+            if(clipboard==null)return false;
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("标签名",label));
+            if(android.os.Build.VERSION.SDK_INT<33)Ui.toast(activity,"已复制标签名");
+            return true;
+        });
+        return this;
     }
 
     private long thumbnailsId(int position){return thumbnails.getItemId(position);}

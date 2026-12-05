@@ -84,7 +84,7 @@ public final class LibraryBackup {
         w.name("tables").beginObject();Set<String> tables=new HashSet<>();
         try(Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null)){while(c.moveToNext())tables.add(c.getString(0));}
         List<String> portableTables=new ArrayList<>(Arrays.asList(TABLES));
-        if(current)Collections.addAll(portableTables,ASSIST_TABLES);
+        Collections.addAll(portableTables,ASSIST_TABLES);
         byte[] buffer=new byte[128*1024];
         int checked=0;
         for(String table:portableTables){
@@ -432,7 +432,8 @@ public final class LibraryBackup {
                     .put("counts",counts).put("mediaCount",counts.optInt("media"))
                     .put("imageSearchIndexCount",Math.max(0,indexCount)).put("imageSearchIndexIncluded",indexPayload)
                     .put("restoreImageSearchIndex",BuildConfig.IMAGE_SEARCH&&indexPayload&&indexCount>=0)
-                    .put("restoreAssistSettings",BuildConfig.AUTO_TAG&&version>=3)
+                    .put("restoreAssistSettings",BuildConfig.AUTO_TAG&&
+                            (version>=3||Arrays.stream(ASSIST_TABLES).anyMatch(seen::contains)))
                     .put("modelRecommendationCount",modelCount)
                     .put("restoreModelRecommendations",BuildConfig.AUTO_TAG&&modelRecommendations&&modelPayload);
         }catch(Exception e){staged.close();target.delete();ThumbnailArchive.discard(new File(target.getPath()+".thumbs"));throw e;}finally{if(staged.isOpen())staged.close();}

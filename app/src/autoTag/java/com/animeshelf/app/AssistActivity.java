@@ -138,6 +138,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshProgress.setMax(100);
         refreshBar.addView(refreshProgress, new LinearLayout.LayoutParams(-1, Ui.dp(this, 2)));
         refreshBar.setVisibility(View.GONE);
+        root.addView(refreshBar, new LinearLayout.LayoutParams(-1, -2));
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
         ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
         toolbar.addView(searchButton);
@@ -164,7 +165,9 @@ public final class AssistActivity extends BaseGalleryActivity {
         introduction.addView(statusRow);
         scan = Ui.button(this, "识别这批图片");
         scan.setVisibility(View.GONE);
-        introduction.addView(scan);
+        LinearLayout.LayoutParams scanSize = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48));
+        scanSize.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 8));
+        introduction.addView(scan, scanSize);
         scan.setOnClickListener(v -> scan());
 
         FrameLayout listBody = new FrameLayout(this);
@@ -181,7 +184,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         TextView pinnedGroup = AssistRecommendationAdapter.createGroupView(this);
         pinnedGroup.setVisibility(View.INVISIBLE);
         listBody.addView(pinnedGroup, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        listBody.addView(refreshBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         root.addView(listBody, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout associationBar = new LinearLayout(this);

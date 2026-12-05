@@ -61,16 +61,16 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     MediaFastScroll(MediaRecyclerView grid, PagedGrid pager) {
         this.grid = grid;
         this.pager = pager;
-        handleHeight = dp(44);
+        handleHeight = dp(48);
         trackInset = dp(8);
-        hitWidth = dp(48);
+        hitWidth = dp(64);
         hitPadding = dp(10);
         touchSlop = ViewConfiguration.get(grid.getContext()).getScaledTouchSlop();
 
-        handleWidthIdle = dp(5);
-        handleWidthDrag = dp(8);
-        handleMarginRight = dp(3);
-        handleRadius = dp(4);
+        handleWidthIdle = dp(12);
+        handleWidthDrag = dp(16);
+        handleMarginRight = dp(16);
+        handleRadius = dp(8);
         bubbleMarginRight = dp(12);
         bubblePadH = dp(14);
         bubblePadV = dp(9);

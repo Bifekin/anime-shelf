@@ -13,16 +13,22 @@ import java.util.WeakHashMap;
 public final class FileWorkUi {
     private static final Set<Activity> submitting=Collections.newSetFromMap(new WeakHashMap<>());
 
+    enum StartNotice { PREPARING, SUBMITTED, NONE }
+
     public static void submit(Activity a,String label,TaskUi.Load<String> create,Runnable accepted){
+        submit(a,label,StartNotice.PREPARING,create,accepted);
+    }
+
+    static void submit(Activity a,String label,StartNotice notice,TaskUi.Load<String> create,Runnable accepted){
         if(!submitting.add(a))return;
         Context app=a.getApplicationContext();
         WeakReference<Activity> owner=new WeakReference<>(a);
         Handler main=new Handler(Looper.getMainLooper());
         String feedback=UUID.randomUUID().toString();
-        Runnable showPreparing=()->TaskFeedback.started(app,feedback,"正在"+label);
-        main.postDelayed(showPreparing,300);
+        Runnable showStart=()->TaskFeedback.started(app,feedback,"正在"+label);
+        if(notice==StartNotice.PREPARING)main.postDelayed(showStart,300);
         Runnable finishSubmitting=()->{
-            main.removeCallbacks(showPreparing);
+            main.removeCallbacks(showStart);
             Activity activity=owner.get();if(activity!=null)submitting.remove(activity);
         };
         TaskUi.worker.execute(()->{
@@ -40,7 +46,7 @@ public final class FileWorkUi {
                         return;
                     }
                     Activity activity=owner.get();
-                    showPreparing.run();
+                    if(notice!=StartNotice.NONE)showStart.run();
                     if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()&&accepted!=null)accepted.run();
                 });
             }catch(Exception error){

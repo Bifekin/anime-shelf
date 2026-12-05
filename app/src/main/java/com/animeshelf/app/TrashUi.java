@@ -53,14 +53,11 @@ public final class TrashUi {
         return count;
     }
     private static void submitDelete(Activity activity,List<Long> ids,String operation){
-        FileWorkUi.submit(activity,"删除",()->FileJobs.get(activity).create(operation,ids,null),()->{
-            BaseGalleryActivity.clearSubmittedSelection(activity,ids);
-            if("TRASH".equals(operation)){
-                ActionSnackbar.showUndo(activity,activity.getString(R.string.undo_trashed,ids.size()),()->
-                        FileWorkUi.submit(activity,"恢复",()->FileJobs.get(activity).create("RESTORE",ids,null),
-                                ()->Ui.toast(activity,activity.getString(R.string.undo_restored))));
-            }
-        });
+        FileWorkUi.StartNotice notice=ids.size()>=FileJobs.BULK_THRESHOLD
+                ?FileWorkUi.StartNotice.SUBMITTED:FileWorkUi.StartNotice.NONE;
+        FileWorkUi.submit(activity,"删除",notice,
+                ()->FileJobs.get(activity).create(operation,ids,null),
+                ()->BaseGalleryActivity.clearSubmittedSelection(activity,ids));
     }
     public static void restore(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);if(ids.isEmpty())return;Ui.confirm(a,"恢复所选图片","将恢复 "+ids.size()+" 张图片及其 XMP 到原文件夹，同名冲突不会覆盖。",()->FileWorkUi.submit(a,"恢复",()->FileJobs.get(a).create("RESTORE",ids,null),()->BaseGalleryActivity.clearSubmittedSelection(a,ids)));}
     public static void purge(Activity activity,List<Long> selection){

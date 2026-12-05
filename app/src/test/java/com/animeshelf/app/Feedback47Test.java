@@ -37,9 +37,19 @@ public class Feedback47Test {
  String latest(){try(android.database.Cursor c=FileJobs.get(f.c).getReadableDatabase().rawQuery("SELECT id FROM tasks ORDER BY rowid DESC LIMIT 1",null)){assertTrue(c.moveToFirst());return c.getString(0);}}
  @Test public void trashRestoreAndPurgeNeverStartAHandlerOrTaskActivity()throws Exception{
   Models.MediaItem m=media("remove.jpg");try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();List<Long> ids=Collections.singletonList(m.id);
-   TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);assertTrue(new File(m.path).exists());assertEquals("正在删除",ShadowToast.getTextOfLatestToast());run(latest());stay(a);assertEquals("删除成功",ShadowToast.getTextOfLatestToast());assertFalse(new File(m.path).exists());
+   TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);assertTrue(new File(m.path).exists());assertNull(ShadowToast.getTextOfLatestToast());run(latest());stay(a);assertEquals("删除成功",ShadowToast.getTextOfLatestToast());assertFalse(new File(m.path).exists());
    finishToast();TrashUi.restore(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertEquals("恢复成功",ShadowToast.getTextOfLatestToast());assertTrue(new File(m.path).exists());
    finishToast();TrashUi.confirm(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();run(latest());finishToast();TrashUi.purge(a,ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();settle();stay(a);run(latest());stay(a);assertNull(f.db.getMedia(m.id));assertEquals("删除成功",ShadowToast.getTextOfLatestToast());
+  }
+ }
+ @Test public void largeTrashBatchAnnouncesSubmission()throws Exception{
+  List<Long> ids=new ArrayList<>();
+  for(int n=0;n<FileJobs.BULK_THRESHOLD;n++)ids.add(media("delete-batch-"+n+".jpg").id);
+  try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){
+   TrashUi.confirm(h.get(),ids);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();
+   settle();assertEquals("正在删除",ShadowToast.getTextOfLatestToast());
+   FileJobs.Summary task=FileJobs.get(f.c).summary(latest());
+   assertNotNull(task);assertEquals(FileJobs.BULK_THRESHOLD,task.total);
   }
  }
  @Test public void copyingAndMovingRetainThePageAndPreserveTheXmpPair()throws Exception{

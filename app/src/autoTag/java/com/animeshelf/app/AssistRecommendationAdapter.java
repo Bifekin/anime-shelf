@@ -20,12 +20,16 @@ import java.util.function.Consumer;
 
 /** The text and actions of each recommendation are published together. */
 final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecommendationAdapter.Holder> {
-    private static final int INTRO=0, GROUP=1, PLAIN=2, ANNOTATED=3;
+    private static final int INTRO=0, GROUP=1, PLAIN=2, ANNOTATED=3, SUBHEADING=4;
     private static final int INLINE_DIFF_LIMIT=256;
 
     record Line(String key,String text,boolean group,int tintEnd,String reference,String score,
                 Runnable click,Runnable longClick) {
-        int type() { return group ? GROUP : reference!=null||score!=null ? ANNOTATED : PLAIN; }
+        int type() {
+            if(group)return GROUP;
+            if(key.startsWith("sub:"))return SUBHEADING;
+            return reference!=null||score!=null ? ANNOTATED : PLAIN;
+        }
 
         boolean sameContent(Line other) {
             return group==other.group&&tintEnd==other.tintEnd&&text.equals(other.text)
@@ -42,6 +46,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     AssistRecommendationAdapter(Activity activity,View introduction) {
         this.activity=activity;
         this.introduction=introduction;
+        introduction.setLayoutParams(new RecyclerView.LayoutParams(-1,-2));
     }
 
     static TextView createGroupView(Context context) {
@@ -102,7 +107,12 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         View content;
         if(type==GROUP)content=createGroupView(context);
         else if(type==ANNOTATED)content=new AnnotatedRow(context);
-        else content=plainRow(context,parent);
+        else if(type==SUBHEADING){
+            TextView heading=Ui.muted(context,"");
+            heading.setPadding(Ui.dp(context,16),Ui.dp(context,8),Ui.dp(context,16),Ui.dp(context,4));
+            heading.setAccessibilityHeading(true);
+            content=heading;
+        }else content=plainRow(context,parent);
         content.setLayoutParams(new RecyclerView.LayoutParams(-1,-2));
         Holder holder=new Holder(content);
         content.setOnClickListener(v->activate(holder.getBindingAdapterPosition(),false));
