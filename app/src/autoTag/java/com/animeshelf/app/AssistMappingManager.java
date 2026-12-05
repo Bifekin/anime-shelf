@@ -202,7 +202,11 @@ final class AssistMappingManager {
         footer.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
         AlertDialog dialog = new AlertDialog.Builder(activity).setView(body).create();
         change.setOnClickListener(v -> {
-            Set<String> features = new LinkedHashSet<>(selected.isEmpty() ? group.features() : selected);
+            if (selected.isEmpty()) {
+                Ui.toast(activity, "请先勾选要修改的映射");
+                return;
+            }
+            Set<String> features = new LinkedHashSet<>(selected);
             String hint = features.size() == group.features().size()
                     ? "为当前所有映射中的模型特征（标签）选择要映射的图库标签"
                     : "为已选映射中的模型特征（标签）选择要映射的图库标签";

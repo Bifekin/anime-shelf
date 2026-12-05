@@ -374,7 +374,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         index.setText(BuildConfig.IMAGE_SEARCH?"备份以图搜图索引（计算中…）":"备份以图搜图索引（"+getString(R.string.backup_cache_disabled)+"）");
         index.setChecked(backupIndex);index.setEnabled(BuildConfig.IMAGE_SEARCH);form.addView(index);
         AlertDialog dialog=DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("备份")
-                .setMessage("图库数据和设置会随包保存。勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
+                .setMessage("图库数据和设置会随包保存。"+(BuildConfig.AUTO_TAG
+                        ?"图库-模型标签映射、全局忽略和不符合记录也会备份。":"")
+                        +"勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
                 .setView(form).setPositiveButton("确定",(d,which)->{
                     backupThumbnails=thumbs.isChecked();backupModels=BuildConfig.AUTO_TAG&&models.isChecked();backupIndex=BuildConfig.IMAGE_SEARCH&&index.isChecked();
                     String filename=name.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|]","_");

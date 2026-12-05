@@ -61,15 +61,36 @@ public class AssistNavigationTest {
             query.setText("hatsune miku");
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(90));
             settle();
-            assertEquals(3,rows.count());
+            assertEquals(4,rows.count());
             assertTrue(rows.textAt(1).contains("角色候选 (1)"));
-            assertTrue(rows.textAt(2).contains("初音未来"));
+            assertEquals("未添加",rows.textAt(2));
+            assertTrue(rows.textAt(3).contains("初音未来"));
             activity.onBackPressed();
             settle();
             assertFalse(activity.isFinishing());
             assertEquals(View.GONE,query.getVisibility());
             assertTrue(indexOf(rows,"▸ 发现新特征")>=0);
             assertTrue(indexOf(rows,"蓝天 · ")>0);
+        }
+    }
+    @Test public void existingCharacterAndArtistLabelsAppearBeforeNewTags()throws Exception{
+        long role=f.db.createTag("图库角色"),artist=f.db.createTag("画师：图库画师");
+        f.store.link("character:hatsune_miku",role);
+        f.store.link("artist:kantoku",artist);
+        f.image("linked","hatsune_miku=235","kantoku=228");
+        f.image("new","remilia_scarlet=254","dairi=255");
+        try(var host=f.open()){
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"角色候选");
+            row(rows,"画师候选");
+            int roleHeader=indexOf(rows,"▾ 角色候选");
+            int artistHeader=indexOf(rows,"▾ 画师候选");
+            assertEquals("待核对",rows.textAt(roleHeader+1));
+            assertTrue(rows.textAt(roleHeader+2).startsWith("图库角色 · "));
+            assertEquals("未添加",rows.textAt(roleHeader+3));
+            assertEquals("待核对",rows.textAt(artistHeader+1));
+            assertTrue(rows.textAt(artistHeader+2).startsWith("画师：图库画师 · "));
+            assertEquals("未添加",rows.textAt(artistHeader+3));
         }
     }
     @Test public void expandingAnInlineGroupKeepsItsPositionAndNeutralHeading()throws Exception{
@@ -409,6 +430,9 @@ public class AssistNavigationTest {
             assertNotNull(containing(edit.getWindow().getDecorView(),"当前图库标签：天空"));
             ListView models=list(edit);
             assertEquals("天空 ← blue_sky",models.getAdapter().getItem(0).toString());
+            action("更改映射对象");
+            assertSame(edit,dialog());
+            assertEquals("请先勾选要修改的映射",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
             models.performItemClick(null,0,0);action("更改映射对象");
             AlertDialog chooser=dialog();
             View chooserView=chooser.getWindow().getDecorView();
@@ -560,8 +584,9 @@ public class AssistNavigationTest {
             AlertDialog confirm=dialog();
             confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();
-            assertEquals(2,table.getCount());
             assertFalse(f.store.mappings().containsKey("scenery"));
+            for(int attempt=0;attempt<3&&table.getCount()!=2;attempt++)settle();
+            assertEquals(2,table.getCount());
             assertEquals("删除映射成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
         }
     }

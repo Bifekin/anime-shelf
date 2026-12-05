@@ -256,9 +256,7 @@ final class AssistBatchPresenter {
         if(!searching||roles>0)addGroup(lines,headers,"char","角色候选 ("+roles+")",rolesOpen,()->state.showCharacters=!state.showCharacters);
         if(rolesOpen){
             if(!searching&&roles==0)message(lines,"char:empty","没有把握足够的角色候选",null);
-            for(AssistRank.Row row:result.characters)if(visible(row)){
-                append(lines,"char",row,guarded(()->review.discover(row)),null);
-            }
+            appendCandidateTypes(lines,"char",result.characters);
         }
 
         int artists=(int)result.artists.stream().filter(this::visible).count();
@@ -267,11 +265,11 @@ final class AssistBatchPresenter {
         if(artistsOpen){
             if(!activity.currentEngine().supportsArtists()){
                 if(!searching)message(lines,"artist:switch","切换到 Haruka 或 PixAI",guarded(this::chooseEngine));
+            }else if(artists==0){
+                if(!searching)message(lines,"artist:note","没有把握足够的画师候选",null);
             }else{
-                if(!searching)message(lines,"artist:note",artists==0?"没有把握足够的画师候选":"按画风推测，请核对署名或来源",null);
-                for(AssistRank.Row row:result.artists)if(visible(row)){
-                    append(lines,"artist",row,guarded(()->review.discover(row)),null);
-                }
+                appendCandidateTypes(lines,"artist",result.artists);
+                if(!searching)message(lines,"artist:note","按画风推测，请核对署名或来源",null);
             }
         }
 
@@ -347,6 +345,22 @@ final class AssistBatchPresenter {
     private boolean visible(AssistRank.Row row) {
         return !hiddenKeys.contains(row.key()) && !hiddenTags.contains(row.tag)
                 && (row.feature == null || !hiddenFeatures.contains(row.feature.key())) && matchesRow(row);
+    }
+
+    private void appendCandidateTypes(List<AssistRecommendationAdapter.Line> lines,String section,List<AssistRank.Row> candidates){
+        List<AssistRank.Row> reviewOnly=new ArrayList<>(), newTags=new ArrayList<>();
+        for(AssistRank.Row row:candidates)if(visible(row)){
+            (row.tag>0?reviewOnly:newTags).add(row);
+        }
+        appendCandidateType(lines,section,"review","待核对",reviewOnly);
+        appendCandidateType(lines,section,"new","未添加",newTags);
+    }
+
+    private void appendCandidateType(List<AssistRecommendationAdapter.Line> lines,String section,
+                                     String kind,String title,List<AssistRank.Row> candidates){
+        if(candidates.isEmpty())return;
+        lines.add(new AssistRecommendationAdapter.Line("sub:"+section+":"+kind,title,false,0,null,null,null,null));
+        for(AssistRank.Row row:candidates)append(lines,section,row,guarded(()->review.discover(row)),null);
     }
 
     private void append(List<AssistRecommendationAdapter.Line> lines,String section,AssistRank.Row row,

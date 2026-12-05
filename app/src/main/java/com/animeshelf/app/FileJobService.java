@@ -136,6 +136,7 @@ public final class FileJobService extends Service {
             default -> result.done>0?label+"部分完成":label+"失败";
         };
         TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
+        if("TRASH".equals(result.operation)||"PURGE".equals(result.operation))return;
         createChannel(context.getSystemService(NotificationManager.class));
         String details=message+count+(startError==null?"":" · "+startError);
         TaskFeedback.post(context,task,RESULT_NOTIFICATION,taskNotice(context,task,RESULT_NOTIFICATION,details)

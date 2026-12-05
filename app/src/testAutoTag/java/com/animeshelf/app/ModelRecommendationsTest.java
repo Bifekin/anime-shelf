@@ -231,6 +231,33 @@ public class ModelRecommendationsTest {
         }
     }
 
+    @Test public void libraryArchivesRestoreAssistRulesWithoutTheOptionalScores()throws Exception{
+        Models.MediaItem media=picture("rules",1);
+        long linked=db.createTag("蓝天空"),ignored=db.createTag("不要推荐");
+        AssistStore store=new AssistStore(db);
+        AssistStore.Ignore ignoreTag=new AssistStore.Ignore(ignored,null,"不要推荐");
+        AssistStore.Ignore ignoreFeature=new AssistStore.Ignore(0,"outdoors","户外");
+        store.link("blue_sky",linked);
+        store.ignore(ignoreTag,true);
+        store.ignore(ignoreFeature,true);
+        store.reject("kimono",0,List.of(media),false);
+        store.reject(null,linked,List.of(media),false);
+        var sql=db.getWritableDatabase();
+        Uri current=archive(false),legacy;
+        sql.setVersion(AppDatabase.DB_VERSION-1);
+        try{legacy=archive(false);}finally{sql.setVersion(AppDatabase.DB_VERSION);}
+        for(Uri backup:List.of(current,legacy)){
+            for(String table:List.of("assist_mapping","assist_ignore_tags","assist_ignore_features","assist_rejected","autotag_excluded")){
+                sql.delete(table,null,null);
+            }
+            restore(backup,false,0);
+            assertEquals(Long.valueOf(linked),store.mappings().get("blue_sky"));
+            assertTrue(store.ignores().containsAll(List.of(ignoreTag,ignoreFeature)));
+            assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM assist_rejected WHERE feature='kimono' AND media_id="+media.id));
+            assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM autotag_excluded WHERE tag_id="+linked+" AND media_id="+media.id));
+        }
+    }
+
     private int countScores(){
         return NavigationMenu.scalar(db,"SELECT (SELECT count(*) FROM assist_pixai_scores)+(SELECT count(*) FROM assist_haruka_scores)");
     }
