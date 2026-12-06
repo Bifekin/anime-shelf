@@ -652,4 +652,160 @@ public class CommercialPerformanceGateTest {
             closeCleanDatabase(db);
         }
     }
+
+    @Test
+    public void quickTagSheetWithThousandsOfTagsAndLargeLibraryMeetsCommercialSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("display", 0).edit()
+                .putLong(ViewerTagSheet.PREF_SELECTED_GROUP, TagGroups.ALL)
+                .commit();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int mediaCount = 20_000;
+            int tagCount = 3_000;
+            sql.beginTransaction();
+            try (SQLiteStatement insMedia = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                 SQLiteStatement insTag = sql.compileStatement(
+                         "INSERT INTO tags(name,color,created_at) VALUES(?,?,?)");
+                 SQLiteStatement insLink = sql.compileStatement(
+                         "INSERT OR IGNORE INTO media_tags(media_id,tag_id,source,confidence,confirmed) VALUES(?,?,'MANUAL',1,1)")) {
+                for (int i = 1; i <= mediaCount; i++) {
+                    String name = String.format(Locale.ROOT, "art_%05d.png", i);
+                    insMedia.bindString(1, "content://quicktag/" + i);
+                    insMedia.bindString(2, name);
+                    insMedia.bindString(3, "Pictures/QuickTag");
+                    insMedia.bindString(4, "Pictures/QuickTag/");
+                    insMedia.bindString(5, "primary");
+                    insMedia.bindLong(6, i);
+                    insMedia.bindLong(7, 1_700_000_000_000L + i * 1000L);
+                    insMedia.bindLong(8, 1_700_000_000_000L + i * 1000L);
+                    insMedia.bindLong(9, 1920);
+                    insMedia.bindLong(10, 1080);
+                    insMedia.bindLong(11, 200_000L);
+                    insMedia.bindLong(12, 0);
+                    insMedia.bindString(13, NaturalNames.key(name));
+                    insMedia.bindString(14, "png");
+                    insMedia.bindString(15, LibrarySchema.key("primary", "Pictures/QuickTag", name));
+                    insMedia.executeInsert();
+                }
+                for (int t = 1; t <= tagCount; t++) {
+                    insTag.bindString(1, String.format(Locale.ROOT, "标签_%04d", t));
+                    insTag.bindString(2, "#5EAFE8");
+                    insTag.bindLong(3, t);
+                    insTag.executeInsert();
+                }
+                // 40,000 media_tags rows so COUNT(*) subqueries would be expensive
+                for (int m = 1; m <= 10_000; m++) {
+                    for (int k = 0; k < 4; k++) {
+                        long tid = ((m * 7L + k * 13L) % tagCount) + 1;
+                        insLink.bindLong(1, m);
+                        insLink.bindLong(2, tid);
+                        insLink.executeInsert();
+                    }
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+            TagSearchIndex.bumpRevision(sql);
+            TagCatalogCache.invalidate();
+
+            TagGroups groups = new TagGroups(db);
+            List<Long> subset = new ArrayList<>();
+            for (long i = 1; i <= 50; i++) subset.add(i);
+            long gId = groups.saveDefinition(0, "常用特征", subset, 10, 10);
+            for (long i = 51; i <= 80; i++) {
+                TagGroups.recordUse(db, i, 1_700_000_000_000L + i);
+            }
+
+            // 1. TagCatalogCache cold load + warm hit SLA
+            long tCold0 = System.nanoTime();
+            TagCatalogCache.Snapshot snap = TagCatalogCache.snapshot(db);
+            long coldCatalogMs = (System.nanoTime() - tCold0) / 1_000_000L;
+            assertEquals(tagCount, snap.allTags.size());
+            assertTrue("Cold TagCatalogCache snapshot for 3,000 tags exceeded 200ms: " + coldCatalogMs + "ms",
+                    coldCatalogMs < 200L);
+
+            long tWarm0 = System.nanoTime();
+            TagCatalogCache.Snapshot snapHit = TagCatalogCache.snapshot(db);
+            long warmCatalogMs = (System.nanoTime() - tWarm0) / 1_000_000L;
+            assertSame(snap, snapHit);
+            assertTrue("Warm TagCatalogCache hit exceeded 5ms: " + warmCatalogMs + "ms", warmCatalogMs < 5L);
+
+            // Dynamic shortcut group query with LIMIT
+            long tDyn0 = System.nanoTime();
+            List<Models.Tag> dynTags = groups.tagsLite(gId);
+            long dynMs = (System.nanoTime() - tDyn0) / 1_000_000L;
+            assertEquals(60, dynTags.size());
+            assertTrue("Dynamic shortcut tagsLite exceeded 30ms: " + dynMs + "ms", dynMs < 30L);
+
+            // 2. ViewerTagSheet with 3,000 tags: virtualized RecyclerView, fast open, fast reopen, fast tap
+            try (org.robolectric.android.controller.ActivityController<ViewerActivity> host =
+                         org.robolectric.Robolectric.buildActivity(
+                                 ViewerActivity.class,
+                                 new android.content.Intent(ctx, ViewerActivity.class)
+                                         .putExtra("ids", new long[]{1L, 2L, 3L})).setup()) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                ViewerActivity viewer = host.get();
+
+                long openStart = System.nanoTime();
+                viewer.openQuickTagSheet();
+                long openMainThreadMs = (System.nanoTime() - openStart) / 1_000_000L;
+                viewer.tagSheetForTest().awaitPendingWorkForTest();
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+                // First open includes Robolectric first-time RecyclerView/Switch classloading; still must stay bounded
+                assertTrue("ViewerTagSheet cold main-thread open for 3,000 tags exceeded 400ms: " + openMainThreadMs + "ms",
+                        openMainThreadMs < 400L);
+                androidx.recyclerview.widget.RecyclerView rv = viewer.tagSheetForTest().chipRecyclerViewForTest();
+                assertNotNull(rv);
+                assertTrue("All 3,000 tags should pack into hundreds of rows", viewer.tagSheetForTest().rowCountForTest() > 100);
+                assertTrue("Virtualized RecyclerView must only instantiate visible rows, not 3,000 views: " + rv.getChildCount(),
+                        rv.getChildCount() > 0 && rv.getChildCount() <= 40);
+
+                // Tap a chip: optimistic instant UI + async single-transaction commit
+                android.view.View firstRow = rv.getChildAt(0);
+                assertTrue(firstRow instanceof android.view.ViewGroup);
+                android.widget.TextView firstChip = (android.widget.TextView) ((android.view.ViewGroup) firstRow).getChildAt(0);
+                long tappedTagId = (Long) firstChip.getTag();
+                boolean initiallySelected = firstChip.isSelected();
+
+                long tapStart = System.nanoTime();
+                firstChip.performClick();
+                long tapMainThreadMs = (System.nanoTime() - tapStart) / 1_000_000L;
+                assertEquals(!initiallySelected, firstChip.isSelected());
+                assertTrue("Quick-tag tap main-thread latency exceeded 20ms: " + tapMainThreadMs + "ms",
+                        tapMainThreadMs < 20L);
+                viewer.tagSheetForTest().awaitPendingWorkForTest();
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(!initiallySelected, db.getTagIdsForMedia(1L).contains(tappedTagId));
+
+                // Diff-only bindMedia swipe across images must stay O(changed)
+                Models.MediaItem img2 = db.getMedia(2L);
+                long bindStart = System.nanoTime();
+                viewer.tagSheetForTest().bindMedia(img2, 1, 3);
+                long bindMs = (System.nanoTime() - bindStart) / 1_000_000L;
+                assertTrue("Diff-only bindMedia exceeded 15ms: " + bindMs + "ms", bindMs < 15L);
+
+                // Dismiss and reopen: must reuse exact same overlay View tree and be near-instant
+                android.view.View firstOverlay = viewer.tagSheetForTest().overlayForTest();
+                viewer.tagSheetForTest().dismiss(false);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertNull(viewer.findViewById(R.id.tagSheetOverlay));
+
+                long reopenStart = System.nanoTime();
+                viewer.openQuickTagSheet();
+                long reopenMs = (System.nanoTime() - reopenStart) / 1_000_000L;
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertSame("Reopening must reuse cached view hierarchy",
+                        firstOverlay, viewer.tagSheetForTest().overlayForTest());
+                assertTrue("Warm reopen with 3,000 tags exceeded 25ms: " + reopenMs + "ms", reopenMs < 25L);
+            }
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
 }

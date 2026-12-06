@@ -80,6 +80,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
         sidecar = new SidecarManager(this, db);
+        if (!getIntent().getBooleanExtra("readOnlyReview", false)) {
+            TaskUi.interactionWorker.execute(() -> TagCatalogCache.warmUp(db));
+        }
         setContentView(R.layout.activity_viewer);
         ids = getIntent().getLongArrayExtra("ids");
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
@@ -204,7 +207,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (tagSheet != null) tagSheet.dismiss(false);
+        if (tagSheet != null) tagSheet.release();
         if (videoPlayer != null) videoPlayer.close();
         loadGeneration++;slideshow=false;clearPendingFull();slideHandler.removeCallbacksAndMessages(null);
         if(image!=null)releaseImage();if(previews!=null)previews.close();io.shutdownNow();
@@ -443,14 +446,17 @@ public class ViewerActivity extends BaseGalleryActivity {
         View rootView=((android.view.ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(!(rootView instanceof android.view.ViewGroup))return;
         if(tagSheet==null){
-            tagSheet=new ViewerTagSheet(this,db,this::move,this::tag,()->{
-                if(media!=null&&chrome!=null){
-                    chrome.update(media,ids,index);
-                    chrome.controls(controlsVisible);
+            tagSheet=new ViewerTagSheet(this,db,this::move,this::tag,(mediaId,tagNames)->{
+                if(media!=null&&media.id==mediaId&&chrome!=null){
+                    chrome.updateTags(mediaId,tagNames);
                 }
             },null);
         }
         tagSheet.show((android.view.ViewGroup)rootView,media,index,ids.length);
+    }
+
+    ViewerTagSheet tagSheetForTest() {
+        return tagSheet;
     }
 
     private void tag() {

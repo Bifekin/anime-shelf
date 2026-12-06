@@ -1,15 +1,20 @@
 package com.animeshelf.app;
 
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextPaint;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -20,38 +25,45 @@ import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
-import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
 /**
  * Immersive half-screen bottom tag sheet for rapid single-image tagging directly inside ViewerActivity.
- * Keeps the upper half of the image live and visible, maximizes chip space (no title text, no search
- * input, no redundant applied-tags strip), remembers the active tag group, saves immediately on tap,
- * and supports zero-flicker continuous tagging with optional auto-advance.
+ * Uses a resident lightweight tag catalog cache, virtualized wrapping-row RecyclerView, view-tree reuse,
+ * diff-only swipe updates, and optimistic single-transaction background writes so opening and tagging
+ * remain instantaneous even with thousands of tags and tens of thousands of media items.
  */
 final class ViewerTagSheet {
     static final String PREF_AUTO_ADVANCE = "autoAdvanceQuickTag";
     static final String PREF_SELECTED_GROUP = "viewerTagSheetGroup";
     private static final long AUTO_ADVANCE_DELAY_MS = 120L;
+    private static final long METADATA_FLUSH_DEBOUNCE_MS = 300L;
     private static final int ANIM_SHOW_MS = 180;
     private static final int ANIM_HIDE_MS = 150;
+    private static final int SYNC_PACK_THRESHOLD = 300;
+    private static final int INITIAL_PACK_SLICE = 72;
 
     private final Activity activity;
+    private final Context appContext;
     private final AppDatabase db;
-    private final TagGroups tagGroups;
     private final SharedPreferences prefs;
     private final IntConsumer onNavigate;
     private final Runnable onOpenFullEditor;
-    private final Runnable onTagsMutated;
+    private final BiConsumer<Long, List<String>> onTagsMutated;
     private final Runnable onDismissed;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -64,29 +76,80 @@ final class ViewerTagSheet {
     private TextView groupSelector;
     private TextView prevBtn;
     private TextView nextBtn;
-    private ChipFlowLayout chipContainer;
+    private RecyclerView chipList;
+    private TextView emptyView;
+    private ChipRowAdapter chipAdapter;
+    private ChipStyleCache chipStyle;
+    private int builtSheetHeight;
+    private int builtUiMode;
 
     private Models.MediaItem currentMedia;
     private int currentIndex;
     private int currentTotal;
     private long selectedGroupId = Long.MIN_VALUE;
-    private List<TagGroups.Group> availableGroups = new ArrayList<>();
-    private final List<Models.Tag> visibleTags = new ArrayList<>();
-    private final Map<Long, TextView> chipViews = new LinkedHashMap<>();
+    private TagCatalogCache.Snapshot activeSnapshot;
+    private List<TagGroups.Group> availableGroups = Collections.emptyList();
+    private List<Models.Tag> visibleTags = Collections.emptyList();
+    private List<ChipRow> packedRows = Collections.emptyList();
+    private Map<Long, Integer> tagRowIndex = Collections.emptyMap();
+    private long packedGroupId = Long.MIN_VALUE;
+    private int packedWidth;
+    private TagCatalogCache.Snapshot packedSnapshot;
+    private boolean packedComplete;
+    private final Map<Long, PackedRows> packedByGroup = new HashMap<>(4);
+
     private final Set<Long> appliedTagIds = new HashSet<>();
+    private final Object pendingLock = new Object();
+    private final Map<Long, Map<Long, PendingMutation>> pendingMutations = new HashMap<>();
+    private long mutationSeq;
+
     private boolean showing;
     private boolean dismissing;
+    private int bindGeneration;
+    private int dismissGeneration;
     private Runnable pendingAdvance;
+    private boolean metadataDirty;
+    private final Runnable flushMetadataRunnable = this::flushMetadataQueue;
+
+    private static final class PendingMutation {
+        final boolean applied;
+        final long seq;
+
+        PendingMutation(boolean applied, long seq) {
+            this.applied = applied;
+            this.seq = seq;
+        }
+    }
+
+    private static final class ChipRow {
+        final List<Models.Tag> tags;
+        final int[] widths;
+
+        ChipRow(List<Models.Tag> tags, int[] widths) {
+            this.tags = tags;
+            this.widths = widths;
+        }
+    }
+
+    private static final class PackedRows {
+        final List<ChipRow> rows;
+        final Map<Long, Integer> tagRowIndex;
+
+        PackedRows(List<ChipRow> rows, Map<Long, Integer> tagRowIndex) {
+            this.rows = rows;
+            this.tagRowIndex = tagRowIndex;
+        }
+    }
 
     ViewerTagSheet(Activity activity,
                    AppDatabase db,
                    IntConsumer onNavigate,
                    Runnable onOpenFullEditor,
-                   Runnable onTagsMutated,
+                   BiConsumer<Long, List<String>> onTagsMutated,
                    Runnable onDismissed) {
         this.activity = activity;
+        this.appContext = activity.getApplicationContext();
         this.db = db;
-        this.tagGroups = new TagGroups(db);
         this.prefs = activity.getSharedPreferences("display", 0);
         this.onNavigate = onNavigate;
         this.onOpenFullEditor = onOpenFullEditor;
@@ -105,22 +168,116 @@ final class ViewerTagSheet {
             bindMedia(media, index, total);
             return;
         }
+        dismissGeneration++;
         dismissing = false;
         showing = true;
-        buildViews();
-        host.addView(overlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        int token = ++bindGeneration;
+
+        ensureViews();
+        if (overlay.getParent() instanceof ViewGroup && overlay.getParent() != host) {
+            ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }
+        if (overlay.getParent() == null) {
+            host.addView(overlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
 
         currentMedia = media;
         currentIndex = index;
         currentTotal = total;
         autoAdvanceSwitch.setChecked(prefs.getBoolean(PREF_AUTO_ADVANCE, false));
-        loadGroupsAndResolveSelection();
-        loadAppliedTags();
         updateHeader();
-        rebuildChips();
 
+        // Start open animation immediately, decoupled from any cold SQLite reads or large row packing.
         animateOpen();
+
+        TagCatalogCache.Snapshot warm = TagCatalogCache.peekIfValid(db);
+        if (warm != null) {
+            applyWarmOpen(warm, media.id, token);
+        } else {
+            loadCatalogAsync(media.id, token);
+        }
+    }
+
+    private void applyWarmOpen(TagCatalogCache.Snapshot snap, long mediaId, int token) {
+        activeSnapshot = snap;
+        availableGroups = snap.groups;
+        selectedGroupId = resolveSelectedGroup(availableGroups);
+        updateGroupSelectorLabel();
+
+        Set<Long> nextApplied = readAppliedTagIds(mediaId);
+        int availW = resolveAvailableChipWidth();
+        if (packedComplete
+                && packedSnapshot == snap
+                && packedGroupId == selectedGroupId
+                && packedWidth == availW
+                && !TagCatalogCache.hasDynamicShortcuts(snap, selectedGroupId)) {
+            applyAppliedTagDiff(nextApplied);
+            if (visibleTags.isEmpty()) {
+                showEmptyState();
+            } else {
+                showChipList();
+            }
+            return;
+        }
+
+        appliedTagIds.clear();
+        appliedTagIds.addAll(nextApplied);
+        List<Models.Tag> tags = TagCatalogCache.tagsForGroup(db, snap, selectedGroupId);
+        bindCatalogRows(tags, snap, selectedGroupId, token);
+    }
+
+    private void loadCatalogAsync(long mediaId, int token) {
+        final int targetWidth = resolveAvailableChipWidth();
+        final TextPaint bgPaint = chipStyle.copyMeasurePaint();
+        final int padH = chipStyle.chipPadH;
+        final int boldSlop = chipStyle.boldSlopPx;
+        final int minChipW = chipStyle.minChipWidthPx;
+        final int hGap = chipStyle.hGap;
+        final boolean hasPref = prefs.contains(PREF_SELECTED_GROUP);
+        final long savedPref = hasPref ? prefs.getLong(PREF_SELECTED_GROUP, TagGroups.ALL) : TagGroups.ALL;
+
+        TaskUi.interactionWorker.execute(() -> {
+            TagCatalogCache.Snapshot snap = TagCatalogCache.snapshot(db);
+            long groupId = resolveSelectedGroup(snap.groups, hasPref, savedPref);
+            List<Models.Tag> tags = TagCatalogCache.tagsForGroup(db, snap, groupId);
+            Set<Long> applied = readAppliedTagIds(mediaId);
+            PackedRows packed = packRows(tags, targetWidth, bgPaint, padH, boldSlop, minChipW, hGap);
+
+            mainHandler.post(() -> {
+                if (token != bindGeneration || !isShowing() || activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                if (packedSnapshot != snap || packedWidth != targetWidth) {
+                    packedByGroup.clear();
+                }
+                activeSnapshot = snap;
+                availableGroups = snap.groups;
+                selectedGroupId = groupId;
+                updateGroupSelectorLabel();
+
+                appliedTagIds.clear();
+                appliedTagIds.addAll(applied);
+                visibleTags = tags;
+                packedRows = packed.rows;
+                tagRowIndex = packed.tagRowIndex;
+                packedGroupId = groupId;
+                packedWidth = targetWidth;
+                packedSnapshot = snap;
+                packedComplete = true;
+                if (!TagCatalogCache.hasDynamicShortcuts(snap, groupId)) {
+                    packedByGroup.put(groupId, packed);
+                }
+
+                if (visibleTags.isEmpty()) {
+                    chipAdapter.setRows(Collections.emptyList());
+                    showEmptyState();
+                } else {
+                    showChipList();
+                    chipAdapter.setRows(packedRows);
+                }
+            });
+        });
     }
 
     void bindMedia(Models.MediaItem media, int index, int total) {
@@ -129,17 +286,27 @@ final class ViewerTagSheet {
         currentMedia = media;
         currentIndex = index;
         currentTotal = total;
-        loadAppliedTags();
         updateHeader();
-        refreshChipStatesInPlace();
+
+        Set<Long> nextApplied = readAppliedTagIds(media.id);
+        applyAppliedTagDiff(nextApplied);
     }
 
     void reloadCatalog() {
         if (!isShowing() || currentMedia == null) return;
-        loadGroupsAndResolveSelection();
-        loadAppliedTags();
-        updateHeader();
-        rebuildChips();
+        int token = ++bindGeneration;
+        invalidatePackedCache();
+        TagCatalogCache.Snapshot fresh = TagCatalogCache.snapshot(db);
+        activeSnapshot = fresh;
+        availableGroups = fresh.groups;
+        selectedGroupId = resolveSelectedGroup(availableGroups);
+        updateGroupSelectorLabel();
+
+        Set<Long> nextApplied = readAppliedTagIds(currentMedia.id);
+        appliedTagIds.clear();
+        appliedTagIds.addAll(nextApplied);
+        List<Models.Tag> tags = TagCatalogCache.tagsForGroup(db, fresh, selectedGroupId);
+        bindCatalogRows(tags, fresh, selectedGroupId, token);
     }
 
     void dismiss() {
@@ -148,26 +315,24 @@ final class ViewerTagSheet {
 
     void dismiss(boolean animate) {
         cancelPendingAdvance();
+        flushMetadataQueue();
         if (overlay == null) {
             showing = false;
             dismissing = false;
             return;
         }
-        if (dismissing) return;
+        if (dismissing || !showing) return;
         dismissing = true;
         showing = false;
+        bindGeneration++;
+        int hideToken = ++dismissGeneration;
         View targetOverlay = overlay;
         View targetCard = card;
         View targetScrim = scrim;
         Runnable finishRemove = () -> {
+            if (hideToken != dismissGeneration) return;
             if (targetOverlay.getParent() instanceof ViewGroup) {
                 ((ViewGroup) targetOverlay.getParent()).removeView(targetOverlay);
-            }
-            if (overlay == targetOverlay) {
-                overlay = null;
-                scrim = null;
-                card = null;
-                chipViews.clear();
             }
             dismissing = false;
             if (onDismissed != null) onDismissed.run();
@@ -189,11 +354,59 @@ final class ViewerTagSheet {
                 .start();
     }
 
+    /** Releases the cached view hierarchy when ViewerActivity is destroyed. */
+    void release() {
+        dismiss(false);
+        flushMetadataQueue();
+        mainHandler.removeCallbacksAndMessages(null);
+        if (overlay != null && overlay.getParent() instanceof ViewGroup) {
+            ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }
+        overlay = null;
+        scrim = null;
+        card = null;
+        counterView = null;
+        autoAdvanceSwitch = null;
+        fullEditorBtn = null;
+        groupSelector = null;
+        prevBtn = null;
+        nextBtn = null;
+        chipList = null;
+        emptyView = null;
+        chipAdapter = null;
+        chipStyle = null;
+        invalidatePackedCache();
+    }
+
+    private void invalidatePackedCache() {
+        visibleTags = Collections.emptyList();
+        packedRows = Collections.emptyList();
+        tagRowIndex = Collections.emptyMap();
+        packedGroupId = Long.MIN_VALUE;
+        packedWidth = 0;
+        packedSnapshot = null;
+        packedComplete = false;
+        packedByGroup.clear();
+    }
+
     private void cancelPendingAdvance() {
         if (pendingAdvance != null) {
             mainHandler.removeCallbacks(pendingAdvance);
             pendingAdvance = null;
         }
+    }
+
+    private void scheduleMetadataFlush() {
+        metadataDirty = true;
+        mainHandler.removeCallbacks(flushMetadataRunnable);
+        mainHandler.postDelayed(flushMetadataRunnable, METADATA_FLUSH_DEBOUNCE_MS);
+    }
+
+    private void flushMetadataQueue() {
+        mainHandler.removeCallbacks(flushMetadataRunnable);
+        if (!metadataDirty) return;
+        metadataDirty = false;
+        TaskUi.quickWriteWorker.execute(() -> MetadataQueue.changed(appContext));
     }
 
     private int computeSheetHeight() {
@@ -205,9 +418,28 @@ final class ViewerTagSheet {
         return Math.max(minH, Math.min(desired, maxH));
     }
 
-    private void buildViews() {
-        int sheetHeight = computeSheetHeight();
-        int hPad = Ui.dp(activity, 14);
+    private int currentUiMode() {
+        return activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+    }
+
+    private void ensureViews() {
+        int desiredHeight = computeSheetHeight();
+        int uiMode = currentUiMode();
+        if (overlay != null && builtSheetHeight == desiredHeight && builtUiMode == uiMode) {
+            return;
+        }
+        if (overlay != null && overlay.getParent() instanceof ViewGroup) {
+            ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }
+        invalidatePackedCache();
+        builtSheetHeight = desiredHeight;
+        builtUiMode = uiMode;
+        buildViews(desiredHeight);
+    }
+
+    private void buildViews(int sheetHeight) {
+        chipStyle = new ChipStyleCache(activity);
+        int hPad = chipStyle.listPadH;
 
         overlay = new FrameLayout(activity);
         overlay.setId(R.id.tagSheetOverlay);
@@ -362,17 +594,40 @@ final class ViewerTagSheet {
         card.addView(divider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 1)));
 
-        // Remaining height dedicated exclusively to colorful tag chips
-        ScrollView chipScroll = new ScrollView(activity);
-        chipScroll.setId(R.id.tagSheetScroll);
-        chipScroll.setFillViewport(true);
-        chipScroll.setClipToPadding(false);
-        chipContainer = new ChipFlowLayout(activity, Ui.dp(activity, 6), Ui.dp(activity, 6));
-        chipContainer.setId(R.id.tagSheetChips);
-        chipContainer.setPadding(hPad, Ui.dp(activity, 8), hPad, Ui.dp(activity, 12));
-        chipScroll.addView(chipContainer, new FrameLayout.LayoutParams(
+        // Remaining height dedicated to virtualized colorful tag chips
+        FrameLayout chipHost = new FrameLayout(activity);
+        chipHost.setId(R.id.tagSheetScroll);
+
+        chipList = new RecyclerView(activity);
+        chipList.setId(R.id.tagSheetChips);
+        chipList.setLayoutManager(new LinearLayoutManager(activity, RecyclerView.VERTICAL, false));
+        chipList.setHasFixedSize(true);
+        chipList.setItemAnimator(null);
+        chipList.setItemViewCacheSize(8);
+        chipList.setClipToPadding(false);
+        chipList.setPadding(hPad, chipStyle.listPadTop, hPad, chipStyle.listPadBottom);
+        chipAdapter = new ChipRowAdapter();
+        chipList.setAdapter(chipAdapter);
+        chipList.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newW = (right - left) - v.getPaddingLeft() - v.getPaddingRight();
+            if (newW > 0 && packedWidth > 0 && newW != packedWidth && !visibleTags.isEmpty() && isShowing()) {
+                int token = ++bindGeneration;
+                bindCatalogRows(visibleTags, activeSnapshot, selectedGroupId, token);
+            }
+        });
+        chipHost.addView(chipList, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        emptyView = new TextView(activity);
+        emptyView.setText(R.string.viewer_tag_empty_group);
+        emptyView.setTextColor(activity.getColor(R.color.muted));
+        emptyView.setTextSize(13);
+        emptyView.setPadding(hPad + Ui.dp(activity, 4), Ui.dp(activity, 16), hPad + Ui.dp(activity, 4), Ui.dp(activity, 16));
+        emptyView.setVisibility(View.GONE);
+        chipHost.addView(emptyView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(chipScroll, new LinearLayout.LayoutParams(
+
+        card.addView(chipHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
@@ -466,6 +721,8 @@ final class ViewerTagSheet {
     }
 
     private void animateOpen() {
+        scrim.animate().cancel();
+        card.animate().cancel();
         if (!ValueAnimator.areAnimatorsEnabled()) {
             scrim.setAlpha(1f);
             card.setTranslationY(0f);
@@ -482,23 +739,24 @@ final class ViewerTagSheet {
                 .start();
     }
 
-    private void loadGroupsAndResolveSelection() {
-        availableGroups = tagGroups.groups();
-        if (prefs.contains(PREF_SELECTED_GROUP)) {
-            long saved = prefs.getLong(PREF_SELECTED_GROUP, TagGroups.ALL);
-            if (saved == TagGroups.ALL || findGroup(saved) != null) {
-                selectedGroupId = saved;
-            } else {
-                selectedGroupId = availableGroups.isEmpty() ? TagGroups.ALL : availableGroups.get(0).id;
-            }
-        } else {
-            selectedGroupId = availableGroups.isEmpty() ? TagGroups.ALL : availableGroups.get(0).id;
-        }
-        updateGroupSelectorLabel();
+    private long resolveSelectedGroup(List<TagGroups.Group> groups) {
+        boolean hasPref = prefs.contains(PREF_SELECTED_GROUP);
+        long saved = hasPref ? prefs.getLong(PREF_SELECTED_GROUP, TagGroups.ALL) : TagGroups.ALL;
+        return resolveSelectedGroup(groups, hasPref, saved);
     }
 
-    private TagGroups.Group findGroup(long id) {
-        for (TagGroups.Group g : availableGroups) {
+    private static long resolveSelectedGroup(List<TagGroups.Group> groups, boolean hasPref, long saved) {
+        if (hasPref) {
+            if (saved == TagGroups.ALL || findGroup(groups, saved) != null) {
+                return saved;
+            }
+        }
+        return groups.isEmpty() ? TagGroups.ALL : groups.get(0).id;
+    }
+
+    private static TagGroups.Group findGroup(List<TagGroups.Group> groups, long id) {
+        for (int i = 0; i < groups.size(); i++) {
+            TagGroups.Group g = groups.get(i);
             if (g.id == id) return g;
         }
         return null;
@@ -506,13 +764,15 @@ final class ViewerTagSheet {
 
     private void updateGroupSelectorLabel() {
         if (groupSelector == null) return;
-        TagGroups.Group active = selectedGroupId == TagGroups.ALL ? null : findGroup(selectedGroupId);
+        TagGroups.Group active = selectedGroupId == TagGroups.ALL ? null : findGroup(availableGroups, selectedGroupId);
         String name = active != null ? active.name : activity.getString(R.string.viewer_tag_all_tags);
         groupSelector.setText(name + " ▾");
     }
 
     private void showGroupMenu() {
-        availableGroups = tagGroups.groups();
+        TagCatalogCache.Snapshot snap = TagCatalogCache.snapshot(db);
+        activeSnapshot = snap;
+        availableGroups = snap.groups;
         PopupMenu menu = new PopupMenu(activity, groupSelector);
         for (int i = 0; i < availableGroups.size(); i++) {
             TagGroups.Group g = availableGroups.get(i);
@@ -531,17 +791,67 @@ final class ViewerTagSheet {
             }
             prefs.edit().putLong(PREF_SELECTED_GROUP, selectedGroupId).apply();
             updateGroupSelectorLabel();
-            rebuildChips();
+            int token = ++bindGeneration;
+            List<Models.Tag> tags = TagCatalogCache.tagsForGroup(db, activeSnapshot, selectedGroupId);
+            bindCatalogRows(tags, activeSnapshot, selectedGroupId, token);
+            if (chipList != null) chipList.scrollToPosition(0);
             return true;
         });
         menu.show();
     }
 
-    private void loadAppliedTags() {
+    private Set<Long> readAppliedTagIds(long mediaId) {
+        Set<Long> ids = db.getTagIdsForMedia(mediaId);
+        synchronized (pendingLock) {
+            Map<Long, PendingMutation> pending = pendingMutations.get(mediaId);
+            if (pending != null && !pending.isEmpty()) {
+                for (Map.Entry<Long, PendingMutation> entry : pending.entrySet()) {
+                    if (entry.getValue().applied) {
+                        ids.add(entry.getKey());
+                    } else {
+                        ids.remove(entry.getKey());
+                    }
+                }
+            }
+        }
+        return ids;
+    }
+
+    private void applyAppliedTagDiff(Set<Long> nextApplied) {
+        if (chipAdapter == null) {
+            appliedTagIds.clear();
+            appliedTagIds.addAll(nextApplied);
+            return;
+        }
+        Set<Integer> affectedRows = new HashSet<>();
+        for (Long id : appliedTagIds) {
+            if (!nextApplied.contains(id)) {
+                Integer row = tagRowIndex.get(id);
+                if (row != null) affectedRows.add(row);
+            }
+        }
+        for (Long id : nextApplied) {
+            if (!appliedTagIds.contains(id)) {
+                Integer row = tagRowIndex.get(id);
+                if (row != null) affectedRows.add(row);
+            }
+        }
         appliedTagIds.clear();
-        if (currentMedia == null) return;
-        for (Models.Tag t : db.getTagsForMedia(currentMedia.id)) {
-            appliedTagIds.add(t.id);
+        appliedTagIds.addAll(nextApplied);
+        for (int rowIndex : affectedRows) {
+            rebindRow(rowIndex);
+        }
+    }
+
+    private void rebindRow(int rowIndex) {
+        if (chipList == null || chipAdapter == null || rowIndex < 0 || rowIndex >= chipAdapter.getItemCount()) {
+            return;
+        }
+        RecyclerView.ViewHolder holder = chipList.findViewHolderForAdapterPosition(rowIndex);
+        if (holder instanceof ChipRowViewHolder) {
+            chipAdapter.bindRow((ChipRowViewHolder) holder, rowIndex);
+        } else {
+            chipAdapter.notifyItemChanged(rowIndex);
         }
     }
 
@@ -561,110 +871,221 @@ final class ViewerTagSheet {
         }
     }
 
-    private List<Models.Tag> loadTagsForActiveGroup() {
-        if (selectedGroupId == TagGroups.ALL) {
-            return tagGroups.tags(TagGroups.ALL, "", 0);
+    private int resolveAvailableChipWidth() {
+        if (chipList != null && chipList.getWidth() > 0) {
+            return Math.max(Ui.dp(activity, 120),
+                    chipList.getWidth() - chipList.getPaddingLeft() - chipList.getPaddingRight());
         }
-        List<Long> orderedIds = tagGroups.shortcuts(selectedGroupId);
-        if (orderedIds.isEmpty()) return new ArrayList<>();
-        List<Models.Tag> all = tagGroups.tags(TagGroups.ALL, "", 0);
-        Map<Long, Models.Tag> byId = new HashMap<>(all.size() * 2);
-        for (Models.Tag t : all) byId.put(t.id, t);
-        List<Models.Tag> resolved = new ArrayList<>(orderedIds.size());
-        for (long id : orderedIds) {
-            Models.Tag t = byId.get(id);
-            if (t != null) resolved.add(t);
-        }
-        return resolved;
+        int screenW = activity.getResources().getDisplayMetrics().widthPixels;
+        int w = screenW > 0 ? screenW : Ui.dp(activity, 360);
+        return Math.max(Ui.dp(activity, 120), w - chipStyle.listPadH * 2);
     }
 
-    private void rebuildChips() {
-        if (chipContainer == null) return;
-        chipContainer.removeAllViews();
-        chipViews.clear();
-        visibleTags.clear();
-        visibleTags.addAll(loadTagsForActiveGroup());
+    private void showEmptyState() {
+        if (chipList != null) chipList.setVisibility(View.GONE);
+        if (emptyView != null) emptyView.setVisibility(View.VISIBLE);
+    }
 
-        if (visibleTags.isEmpty()) {
-            TextView empty = new TextView(activity);
-            empty.setText(R.string.viewer_tag_empty_group);
-            empty.setTextColor(activity.getColor(R.color.muted));
-            empty.setTextSize(13);
-            empty.setPadding(Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(activity, 4), Ui.dp(activity, 16));
-            chipContainer.addView(empty, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    private void showChipList() {
+        if (emptyView != null) emptyView.setVisibility(View.GONE);
+        if (chipList != null) chipList.setVisibility(View.VISIBLE);
+    }
+
+    private void bindCatalogRows(List<Models.Tag> tags, TagCatalogCache.Snapshot snap, long groupId, int token) {
+        if (chipAdapter == null || chipStyle == null) return;
+        visibleTags = tags;
+        int availWidth = resolveAvailableChipWidth();
+        if (packedSnapshot != snap || packedWidth != availWidth) {
+            packedByGroup.clear();
+        }
+
+        if (tags.isEmpty()) {
+            packedRows = Collections.emptyList();
+            tagRowIndex = Collections.emptyMap();
+            packedGroupId = groupId;
+            packedWidth = availWidth;
+            packedSnapshot = snap;
+            packedComplete = true;
+            chipAdapter.setRows(Collections.emptyList());
+            showEmptyState();
             return;
         }
 
-        for (Models.Tag tag : visibleTags) {
-            TextView chip = createChipView(tag);
-            chipViews.put(tag.id, chip);
-            chipContainer.addView(chip, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-    }
-
-    private TextView createChipView(Models.Tag tag) {
-        TextView chip = new TextView(activity);
-        chip.setTag(tag.id);
-        chip.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE);
-        chip.setSingleLine(true);
-        chip.setEllipsize(TextUtils.TruncateAt.END);
-        chip.setGravity(Gravity.CENTER);
-        chip.setMinHeight(Ui.dp(activity, 30));
-        chip.setPadding(Ui.dp(activity, 8), Ui.dp(activity, 4), Ui.dp(activity, 8), Ui.dp(activity, 4));
-        chip.setClickable(true);
-        chip.setFocusable(true);
-        styleChip(chip, tag, appliedTagIds.contains(tag.id));
-        chip.setOnClickListener(v -> toggleTag(tag, chip));
-        return chip;
-    }
-
-    private void refreshChipStatesInPlace() {
-        for (Models.Tag tag : visibleTags) {
-            TextView chip = chipViews.get(tag.id);
-            if (chip != null) {
-                styleChip(chip, tag, appliedTagIds.contains(tag.id));
+        showChipList();
+        boolean cacheable = !TagCatalogCache.hasDynamicShortcuts(snap, groupId);
+        if (cacheable) {
+            PackedRows cachedPack = packedByGroup.get(groupId);
+            if (cachedPack != null) {
+                packedRows = cachedPack.rows;
+                tagRowIndex = cachedPack.tagRowIndex;
+                packedGroupId = groupId;
+                packedWidth = availWidth;
+                packedSnapshot = snap;
+                packedComplete = true;
+                chipAdapter.setRows(packedRows);
+                return;
             }
         }
-    }
 
-    private void styleChip(TextView chip, Models.Tag tag, boolean selected) {
-        int baseColor = TagColors.resolvedColor(tag.id, tag.color);
-        int radius = Ui.dp(activity, 4);
-        chip.setSelected(selected);
-        chip.setText(tag.name);
-        if (selected) {
-            chip.setBackground(pillDrawable(baseColor, withAlpha(Color.WHITE, 120), radius));
-            int fg = Color.luminance(baseColor) > 0.35f ? 0xFF141824 : Color.WHITE;
-            chip.setTextColor(fg);
-            chip.setTypeface(TagChipStyle.TYPEFACE, Typeface.BOLD);
-        } else {
-            boolean lightSurface = Color.luminance(activity.getColor(R.color.surface)) > 0.5f;
-            int fillAlpha = lightSurface ? 22 : 34;
-            int strokeAlpha = lightSurface ? 160 : 150;
-            chip.setBackground(pillDrawable(withAlpha(baseColor, fillAlpha),
-                    withAlpha(baseColor, strokeAlpha), radius));
-            chip.setTextColor(activity.getColor(R.color.text));
-            chip.setTypeface(TagChipStyle.TYPEFACE, Typeface.NORMAL);
+        if (tags.size() <= SYNC_PACK_THRESHOLD) {
+            PackedRows packed = packRows(tags, availWidth, chipStyle.measurePaint,
+                    chipStyle.chipPadH, chipStyle.boldSlopPx, chipStyle.minChipWidthPx, chipStyle.hGap);
+            packedRows = packed.rows;
+            tagRowIndex = packed.tagRowIndex;
+            packedGroupId = groupId;
+            packedWidth = availWidth;
+            packedSnapshot = snap;
+            packedComplete = true;
+            if (cacheable) packedByGroup.put(groupId, packed);
+            chipAdapter.setRows(packedRows);
+            return;
         }
-        chip.setContentDescription(tag.name + (selected ? "，已选中" : "，未选中"));
+
+        // Progressive two-stage packing for large tag catalogs:
+        // Stage 1 packs the visible viewport slice synchronously (< 0.5ms) so frame 0 renders chips immediately.
+        List<Models.Tag> initialSlice = tags.subList(0, INITIAL_PACK_SLICE);
+        PackedRows initialPacked = packRows(initialSlice, availWidth, chipStyle.measurePaint,
+                chipStyle.chipPadH, chipStyle.boldSlopPx, chipStyle.minChipWidthPx, chipStyle.hGap);
+        packedRows = initialPacked.rows;
+        tagRowIndex = initialPacked.tagRowIndex;
+        packedGroupId = groupId;
+        packedWidth = availWidth;
+        packedSnapshot = snap;
+        packedComplete = false;
+        chipAdapter.setRows(packedRows);
+
+        // Stage 2 packs the complete catalog off the main thread and appends the remaining rows seamlessly.
+        final int prefixCount = initialPacked.rows.size();
+        final TextPaint bgPaint = chipStyle.copyMeasurePaint();
+        final int padH = chipStyle.chipPadH;
+        final int boldSlop = chipStyle.boldSlopPx;
+        final int minChipW = chipStyle.minChipWidthPx;
+        final int hGap = chipStyle.hGap;
+        TaskUi.presentationWorker.execute(() -> {
+            PackedRows full = packRows(tags, availWidth, bgPaint, padH, boldSlop, minChipW, hGap);
+            mainHandler.post(() -> {
+                if (token != bindGeneration || !isShowing() || selectedGroupId != groupId) return;
+                packedRows = full.rows;
+                tagRowIndex = full.tagRowIndex;
+                packedGroupId = groupId;
+                packedWidth = availWidth;
+                packedSnapshot = snap;
+                packedComplete = true;
+                if (cacheable) packedByGroup.put(groupId, full);
+                chipAdapter.replaceRowsFromPrefix(full.rows, prefixCount);
+            });
+        });
     }
 
-    private void toggleTag(Models.Tag tag, TextView chip) {
-        if (currentMedia == null) return;
-        boolean adding = !appliedTagIds.contains(tag.id);
+    private static PackedRows packRows(List<Models.Tag> tags,
+                                       int availableWidth,
+                                       TextPaint paint,
+                                       int chipPadH,
+                                       int boldSlopPx,
+                                       int minChipWidthPx,
+                                       int hGap) {
+        int tagCount = tags.size();
+        List<ChipRow> rows = new ArrayList<>(Math.max(8, tagCount / 4));
+        Map<Long, Integer> rowIndex = new HashMap<>(Math.max(16, (int) (tagCount / 0.75f) + 1));
+        List<Models.Tag> currentTags = new ArrayList<>(8);
+        int[] currentWidths = new int[8];
+        int currentSize = 0;
+        int usedWidth = 0;
+
+        for (int i = 0; i < tagCount; i++) {
+            Models.Tag tag = tags.get(i);
+            String label = tag.name == null ? "" : tag.name;
+            float measured = paint.measureText(label);
+            int chipW = Math.min(availableWidth,
+                    Math.max(minChipWidthPx, (int) Math.ceil(measured) + chipPadH * 2 + boldSlopPx));
+
+            if (currentSize > 0 && usedWidth + chipW > availableWidth) {
+                int rIdx = rows.size();
+                rows.add(new ChipRow(currentTags, trimIntArray(currentWidths, currentSize)));
+                for (int j = 0; j < currentSize; j++) {
+                    rowIndex.put(currentTags.get(j).id, rIdx);
+                }
+                currentTags = new ArrayList<>(8);
+                currentWidths = new int[8];
+                currentSize = 0;
+                usedWidth = 0;
+            }
+            if (currentSize == currentWidths.length) {
+                int[] expanded = new int[currentWidths.length * 2];
+                System.arraycopy(currentWidths, 0, expanded, 0, currentSize);
+                currentWidths = expanded;
+            }
+            currentTags.add(tag);
+            currentWidths[currentSize++] = chipW;
+            usedWidth += chipW + hGap;
+        }
+        if (currentSize > 0) {
+            int rIdx = rows.size();
+            rows.add(new ChipRow(currentTags, trimIntArray(currentWidths, currentSize)));
+            for (int j = 0; j < currentSize; j++) {
+                rowIndex.put(currentTags.get(j).id, rIdx);
+            }
+        }
+        return new PackedRows(rows, rowIndex);
+    }
+
+    private static int[] trimIntArray(int[] src, int len) {
+        if (src.length == len) return src;
+        int[] out = new int[len];
+        System.arraycopy(src, 0, out, 0, len);
+        return out;
+    }
+
+    private void toggleTag(Models.Tag tag, TextView chipView) {
+        if (currentMedia == null || tag == null) return;
+        final long mediaId = currentMedia.id;
+        final long tagId = tag.id;
+        final boolean adding = !appliedTagIds.contains(tagId);
         if (adding) {
-            db.addTagToMedia(currentMedia.id, tag.id, "MANUAL", 1.0);
-            TagGroups.recordUse(db, tag.id, System.currentTimeMillis());
-            appliedTagIds.add(tag.id);
+            appliedTagIds.add(tagId);
         } else {
-            db.removeTagFromMedia(currentMedia.id, tag.id);
-            appliedTagIds.remove(tag.id);
+            appliedTagIds.remove(tagId);
         }
-        MetadataQueue.changed(activity);
-        styleChip(chip, tag, adding);
-        if (onTagsMutated != null) onTagsMutated.run();
+
+        // Optimistic immediate UI update (zero drawable allocations, zero layout pass).
+        if (chipView != null && chipStyle != null) {
+            chipStyle.apply(chipView, tag, adding);
+        } else {
+            Integer row = tagRowIndex.get(tagId);
+            if (row != null) rebindRow(row);
+        }
+
+        // Update ViewerChrome tag strip directly from memory without querying SQLite on main thread.
+        if (onTagsMutated != null) {
+            List<String> names = TagCatalogCache.resolveTagNames(db, activeSnapshot, appliedTagIds);
+            onTagsMutated.accept(mediaId, names);
+        }
+
+        // Record pending mutation for read-your-own-writes consistency and commit in one background transaction.
+        final long seq;
+        synchronized (pendingLock) {
+            seq = ++mutationSeq;
+            pendingMutations.computeIfAbsent(mediaId, k -> new HashMap<>())
+                    .put(tagId, new PendingMutation(adding, seq));
+        }
+        final long now = System.currentTimeMillis();
+        TaskUi.quickWriteWorker.execute(() -> {
+            try {
+                db.toggleTagInTransaction(mediaId, tagId, adding, now);
+            } finally {
+                synchronized (pendingLock) {
+                    Map<Long, PendingMutation> map = pendingMutations.get(mediaId);
+                    if (map != null) {
+                        PendingMutation current = map.get(tagId);
+                        if (current != null && current.seq == seq) {
+                            map.remove(tagId);
+                            if (map.isEmpty()) pendingMutations.remove(mediaId);
+                        }
+                    }
+                }
+            }
+        });
+        scheduleMetadataFlush();
 
         if (adding && autoAdvanceSwitch != null && autoAdvanceSwitch.isChecked()
                 && currentIndex + 1 < currentTotal && onNavigate != null) {
@@ -691,7 +1112,258 @@ final class ViewerTagSheet {
         return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
 
-    /** Lightweight wrapping flow layout for dense, colorful tag chips. */
+    // ------------------------------------------------------------
+    // Precomputed style cache & zero-allocation chip styling
+    // ------------------------------------------------------------
+
+    private static final class ChipVisual {
+        final int fill;
+        final int stroke;
+        final int textColor;
+
+        ChipVisual(int fill, int stroke, int textColor) {
+            this.fill = fill;
+            this.stroke = stroke;
+            this.textColor = textColor;
+        }
+    }
+
+    private static final class ChipStyleCache {
+        final int textColor;
+        final int fillAlpha;
+        final int strokeAlpha;
+        final int selectedStrokeColor;
+        final int radiusPx;
+        final int strokePx;
+        final int hGap;
+        final int vGap;
+        final int chipPadH;
+        final int chipPadV;
+        final int chipMinH;
+        final int listPadH;
+        final int listPadTop;
+        final int listPadBottom;
+        final int boldSlopPx;
+        final int minChipWidthPx;
+        final Typeface normalTypeface;
+        final Typeface boldTypeface;
+        final TextPaint measurePaint;
+        private final Map<Long, ChipVisual> visuals = new HashMap<>(64);
+
+        ChipStyleCache(Context context) {
+            int surfaceColor = context.getColor(R.color.surface);
+            boolean lightSurface = Color.luminance(surfaceColor) > 0.5f;
+            this.textColor = context.getColor(R.color.text);
+            this.fillAlpha = lightSurface ? 22 : 34;
+            this.strokeAlpha = lightSurface ? 160 : 150;
+            this.selectedStrokeColor = withAlpha(Color.WHITE, 120);
+            this.radiusPx = Ui.dp(context, 4);
+            this.strokePx = Ui.dp(context, 1);
+            this.hGap = Ui.dp(context, 6);
+            this.vGap = Ui.dp(context, 6);
+            this.chipPadH = Ui.dp(context, 8);
+            this.chipPadV = Ui.dp(context, 4);
+            this.chipMinH = Ui.dp(context, 30);
+            this.listPadH = Ui.dp(context, 14);
+            this.listPadTop = Ui.dp(context, 8);
+            this.listPadBottom = Ui.dp(context, 12);
+            this.boldSlopPx = Ui.dp(context, 3);
+            this.minChipWidthPx = chipPadH * 2 + Ui.dp(context, 16);
+            this.normalTypeface = Typeface.create(TagChipStyle.TYPEFACE, Typeface.NORMAL);
+            this.boldTypeface = Typeface.create(TagChipStyle.TYPEFACE, Typeface.BOLD);
+
+            DisplayMetrics dm = context.getResources().getDisplayMetrics();
+            this.measurePaint = new TextPaint();
+            this.measurePaint.setAntiAlias(true);
+            this.measurePaint.setTypeface(boldTypeface);
+            this.measurePaint.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, TagChipAdapter.COMPACT_TEXT_SIZE, dm));
+        }
+
+        TextPaint copyMeasurePaint() {
+            TextPaint copy = new TextPaint(measurePaint);
+            copy.setTypeface(boldTypeface);
+            copy.setTextSize(measurePaint.getTextSize());
+            return copy;
+        }
+
+        private ChipVisual visualFor(int baseColor, boolean selected) {
+            long key = (((long) baseColor) << 1) | (selected ? 1L : 0L);
+            ChipVisual cached = visuals.get(key);
+            if (cached != null) return cached;
+            ChipVisual fresh;
+            if (selected) {
+                int fg = Color.luminance(baseColor) > 0.35f ? 0xFF141824 : Color.WHITE;
+                fresh = new ChipVisual(baseColor, selectedStrokeColor, fg);
+            } else {
+                fresh = new ChipVisual(withAlpha(baseColor, fillAlpha),
+                        withAlpha(baseColor, strokeAlpha), textColor);
+            }
+            visuals.put(key, fresh);
+            return fresh;
+        }
+
+        void apply(TextView chip, Models.Tag tag, boolean selected) {
+            int baseColor = TagColors.resolvedColor(tag.id, tag.color);
+            long key = (((long) baseColor) << 1) | (selected ? 1L : 0L);
+            chip.setSelected(selected);
+            if (!TextUtils.equals(chip.getText(), tag.name)) {
+                chip.setText(tag.name);
+            }
+            Object prevKey = chip.getTag(R.id.tagSheetScroll);
+            if (!(prevKey instanceof Long) || ((Long) prevKey) != key) {
+                ChipVisual visual = visualFor(baseColor, selected);
+                GradientDrawable bg = (GradientDrawable) chip.getBackground();
+                if (bg == null) {
+                    bg = new GradientDrawable();
+                    bg.setCornerRadius(radiusPx);
+                    chip.setBackground(bg);
+                }
+                bg.setColor(visual.fill);
+                bg.setStroke(strokePx, visual.stroke);
+                chip.setTextColor(visual.textColor);
+                chip.setTypeface(selected ? boldTypeface : normalTypeface);
+                chip.setTag(R.id.tagSheetScroll, key);
+            }
+            chip.setContentDescription(tag.name + (selected ? "，已选中" : "，未选中"));
+        }
+    }
+
+    // ------------------------------------------------------------
+    // Virtualized RecyclerView Adapter & ViewHolder
+    // ------------------------------------------------------------
+
+    private final class ChipRowViewHolder extends RecyclerView.ViewHolder {
+        final LinearLayout rowLayout;
+        final List<TextView> chips = new ArrayList<>(6);
+
+        ChipRowViewHolder(LinearLayout rowLayout) {
+            super(rowLayout);
+            this.rowLayout = rowLayout;
+        }
+
+        TextView obtainChip(int index) {
+            while (chips.size() <= index) {
+                TextView chip = new TextView(activity);
+                chip.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE);
+                chip.setSingleLine(true);
+                chip.setEllipsize(TextUtils.TruncateAt.END);
+                chip.setGravity(Gravity.CENTER);
+                chip.setMinHeight(chipStyle.chipMinH);
+                chip.setPadding(chipStyle.chipPadH, chipStyle.chipPadV, chipStyle.chipPadH, chipStyle.chipPadV);
+                chip.setClickable(true);
+                chip.setFocusable(true);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(chipStyle.radiusPx);
+                chip.setBackground(bg);
+                chip.setOnClickListener(v -> {
+                    Object bound = v.getTag(R.id.tagSheetChips);
+                    if (bound instanceof Models.Tag) {
+                        toggleTag((Models.Tag) bound, (TextView) v);
+                    }
+                });
+                chips.add(chip);
+                rowLayout.addView(chip, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            return chips.get(index);
+        }
+    }
+
+    private final class ChipRowAdapter extends RecyclerView.Adapter<ChipRowViewHolder> {
+        private List<ChipRow> rows = Collections.emptyList();
+
+        @SuppressLint("NotifyDataSetChanged")
+        void setRows(List<ChipRow> next) {
+            rows = next == null ? Collections.emptyList() : next;
+            notifyDataSetChanged();
+        }
+
+        @SuppressLint("NotifyDataSetChanged")
+        void replaceRowsFromPrefix(List<ChipRow> full, int previousPrefixCount) {
+            rows = full == null ? Collections.emptyList() : full;
+            int total = rows.size();
+            if (previousPrefixCount > 0 && total >= previousPrefixCount) {
+                notifyItemChanged(previousPrefixCount - 1);
+                if (total > previousPrefixCount) {
+                    notifyItemRangeInserted(previousPrefixCount, total - previousPrefixCount);
+                }
+            } else {
+                notifyDataSetChanged();
+            }
+        }
+
+        @NonNull
+        @Override
+        public ChipRowViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            LinearLayout row = new LinearLayout(parent.getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, 0, 0, chipStyle.vGap);
+            row.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return new ChipRowViewHolder(row);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull ChipRowViewHolder holder, int position) {
+            bindRow(holder, position);
+        }
+
+        void bindRow(ChipRowViewHolder holder, int position) {
+            ChipRow row = rows.get(position);
+            int count = row.tags.size();
+            for (int i = 0; i < count; i++) {
+                Models.Tag tag = row.tags.get(i);
+                TextView view = holder.obtainChip(i);
+                view.setVisibility(View.VISIBLE);
+                view.setTag(tag.id);
+                view.setTag(R.id.tagSheetChips, tag);
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) view.getLayoutParams();
+                int targetWidth = row.widths[i];
+                int targetRightMargin = (i + 1 < count) ? chipStyle.hGap : 0;
+                if (lp.width != targetWidth || lp.rightMargin != targetRightMargin) {
+                    lp.width = targetWidth;
+                    lp.rightMargin = targetRightMargin;
+                    view.setLayoutParams(lp);
+                }
+                chipStyle.apply(view, tag, appliedTagIds.contains(tag.id));
+            }
+            for (int i = count; i < holder.chips.size(); i++) {
+                holder.chips.get(i).setVisibility(View.GONE);
+            }
+        }
+
+        @Override
+        public int getItemCount() {
+            return rows.size();
+        }
+    }
+
+    // ------------------------------------------------------------
+    // Test helpers (package-private)
+    // ------------------------------------------------------------
+
+    void awaitPendingWorkForTest() throws Exception {
+        flushMetadataQueue();
+        TaskUi.interactionWorker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        TaskUi.presentationWorker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        TaskUi.quickWriteWorker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+    }
+
+    RecyclerView chipRecyclerViewForTest() {
+        return chipList;
+    }
+
+    FrameLayout overlayForTest() {
+        return overlay;
+    }
+
+    int rowCountForTest() {
+        return chipAdapter == null ? 0 : chipAdapter.getItemCount();
+    }
+
+    /** Lightweight wrapping flow layout for dense, colorful tag chips (shared with MediaDetails). */
     static final class ChipFlowLayout extends ViewGroup {
         private final int hGap;
         private final int vGap;

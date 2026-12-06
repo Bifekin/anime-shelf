@@ -114,6 +114,7 @@ public final class AssistStore {
     private static void groupRating(SQLiteDatabase db,long tag){
         db.execSQL("INSERT OR IGNORE INTO tag_groups(name) VALUES('分级')");
         db.execSQL("INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) SELECT id,? FROM tag_groups WHERE name='分级'",new Object[]{tag});
+        TagCatalogCache.invalidate();
     }
     private static void migrateRatings(SQLiteDatabase db){
         boolean current=hasTable(db,"assist_media_rating"),old=hasTable(db,"assist_rating")&&hasTable(db,"assist_scores");

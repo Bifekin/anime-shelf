@@ -23,10 +23,21 @@ public final class TagGroups {
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入标签组名称");
         ContentValues v=new ContentValues();v.put("name",clean);long id=db.getWritableDatabase().insertWithOnConflict("tag_groups",null,v,SQLiteDatabase.CONFLICT_IGNORE);
         if(id<0)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tag_groups WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
+        else TagCatalogCache.invalidate();
         if(id<0)throw new IllegalStateException("无法创建标签组");return id;
     }
-    public void delete(long id){db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id});}
-    public Group get(long id){for(Group g:groups())if(g.id==id)return g;return null;}
+    public void delete(long id){
+        if(db.getWritableDatabase().delete("tag_groups","id=?",new String[]{""+id})>0)TagCatalogCache.invalidate();
+    }
+    public Group get(long id){
+        try(Cursor q=db.getReadableDatabase().rawQuery(
+                "SELECT g.id,g.name,COUNT(gi.tag_id),g.recent_count,g.frequent_count "
+                +"FROM tag_groups g LEFT JOIN tag_group_items gi ON gi.group_id=g.id "
+                +"WHERE g.id=? GROUP BY g.id",new String[]{Long.toString(id)})){
+            if(!q.moveToFirst())return null;
+            Group g=new Group();g.id=q.getLong(0);g.name=q.getString(1);g.count=q.getInt(2);g.recentCount=q.getInt(3);g.frequentCount=q.getInt(4);return g;
+        }
+    }
     String name(long id){
         try(Cursor row=db.getReadableDatabase().rawQuery("SELECT name FROM tag_groups WHERE id=?",new String[]{Long.toString(id)})){
             return row.moveToFirst()?row.getString(0):null;
@@ -50,27 +61,66 @@ public final class TagGroups {
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
         try{validate(sql,"tags",new LinkedHashSet<>(members));ContentValues v=new ContentValues();v.put("name",clean);v.put("recent_count",recent);v.put("frequent_count",frequent);
             if(id==0)id=sql.insertOrThrow("tag_groups",null,v);else if(sql.update("tag_groups",v,"id=?",new String[]{""+id})!=1)throw new IllegalArgumentException("标签组已不存在，请刷新");
-            setMembers(id,members);sql.setTransactionSuccessful();return id;
+            setMembers(id,members);sql.setTransactionSuccessful();TagCatalogCache.invalidate();return id;
         }catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IllegalArgumentException("组名称重复，或标签已变化");}finally{sql.endTransaction();}
     }
+    static void recordUseUpsert(SQLiteDatabase sql,long tag,long now){
+        sql.execSQL("INSERT OR IGNORE INTO tag_usage(tag_id,last_used,use_count) VALUES(?,?,0)",new Object[]{tag,now});
+        sql.execSQL("UPDATE tag_usage SET last_used=?,use_count=use_count+1 WHERE tag_id=?",new Object[]{now,tag});
+    }
     static void recordUse(AppDatabase db,long tag,long now){
-        SQLiteDatabase sql=db.getWritableDatabase();sql.execSQL("INSERT OR IGNORE INTO tag_usage(tag_id) VALUES(?)",new Object[]{tag});sql.execSQL("UPDATE tag_usage SET last_used=?,use_count=use_count+1 WHERE tag_id=?",new Object[]{now,tag});
+        SQLiteDatabase sql=db.getWritableDatabase();
+        if(sql.inTransaction()){
+            recordUseUpsert(sql,tag,now);
+            return;
+        }
+        sql.beginTransactionNonExclusive();
+        try{
+            recordUseUpsert(sql,tag,now);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+    static List<Long> dynamicShortcutIds(SQLiteDatabase sql,long groupId,int recentCount,int frequentCount,Set<Long> fixed){
+        if(recentCount<=0&&frequentCount<=0)return Collections.emptyList();
+        LinkedHashSet<Long> extra=new LinkedHashSet<>();
+        String gid=Long.toString(groupId);
+        for(int type=0;type<2;type++){
+            int limit=type==0?recentCount:frequentCount;
+            if(limit<=0)continue;
+            String order=type==0?"last_used DESC,tag_id DESC":"use_count DESC,last_used DESC,tag_id DESC";
+            String query="SELECT tag_id FROM tag_usage WHERE use_count>0 "
+                    +"AND NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.group_id=? AND gi.tag_id=tag_usage.tag_id) "
+                    +"ORDER BY "+order+" LIMIT ?";
+            try(Cursor q=sql.rawQuery(query,new String[]{gid,Integer.toString(limit)})){
+                while(q.moveToNext()){
+                    long id=q.getLong(0);
+                    if(fixed==null||!fixed.contains(id))extra.add(id);
+                }
+            }
+        }
+        return new ArrayList<>(extra);
     }
     /** Fixed members plus independent recent/frequent lists; the union never changes membership. */
     public List<Long> shortcuts(long group){
-        Group definition=get(group);if(definition==null)return Collections.emptyList();LinkedHashSet<Long> fixed=new LinkedHashSet<>();
-        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT t.id FROM tags t JOIN tag_group_items gi ON gi.tag_id=t.id WHERE gi.group_id=? ORDER BY t.name COLLATE NOCASE,t.id",new String[]{""+group})){while(q.moveToNext())fixed.add(q.getLong(0));}
-        LinkedHashSet<Long> result=new LinkedHashSet<>(fixed);for(int type=0;type<2;type++){int limit=type==0?definition.recentCount:definition.frequentCount;if(limit==0)continue;int count=0;
-            try(Cursor q=db.getReadableDatabase().rawQuery("SELECT tag_id FROM tag_usage WHERE use_count>0 ORDER BY "+(type==0?"last_used DESC,tag_id DESC":"use_count DESC,last_used DESC,tag_id DESC"),null)){
-                while(count<limit&&q.moveToNext()){long id=q.getLong(0);if(!fixed.contains(id)){result.add(id);count++;}}
-            }
-        }return new ArrayList<>(result);
+        SQLiteDatabase sql=db.getReadableDatabase();
+        int recentCount,frequentCount;
+        try(Cursor q=sql.rawQuery("SELECT recent_count,frequent_count FROM tag_groups WHERE id=?",new String[]{Long.toString(group)})){
+            if(!q.moveToFirst())return Collections.emptyList();
+            recentCount=q.getInt(0);frequentCount=q.getInt(1);
+        }
+        LinkedHashSet<Long> fixed=new LinkedHashSet<>();
+        try(Cursor q=sql.rawQuery("SELECT t.id FROM tags t JOIN tag_group_items gi ON gi.tag_id=t.id WHERE gi.group_id=? ORDER BY t.name COLLATE NOCASE,t.id",new String[]{Long.toString(group)})){while(q.moveToNext())fixed.add(q.getLong(0));}
+        if(recentCount<=0&&frequentCount<=0)return new ArrayList<>(fixed);
+        LinkedHashSet<Long> result=new LinkedHashSet<>(fixed);
+        result.addAll(dynamicShortcutIds(sql,group,recentCount,frequentCount,fixed));
+        return new ArrayList<>(result);
     }
     public Set<Long> forTag(long id){
         Set<Long> ids=new LinkedHashSet<>();try(Cursor q=db.getReadableDatabase().rawQuery("SELECT group_id FROM tag_group_items WHERE tag_id=?",new String[]{""+id})){while(q.moveToNext())ids.add(q.getLong(0));}return ids;
     }
     public void add(long group,long tag){
         db.getWritableDatabase().execSQL("INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)",new Object[]{group,tag});
+        TagCatalogCache.invalidate();
     }
     /** Add/remove only the chosen relationships; unrelated memberships remain intact. */
     public int changeMemberships(Collection<Long> tags,Collection<Long> groups,boolean add){
@@ -83,12 +133,14 @@ public final class TagGroups {
                     "DELETE FROM tag_group_items WHERE group_id=? AND tag_id=?")){
                 for(long group:groupIds)for(long tag:tagIds){statement.bindLong(1,group);statement.bindLong(2,tag);if(add){if(statement.executeInsert()!=-1)changes++;}else changes+=statement.executeUpdateDelete();}
             }
-            sql.setTransactionSuccessful();return changes;
+            sql.setTransactionSuccessful();
+            if(changes>0)TagCatalogCache.invalidate();
+            return changes;
         }finally{sql.endTransaction();}
     }
     public int deleteTags(Collection<Long> tags){
         Set<Long> ids=new LinkedHashSet<>(tags);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-        try{validate(sql,"tags",ids);int count=0;for(long id:ids)count+=sql.delete("tags","id=?",new String[]{""+id});sql.setTransactionSuccessful();return count;}finally{sql.endTransaction();}
+        try{validate(sql,"tags",ids);int count=0;for(long id:ids)count+=sql.delete("tags","id=?",new String[]{""+id});sql.setTransactionSuccessful();if(count>0){TagSearchIndex.invalidate();TagCatalogCache.invalidate();}return count;}finally{sql.endTransaction();}
     }
     static void validate(SQLiteDatabase sql,String table,Collection<Long> ids){
         for(Long id:ids){if(id==null||id<=0)throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");
@@ -99,7 +151,7 @@ public final class TagGroups {
         try{
             if(db.getTag(tag)==null)throw new IllegalArgumentException("标签不存在");
             sql.delete("tag_group_items","tag_id=?",new String[]{""+tag});for(long id:new LinkedHashSet<>(groups))add(id,tag);
-            sql.setTransactionSuccessful();
+            sql.setTransactionSuccessful();TagCatalogCache.invalidate();
         }finally{sql.endTransaction();}
     }
     public void setMembers(long group,Collection<Long> tags){
@@ -107,8 +159,12 @@ public final class TagGroups {
         try{
             try(Cursor q=sql.rawQuery("SELECT 1 FROM tag_groups WHERE id=?",new String[]{""+group})){if(!q.moveToFirst())throw new IllegalArgumentException("标签组不存在");}
             sql.delete("tag_group_items","group_id=?",new String[]{""+group});for(long id:new LinkedHashSet<>(tags))add(group,id);
-            sql.setTransactionSuccessful();
+            sql.setTransactionSuccessful();TagCatalogCache.invalidate();
         }finally{sql.endTransaction();}
+    }
+    /** Lightweight tag list (id, name, color only) without per-tag media_tags COUNT(*) subqueries. */
+    List<Models.Tag> tagsLite(long group){
+        return TagCatalogCache.tagsForGroup(db,null,group);
     }
     public List<Models.Tag> tags(long group,String text,int limit){
         return tags(group,text,limit,false);
