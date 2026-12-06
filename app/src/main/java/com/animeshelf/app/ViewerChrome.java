@@ -93,6 +93,15 @@ final class ViewerChrome {
             strip.showImage(owner,m,all,at);
         }
     }
+
+    /** Lightweight in-memory tag bar refresh without re-querying SQLite on the main thread. */
+    void updateTags(long mediaId,List<String> names){
+        if(media==null||media.id!=mediaId)return;
+        TextView tags=owner.findViewById(R.id.viewerTags);
+        boolean hasTags=names!=null&&!names.isEmpty();
+        tags.setText(hasTags?String.join(", ",names):"");
+        visibility(R.id.viewerTagScroll,on(5)&&hasTags);
+    }
     private ValueAnimator bottomShiftAnimator;
 
     private void cancelBottomShift(){

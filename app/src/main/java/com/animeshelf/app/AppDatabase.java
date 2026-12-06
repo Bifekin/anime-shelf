@@ -8,8 +8,10 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class AppDatabase extends SQLiteOpenHelper {
 
@@ -58,6 +60,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     public synchronized void close() {
         openedOnce = false;
         TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
         super.close();
     }
 
@@ -662,35 +665,35 @@ public class AppDatabase extends SQLiteOpenHelper {
                 +" SELECT t.*,COALESCE(counts.count,0) AS cnt FROM tags t LEFT JOIN counts ON counts.tag_id=t.id"
                 +" ORDER BY t.parent_id,cnt DESC,t.name COLLATE NOCASE ASC";
         List<Models.Tag> out = new ArrayList<>();
-        Cursor c = getReadableDatabase().rawQuery(sql, null);
-        while (c.moveToNext()) {
-            Models.Tag t = new Models.Tag();
-            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
-            t.name = c.getString(c.getColumnIndexOrThrow("name"));
-            int pi = c.getColumnIndexOrThrow("parent_id");
-            t.parentId = c.isNull(pi) ? null : c.getLong(pi);
-            t.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
-            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
-            out.add(t);
+        try (Cursor c = getReadableDatabase().rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                Models.Tag t = new Models.Tag();
+                t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                t.name = c.getString(c.getColumnIndexOrThrow("name"));
+                int pi = c.getColumnIndexOrThrow("parent_id");
+                t.parentId = c.isNull(pi) ? null : c.getLong(pi);
+                t.count = c.getInt(c.getColumnIndexOrThrow("cnt"));
+                t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
+                out.add(t);
+            }
         }
-        c.close();
         return out;
     }
 
     public Models.Tag getTag(long id) {
-        Cursor c = getReadableDatabase().query("tags", null, "id=?",
-                new String[]{String.valueOf(id)}, null, null, null);
-        Models.Tag t = null;
-        if (c.moveToFirst()) {
-            t = new Models.Tag();
-            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
-            t.name = c.getString(c.getColumnIndexOrThrow("name"));
-            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
-            int pi = c.getColumnIndexOrThrow("parent_id");
-            t.parentId = c.isNull(pi) ? null : c.getLong(pi);
+        try (Cursor c = getReadableDatabase().query("tags", null, "id=?",
+                new String[]{String.valueOf(id)}, null, null, null)) {
+            Models.Tag t = null;
+            if (c.moveToFirst()) {
+                t = new Models.Tag();
+                t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                t.name = c.getString(c.getColumnIndexOrThrow("name"));
+                t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
+                int pi = c.getColumnIndexOrThrow("parent_id");
+                t.parentId = c.isNull(pi) ? null : c.getLong(pi);
+            }
+            return t;
         }
-        c.close();
-        return t;
     }
 
     public long createTag(String name) {
@@ -702,7 +705,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         try(Cursor alias=getReadableDatabase().rawQuery("SELECT tag_id FROM tag_aliases WHERE alias=?",new String[]{clean})){if(alias.moveToFirst())return alias.getLong(0);}
         long id=getWritableDatabase().insertWithOnConflict("tags",null,tagValues(clean,color),SQLiteDatabase.CONFLICT_IGNORE);
         if(id<0)try(Cursor q=getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
-        else TagSearchIndex.invalidate();
+        else {TagSearchIndex.invalidate();TagCatalogCache.invalidate();}
         return id;
     }
 
@@ -722,6 +725,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             if(id<0)id=sql.insertOrThrow("tags",null,tagValues(clean,0));
             sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();
             TagSearchIndex.invalidate();
+            TagCatalogCache.invalidate();
             return id;
         }finally{sql.endTransaction();}
     }
@@ -732,7 +736,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             ContentValues v=new ContentValues();v.put("name",clean);boolean ok=sql.update("tags",v,"id=?",new String[]{""+id})>0;
             if(ok)sql.execSQL("UPDATE sidecar_jobs SET error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) AND status='PENDING'",new Object[]{id});
             sql.setTransactionSuccessful();
-            if(ok)TagSearchIndex.invalidate();
+            if(ok){TagSearchIndex.invalidate();TagCatalogCache.invalidate();}
             return ok;
         }catch(Exception error){return false;}finally{sql.endTransaction();}
     }
@@ -740,6 +744,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     public void deleteTag(long id) {
         getWritableDatabase().delete("tags","id=?",new String[]{String.valueOf(id)});
         TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
     }
 
     public void addTagToMedia(long mediaId, long tagId, String source, double confidence) {
@@ -766,19 +771,54 @@ public class AppDatabase extends SQLiteOpenHelper {
                 new String[]{String.valueOf(mediaId), String.valueOf(tagId)});
     }
 
+    /** Single-transaction quick toggle: updates media_tags and tag_usage atomically in one WAL commit. */
+    void toggleTagInTransaction(long mediaId, long tagId, boolean adding, long now) {
+        SQLiteDatabase sql = getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try {
+            if (adding) {
+                ContentValues v = new ContentValues();
+                v.put("media_id", mediaId);
+                v.put("tag_id", tagId);
+                v.put("source", "MANUAL");
+                v.put("confidence", 1.0);
+                v.put("confirmed", 1);
+                sql.insertWithOnConflict("media_tags", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+                TagGroups.recordUseUpsert(sql, tagId, now);
+            } else {
+                sql.delete("media_tags", "media_id=? AND tag_id=?",
+                        new String[]{Long.toString(mediaId), Long.toString(tagId)});
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+    }
+
+    /** Covering-index lookup of tag IDs assigned to a single media item without joining tags. */
+    Set<Long> getTagIdsForMedia(long mediaId) {
+        Set<Long> ids = new HashSet<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT tag_id FROM media_tags WHERE media_id=?",
+                new String[]{Long.toString(mediaId)})) {
+            while (c.moveToNext()) ids.add(c.getLong(0));
+        }
+        return ids;
+    }
+
     public List<Models.Tag> getTagsForMedia(long mediaId) {
         String sql = "SELECT t.*, 0 AS cnt FROM tags t JOIN media_tags mt ON mt.tag_id=t.id " +
                 "WHERE mt.media_id=? ORDER BY t.name COLLATE NOCASE ASC";
         List<Models.Tag> out = new ArrayList<>();
-        Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(mediaId)});
-        while (c.moveToNext()) {
-            Models.Tag t = new Models.Tag();
-            t.id = c.getLong(c.getColumnIndexOrThrow("id"));
-            t.name = c.getString(c.getColumnIndexOrThrow("name"));
-            t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
-            out.add(t);
+        try (Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(mediaId)})) {
+            while (c.moveToNext()) {
+                Models.Tag t = new Models.Tag();
+                t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                t.name = c.getString(c.getColumnIndexOrThrow("name"));
+                t.color = TagColors.parse(c.getString(c.getColumnIndexOrThrow("color")));
+                out.add(t);
+            }
         }
-        c.close();
         return out;
     }
 

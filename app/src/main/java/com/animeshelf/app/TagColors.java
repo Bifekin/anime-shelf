@@ -62,7 +62,9 @@ final class TagColors {
     static boolean save(AppDatabase db, long id, int color) {
         ContentValues values = new ContentValues();
         values.put("color", hex(color == 0 ? randomColor() : color));
-        return db.getWritableDatabase().update("tags", values, "id=?", new String[]{Long.toString(id)}) == 1;
+        boolean updated = db.getWritableDatabase().update("tags", values, "id=?", new String[]{Long.toString(id)}) == 1;
+        if (updated) TagCatalogCache.invalidate();
+        return updated;
     }
 
     static void migrateGroups(SQLiteDatabase db) {

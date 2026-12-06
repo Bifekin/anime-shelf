@@ -541,7 +541,7 @@ public final class LibraryBackup {
                         ModelRecommendationArchive.restore(db);
                     if(backup.optBoolean("restoreImageSearchIndex"))ImageSearchArchive.restore(db);
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("恢复后的数据关联不完整");}
-                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);db.setTransactionSuccessful();
+                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);TagCatalogCache.invalidate();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
             }finally{db.execSQL("DETACH DATABASE restored");}
             restorePreferences(c,backup,"display");

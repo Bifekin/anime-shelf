@@ -248,6 +248,23 @@ public class InteractionEnhancementsTest {
         }
     }
 
+    private static List<TextView> visibleChips(RecyclerView recycler) {
+        List<TextView> out = new ArrayList<>();
+        for (int i = 0; i < recycler.getChildCount(); i++) {
+            View row = recycler.getChildAt(i);
+            if (row instanceof ViewGroup) {
+                ViewGroup rowGroup = (ViewGroup) row;
+                for (int j = 0; j < rowGroup.getChildCount(); j++) {
+                    View child = rowGroup.getChildAt(j);
+                    if (child instanceof TextView && child.getVisibility() == View.VISIBLE) {
+                        out.add((TextView) child);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     @Test
     public void viewerTagSheetSpaceMaximizedLayoutGroupMemoryAndContinuousAutoAdvance() throws Exception {
         long t1 = db.createTag("白发");
@@ -268,6 +285,7 @@ public class InteractionEnhancementsTest {
             settle();
             ViewerActivity viewer = host.get();
             viewer.openQuickTagSheet();
+            viewer.tagSheetForTest().awaitPendingWorkForTest();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             View overlay = viewer.findViewById(R.id.tagSheetOverlay);
@@ -310,25 +328,34 @@ public class InteractionEnhancementsTest {
             }
             assertTrue(sceneIdx >= 0 && charIdx >= 0);
             groupMenu.getMenu().performIdentifierAction(sceneIdx, 0);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(gScene, context.getSharedPreferences("display", 0)
                     .getLong(ViewerTagSheet.PREF_SELECTED_GROUP, -99));
-            ViewGroup chips = viewer.findViewById(R.id.tagSheetChips);
-            assertEquals(1, chips.getChildCount());
-            assertEquals("风景", ((TextView) chips.getChildAt(0)).getText().toString());
+            RecyclerView chips = viewer.findViewById(R.id.tagSheetChips);
+            assertNotNull("tagSheetChips should be a virtualized RecyclerView", chips);
+            List<TextView> sceneChips = visibleChips(chips);
+            assertEquals(1, sceneChips.size());
+            assertEquals("风景", sceneChips.get(0).getText().toString());
 
             // Switch to "角色特征"
             groupSelector.performClick();
             ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(charIdx, 0);
-            assertEquals(2, chips.getChildCount());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            List<TextView> charChips = visibleChips(chips);
+            assertEquals(2, charChips.size());
 
-            // Tap first chip (auto-advance OFF): compact chip with NO dot/checkmark icon, saves immediately to DB
-            TextView chip1 = (TextView) chips.getChildAt(0);
+            // Tap first chip (auto-advance OFF): compact chip with NO dot/checkmark icon,
+            // optimistic instant UI update + async single-transaction DB persistence
+            TextView chip1 = charChips.get(0);
             long chip1TagId = (Long) chip1.getTag();
             assertFalse("Unselected chip must not contain ● prefix", chip1.getText().toString().startsWith("●"));
             chip1.performClick();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertTrue(chip1.isSelected());
+            assertTrue("Optimistic chip selection must be immediate", chip1.isSelected());
             assertFalse("Selected chip must not contain ✓ prefix", chip1.getText().toString().startsWith("✓"));
+            TextView viewerTagsBar = viewer.findViewById(R.id.viewerTags);
+            assertEquals(chip1.getText().toString(), viewerTagsBar.getText().toString());
+            viewer.tagSheetForTest().awaitPendingWorkForTest();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(1, db.getTagsForMedia(day1a).size());
             assertEquals(chip1TagId, db.getTagsForMedia(day1a).get(0).id);
             assertEquals("1 / 3", counter.getText().toString());
@@ -339,7 +366,8 @@ public class InteractionEnhancementsTest {
             assertNotNull("Sheet must stay open when navigating", viewer.findViewById(R.id.tagSheetOverlay));
             assertEquals("2 / 3", counter.getText().toString());
             assertTrue(prevBtn.isEnabled());
-            assertFalse("Image 2 does not have tag yet", chip1.isSelected());
+            TextView chip1Image2 = visibleChips(chips).get(0);
+            assertFalse("Image 2 does not have tag yet", chip1Image2.isSelected());
 
             // Enable auto-advance switch (persists to shared pref with ToolsActivity)
             autoAdvance.performClick();
@@ -347,7 +375,8 @@ public class InteractionEnhancementsTest {
                     .getBoolean(ViewerTagSheet.PREF_AUTO_ADVANCE, false));
 
             // Tap chip on image 2 -> immediately saves AND auto-advances to image 3 without closing sheet!
-            chip1.performClick();
+            chip1Image2.performClick();
+            viewer.tagSheetForTest().awaitPendingWorkForTest();
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
             assertEquals(1, db.getTagsForMedia(day1b).size());
             assertNotNull("Sheet must stay open after auto-advance", viewer.findViewById(R.id.tagSheetOverlay));
@@ -365,7 +394,60 @@ public class InteractionEnhancementsTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250));
             assertNull(viewer.findViewById(R.id.tagSheetOverlay));
             assertFalse(viewer.isFinishing());
+
+            // Reopening reuses the exact same view tree (zero view re-inflation)
+            viewer.openQuickTagSheet();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            View reopenedOverlay = viewer.findViewById(R.id.tagSheetOverlay);
+            assertSame("Reopening ViewerTagSheet must reuse cached overlay view tree", overlay, reopenedOverlay);
         }
+    }
+
+    @Test
+    public void tagCatalogCacheInvalidatesAcrossAllTagAndGroupMutations() {
+        TagCatalogCache.invalidate();
+        long t1 = db.createTag("初始标签");
+        long t2 = db.createTag("常用标签");
+        TagGroups groups = new TagGroups(db);
+        long gid = groups.saveDefinition(0, "分组一", Arrays.asList(t1), 1, 0);
+
+        TagCatalogCache.Snapshot snap1 = TagCatalogCache.snapshot(db);
+        assertSame("Unchanged catalog must hit resident snapshot cache", snap1, TagCatalogCache.snapshot(db));
+        assertEquals(2, snap1.allTags.size());
+        assertEquals(1, snap1.groups.size());
+        assertEquals(1, snap1.fixedGroupTags.get(gid).size());
+
+        // Dynamic recent shortcut works via tagsLite with LIMIT
+        TagGroups.recordUse(db, t2, System.currentTimeMillis());
+        List<Models.Tag> withRecent = groups.tagsLite(gid);
+        assertEquals(2, withRecent.size());
+        assertEquals(t1, withRecent.get(0).id);
+        assertEquals(t2, withRecent.get(1).id);
+
+        // Color change invalidates cache
+        TagColors.save(db, t1, 0xff22c1dd);
+        TagCatalogCache.Snapshot snap2 = TagCatalogCache.snapshot(db);
+        assertNotSame(snap1, snap2);
+        assertEquals(0xff22c1dd, snap2.tagsById.get(t1).color);
+
+        // Rename invalidates cache
+        assertTrue(db.renameTag(t1, "改名标签"));
+        TagCatalogCache.Snapshot snap3 = TagCatalogCache.snapshot(db);
+        assertNotSame(snap2, snap3);
+        assertEquals("改名标签", snap3.tagsById.get(t1).name);
+
+        // Group membership change invalidates cache
+        groups.add(gid, t2);
+        TagCatalogCache.Snapshot snap4 = TagCatalogCache.snapshot(db);
+        assertNotSame(snap3, snap4);
+        assertEquals(2, snap4.fixedGroupTags.get(gid).size());
+
+        // Tag deletion invalidates cache
+        db.deleteTag(t2);
+        TagCatalogCache.Snapshot snap5 = TagCatalogCache.snapshot(db);
+        assertNotSame(snap4, snap5);
+        assertEquals(1, snap5.allTags.size());
+        assertEquals(1, snap5.fixedGroupTags.get(gid).size());
     }
 
     @Test
