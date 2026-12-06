@@ -15,7 +15,12 @@ public class TagBrowserUiTest {
     Context c;AppDatabase db;
     @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);}
     Object field(Object owner,String name)throws Exception{java.lang.reflect.Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(owner);}
-    void drain(){for(int i=0;i<4;i++)ActivitySmokeTest.drain();}
+    void drain(){
+        for(int i=0;i<4;i++){
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+            ActivitySmokeTest.drain();
+        }
+    }
     @Test public void groupDropdownUnderlinesSelectionAndInlineFilterReplacesTitle()throws Exception{
         String full="这是一个非常长的标签组名称";long group=new TagGroups(db).create(full);
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
@@ -138,8 +143,11 @@ public class TagBrowserUiTest {
             assertEquals(3001,browser.adapter.getCount());
             Models.Tag rare=browser.catalog.stream().filter(tag->tag.id==1842).findFirst().orElseThrow();
             assertNull(rare.coverUri);
-            View first=browser.adapter.getView(0,null,browser.grid);
-            await(TagBrowser.coverWorker);
+            TagAdapter.Holder firstHolder=browser.adapter.onCreateViewHolder(browser.grid,CategoryView.GRID);
+            browser.adapter.onBindViewHolder(firstHolder,0);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            TaskUi.drainAlbumReads();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals("content://large-tags/3000",browser.adapter.getItem(0).coverUri);
 
             var release=new java.util.concurrent.CountDownLatch(1);
@@ -149,14 +157,18 @@ public class TagBrowserUiTest {
             try{
                 browser.search.setText("tag-02999");
                 browser.search.setText("rare album %");
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
                 assertTrue(browser.filtering());
-                browser.grid.getOnItemClickListener().onItemClick(browser.grid,first,0,browser.adapter.getItemId(0));
-                assertNull(Shadows.shadowOf(host.get()).getNextStartedActivity());
+                // Non-blocking click on already-committed item succeeds without swallowing tap
+                firstHolder.container.performClick();
+                assertNotNull(Shadows.shadowOf(host.get()).getNextStartedActivity());
             }finally{release.countDown();}
             await(TagBrowser.filterWorker);
             assertOrder(browser,1842);
-            browser.adapter.getView(0,null,browser.grid);
-            await(TagBrowser.coverWorker);
+            browser.adapter.onBindViewHolder(firstHolder,0);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            TaskUi.drainAlbumReads();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals("content://large-tags/1159",rare.coverUri);
         }
     }
@@ -221,10 +233,12 @@ public class TagBrowserUiTest {
             int total=browser.adapter.getCount();
             assertEquals(182,total);
             browser.search.setText(" tag_179 ");
+            drain();
             assertEquals(1,browser.adapter.getCount());
             long other=browser.adapter.getItemId(0);
             browser.toggle(other);
             browser.search.setText("SPECIAL 100%");
+            drain();
             assertEquals(1,browser.adapter.getCount());
             assertEquals(target,browser.adapter.getItemId(0));
             assertTrue(browser.adapter.selected.contains(other));

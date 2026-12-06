@@ -65,6 +65,12 @@ final class LibrarySchema {
                 +"computed_day INTEGER NOT NULL DEFAULT 0,"
                 +"time_sensitive INTEGER NOT NULL DEFAULT 0,"
                 +"updated_at INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_stats_cache("
+                +"tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,"
+                +"media_count INTEGER NOT NULL DEFAULT 0,"
+                +"cover_uri TEXT,"
+                +"library_rev INTEGER NOT NULL DEFAULT 0,"
+                +"sort_key TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_jobs(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'SAVED',baseline_hash TEXT,file_modified INTEGER DEFAULT 0,file_size INTEGER DEFAULT 0,error TEXT,saved_at INTEGER DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_receipts(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL,expected_hash TEXT NOT NULL,target TEXT NOT NULL)");
@@ -152,7 +158,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TRIGGER lib_rev_albums_au AFTER UPDATE OF parent_id,is_smart,rule_json,cover_media_id ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
         db.execSQL("CREATE TRIGGER lib_rev_albums_ad AFTER DELETE ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
         db.execSQL("CREATE TRIGGER lib_rev_tags_ai AFTER INSERT ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_tags_au AFTER UPDATE OF name ON tags WHEN "+guard+" AND OLD.name<>NEW.name BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_au AFTER UPDATE OF name,cover_media_id ON tags WHEN "+guard+" AND (OLD.name<>NEW.name OR COALESCE(OLD.cover_media_id,0)<>COALESCE(NEW.cover_media_id,0)) BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_tags_ad AFTER DELETE ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_alias_ai AFTER INSERT ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_alias_au AFTER UPDATE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");

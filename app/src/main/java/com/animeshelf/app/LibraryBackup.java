@@ -525,6 +525,7 @@ public final class LibraryBackup {
                     if(BuildConfig.IMAGE_SEARCH)db.delete("similar_image_state",null,null);
                     db.delete("duplicate_scan_state",null,null);
                     db.delete("album_stats_cache",null,null);
+                    db.delete("tag_stats_cache",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
                     for(String table:TABLES){
                         db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);

@@ -54,7 +54,11 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(21, AppDatabase.DB_VERSION);
+            assertEquals(22, AppDatabase.DB_VERSION);
+            try (Cursor q = sql.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_stats_cache'", null)) {
+                assertTrue("Missing tag_stats_cache table", q.moveToFirst());
+            }
 
             String[] requiredIndexes = {
                     "idx_media_live_modified",
@@ -985,6 +989,175 @@ public class CommercialPerformanceGateTest {
             long catMs = (System.nanoTime() - tCat0) / 1_000_000L;
             assertEquals(tagCount, tags.size());
             assertTrue("TagCatalog.readCatalog() for 2,000 tags / 100k links exceeded 500ms: " + catMs + "ms", catMs < 500L);
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
+
+    @Test
+    public void largeTagCatalogGroupAndRealtimeSearchMeetCommercialSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            final int mediaCount = 50_000;
+            final int tagCount = 3_000;
+            final int aliasCount = 1_500;
+            final int groupCount = 30;
+            final long targetGroupId = 1L;
+
+            sql.beginTransaction();
+            try {
+                sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + mediaCount + ") "
+                        + "INSERT INTO media(id,uri,name,sort_name,extension,folder_key,relative_path,volume,size,date_added,date_modified,date_taken,effective_time,rating,favorite,deleted,excluded,offline) "
+                        + "SELECT i,'content://v5/'||i,'img_'||i||'.png',printf('img_%06d.png',i),'png',"
+                        + "'Pictures/S'||(i%50),'Pictures/S'||(i%50)||'/','primary',"
+                        + "100000+(i%50000),1700000000+i,1700000000+i,1700000000+i,1700000000+i,i%6,i%10=0,0,0,0 FROM seq");
+
+                // 3,000 tags including exact/prefix/contains targets for "blue" / "blue_"
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + tagCount + ") "
+                        + "INSERT INTO tags(id,name,color,created_at) "
+                        + "SELECT i, CASE "
+                        + "WHEN i=1 THEN 'mega_tag_1' "
+                        + "WHEN i=2 THEN 'mega_tag_2' "
+                        + "WHEN i=3 THEN 'mega_tag_3' "
+                        + "WHEN i=100 THEN 'blue' "
+                        + "WHEN i=101 THEN 'blue_hair' "
+                        + "WHEN i=102 THEN 'blue_eyes' "
+                        + "WHEN i=103 THEN 'dark_blue_sky' "
+                        + "WHEN i=104 THEN 'sky_blue' "
+                        + "ELSE printf('tag_%05d',i) END, '#5EAFE8', 1700000000+i FROM seq");
+
+                // 1,500 aliases
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + aliasCount + ") "
+                        + "INSERT INTO tag_aliases(alias,tag_id) "
+                        + "SELECT CASE WHEN i=10 THEN 'blue_alias_exact' ELSE printf('alias_blue_%04d',i) END, "
+                        + "((i*2)%3000)+1 FROM seq");
+
+                // 30 tag groups, group 1 has 50 tags (ids 201..250)
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + groupCount + ") "
+                        + "INSERT INTO tag_groups(id,name) SELECT i,printf('Group_%02d',i) FROM seq");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<49) "
+                        + "INSERT INTO tag_group_items(group_id,tag_id) SELECT 1, 201+i FROM seq");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<" + groupCount + ") "
+                        + "INSERT INTO tag_group_items(group_id,tag_id) SELECT i, 300+i FROM seq");
+
+                // 3 mega-tags with 11,000 media each (= 33,000 links) + ~67,000 links across all 3,000 tags (~100k total)
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<11000) "
+                        + "INSERT OR IGNORE INTO media_tags(media_id,tag_id) SELECT i*4, 1 FROM seq");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<11000) "
+                        + "INSERT OR IGNORE INTO media_tags(media_id,tag_id) SELECT i*4+1, 2 FROM seq");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<11000) "
+                        + "INSERT OR IGNORE INTO media_tags(media_id,tag_id) SELECT i*4+2, 3 FROM seq");
+                sql.execSQL("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<67000) "
+                        + "INSERT OR IGNORE INTO media_tags(media_id,tag_id) "
+                        + "SELECT ((i*7)%50000)+1, ((i-1)%2997)+4 FROM seq");
+
+                sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+                TagSearchIndex.bumpRevision(sql);
+                LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+            TagCatalogCache.invalidate();
+            TagSearchIndex.invalidate();
+
+            // Pre-warm catalog snapshot & Robolectric classloading once (not part of cold group CTE test)
+            TagCatalogCache.Snapshot tagSnap = TagCatalogCache.snapshot(db);
+            TagCatalog.coverSortKey(db);
+            TagColors.parse("#5EAFE8");
+
+            // SLA 2: Cold cache switch to 50-tag group (CTE filter pushdown) < 20ms
+            long tGroup0 = System.nanoTime();
+            List<Models.Tag> groupTags = TagCatalog.readCatalog(db, targetGroupId, false);
+            long groupMs = (System.nanoTime() - tGroup0) / 1_000_000L;
+            assertEquals(50, groupTags.size());
+            assertTrue("Cold 50-tag group CTE pushdown exceeded 20ms: " + groupMs + "ms", groupMs < 20L);
+
+            // Warm full 3,000-tag stats cache, then resolve first-screen 16 covers (including mega-tags 1,2,3)
+            List<Models.Tag> coldAll = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+            assertEquals(tagCount, coldAll.size());
+
+            List<Long> first16 = new ArrayList<>(16);
+            first16.add(1L);
+            first16.add(2L);
+            first16.add(3L);
+            for (long id = 4L; id <= 16L; id++) first16.add(id);
+
+            // SLA 3: Batch resolve 16 visible tag covers (incl. 11,000-media mega-tags) < 150ms
+            long tCover0 = System.nanoTime();
+            Map<Long, String> covers = TagCatalog.resolveCoversBatch(db, first16);
+            long coverMs = (System.nanoTime() - tCover0) / 1_000_000L;
+            assertEquals(16, covers.size());
+            assertEquals("content://v5/44000", covers.get(1L));
+            assertEquals("content://v5/44001", covers.get(2L));
+            assertEquals("content://v5/44002", covers.get(3L));
+            assertTrue("Batch resolve 16 tag covers (with mega-tags) exceeded 150ms: " + coverMs + "ms",
+                    coverMs < 150L);
+
+            // Verify EXPLAIN QUERY PLAN for mega-tag fast cover path has NO TEMP B-TREE
+            LibraryQuery defaultOrder = new LibraryQuery();
+            DisplayOptions.readOrder(db.displayPreferences(), defaultOrder);
+            assertTrue(TagCatalog.canUseIndexCoverFastPath(defaultOrder));
+            String megaSql = TagCatalog.megaTagCoverSql(defaultOrder);
+            StringBuilder megaPlan = new StringBuilder();
+            try (Cursor c = sql.rawQuery("EXPLAIN QUERY PLAN " + megaSql, new String[]{"1"})) {
+                while (c.moveToNext()) megaPlan.append(c.getString(c.getColumnCount() - 1)).append('\n');
+            }
+            assertFalse("Mega-tag fast cover path must not use TEMP B-TREE:\n" + megaPlan,
+                    megaPlan.toString().toUpperCase(Locale.ROOT).contains("TEMP B-TREE"));
+
+            // SLA 1: Warm cache hit for all 3,000 tags (with counts & cached covers) < 40ms
+            // Flush write-behind buffer first so SLA 1 genuinely measures SQLite tag_stats_cache read.
+            TagCatalog.flushPendingCacheWrites();
+            long tWarm0 = System.nanoTime();
+            TagCatalog.CatalogResult warm = TagCatalog.readCatalogFast(db, TagGroups.ALL, false, tagSnap, false);
+            long warmMs = (System.nanoTime() - tWarm0) / 1_000_000L;
+            assertFalse("Warm cache read must not be stale", warm.stale);
+            assertEquals(tagCount, warm.rows.size());
+            assertTrue("Warm 3,000-tag catalog read exceeded 40ms: " + warmMs + "ms", warmMs < 40L);
+
+            // SLA 4: 5 consecutive incremental prefix searches ("b"->"bl"->"blu"->"blue"->"blue_"), 0 SQL hot path, < 12ms each
+            TagSearchIndex.Snapshot searchSnap = TagSearchIndex.snapshot(sql);
+            assertSame("Zero-SQL peekIfValid must return resident snapshot", searchSnap, TagSearchIndex.peekIfValid(sql));
+            String[] queries = {"b", "bl", "blu", "blue", "blue_"};
+            TagSearchIndex.SearchResult prev = null;
+            for (String q : queries) {
+                long tSearch0 = System.nanoTime();
+                TagSearchIndex.SearchResult res = TagSearchIndex.search(searchSnap, q, prev);
+                long searchMs = (System.nanoTime() - tSearch0) / 1_000_000L;
+                assertTrue("Incremental search '" + q + "' exceeded 12ms: " + searchMs + "ms", searchMs < 12L);
+                assertTrue("Expected hits for '" + q + "'", res.size() > 0);
+                if ("blue".equals(q)) {
+                    assertEquals("Exact match 'blue' must have RANK_EXACT",
+                            TagSearchIndex.RANK_EXACT, res.rankOf(100L));
+                    assertEquals("Prefix match 'blue_hair' must have RANK_PREFIX",
+                            TagSearchIndex.RANK_PREFIX, res.rankOf(101L));
+                    assertEquals("Substring match 'dark_blue_sky' must have RANK_CONTAINS",
+                            TagSearchIndex.RANK_CONTAINS, res.rankOf(103L));
+                }
+                prev = res;
+            }
+
+            // SLA 5: TagGroupEditor load 3,000 tags + single chip toggle < 20ms
+            try (var host = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
+                android.app.Activity activity = host.get();
+                Ui.prepare(activity);
+                long tLoad0 = System.nanoTime();
+                TagGroupEditor.Data data = new TagGroupEditor.Data(db, targetGroupId);
+                long loadMs = (System.nanoTime() - tLoad0) / 1_000_000L;
+                assertEquals(tagCount, data.tags.size());
+                assertEquals(50, data.selected.size());
+                assertTrue("TagGroupEditor.Data load for 3,000 tags exceeded 20ms: " + loadMs + "ms", loadMs < 20L);
+
+                TagGroupEditor editor = new TagGroupEditor(activity, targetGroupId, data, id -> {});
+                long tToggle0 = System.nanoTime();
+                editor.toggleChip(100L);
+                long toggleMs = (System.nanoTime() - tToggle0) / 1_000_000L;
+                assertTrue(editor.selected.contains(100L));
+                assertTrue("TagGroupEditor single chip toggle exceeded 20ms: " + toggleMs + "ms", toggleMs < 20L);
+            }
         } finally {
             closeCleanDatabase(db);
         }

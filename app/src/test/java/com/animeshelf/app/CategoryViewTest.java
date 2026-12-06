@@ -88,24 +88,31 @@ public class CategoryViewTest {
 
     @Test public void sharedCardCaptionsScaleWithGridDensityAndTagListShowsGroups(){
         Context context=RuntimeEnvironment.getApplication();
-        GridView grid=new GridView(context);
+        androidx.recyclerview.widget.RecyclerView grid=new androidx.recyclerview.widget.RecyclerView(context);
+        androidx.recyclerview.widget.GridLayoutManager lm=new androidx.recyclerview.widget.GridLayoutManager(context,2);
+        grid.setLayoutManager(lm);
         TagAdapter adapter=new TagAdapter(context);
         Models.Tag tag=new Models.Tag();
         tag.name="标签";
         tag.groupNames="角色组";
         adapter.setItems(java.util.Collections.singletonList(tag));
         grid.setAdapter(adapter);
-        grid.setNumColumns(2);
+        adapter.presentation(CategoryView.GRID,2);
         GalleryInteractionTest.layout(grid,320,700);
-        View tile=adapter.getView(0,null,grid);
+        TagAdapter.Holder vh=adapter.onCreateViewHolder(grid,CategoryView.GRID);
+        adapter.onBindViewHolder(vh,0);
+        View tile=vh.card;
         CoverCards.Holder holder=(CoverCards.Holder)tile.getTag();
         float large=holder.name.getTextSize();
-        grid.setNumColumns(4);
+        lm.setSpanCount(4);
+        adapter.presentation(CategoryView.GRID,4);
         GalleryInteractionTest.layout(grid,320,700);
-        assertSame(tile,adapter.getView(0,tile,grid));
+        adapter.onBindViewHolder(vh,0);
+        assertSame(tile,vh.card);
         assertTrue(large>holder.name.getTextSize());
-        adapter.presentation(CategoryView.LIST);
-        CoverCards.Holder list=(CoverCards.Holder)adapter.getView(0,tile,grid).getTag();
+        adapter.presentation(CategoryView.LIST,1);
+        adapter.onBindViewHolder(vh,0);
+        CoverCards.Holder list=(CoverCards.Holder)vh.card.getTag();
         assertEquals("角色组",list.extra.getText().toString());
         assertEquals(View.VISIBLE,list.extra.getVisibility());
         assertEquals(16,list.name.getTextSize(),0.01);

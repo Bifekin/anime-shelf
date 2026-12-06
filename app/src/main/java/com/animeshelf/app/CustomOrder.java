@@ -61,6 +61,7 @@ final class CustomOrder {
                     }
                 }
             }
+            LibrarySchema.bumpLibraryRevision(sql);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }

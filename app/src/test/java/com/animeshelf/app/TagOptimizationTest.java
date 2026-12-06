@@ -1,0 +1,304 @@
+package com.animeshelf.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Looper;
+import java.time.Duration;
+import java.util.*;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+import static org.junit.Assert.*;
+
+/**
+ * Targeted tests for v5 tag catalog optimization: DB v21->v22 migration, tag_stats_cache consistency,
+ * CTE pushdown equivalence, TagSearchIndex zero-SQL hot path + relevance ranking, and TagGroupEditor O(1) toggle.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 34})
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class TagOptimizationTest {
+    private Context ctx;
+    private AppDatabase db;
+
+    @Before
+    public void setUp() throws Exception {
+        ctx = RuntimeEnvironment.getApplication();
+        resetDbSingleton();
+        ctx.deleteDatabase("anime_shelf.db");
+        TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        if (db != null) db.close();
+        resetDbSingleton();
+        TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
+    }
+
+    private void resetDbSingleton() throws Exception {
+        java.lang.reflect.Field field = AppDatabase.class.getDeclaredField("INSTANCE");
+        field.setAccessible(true);
+        AppDatabase old = (AppDatabase) field.get(null);
+        if (old != null) old.close();
+        field.set(null, null);
+    }
+
+    private long seedMedia(String name, long modified) {
+        Models.MediaItem m = new Models.MediaItem();
+        m.name = name;
+        m.uri = "content://tag-opt/" + name;
+        m.dateModified = modified;
+        m.dateTaken = modified;
+        return db.upsertMedia(m);
+    }
+
+    @Test
+    public void upgradeFromV21ToV22CreatesTagStatsCacheAndMaintainsForeignKeys() throws Exception {
+        // Create current DB, drop tag_stats_cache, downgrade version to 21, reopen -> upgrades to 22
+        db = AppDatabase.get(ctx);
+        long tag = db.createTag("迁移标签");
+        long media = seedMedia("m1.png", 1000L);
+        db.addTagToMedia(media, tag, "MANUAL", 1.0);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        sql.execSQL("DROP TABLE IF EXISTS tag_stats_cache");
+        sql.setVersion(21);
+        db.close();
+        resetDbSingleton();
+
+        db = AppDatabase.get(ctx);
+        sql = db.getWritableDatabase();
+        assertEquals(22, sql.getVersion());
+
+        try (Cursor c = sql.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_stats_cache'", null)) {
+            assertTrue("tag_stats_cache must exist after v21->v22 upgrade", c.moveToFirst());
+        }
+        try (Cursor fk = sql.rawQuery("PRAGMA foreign_key_check", null)) {
+            assertFalse("Foreign key check must pass after v21->v22 upgrade", fk.moveToFirst());
+        }
+
+        List<Models.Tag> rows = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals(1, rows.size());
+        assertEquals(tag, rows.get(0).id);
+        assertEquals(1, rows.get(0).count);
+
+        // Cascade delete removes tag_stats_cache row
+        db.deleteTag(tag);
+        try (Cursor c = sql.rawQuery("SELECT COUNT(*) FROM tag_stats_cache WHERE tag_id=?",
+                new String[]{Long.toString(tag)})) {
+            assertTrue(c.moveToFirst());
+            assertEquals(0, c.getInt(0));
+        }
+    }
+
+    @Test
+    public void tagStatsCacheStaysConsistentAcrossMediaTagAndCoverMutations() {
+        db = AppDatabase.get(ctx);
+        long tagA = db.createTag("角色A");
+        long tagB = db.createTag("角色B");
+        long m1 = seedMedia("a1.png", 1000L);
+        long m2 = seedMedia("a2.png", 2000L);
+        db.addTagToMedia(m1, tagA, "MANUAL", 1.0);
+        db.addTagToMedia(m2, tagA, "MANUAL", 1.0);
+        db.addTagToMedia(m1, tagB, "MANUAL", 1.0);
+
+        // Cold load + resolve covers -> warms tag_stats_cache
+        List<Models.Tag> initial = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals(2, initial.size());
+        Map<Long, String> covers = TagCatalog.resolveCoversBatch(db, Arrays.asList(tagA, tagB));
+        assertEquals("content://tag-opt/a2.png", covers.get(tagA));
+        assertEquals("content://tag-opt/a1.png", covers.get(tagB));
+
+        // Warm read returns cached covers without recomputing
+        TagCatalog.CatalogResult warm = TagCatalog.readCatalogFast(
+                db, TagGroups.ALL, false, TagCatalogCache.snapshot(db), false);
+        assertFalse(warm.stale);
+        Map<Long, Models.Tag> byId = new HashMap<>();
+        for (Models.Tag t : warm.rows) byId.put(t.id, t);
+        assertEquals(2, byId.get(tagA).count);
+        assertEquals("content://tag-opt/a2.png", byId.get(tagA).coverUri);
+
+        // 1. Soft-delete m2 -> count drops to 1 and cover updates to a1.png
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{m2});
+        TagCatalog.CatalogResult swr = TagCatalog.readCatalogFast(
+                db, TagGroups.ALL, false, TagCatalogCache.snapshot(db), true);
+        assertTrue("SWR read must detect stale library_rev after soft-delete", swr.stale);
+        List<Models.Tag> afterDelete = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        byId.clear();
+        for (Models.Tag t : afterDelete) byId.put(t.id, t);
+        assertEquals(1, byId.get(tagA).count);
+        assertNull("Stale cover must be cleared when library_rev changes", byId.get(tagA).coverUri);
+        assertEquals("content://tag-opt/a1.png",
+                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+
+        // 2. Restore m2 -> count returns to 2 and cover returns to a2.png
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?", new Object[]{m2});
+        List<Models.Tag> afterRestore = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        byId.clear();
+        for (Models.Tag t : afterRestore) byId.put(t.id, t);
+        assertEquals(2, byId.get(tagA).count);
+        assertEquals("content://tag-opt/a2.png",
+                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+
+        // 3. Manual cover override -> cache invalidates and returns manual cover a1.png
+        TagCatalog.cover(db, tagA, m1);
+        assertEquals("content://tag-opt/a1.png",
+                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+
+        // 4. resetCovers -> reverts to default a2.png
+        TagCatalog.resetCovers(db, Collections.singletonList(tagA));
+        assertEquals("content://tag-opt/a2.png",
+                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+
+        // 5. Remove tagB from m1 -> tagB drops from catalog (count = 0)
+        db.removeTagFromMedia(m1, tagB);
+        List<Models.Tag> afterUntag = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals(1, afterUntag.size());
+        assertEquals(tagA, afterUntag.get(0).id);
+    }
+
+    @Test
+    public void ctePushdownMatchesAllGroupAndUngroupedScopesAndCategoryOrderUsesCache() {
+        db = AppDatabase.get(ctx);
+        TagGroups groups = new TagGroups(db);
+        long g1 = groups.create("作品");
+        long t1 = db.createTag("组内甲");
+        long t2 = db.createTag("组内乙");
+        long t3 = db.createTag("未分组丙");
+        groups.setMembers(g1, Arrays.asList(t1, t2));
+        long m1 = seedMedia("g1.png", 1000L);
+        db.addTagToMedia(m1, t1, "MANUAL", 1.0);
+        db.addTagToMedia(m1, t2, "MANUAL", 1.0);
+        db.addTagToMedia(m1, t3, "MANUAL", 1.0);
+
+        List<Models.Tag> inGroup = TagCatalog.readCatalog(db, g1, false);
+        assertEquals(2, inGroup.size());
+        Set<Long> inGroupIds = new HashSet<>();
+        for (Models.Tag t : inGroup) {
+            inGroupIds.add(t.id);
+            assertEquals("作品", t.groupNames);
+        }
+        assertEquals(new HashSet<>(Arrays.asList(t1, t2)), inGroupIds);
+
+        List<Models.Tag> ungrouped = TagCatalog.readCatalog(db, TagGroups.UNGROUPED, false);
+        assertEquals(1, ungrouped.size());
+        assertEquals(t3, ungrouped.get(0).id);
+        assertNull(ungrouped.get(0).groupNames);
+
+        // CategoryOrderEditor.load loads tags without running synchronous cover subqueries
+        Map<Long, Models.MediaItem> covers = new HashMap<>();
+        Map<Long, String> keys = new HashMap<>();
+        List<Long> defaults = new ArrayList<>();
+        List<Long> order = CategoryOrderEditor.load(db, "tag", g1, covers, keys, defaults);
+        assertEquals(2, order.size());
+        assertEquals("", covers.get(t1).uri);
+        // Once cover is cached, CategoryOrderEditor picks it up from tag_stats_cache
+        TagCatalog.resolveCoversBatch(db, Collections.singletonList(t1));
+        covers.clear(); keys.clear(); defaults.clear();
+        CategoryOrderEditor.load(db, "tag", g1, covers, keys, defaults);
+        assertEquals("content://tag-opt/g1.png", covers.get(t1).uri);
+    }
+
+    @Test
+    public void tagSearchIndexIncrementalNarrowingAndRelevanceRanking() {
+        db = AppDatabase.get(ctx);
+        long exact = db.createTag("blue");
+        long prefix = db.createTag("blue_hair");
+        long contains = db.createTag("sky_blue_dress");
+        long aliasHit = db.createTag("蓝发");
+        db.getWritableDatabase().execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('blue_alias',?)",
+                new Object[]{aliasHit});
+        TagSearchIndex.bumpRevision(db.getWritableDatabase());
+
+        SQLiteDatabase sql = db.getReadableDatabase();
+        TagSearchIndex.Snapshot snap = TagSearchIndex.snapshot(sql);
+        assertSame(snap, TagSearchIndex.peekIfValid(sql));
+
+        TagSearchIndex.SearchResult r1 = TagSearchIndex.search(snap, "b", null);
+        TagSearchIndex.SearchResult r2 = TagSearchIndex.search(snap, "bl", r1);
+        TagSearchIndex.SearchResult r3 = TagSearchIndex.search(snap, "blue", r2);
+        assertEquals(4, r3.size());
+        assertEquals(TagSearchIndex.RANK_EXACT, r3.rankOf(exact));
+        assertEquals(TagSearchIndex.RANK_PREFIX, r3.rankOf(prefix));
+        assertEquals(TagSearchIndex.RANK_PREFIX, r3.rankOf(aliasHit));
+        assertEquals(TagSearchIndex.RANK_CONTAINS, r3.rankOf(contains));
+
+        TagSearchIndex.SearchResult r4 = TagSearchIndex.search(snap, "blue_", r3);
+        assertEquals(3, r4.size());
+        assertFalse(r4.contains(exact));
+        assertTrue(r4.contains(prefix));
+        assertTrue(r4.contains(contains));
+        assertTrue(r4.contains(aliasHit));
+
+        // Invalidating in-process drops peekIfValid immediately
+        TagSearchIndex.invalidate();
+        assertNull(TagSearchIndex.peekIfValid(sql));
+    }
+
+    @Test
+    public void tagGroupEditorSearchesRealtimeAndTogglesWithoutRemeasuring() {
+        db = AppDatabase.get(ctx);
+        TagGroups groups = new TagGroups(db);
+        long g = groups.create("测试组");
+        long exact = db.createTag("miku");
+        long prefix = db.createTag("miku_append");
+        long other = db.createTag("sakura");
+        groups.setMembers(g, Collections.singletonList(exact));
+
+        try (var host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            Ui.prepare(a);
+            TagGroupEditor editor = new TagGroupEditor(a, g, new TagGroupEditor.Data(db, g), id -> {});
+            assertEquals(Collections.singleton(exact), editor.selected);
+
+            // Toggle chip updates cached row and selection count in O(1)
+            editor.toggleChip(prefix);
+            assertTrue(editor.selected.contains(prefix));
+            assertEquals("固定标签：2", editor.count.getText().toString());
+            boolean foundSelectedPrefix = false;
+            for (TagChipAdapter.Row row : editor.adapter.rows) {
+                if (row.header != null) continue;
+                for (TagChipAdapter.Chip c : row.chips) {
+                    if (c.id == prefix) {
+                        assertEquals(TagDraft.ALL, c.state);
+                        foundSelectedPrefix = true;
+                    }
+                }
+            }
+            assertTrue(foundSelectedPrefix);
+
+            // Real-time search filters down to miku / miku_append with exact first
+            editor.search.setText("miku");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
+            List<Long> visibleIds = new ArrayList<>();
+            for (TagChipAdapter.Row row : editor.adapter.rows) {
+                if (row.header != null) continue;
+                for (TagChipAdapter.Chip c : row.chips) visibleIds.add(c.id);
+            }
+            assertEquals(Arrays.asList(exact, prefix), visibleIds);
+            assertFalse(visibleIds.contains(other));
+
+            // Clearing search immediately restores full list
+            editor.search.setText("");
+            visibleIds.clear();
+            for (TagChipAdapter.Row row : editor.adapter.rows) {
+                if (row.header != null) continue;
+                for (TagChipAdapter.Chip c : row.chips) visibleIds.add(c.id);
+            }
+            assertEquals(3, visibleIds.size());
+        }
+    }
+}

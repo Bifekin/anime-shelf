@@ -80,7 +80,7 @@ public class AlbumOptimizationTest {
 
         db = AppDatabase.get(ctx);
         SQLiteDatabase sql = db.getWritableDatabase();
-        assertEquals(21, sql.getVersion());
+        assertEquals(AppDatabase.DB_VERSION, sql.getVersion());
 
         try (Cursor fk = sql.rawQuery("PRAGMA foreign_key_check", null)) {
             assertFalse("Foreign key check must be clean after v20->v21 migration", fk.moveToFirst());

@@ -74,6 +74,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
     private Bitmap ghostBitmap;
     private int animationGeneration;
     private final Set<Long> inflightPrefetch=new HashSet<>();
+    private final Set<Long> requestedTagCovers=new HashSet<>();
     private final ExecutorService prefetchExecutor=Executors.newSingleThreadExecutor();
     private volatile boolean destroyed;
     private final Runnable edgeScroll=new Runnable(){
@@ -106,6 +107,8 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
             Models.MediaItem item=category.isEmpty()?mediaCache.get(id):categoryMedia.get(id);
             if(item==null&&category.isEmpty()&&!busy){
                 prefetchAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
+            }else if("tag".equals(category)&&item!=null&&item.uri.isEmpty()&&!busy){
+                prefetchTagCoversAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
             }
             FrameLayout tile=(FrameLayout)recycled;
             if(tile==null){
@@ -223,13 +226,15 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         grid.setOnItemClickListener((parent,view,position,id)->toggle(id));
         grid.setOnScrollListener(new AbsListView.OnScrollListener(){
             @Override public void onScrollStateChanged(AbsListView view,int scrollState){
-                if(scrollState==SCROLL_STATE_IDLE&&!busy&&category.isEmpty()&&!visible.isEmpty()){
-                    prefetchAround(view.getFirstVisiblePosition(),view.getChildCount());
+                if(scrollState==SCROLL_STATE_IDLE&&!busy&&!visible.isEmpty()){
+                    if(category.isEmpty())prefetchAround(view.getFirstVisiblePosition(),view.getChildCount());
+                    else if("tag".equals(category))prefetchTagCoversAround(view.getFirstVisiblePosition(),view.getChildCount());
                 }
             }
             @Override public void onScroll(AbsListView view,int firstVisibleItem,int visibleItemCount,int totalItemCount){
-                if(!busy&&category.isEmpty()&&visibleItemCount>0&&!visible.isEmpty()){
-                    prefetchAround(firstVisibleItem,visibleItemCount);
+                if(!busy&&visibleItemCount>0&&!visible.isEmpty()){
+                    if(category.isEmpty())prefetchAround(firstVisibleItem,visibleItemCount);
+                    else if("tag".equals(category))prefetchTagCoversAround(firstVisibleItem,visibleItemCount);
                 }
             }
         });
@@ -323,7 +328,49 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         int targetPos=toTop?0:Math.max(0,visible.size()-1);
         grid.setSelection(targetPos);
         if(category.isEmpty())prefetchAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
+        else if("tag".equals(category))prefetchTagCoversAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
         Ui.toast(this,"已将 "+moved.size()+" 项移到"+(toTop?"最前":"最后"));
+    }
+
+    private void prefetchTagCoversAround(int firstVisible,int visibleCount){
+        if(destroyed||busy||!"tag".equals(category)||visible.isEmpty())return;
+        int total=visible.size();
+        int count=Math.max(visibleCount,grid.getNumColumns()*4);
+        int from=Math.max(0,firstVisible-8);
+        int to=Math.min(total,firstVisible+count+16);
+        List<Long> missing=new ArrayList<>(TagCatalog.COVER_BATCH_SIZE);
+        for(int i=from;i<to&&missing.size()<TagCatalog.COVER_BATCH_SIZE;i++){
+            long id=visible.get(i);
+            Models.MediaItem item=categoryMedia.get(id);
+            if(item!=null&&item.uri.isEmpty()&&requestedTagCovers.add(id)){
+                missing.add(id);
+            }
+        }
+        if(missing.isEmpty())return;
+        prefetchExecutor.execute(()->{
+            Map<Long,String> loaded;
+            try{
+                loaded=TagCatalog.resolveCoversBatch(AppDatabase.get(this),missing);
+            }catch(Exception ignored){
+                loaded=Collections.emptyMap();
+            }
+            Map<Long,String> finalLoaded=loaded;
+            runOnUiThread(()->{
+                if(destroyed||isDestroyed()||isFinishing()||finalLoaded.isEmpty())return;
+                for(Map.Entry<Long,String> entry:finalLoaded.entrySet()){
+                    Models.MediaItem item=categoryMedia.get(entry.getKey());
+                    if(item!=null&&entry.getValue()!=null)item.uri=entry.getValue();
+                }
+                if(!dragging){
+                    int first=grid.getFirstVisiblePosition(),last=grid.getLastVisiblePosition();
+                    boolean touchesViewport=false;
+                    for(int i=Math.max(0,first);i<=last&&i<visible.size();i++){
+                        if(finalLoaded.containsKey(visible.get(i))){touchesViewport=true;break;}
+                    }
+                    if(touchesViewport)adapter.notifyDataSetChanged();
+                }
+            });
+        });
     }
 
     private void prefetchAround(int firstVisible,int visibleCount){
@@ -419,6 +466,9 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                     categoryMedia.clear();categoryMedia.putAll(found);
                 }
                 draft=ready;busy=false;refresh(0,null,Collections.emptySet());status();
+                if("tag".equals(category)&&!visible.isEmpty()){
+                    prefetchTagCoversAround(0,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
+                }
             });
         }catch(Exception error){runOnUiThread(()->{if(destroyed||isDestroyed())return;Ui.toast(this,SidecarManager.message(error));finish();});}
     }

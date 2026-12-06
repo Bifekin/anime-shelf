@@ -80,6 +80,17 @@ public final class CoverCards {
         h.detail.setVisibility(listDetail.isEmpty()?View.GONE:View.VISIBLE);
         card.setContentDescription(name+"，"+album.count+(detail.isEmpty()?"":"，"+detail));
     }
+    static void updateTagCount(Context c,View card,int mode,Models.Tag tag){
+        Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;
+        if(h==null)return;
+        ((Caption)h.name).bind(tag.name," "+tag.count);
+        if(mode==CategoryView.LIST){
+            String groups=tag.groupNames==null||tag.groupNames.isEmpty()?"未分组":tag.groupNames;
+            card.setContentDescription(tag.name+"，"+tag.count+"，"+groups);
+        }else{
+            card.setContentDescription(tag.name+"，"+tag.count);
+        }
+    }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
         int cols=parentColumns(parent,3);
         View card=bind(c,recycled,parent,mode,name,detail,uri,cols);

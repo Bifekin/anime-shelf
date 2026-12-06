@@ -211,7 +211,7 @@ public class ActivitySmokeTest {
     }
     static void drain(){
         try{
-            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TaskUi.interactionWorker,TaskUi.presentationWorker))
+            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TaskUi.interactionWorker,TaskUi.presentationWorker,TagBrowser.filterWorker))
                 executor.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             TaskUi.drainAlbumReads();
@@ -235,7 +235,7 @@ public class ActivitySmokeTest {
         if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++){View found=text(((ViewGroup)root).getChildAt(i),value);if(found!=null)return found;}return null;
     }
     static TagAdapter tagAdapter(View root){
-        if(root instanceof AbsListView&&((AbsListView)root).getAdapter() instanceof TagAdapter)return (TagAdapter)((AbsListView)root).getAdapter();
+        if(root instanceof androidx.recyclerview.widget.RecyclerView&&((androidx.recyclerview.widget.RecyclerView)root).getAdapter() instanceof TagAdapter)return (TagAdapter)((androidx.recyclerview.widget.RecyclerView)root).getAdapter();
         if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++){TagAdapter found=tagAdapter(((ViewGroup)root).getChildAt(i));if(found!=null)return found;}return null;
     }
     private void seedVisibleTags(AppDatabase db,long a,long b){
@@ -265,7 +265,7 @@ public class ActivitySmokeTest {
         Context c=RuntimeEnvironment.getApplication();AppDatabase db=AppDatabase.get(c);long a=db.createTag("角色甲"),b=db.createTag("作品乙");seedVisibleTags(db,a,b);android.os.Bundle saved=new android.os.Bundle();java.lang.reflect.Field field=MainActivity.class.getDeclaredField("tagBrowser");field.setAccessible(true);
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);drain();TagBrowser browser=(TagBrowser)field.get(main.get());int position=0;for(int i=0;i<browser.adapter.getCount();i++)if(browser.adapter.getItem(i).id==a)position=i;
-            assertTrue(browser.grid.getOnItemLongClickListener().onItemLongClick(browser.grid,null,position,a));assertTrue(browser.isSelecting());assertTrue(browser.adapter.selected.contains(a));browser.toggle(0);assertFalse(browser.adapter.selected.contains(0L));
+            assertTrue(browser.adapter.onLongClick.test(browser.adapter.getItem(position)));assertTrue(browser.isSelecting());assertTrue(browser.adapter.selected.contains(a));browser.toggle(0);assertFalse(browser.adapter.selected.contains(0L));
             browser.toggleSearch();assertEquals(View.GONE,browser.search.getVisibility());browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("2/2",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
@@ -274,8 +274,8 @@ public class ActivitySmokeTest {
     }
     @Test public void tagSelectionOverlayNeverClearsTheDisplayedCoverAndRecyclesAllLayouts(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
-            TagAdapter adapter=new TagAdapter(host.get());Models.Tag tag=new Models.Tag();tag.id=1;tag.name="角色";Models.Tag untagged=new Models.Tag();untagged.name="无标签";adapter.setItems(java.util.Arrays.asList(tag,untagged));GridView grid=new GridView(host.get());
-            for(int mode=0;mode<3;mode++){adapter.presentation(mode);View card=adapter.getView(0,null,grid);CoverCards.Holder holder=(CoverCards.Holder)card.getTag();android.graphics.drawable.ColorDrawable image=new android.graphics.drawable.ColorDrawable(0xff123456);holder.image.setImageDrawable(image);adapter.selecting=true;adapter.selected.add(1L);adapter.selection(card);assertSame(image,holder.image.getDrawable());assertTrue(card.getForeground() instanceof AlbumSelection.Mark);adapter.selected.clear();adapter.selection(card);assertSame(image,holder.image.getDrawable());assertNull(card.getForeground());View recycled=adapter.getView(1,card,grid);assertSame(card,recycled);assertNull(card.getForeground());assertFalse(card.isActivated());}
+            TagAdapter adapter=new TagAdapter(host.get());Models.Tag tag=new Models.Tag();tag.id=1;tag.name="角色";Models.Tag untagged=new Models.Tag();untagged.name="无标签";adapter.setItems(java.util.Arrays.asList(tag,untagged));androidx.recyclerview.widget.RecyclerView grid=new androidx.recyclerview.widget.RecyclerView(host.get());grid.setLayoutManager(new androidx.recyclerview.widget.GridLayoutManager(host.get(),2));
+            for(int mode=0;mode<3;mode++){adapter.presentation(mode,mode==CategoryView.GRID?2:1);TagAdapter.Holder vh=adapter.onCreateViewHolder(grid,mode);adapter.onBindViewHolder(vh,0);View card=vh.card;CoverCards.Holder holder=(CoverCards.Holder)card.getTag();android.graphics.drawable.ColorDrawable image=new android.graphics.drawable.ColorDrawable(0xff123456);holder.image.setImageDrawable(image);adapter.selecting=true;adapter.selected.add(1L);adapter.onBindViewHolder(vh,0,java.util.Collections.singletonList(TagAdapter.PAYLOAD_SELECTION));assertSame(image,holder.image.getDrawable());assertTrue(card.getForeground() instanceof AlbumSelection.Mark);adapter.selected.clear();adapter.onBindViewHolder(vh,0,java.util.Collections.singletonList(TagAdapter.PAYLOAD_SELECTION));assertSame(image,holder.image.getDrawable());assertNull(card.getForeground());adapter.onBindViewHolder(vh,1);assertSame(card,vh.card);assertNull(card.getForeground());assertFalse(card.isActivated());}
         }
     }
 }

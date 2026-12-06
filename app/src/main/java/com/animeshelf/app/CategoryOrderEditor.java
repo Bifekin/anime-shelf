@@ -26,7 +26,7 @@ final class CategoryOrderEditor {
                            Map<Long,String> keys,List<Long> defaults){
         List<Long> initial=new ArrayList<>();
         if("tag".equals(category)){
-            List<Models.Tag> rows=TagCatalog.load(db,group,"","created",false,false);
+            List<Models.Tag> rows=TagCatalog.readCatalog(db,group,false);
             rows.sort(Comparator.comparingLong((Models.Tag tag)->tag.createdAt).reversed());
             for(Models.Tag tag:rows)add(covers,keys,defaults,tag.id,Long.toString(tag.id),tag.name,tag.coverUri);
         }else{
