@@ -47,6 +47,7 @@ public class ThumbnailLoaderScaleTest {
         if (ThumbnailLoader.INSTANCE != null) {
             ThumbnailLoader.INSTANCE.workers.shutdownNow();
             ThumbnailLoader.INSTANCE.diskWorkers.shutdownNow();
+            ThumbnailLoader.INSTANCE.diskWriteWorkers.shutdownNow();
             ThumbnailLoader.INSTANCE.videoWorkers.shutdownNow();
             ThumbnailLoader.INSTANCE.main.removeCallbacksAndMessages(null);
             ThumbnailLoader.INSTANCE = null;

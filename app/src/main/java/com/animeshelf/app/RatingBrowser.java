@@ -56,7 +56,7 @@ final class RatingBrowser extends GridView {
  void reload(){
      int token=++generation;
      mode=CategoryView.RATINGS.configure(this);
-     TaskUi.worker.execute(()->{
+     TaskUi.interactionWorker.execute(()->{
          List<Models.Album> found=new ArrayList<>();
          AppDatabase db=AppDatabase.get(a);
          for(int n=0;n<6;n++){

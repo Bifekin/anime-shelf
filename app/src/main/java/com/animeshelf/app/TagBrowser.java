@@ -24,6 +24,7 @@ public final class TagBrowser extends LinearLayout {
     static final java.util.concurrent.ExecutorService catalogWorker = TaskUi.interactionWorker;
     static final java.util.concurrent.ExecutorService filterWorker = TaskUi.serial("TagFiltering");
     static final java.util.concurrent.ExecutorService coverWorker = TaskUi.albumReadWorker;
+    static final java.util.concurrent.ExecutorService staleRefreshWorker = TaskUi.serial("TagStatsRefresh");
 
     final Activity activity;
     final AppDatabase db;
@@ -136,9 +137,8 @@ public final class TagBrowser extends LinearLayout {
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                boolean wasSettling = settling;
                 settling = newState == RecyclerView.SCROLL_STATE_SETTLING;
-                if (wasSettling && newState == RecyclerView.SCROLL_STATE_IDLE) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisibleCovers();
                 }
             }
@@ -418,7 +418,7 @@ public final class TagBrowser extends LinearLayout {
 
     private void refreshStaleCatalog(int token, long loaded, boolean untagged,
                                      TagCatalogCache.Snapshot tagSnap, String sortKey) {
-        coverWorker.execute(() -> {
+        staleRefreshWorker.execute(() -> {
             if (disposed || generation != token) return;
             try {
                 TagCatalog.CatalogResult fresh = TagCatalog.computeCountsAndCache(db, loaded, untagged, tagSnap, sortKey);
@@ -438,6 +438,21 @@ public final class TagBrowser extends LinearLayout {
 
                 activity.runOnUiThread(() -> {
                     if (disposed || generation != token || catalogGroup != loaded || activity.isFinishing()) return;
+                    Map<Long, Models.Tag> previousById = catalogById;
+                    Set<Long> preservedRequested = new HashSet<>();
+                    boolean sameSortKey = Objects.equals(coverSortKey, fresh.sortKey);
+                    for (int i = 0; i < rows.size(); i++) {
+                        Models.Tag freshTag = rows.get(i);
+                        if (freshTag.coverUri == null && freshTag.count > 0) {
+                            Models.Tag prev = previousById.get(freshTag.id);
+                            if (prev != null && prev.coverUri != null) {
+                                freshTag.coverUri = prev.coverUri;
+                                if (sameSortKey) {
+                                    preservedRequested.add(freshTag.id);
+                                }
+                            }
+                        }
+                    }
                     catalog = rows;
                     catalogIds = rowIds;
                     catalogById = byId;
@@ -446,6 +461,7 @@ public final class TagBrowser extends LinearLayout {
                     catalogAscending = ascending;
                     coverSortKey = fresh.sortKey;
                     requestedCovers.clear();
+                    requestedCovers.addAll(preservedRequested);
                     pendingCoverIds.clear();
                     filterRows(false, false);
                 });

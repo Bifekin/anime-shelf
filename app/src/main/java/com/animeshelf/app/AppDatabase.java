@@ -474,8 +474,12 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     void resolveFolderCovers(Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;
-        CategoryCovers.resolveFolderCoversBatch(context,this,new ArrayList<>(nodes.values()),
+        Map<String,String> resolved=CategoryCovers.resolveFolderCoversBatch(context,this,new ArrayList<>(nodes.values()),
                 CategoryCovers.folderSortKey(context,this),false);
+        for(Map.Entry<String,String> entry:resolved.entrySet()){
+            Models.FolderNode node=nodes.get(entry.getKey());
+            if(node!=null&&node.coverUri==null)node.coverUri=entry.getValue();
+        }
     }
 
     public List<Models.FolderNode> getChildFolders(String folderPath) {

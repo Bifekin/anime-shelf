@@ -34,9 +34,9 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
         Integer index = pathToIndex.get(folderPath);
         if (index == null || index < 0 || index >= folders.size()) return;
         Models.FolderNode folder = folders.get(index);
-        if (Objects.equals(folder.coverUri, coverUri)) return;
+        boolean changed = !Objects.equals(folder.coverUri, coverUri);
         folder.coverUri = coverUri;
-        updateVisibleCellCover(index, folderPath, coverUri);
+        updateVisibleCellCover(index, folderPath, coverUri, !changed);
     }
 
     void updateCovers(Map<String, String> covers) {
@@ -46,7 +46,7 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
         }
     }
 
-    private void updateVisibleCellCover(int index, String folderPath, String coverUri) {
+    private void updateVisibleCellCover(int index, String folderPath, String coverUri, boolean onlyIfUnbound) {
         int columns = Math.max(1, grid.mediaColumns());
         int rowPos = 1 + index / columns;
         int col = index % columns;
@@ -61,7 +61,9 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
         View cell = row.getChildAt(col);
         CoverCards.Holder holder = cell.getTag() instanceof CoverCards.Holder ? (CoverCards.Holder) cell.getTag() : null;
         if (holder != null && folderPath.equals(holder.itemKey)) {
-            CoverCards.updateCover(activity, cell, coverUri);
+            if (!onlyIfUnbound || (coverUri != null && holder.image.getTag() == null)) {
+                CoverCards.updateCover(activity, cell, coverUri);
+            }
         }
     }
 

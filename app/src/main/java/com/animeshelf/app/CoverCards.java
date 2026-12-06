@@ -56,12 +56,24 @@ public final class CoverCards {
     static void showCover(Context context,View card,String uri){
         ImageView image=((Holder)card.getTag()).image;
         if(uri==null){
-            image.setTag(null);
+            ThumbnailLoader.get(context).cancel(image);
             image.setImageDrawable(null);
             return;
         }
-        int height=card.getLayoutParams().height;
-        ThumbnailLoader.get(context).loadUri(uri,false,image,Math.min(720,Math.max(160,height)));
+        int height=card.getHeight();
+        ViewGroup.LayoutParams lp=card.getLayoutParams();
+        if(height<=0&&lp!=null&&lp.height>0){
+            height=lp.height;
+        }
+        if(height<=0&&card.getParent() instanceof View){
+            View p=(View)card.getParent();
+            height=p.getHeight();
+            if(height<=0&&p.getLayoutParams()!=null&&p.getLayoutParams().height>0){
+                height=p.getLayoutParams().height;
+            }
+        }
+        int size=Math.min(720,Math.max(160,height));
+        ThumbnailLoader.get(context).loadUri(uri,false,image,size);
     }
     static void updateCover(Context c,View card,String uri){
         Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;

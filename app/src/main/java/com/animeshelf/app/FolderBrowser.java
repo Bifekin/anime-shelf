@@ -89,9 +89,8 @@ public final class FolderBrowser extends LinearLayout {
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                boolean wasSettling = settling;
                 settling = newState == RecyclerView.SCROLL_STATE_SETTLING;
-                if (wasSettling && newState == RecyclerView.SCROLL_STATE_IDLE) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisibleCovers();
                 }
             }
@@ -411,7 +410,7 @@ public final class FolderBrowser extends LinearLayout {
                         List<String> updated = new ArrayList<>(resolved.size());
                         for (Map.Entry<String, String> entry : resolved.entrySet()) {
                             Models.FolderNode node = catalogByPath.get(entry.getKey());
-                            if (node != null && !Objects.equals(node.coverUri, entry.getValue())) {
+                            if (node != null) {
                                 node.coverUri = entry.getValue();
                                 updated.add(node.path);
                             }

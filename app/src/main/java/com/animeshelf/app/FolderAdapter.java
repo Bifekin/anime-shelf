@@ -184,6 +184,8 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
             Integer pos = pathToPosition.get(path);
             if (pos == null || pos < 0 || pos >= items.size()) continue;
             Models.FolderNode folder = items.get(pos);
+            Snapshot prev = snapshots.get(pos);
+            if (Objects.equals(prev.coverUri, folder.coverUri)) continue;
             snapshots.set(pos, new Snapshot(folder, nested, isSelected(folder.path)));
             notifyItemChanged(pos, PAYLOAD_COVER);
         }
