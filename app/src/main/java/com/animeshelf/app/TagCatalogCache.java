@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import java.text.CollationKey;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -10,6 +12,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -31,6 +34,8 @@ final class TagCatalogCache {
         final Map<Long, Integer> tagOrder;
         final Map<Long, List<Models.Tag>> fixedGroupTags;
         final Map<Long, Set<Long>> fixedGroupTagIds;
+        final Map<Long, String> groupNamesByTagId;
+        private volatile Map<Long, CollationKey> cachedCollationKeys;
 
         Snapshot(String dbPath,
                  long tagRevision,
@@ -41,7 +46,8 @@ final class TagCatalogCache {
                  Map<Long, Models.Tag> tagsById,
                  Map<Long, Integer> tagOrder,
                  Map<Long, List<Models.Tag>> fixedGroupTags,
-                 Map<Long, Set<Long>> fixedGroupTagIds) {
+                 Map<Long, Set<Long>> fixedGroupTagIds,
+                 Map<Long, String> groupNamesByTagId) {
             this.dbPath = dbPath;
             this.tagRevision = tagRevision;
             this.localGeneration = localGeneration;
@@ -52,6 +58,26 @@ final class TagCatalogCache {
             this.tagOrder = tagOrder;
             this.fixedGroupTags = fixedGroupTags;
             this.fixedGroupTagIds = fixedGroupTagIds;
+            this.groupNamesByTagId = groupNamesByTagId;
+        }
+
+        /** Lazily builds and caches Locale.CHINA CollationKeys once per snapshot revision. */
+        Map<Long, CollationKey> collationKeys() {
+            Map<Long, CollationKey> map = cachedCollationKeys;
+            if (map != null) return map;
+            synchronized (this) {
+                map = cachedCollationKeys;
+                if (map != null) return map;
+                Collator collator = Collator.getInstance(Locale.CHINA);
+                Map<Long, CollationKey> built = new HashMap<>(allTags.size() * 2 + 4);
+                for (int i = 0; i < allTags.size(); i++) {
+                    Models.Tag t = allTags.get(i);
+                    built.put(t.id, collator.getCollationKey(t.name));
+                }
+                Map<Long, CollationKey> unmodifiable = Collections.unmodifiableMap(built);
+                cachedCollationKeys = unmodifiable;
+                return unmodifiable;
+            }
         }
     }
 
@@ -172,6 +198,26 @@ final class TagCatalogCache {
                 }
             }
 
+            Map<Long, StringBuilder> groupNameBuilders = new HashMap<>(groupsForTag.size() * 2 + 4);
+            for (TagGroups.Group g : groups) {
+                List<Models.Tag> list = mutableGroupTags.get(g.id);
+                if (list == null) continue;
+                for (int i = 0; i < list.size(); i++) {
+                    long tagId = list.get(i).id;
+                    StringBuilder sb = groupNameBuilders.get(tagId);
+                    if (sb == null) {
+                        sb = new StringBuilder(g.name);
+                        groupNameBuilders.put(tagId, sb);
+                    } else {
+                        sb.append(" · ").append(g.name);
+                    }
+                }
+            }
+            Map<Long, String> groupNamesByTagId = new HashMap<>(groupNameBuilders.size() * 2 + 4);
+            for (Map.Entry<Long, StringBuilder> entry : groupNameBuilders.entrySet()) {
+                groupNamesByTagId.put(entry.getKey(), entry.getValue().toString());
+            }
+
             Map<Long, List<Models.Tag>> fixedGroupTags = new HashMap<>(mutableGroupTags.size() * 2);
             Map<Long, Set<Long>> fixedGroupTagIds = new HashMap<>(mutableGroupIds.size() * 2);
             for (TagGroups.Group g : groups) {
@@ -196,7 +242,8 @@ final class TagCatalogCache {
                     Collections.unmodifiableMap(tagsById),
                     Collections.unmodifiableMap(tagOrder),
                     Collections.unmodifiableMap(fixedGroupTags),
-                    Collections.unmodifiableMap(fixedGroupTagIds));
+                    Collections.unmodifiableMap(fixedGroupTagIds),
+                    Collections.unmodifiableMap(groupNamesByTagId));
             if (rev >= 0 && localGen == LOCAL_GENERATION.get()) {
                 cached = fresh;
             }

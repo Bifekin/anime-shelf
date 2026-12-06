@@ -16,7 +16,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 21;
+    static final int DB_VERSION = 22;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -57,12 +57,15 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     @Override
-    public synchronized void close() {
-        openedOnce = false;
-        TagSearchIndex.invalidate();
-        TagCatalogCache.invalidate();
-        AlbumRules.invalidateCache();
-        super.close();
+    public void close() {
+        TagCatalog.flushPendingCacheWrites();
+        synchronized (this) {
+            openedOnce = false;
+            TagSearchIndex.invalidate();
+            TagCatalogCache.invalidate();
+            AlbumRules.invalidateCache();
+            super.close();
+        }
     }
 
     void optimizePlanner() {
@@ -212,6 +215,9 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<21){
             LibrarySchema.install(db);
             LibrarySchema.reconcileTagCounts(db);
+        }
+        if(oldVersion<22){
+            LibrarySchema.install(db);
         }
     }
 
