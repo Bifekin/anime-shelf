@@ -35,7 +35,7 @@ public final class CoverCards {
             else{FrameLayout card=new FrameLayout(c);card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));caption.setBackgroundColor(0xa6000000);card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));root=card;}root.setTag(h);
         }
         int safeCols=Math.max(1,columns);
-        int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
+        int width=(parent!=null&&parent.getWidth()>0)?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
         int height=Math.max(Ui.dp(c,64),mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(safeCols+1)))/safeCols);
         if(parent instanceof RecyclerView){
             ViewGroup.LayoutParams lp=root.getLayoutParams();

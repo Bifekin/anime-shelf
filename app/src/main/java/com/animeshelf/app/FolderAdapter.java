@@ -56,6 +56,7 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
     int mode;
     boolean nested = true;
     int columns = 2;
+    private RecyclerView attachedRecycler;
     Consumer<Models.FolderNode> requestCover;
     Consumer<Models.FolderNode> onClick;
     Predicate<Models.FolderNode> onLongClick;
@@ -228,6 +229,20 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
         return mode;
     }
 
+    @Override
+    public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onAttachedToRecyclerView(recyclerView);
+        attachedRecycler = recyclerView;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        if (attachedRecycler == recyclerView) {
+            attachedRecycler = null;
+        }
+    }
+
     @NonNull
     @Override
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -270,9 +285,9 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
         if (f.coverUri == null && requestCover != null) {
             requestCover.accept(f);
         }
-        ViewGroup parent = holder.container.getParent() instanceof ViewGroup
-                ? (ViewGroup) holder.container.getParent()
-                : holder.container;
+        ViewGroup parent = attachedRecycler != null
+                ? attachedRecycler
+                : (holder.container.getParent() instanceof ViewGroup ? (ViewGroup) holder.container.getParent() : null);
         int count = nested ? f.totalCount : f.directCount;
         View card = CoverCards.collection(context, holder.card, parent, mode, f.name, count,
                 mode == CategoryView.LIST ? f.path : "", f.coverUri, columns);
