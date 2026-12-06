@@ -35,10 +35,12 @@ public final class TagCatalog {
             args.add(term);args.add(term);
         }
         String cover=includeCovers?coverProjection(db):"NULL";
-        String sql="SELECT t.id,t.name,t.color,t.created_at,"
-                +"(SELECT COUNT(*)"+TAG_MEDIA+"),"+cover+","
-                +"(SELECT GROUP_CONCAT(g.name,' · ') FROM tag_group_items gi JOIN tag_groups g ON g.id=gi.group_id"
-                +" WHERE gi.tag_id=t.id) FROM tags t WHERE "+where;
+        String sql="WITH counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM media_tags mt"
+                +" JOIN media m ON m.id=mt.media_id WHERE "+VISIBLE+" GROUP BY mt.tag_id),"
+                +" grp AS (SELECT gi.tag_id,GROUP_CONCAT(g.name,' · ') AS group_names"
+                +" FROM tag_group_items gi JOIN tag_groups g ON g.id=gi.group_id GROUP BY gi.tag_id)"
+                +" SELECT t.id,t.name,t.color,t.created_at,counts.cnt,"+cover+",grp.group_names"
+                +" FROM tags t JOIN counts ON counts.tag_id=t.id LEFT JOIN grp ON grp.tag_id=t.id WHERE "+where;
         List<Models.Tag> rows=new ArrayList<>();
         try(Cursor cursor=db.getReadableDatabase().rawQuery(sql,args.toArray(new String[0]))){
             while(cursor.moveToNext()){

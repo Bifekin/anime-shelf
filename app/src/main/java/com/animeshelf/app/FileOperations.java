@@ -524,13 +524,14 @@ public class FileOperations {
                     // Clone the current library snapshot, including technical metadata,
                     // without re-importing an older or externally changed XMP.
                     ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");
-                    cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
+                    cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("tag_count",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
                     try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
                     if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
                         ImageSearchIndex.relocateFeatures(sql,m,next,false,keepModified,verifiedSize);
                     sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
                     sql.execSQL("INSERT INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT ?,tag_id,source,confidence,confirmed FROM media_tags WHERE media_id=?",new Object[]{next.id,m.id});
                     sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+                    LibrarySchema.bumpLibraryRevision(sql);
                     ContentValues jobState=row(sql,"sidecar_jobs","media_id",m.id);if(jobState==null)jobState=new ContentValues();jobState.put("media_id",next.id);sql.insertOrThrow("sidecar_jobs",null,jobState);
                 }
                 if(targetState==0)FolderRules.refresh(context,sql,next.id);

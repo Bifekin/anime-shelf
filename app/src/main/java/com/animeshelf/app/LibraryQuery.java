@@ -99,7 +99,7 @@ public final class LibraryQuery {
             case "favorites":w+=" AND m.favorite=1";break;
             case "videos":w+=" AND m.is_video=1";break;
             case "images":w+=" AND m.is_video=0 AND m.offline=0";break;
-            case "untagged":w+=" AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";break;
+            case "untagged":w+=" AND m.tag_count=0";break;
             case "rated":w+=" AND m.rating>0";break;
             case "pending":w+=" AND EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')";break;
             case "offline":w+=" AND m.offline=1";break;

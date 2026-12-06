@@ -134,6 +134,7 @@ public final class MediaScanner {
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO scan_state VALUES(?,?,?)",
                         new Object[]{entry.getKey(),state.version,state.generation});
             }
+            if(found>500)db.optimizePlanner();
             MetadataQueue.changed(context);cb.onDone(found);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
     }

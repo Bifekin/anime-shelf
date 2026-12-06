@@ -27,6 +27,29 @@ public final class TaskUi {
     static final ExecutorService associationWorker=serial("ModelAssociations");
     static final ExecutorService annotationWorker=serial("ModelAnnotations");
     static final ExecutorService presentationWorker=serial("ListUpdates");
+    static final ThreadPoolExecutor albumReadWorker=createAlbumReadWorker();
+
+    private static ThreadPoolExecutor createAlbumReadWorker(){
+        int threads=Math.min(3,Math.max(2,Runtime.getRuntime().availableProcessors()/2));
+        java.util.concurrent.atomic.AtomicInteger seq=new java.util.concurrent.atomic.AtomicInteger(1);
+        ThreadPoolExecutor pool=new ThreadPoolExecutor(
+                threads,threads,30L,TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                task->new Thread(task,"AnimeShelf-AlbumReads-"+seq.getAndIncrement()));
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    static void drainAlbumReads()throws Exception{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        while(System.nanoTime()<deadline){
+            if(albumReadWorker.getActiveCount()==0&&albumReadWorker.getQueue().isEmpty()){
+                albumReadWorker.submit(()->{}).get(10,TimeUnit.SECONDS);
+                if(albumReadWorker.getActiveCount()==0&&albumReadWorker.getQueue().isEmpty())return;
+            }
+            Thread.sleep(5);
+        }
+    }
 
     static ExecutorService serial(String name){
         return Executors.newSingleThreadExecutor(task->new Thread(task,"AnimeShelf-"+name));

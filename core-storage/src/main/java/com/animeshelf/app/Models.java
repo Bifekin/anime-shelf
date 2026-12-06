@@ -54,6 +54,7 @@ public final class Models {
         public int count;
         public int childCount;
         public int depth;
+        public boolean statsStale;
     }
 
     public static class Tag {

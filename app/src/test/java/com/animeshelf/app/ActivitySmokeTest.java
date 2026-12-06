@@ -214,6 +214,8 @@ public class ActivitySmokeTest {
             for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TaskUi.interactionWorker,TaskUi.presentationWorker))
                 executor.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            TaskUi.drainAlbumReads();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         }catch(Exception e){throw new AssertionError(e);}
     }
     @Test public void trashRecordsWithoutOpeningAnyScreenAndReportsOnlyRealCompletion()throws Exception{

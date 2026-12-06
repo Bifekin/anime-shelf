@@ -28,6 +28,25 @@ enum CategoryView {
         return mode;
     }
 
+    int configure(androidx.recyclerview.widget.RecyclerView grid){
+        SharedPreferences prefs=preferences(grid.getContext());
+        int mode=mode(prefs);
+        int span=mode==GRID?columns(prefs):1;
+        androidx.recyclerview.widget.RecyclerView.LayoutManager lm=grid.getLayoutManager();
+        if(lm instanceof androidx.recyclerview.widget.GridLayoutManager){
+            androidx.recyclerview.widget.GridLayoutManager glm=(androidx.recyclerview.widget.GridLayoutManager)lm;
+            if(glm.getSpanCount()!=span)glm.setSpanCount(span);
+        }else{
+            grid.setLayoutManager(new androidx.recyclerview.widget.GridLayoutManager(grid.getContext(),span));
+        }
+        return mode;
+    }
+
+    int columnCount(Context context){
+        SharedPreferences prefs=preferences(context);
+        return mode(prefs)==GRID?columns(prefs):1;
+    }
+
     PopupWindow show(Activity a,Runnable changed){
         return show(a,a.findViewById(R.id.btnView),changed);
     }

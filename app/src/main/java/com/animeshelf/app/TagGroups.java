@@ -177,7 +177,11 @@ public final class TagGroups {
             where+=" AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias LIKE ? ESCAPE '\\'))";
             args.add("%"+LibraryQuery.escape(text.trim())+"%");args.add(args.get(args.size()-1));
         }
-        String sql="SELECT t.id,t.name,(SELECT COUNT(*) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE mt.tag_id=t.id AND m.deleted=0 AND m.excluded=0"+(onlineOnly?" AND m.offline=0":"")+") AS cnt,t.color FROM tags t WHERE "+where+" ORDER BY t.name COLLATE NOCASE,t.id";
+        String sql="WITH counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM media_tags mt"
+                +" JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0"
+                +(onlineOnly?" AND m.offline=0":"")+" GROUP BY mt.tag_id)"
+                +" SELECT t.id,t.name,COALESCE(counts.cnt,0) AS cnt,t.color FROM tags t"
+                +" LEFT JOIN counts ON counts.tag_id=t.id WHERE "+where+" ORDER BY t.name COLLATE NOCASE,t.id";
         if(limit>0){sql+=" LIMIT ?";args.add(""+limit);}List<Models.Tag> rows=new ArrayList<>();
         try(Cursor q=db.getReadableDatabase().rawQuery(sql,args.toArray(new String[0]))){while(q.moveToNext()){Models.Tag t=new Models.Tag();t.id=q.getLong(0);t.name=q.getString(1);t.count=q.getInt(2);t.color=TagColors.parse(q.getString(3));rows.add(t);}}return rows;
     }

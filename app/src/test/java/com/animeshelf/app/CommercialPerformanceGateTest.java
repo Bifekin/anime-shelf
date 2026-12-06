@@ -54,7 +54,7 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(20, AppDatabase.DB_VERSION);
+            assertEquals(21, AppDatabase.DB_VERSION);
 
             String[] requiredIndexes = {
                     "idx_media_live_modified",
@@ -66,7 +66,10 @@ public class CommercialPerformanceGateTest {
                     "idx_media_live_name",
                     "idx_media_live_path",
                     "idx_media_camera_meta",
-                    "idx_media_folder_lookup"
+                    "idx_media_folder_lookup",
+                    "idx_media_live_folder",
+                    "idx_media_tags_tag_media",
+                    "idx_media_live_tag_count"
             };
             for (String idx : requiredIndexes) {
                 try (Cursor q = sql.rawQuery(
@@ -807,5 +810,195 @@ public class CommercialPerformanceGateTest {
         } finally {
             closeCleanDatabase(db);
         }
+    }
+
+    @Test
+    public void hundredSmartAlbumsOnLargeLibraryMeetCommercialSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            int mediaCount = 50_000;
+            int tagCount = 2_000;
+            String[] exts = {"png", "jpg", "webp", "gif"};
+            sql.beginTransaction();
+            try (SQLiteStatement insMedia = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                 SQLiteStatement insTag = sql.compileStatement(
+                         "INSERT INTO tags(name,color,created_at) VALUES(?,?,?)");
+                 SQLiteStatement insLink = sql.compileStatement(
+                         "INSERT OR IGNORE INTO media_tags(media_id,tag_id,source,confidence,confirmed) VALUES(?,?,'MANUAL',1,1)")) {
+                long nowMs = System.currentTimeMillis();
+                for (int i = 1; i <= mediaCount; i++) {
+                    String ext = exts[i % exts.length];
+                    String name = String.format(Locale.ROOT, "item_%05d.%s", i, ext);
+                    String folder = "Pictures/Series" + (i % 50) + "/Sub" + (i % 5);
+                    long mod = nowMs - (long) (i % 60) * 86_400_000L + i;
+                    insMedia.bindString(1, "content://smart50k/" + i);
+                    insMedia.bindString(2, name);
+                    insMedia.bindString(3, folder);
+                    insMedia.bindString(4, folder + "/");
+                    insMedia.bindString(5, "primary");
+                    insMedia.bindLong(6, i);
+                    insMedia.bindLong(7, mod);
+                    insMedia.bindLong(8, mod);
+                    insMedia.bindLong(9, 1920);
+                    insMedia.bindLong(10, 1080);
+                    insMedia.bindLong(11, 200_000L + i);
+                    insMedia.bindLong(12, i % 6);
+                    insMedia.bindString(13, NaturalNames.key(name));
+                    insMedia.bindString(14, ext);
+                    insMedia.bindString(15, LibrarySchema.key("primary", folder, name));
+                    insMedia.executeInsert();
+                }
+                for (int t = 1; t <= tagCount; t++) {
+                    insTag.bindString(1, String.format(Locale.ROOT, "角色标签_%04d", t));
+                    insTag.bindString(2, "#5EAFE8");
+                    insTag.bindLong(3, t);
+                    insTag.executeInsert();
+                }
+                // 100,000 media_tags across first 40,000 media (leaving 10,000 untagged)
+                for (int m = 1; m <= 40_000; m++) {
+                    long t1 = (m % tagCount) + 1;
+                    long t2 = ((m * 3L + 7L) % tagCount) + 1;
+                    long t3 = ((m * 11L + 19L) % tagCount) + 1;
+                    insLink.bindLong(1, m);
+                    insLink.bindLong(2, t1);
+                    insLink.executeInsert();
+                    insLink.bindLong(1, m);
+                    insLink.bindLong(2, t2);
+                    insLink.executeInsert();
+                    if (m <= 20_000) {
+                        insLink.bindLong(1, m);
+                        insLink.bindLong(2, t3);
+                        insLink.executeInsert();
+                    }
+                }
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+            db.optimizePlanner();
+
+            // Create 100 diverse smart albums
+            for (int i = 0; i < 100; i++) {
+                SmartRule rule = new SmartRule();
+                switch (i % 7) {
+                    case 0:
+                        rule.conditions.add(new SmartRule.Condition("rating", "gte", String.valueOf(3 + (i % 3))));
+                        break;
+                    case 1:
+                        rule.conditions.add(new SmartRule.Condition("tagCount", "eq", "0"));
+                        break;
+                    case 2:
+                        rule.conditions.add(new SmartRule.Condition("nestedFolder", "in",
+                                SmartValues.folders(Collections.singletonList("primary|Pictures/Series" + (i % 50)), true)));
+                        break;
+                    case 3:
+                        rule.conditions.add(new SmartRule.Condition("extension", "in", "[\"png\",\"webp\"]"));
+                        break;
+                    case 4:
+                        rule.conditions.add(new SmartRule.Condition("tag", "anyTags",
+                                SmartTagRules.value(java.util.Arrays.asList((long) ((i % 100) + 1), (long) (((i + 10) % 100) + 1)))));
+                        break;
+                    case 5:
+                        rule.conditions.add(new SmartRule.Condition("tag", "allTags",
+                                SmartTagRules.value(java.util.Arrays.asList((long) ((i % 50) + 1), (long) (((i * 3 + 7) % 50) + 1)))));
+                        break;
+                    default:
+                        rule.conditions.add(new SmartRule.Condition("dateModified", "lastDays", "7"));
+                        break;
+                }
+                db.createAlbum("智能相册_" + i, null, true, rule.toJson());
+            }
+
+            // 1. Cold Phase 1: getAlbumDefinitions(true) must never execute smart rules
+            long tDef0 = System.nanoTime();
+            List<Models.Album> defs = db.getAlbumDefinitions(true);
+            long coldDefMs = (System.nanoTime() - tDef0) / 1_000_000L;
+            assertEquals(100, defs.size());
+            for (Models.Album a : defs) {
+                assertTrue("Cold smart album should be marked stale before refresh", a.statsStale);
+            }
+            assertTrue("Cold getAlbumDefinitions(true) for 100 smart albums exceeded 150ms: " + coldDefMs + "ms",
+                    coldDefMs < 150L);
+
+            // 2. Phase 2: concurrent refresh of first 12 smart albums via albumReadWorker
+            Map<Long, Models.Album> defMap = AlbumRepository.buildDefinitionMap(db);
+            long tFirst12Start = System.nanoTime();
+            List<java.util.concurrent.Future<AlbumRepository.RefreshResult>> futures = new ArrayList<>(12);
+            for (int i = 0; i < 12; i++) {
+                Models.Album album = defs.get(i);
+                futures.add(TaskUi.albumReadWorker.submit(() ->
+                        AlbumRepository.refreshSmartAlbum(db, album, defMap)));
+            }
+            for (int i = 0; i < futures.size(); i++) {
+                AlbumRepository.RefreshResult res = futures.get(i).get(15, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue("Combined smart album refresh must compute cover flag", res.coverComputed);
+            }
+            long first12Ms = (System.nanoTime() - tFirst12Start) / 1_000_000L;
+            assertTrue("First 12 smart albums concurrent refresh on 50k library exceeded 1500ms: " + first12Ms + "ms",
+                    first12Ms < 1500L);
+
+            // 3. Warm cache for all 100 smart albums, then verify warm getAlbums() SLA
+            List<Models.Album> warmed = db.getAlbums();
+            assertEquals(100, warmed.size());
+            long tWarm0 = System.nanoTime();
+            List<Models.Album> warmRead = db.getAlbums();
+            long warmMs = (System.nanoTime() - tWarm0) / 1_000_000L;
+            assertEquals(100, warmRead.size());
+            for (Models.Album a : warmRead) {
+                assertFalse("Warm smart album must not be stale", a.statsStale);
+            }
+            assertTrue("Warm getAlbums() for 100 smart albums exceeded 100ms: " + warmMs + "ms", warmMs < 100L);
+
+            // 4. EXPLAIN QUERY PLAN checks for index usage
+            assertExplainUsesIndex(sql,
+                    "SELECT COUNT(*) FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.tag_count=0",
+                    null, "idx_media_live_tag_count");
+            SmartRule folderRule = new SmartRule();
+            folderRule.conditions.add(new SmartRule.Condition("nestedFolder", "in",
+                    SmartValues.folders(Collections.singletonList("primary|Pictures/Series1"), true)));
+            SmartRule.Sql folderSql = folderRule.toLibrarySql();
+            assertFalse("Folder rule must use range query instead of instr()", folderSql.where.contains("instr("));
+            assertExplainUsesIndex(sql,
+                    "SELECT COUNT(*) FROM media m WHERE " + folderSql.where,
+                    folderSql.args.toArray(new String[0]), "idx_media_live_folder");
+            SmartRule extRule = new SmartRule();
+            extRule.conditions.add(new SmartRule.Condition("extension", "in", "[\"png\",\"webp\"]"));
+            SmartRule.Sql extSql = extRule.toLibrarySql();
+            assertFalse("Extension IN rule must not wrap column in LOWER()", extSql.where.contains("LOWER("));
+            assertExplainUsesIndex(sql,
+                    "SELECT COUNT(*) FROM media m WHERE " + extSql.where,
+                    extSql.args.toArray(new String[0]), "idx_media_live_ext");
+            SmartRule anyTagRule = new SmartRule();
+            anyTagRule.conditions.add(new SmartRule.Condition("tag", "anyTags",
+                    SmartTagRules.value(java.util.Arrays.asList(1L, 2L, 3L))));
+            SmartRule.Sql anyTagSql = anyTagRule.toLibrarySql();
+            assertExplainUsesIndex(sql,
+                    "SELECT COUNT(*) FROM media m WHERE " + anyTagSql.where,
+                    anyTagSql.args.toArray(new String[0]), "idx_media_tags_tag_media");
+
+            // 5. Dual-CTE TagCatalog.readCatalog() SLA on 2,000 tags + 100,000 media_tags
+            long tCat0 = System.nanoTime();
+            List<Models.Tag> tags = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+            long catMs = (System.nanoTime() - tCat0) / 1_000_000L;
+            assertEquals(tagCount, tags.size());
+            assertTrue("TagCatalog.readCatalog() for 2,000 tags / 100k links exceeded 500ms: " + catMs + "ms", catMs < 500L);
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
+
+    private static void assertExplainUsesIndex(SQLiteDatabase sql, String query, String[] args, String expectedIndex) {
+        StringBuilder plan = new StringBuilder();
+        try (Cursor c = sql.rawQuery("EXPLAIN QUERY PLAN " + query, args)) {
+            while (c.moveToNext()) {
+                plan.append(c.getString(c.getColumnCount() - 1)).append('\n');
+            }
+        }
+        String text = plan.toString();
+        assertTrue("Expected index " + expectedIndex + " in query plan:\n" + text,
+                text.contains(expectedIndex));
     }
 }

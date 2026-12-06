@@ -29,7 +29,7 @@ public class AlbumSelectionTest {
  EditText input(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof ViewGroup)for(int n=0;n<((ViewGroup)v).getChildCount();n++){EditText found=input(((ViewGroup)v).getChildAt(n));if(found!=null)return found;}return null;}
  @Test public void longPressUsesContextToolbarAndCompactMenuAndBackRestoresBrowsing()throws Exception{
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
-   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);View card=b.adapter.getView(0,null,b.grid);b.grid.getOnItemLongClickListener().onItemLongClick(b.grid,card,0,b.adapter.getItemId(0));AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());View selected=b.adapter.getView(0,card,b.grid);assertTrue(selected.isActivated());assertNotNull(selected.getForeground());assertEquals(5,s.bar.getChildCount());
+   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);AlbumAdapter.Holder vh=b.adapter.onCreateViewHolder(b.grid,b.adapter.getItemViewType(0));b.adapter.onBindViewHolder(vh,0);vh.itemView.performLongClick();AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertTrue(vh.card.isActivated());assertNotNull(vh.card.getForeground());assertEquals(5,s.bar.getChildCount());
    PopupMenu menu=s.menu();
    assertEquals("重命名相册",menu.getMenu().getItem(0).getTitle());
    assertEquals("移动相册",menu.getMenu().getItem(1).getTitle());
@@ -38,7 +38,7 @@ public class AlbumSelectionTest {
    assertEquals("恢复默认缩略图",menu.getMenu().findItem(2).getTitle());
    assertNotEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(3).getGroupId());
    menu.dismiss();s.toggle(b.adapter.getItem(1));
-   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(14));assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());assertNull(b.adapter.getView(0,selected,b.grid).getForeground());
+   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(14));assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertNull(vh.card.getForeground());
   }
  }
  @Test public void managementRenamesBothAlbumTypesAndMoveUsesTheAlbumPicker()throws Exception{

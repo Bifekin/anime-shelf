@@ -16,7 +16,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 20;
+    static final int DB_VERSION = 21;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -61,7 +61,15 @@ public class AppDatabase extends SQLiteOpenHelper {
         openedOnce = false;
         TagSearchIndex.invalidate();
         TagCatalogCache.invalidate();
+        AlbumRules.invalidateCache();
         super.close();
+    }
+
+    void optimizePlanner() {
+        try (Cursor ignored = getWritableDatabase().rawQuery("PRAGMA optimize", null)) {
+            if (ignored != null) ignored.moveToFirst();
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -110,6 +118,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 "rating INTEGER DEFAULT 0," +
                 "deleted INTEGER DEFAULT 0," +
                 "analyzed INTEGER DEFAULT 0," +
+                "tag_count INTEGER NOT NULL DEFAULT 0," +
                 "created_at INTEGER DEFAULT 0)");
 
         db.execSQL("CREATE INDEX idx_media_date ON media(date_added)");
@@ -199,6 +208,10 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<20&&BuildConfig.AUTO_TAG){
             AssistStore.installScores(db);
             AssistStore.installCandidates(db);
+        }
+        if(oldVersion<21){
+            LibrarySchema.install(db);
+            LibrarySchema.reconcileTagCounts(db);
         }
     }
 
@@ -497,23 +510,16 @@ public class AppDatabase extends SQLiteOpenHelper {
     // albums
     // ------------------------------------------------------------
 
+    public List<Models.Album> getAlbumDefinitions(boolean includeSmart) {
+        return AlbumRepository.getAlbumDefinitions(this, includeSmart);
+    }
+
+    List<Models.Album> getChildAlbumDefinitions(long parentId) {
+        return AlbumRepository.getChildAlbumDefinitions(this, parentId);
+    }
+
     public List<Models.Album> getAlbums() {
-        String sql = "WITH members AS (SELECT ai.album_id,COUNT(*) AS count,MAX(m.date_modified) AS modified"
-                +" FROM album_items ai JOIN media m ON m.id=ai.media_id"
-                +" WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 GROUP BY ai.album_id),"
-                +" children AS (SELECT parent_id,COUNT(*) AS count FROM albums WHERE parent_id IS NOT NULL GROUP BY parent_id)"
-                +" SELECT a.*,COALESCE(members.count,0) AS cnt,members.modified,COALESCE(children.count,0) AS child_cnt"
-                +" FROM albums a LEFT JOIN members ON members.album_id=a.id LEFT JOIN children ON children.parent_id=a.id"
-                +" ORDER BY a.sort_order ASC,a.name COLLATE NOCASE ASC";
-        List<Models.Album> out = new ArrayList<>();
-        Cursor c = getReadableDatabase().rawQuery(sql, null);
-        while (c.moveToNext()) {
-            Models.Album a = readAlbum(c);
-            if (a.smart) smartAlbumStats(a);
-            out.add(a);
-        }
-        c.close();
-        return out;
+        return AlbumRepository.getAlbums(this);
     }
 
     private void thumbnailStates(List<Models.MediaItem> rows){
@@ -523,7 +529,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             for(int i=start;i<Math.min(start+240,rows.size());i++){
                 Models.MediaItem m=rows.get(i);args.add(""+m.id);items.put(m.id,m);
             }
-            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id),"
+            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,m.tag_count>0,"
                     +"COALESCE(j.status,'SAVED')"+modelRead+" FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.id IN("
                     +BulkMetadataEdit.marks(args.size())+")",args.toArray(new String[0]))){
                 while(states.moveToNext()){
@@ -536,18 +542,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public Models.Album getAlbum(long id) {
-        Cursor c = getReadableDatabase().rawQuery(
-                "SELECT a.*, " +
-                        "(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id " +
-                        " WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt, " +
-                        "(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified, " +
-                "(SELECT COUNT(*) FROM albums c WHERE c.parent_id=a.id) AS child_cnt " +
-                        "FROM albums a WHERE a.id=?",
-                new String[]{String.valueOf(id)});
-        Models.Album a = c.moveToFirst() ? readAlbum(c) : null;
-        c.close();
-        if (a != null && a.smart) smartAlbumStats(a);
-        return a;
+        return AlbumRepository.getAlbum(this, id);
     }
 
     public long createAlbum(String name, Long parentId, boolean smart, String ruleJson) {
@@ -636,7 +631,6 @@ public class AppDatabase extends SQLiteOpenHelper {
     private int countSmart(SmartRule rule) {
         return countSmartSql(AlbumRules.sql(this,rule));
     }
-    private void smartAlbumStats(Models.Album album){SmartRule.Sql rule=AlbumRules.sql(this,album.id);try(Cursor rows=getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(m.date_modified) FROM media m WHERE "+rule.where,rule.args.toArray(new String[0]))){if(rows.moveToFirst()){album.count=rows.getInt(0);album.modified=rows.getLong(1);}}}
     private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT COUNT(*) FROM media m WHERE " + sql.where,
@@ -651,8 +645,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.Album> getChildAlbums(long parentId) {
-        List<Models.Album> out=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT a.*,(SELECT COUNT(*) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS cnt,(SELECT MAX(m.date_modified) FROM album_items ai JOIN media m ON m.id=ai.media_id WHERE ai.album_id=a.id AND m.deleted=0 AND m.excluded=0 AND m.offline=0) AS modified,(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt FROM albums a WHERE parent_id=? ORDER BY sort_order,name COLLATE NOCASE",new String[]{""+parentId})){while(c.moveToNext()){Models.Album a=readAlbum(c);if(a.smart)smartAlbumStats(a);out.add(a);}}return out;
+        return AlbumRepository.getChildAlbums(this, parentId);
     }
 
     // ------------------------------------------------------------

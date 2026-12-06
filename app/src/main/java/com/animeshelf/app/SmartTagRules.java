@@ -15,10 +15,20 @@ final class SmartTagRules {
  }
  static String value(Collection<Long> ids){JSONArray array=new JSONArray();for(Long id:new LinkedHashSet<>(ids))array.put(id);String value=array.toString();ids(value);return value;}
  static SmartRule.Sql sql(SmartRule.Condition c){
-  List<String> args=new ArrayList<>(),parts=new ArrayList<>();for(long id:ids(c.value)){args.add(""+id);parts.add("EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)");}return new SmartRule.Sql(("noTags".equals(c.op)?"NOT ":"")+"("+String.join("allTags".equals(c.op)?" AND ":" OR ",parts)+")",args);
+  LinkedHashSet<Long> tagIds=ids(c.value);
+  List<String> args=new ArrayList<>(tagIds.size());
+  for(long id:tagIds)args.add(Long.toString(id));
+  String marks=BulkMetadataEdit.marks(args.size());
+  if("noTags".equals(c.op)){
+   return new SmartRule.Sql("NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN("+marks+"))",args);
+  }
+  if("allTags".equals(c.op)&&tagIds.size()>=2){
+   return new SmartRule.Sql("m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN("+marks+") GROUP BY mt.media_id HAVING COUNT(*)="+tagIds.size()+")",args);
+  }
+  return new SmartRule.Sql("m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN("+marks+"))",args);
  }
  static String label(AppDatabase db,String value){List<String> labels=new ArrayList<>();try{for(long id:ids(value)){Models.Tag tag=db.getTag(id);labels.add(tag==null?"已删除的标签（"+id+"）":tag.name);}}catch(Exception ignored){}return String.join("、",labels);}
  static void choose(Activity a,AppDatabase db,String original,BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
-  TaskUi.load(a,"读取标签",()->new TagGroups(db).tags(TagGroups.ALL,"",0),tags->{if(!active.getAsBoolean())return;LinkedHashMap<Long,String> names=new LinkedHashMap<>();for(Models.Tag tag:tags)names.put(tag.id,tag.name);Set<Long> checked=new LinkedHashSet<>();try{checked.addAll(ids(original));}catch(Exception ignored){}for(long id:checked)names.putIfAbsent(id,"已删除的标签（"+id+"）");List<Long> keys=new ArrayList<>(names.keySet());ListView list=new ListView(a);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);list.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,new ArrayList<>(names.values())));for(int n=0;n<keys.size();n++)list.setItemChecked(n,checked.contains(keys.get(n)));RulePage page=new RulePage(a,"选择标签",list);register.accept(page);page.confirm.setOnClickListener(v->{if(!active.getAsBoolean()){page.dismiss();return;}try{List<Long> chosen=new ArrayList<>();for(int n=0;n<keys.size();n++)if(list.isItemChecked(n))chosen.add(keys.get(n));selected.accept(value(chosen));page.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});page.show();});
+  TaskUi.loadRead(a,"读取标签",()->TagCatalogCache.snapshot(db).allTags,tags->{if(!active.getAsBoolean())return;LinkedHashMap<Long,String> names=new LinkedHashMap<>();for(Models.Tag tag:tags)names.put(tag.id,tag.name);Set<Long> checked=new LinkedHashSet<>();try{checked.addAll(ids(original));}catch(Exception ignored){}for(long id:checked)names.putIfAbsent(id,"已删除的标签（"+id+"）");List<Long> keys=new ArrayList<>(names.keySet());ListView list=new ListView(a);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);list.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,new ArrayList<>(names.values())));for(int n=0;n<keys.size();n++)list.setItemChecked(n,checked.contains(keys.get(n)));RulePage page=new RulePage(a,"选择标签",list);register.accept(page);page.confirm.setOnClickListener(v->{if(!active.getAsBoolean()){page.dismiss();return;}try{List<Long> chosen=new ArrayList<>();for(int n=0;n<keys.size();n++)if(list.isItemChecked(n))chosen.add(keys.get(n));selected.accept(value(chosen));page.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});page.show();});
  }
 }

@@ -101,10 +101,15 @@ final class SmartValues {
                 clauses.add(clause+(scope.descendants?"1=1":"COALESCE(m.relative_path,'')=''")+")");
                 continue;
             }
-            clause+="(m.folder_key=?";
-            args.add(folder);
-            if(scope.descendants){clause+=" OR instr(m.folder_key,?)=1";args.add(folder+"/");}
-            clause+=")";
+            if(scope.descendants){
+                // Single contiguous B-tree range [folder, folder+"0") covers exact folder and folder+"/*"
+                // while inner guard excludes sibling names whose char after folder is < '/' (e.g. '-', ' ').
+                clause+="m.folder_key>=? AND m.folder_key<? AND (m.folder_key=? OR m.folder_key>=?)";
+                args.add(folder);args.add(folder+"0");args.add(folder);args.add(folder+"/");
+            }else{
+                clause+="m.folder_key=?";
+                args.add(folder);
+            }
             if("未分类".equals(folder))clause+=" AND COALESCE(m.relative_path,'')<>''";
             clauses.add(clause+")");
         }
