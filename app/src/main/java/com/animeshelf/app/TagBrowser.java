@@ -122,7 +122,8 @@ public final class TagBrowser extends LinearLayout {
         PullScanLayout frame = new PullScanLayout(a);
         grid = new RecyclerView(a);
         grid.setClipToPadding(false);
-        grid.setHasFixedSize(false);
+        grid.setHasFixedSize(true);
+        grid.setItemViewCacheSize(12);
         if (grid.getItemAnimator() instanceof DefaultItemAnimator) {
             ((DefaultItemAnimator) grid.getItemAnimator()).setSupportsChangeAnimations(false);
         }
@@ -699,6 +700,19 @@ public final class TagBrowser extends LinearLayout {
                     Models.Tag tag = adapter.getItem(i);
                     if (tag.coverUri == null && !requestedCovers.contains(tag.id)) {
                         pendingCoverIds.add(tag.id);
+                    }
+                }
+                int prefetchStart = end + 1;
+                int prefetchEnd = Math.min(adapter.getCount() - 1, end + columnCount() * 2);
+                if (prefetchStart <= prefetchEnd) {
+                    int coverSize = CoverCards.coverSizeBucket(
+                            CoverCards.cardHeight(activity, grid, adapter.mode, columnCount()));
+                    ThumbnailLoader loader = ThumbnailLoader.get(activity);
+                    for (int i = prefetchStart; i <= prefetchEnd; i++) {
+                        Models.Tag tag = adapter.getItem(i);
+                        if (tag != null && tag.coverUri != null) {
+                            loader.prefetchUri(tag.coverUri, coverSize);
+                        }
                     }
                 }
             }

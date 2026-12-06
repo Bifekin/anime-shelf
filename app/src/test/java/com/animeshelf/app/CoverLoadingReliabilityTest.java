@@ -69,6 +69,7 @@ public class CoverLoadingReliabilityTest {
             ThumbnailLoader.INSTANCE.diskWorkers.shutdownNow();
             ThumbnailLoader.INSTANCE.diskWriteWorkers.shutdownNow();
             ThumbnailLoader.INSTANCE.videoWorkers.shutdownNow();
+            ThumbnailLoader.INSTANCE.clearPendingDeliveries();
             ThumbnailLoader.INSTANCE.main.removeCallbacksAndMessages(null);
             ThumbnailLoader.INSTANCE = null;
         }
@@ -271,6 +272,11 @@ public class CoverLoadingReliabilityTest {
 
     @Test
     public void coverCards_payloadUpdateWithMatchParentCard_usesContainerHeightNot160() {
+        assertEquals(256, CoverCards.coverSizeBucket(200));
+        assertEquals(384, CoverCards.coverSizeBucket(320));
+        assertEquals(480, CoverCards.coverSizeBucket(540));
+        assertEquals(480, CoverCards.coverSizeBucket(640));
+
         FrameLayout container = new FrameLayout(ctx);
         container.setLayoutParams(new RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 540));
@@ -284,10 +290,24 @@ public class CoverLoadingReliabilityTest {
         assertEquals(0, card.getHeight());
         assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, card.getLayoutParams().height);
 
+        // Clear targetHeight to exercise parent container fallback + bucketing directly
+        CoverCards.Holder holder = (CoverCards.Holder) card.getTag();
+        holder.targetHeight = 0;
         CoverCards.showCover(ctx, card, "content://test/cover.jpg");
+        ImageView image = holder.image;
+        assertEquals("content://test/cover.jpg@480@", image.getTag());
 
-        ImageView image = ((CoverCards.Holder) card.getTag()).image;
-        assertEquals("content://test/cover.jpg@540@", image.getTag());
+        container.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+        CoverCards.showCover(ctx, card, "content://test/cover200.jpg");
+        assertEquals("content://test/cover200.jpg@256@", image.getTag());
+
+        container.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320));
+        CoverCards.showCover(ctx, card, "content://test/cover320.jpg");
+        assertEquals("content://test/cover320.jpg@384@", image.getTag());
+
+        container.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 640));
+        CoverCards.showCover(ctx, card, "content://test/cover640.jpg");
+        assertEquals("content://test/cover640.jpg@480@", image.getTag());
     }
 
     @Test
@@ -320,11 +340,12 @@ public class CoverLoadingReliabilityTest {
             card.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             container.addView(card);
+            ((CoverCards.Holder) card.getTag()).targetHeight = 0;
 
             CoverCards.showCover(ctx, card, "content://test/pending-cover.jpg");
             ImageView image = ((CoverCards.Holder) card.getTag()).image;
             String tag = (String) image.getTag();
-            assertEquals("content://test/pending-cover.jpg@360@", tag);
+            assertEquals("content://test/pending-cover.jpg@384@", tag);
 
             ThumbnailLoader.Request pending;
             synchronized (loader.requests) {
@@ -455,6 +476,213 @@ public class CoverLoadingReliabilityTest {
         } finally {
             releaseWriter.countDown();
             decoded.recycle();
+        }
+    }
+
+    @Test
+    public void coverCards_rebindAttachedCard_doesNotSwapLayoutParams() {
+        RecyclerView rv = new RecyclerView(ctx);
+        rv.layout(0, 0, 1080, 1920);
+
+        // 1. TagAdapter rebind keeps identical FrameLayout.LayoutParams instance (no LP ping-pong)
+        Models.Tag t1 = new Models.Tag();
+        t1.id = 1L;
+        t1.name = "Tag One";
+        t1.count = 10;
+        Models.Tag t2 = new Models.Tag();
+        t2.id = 2L;
+        t2.name = "Tag Two";
+        t2.count = 20;
+        TagAdapter tagAdapter = new TagAdapter(ctx);
+        tagAdapter.presentation(CategoryView.GRID, 2);
+        tagAdapter.onAttachedToRecyclerView(rv);
+        tagAdapter.setItems(java.util.Arrays.asList(t1, t2));
+
+        TagAdapter.Holder tagHolder = tagAdapter.onCreateViewHolder(rv, CategoryView.GRID);
+        tagAdapter.onBindViewHolder(tagHolder, 0);
+        View firstTagCard = tagHolder.card;
+        ViewGroup.LayoutParams firstTagCardLp = firstTagCard.getLayoutParams();
+        ViewGroup.LayoutParams firstTagContainerLp = tagHolder.container.getLayoutParams();
+        assertTrue(firstTagCardLp instanceof FrameLayout.LayoutParams);
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, firstTagCardLp.width);
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, firstTagCardLp.height);
+
+        tagAdapter.onBindViewHolder(tagHolder, 1);
+        assertSame("Rebound TagAdapter card must be reused", firstTagCard, tagHolder.card);
+        assertSame("Rebound TagAdapter card must not swap LayoutParams",
+                firstTagCardLp, tagHolder.card.getLayoutParams());
+        assertSame("Rebound TagAdapter container must not reallocate LayoutParams when height unchanged",
+                firstTagContainerLp, tagHolder.container.getLayoutParams());
+
+        // 2. FolderAdapter rebind keeps identical FrameLayout.LayoutParams instance
+        Models.FolderNode f1 = new Models.FolderNode();
+        f1.path = "primary|Pictures/A";
+        f1.name = "Folder A";
+        f1.directCount = 4;
+        f1.totalCount = 4;
+        Models.FolderNode f2 = new Models.FolderNode();
+        f2.path = "primary|Pictures/B";
+        f2.name = "Folder B";
+        f2.directCount = 8;
+        f2.totalCount = 8;
+        FolderAdapter folderAdapter = new FolderAdapter(ctx);
+        folderAdapter.presentation(CategoryView.GRID, true, 2);
+        folderAdapter.onAttachedToRecyclerView(rv);
+        folderAdapter.setItems(java.util.Arrays.asList(f1, f2));
+
+        FolderAdapter.Holder folderHolder = folderAdapter.onCreateViewHolder(rv, CategoryView.GRID);
+        folderAdapter.onBindViewHolder(folderHolder, 0);
+        ViewGroup.LayoutParams firstFolderCardLp = folderHolder.card.getLayoutParams();
+        assertTrue(firstFolderCardLp instanceof FrameLayout.LayoutParams);
+        folderAdapter.onBindViewHolder(folderHolder, 1);
+        assertSame("Rebound FolderAdapter card must not swap LayoutParams",
+                firstFolderCardLp, folderHolder.card.getLayoutParams());
+
+        // 3. AlbumAdapter rebind keeps identical FrameLayout.LayoutParams instance
+        Models.Album a1 = new Models.Album();
+        a1.id = 10L;
+        a1.name = "Album A";
+        a1.count = 5;
+        Models.Album a2 = new Models.Album();
+        a2.id = 20L;
+        a2.name = "Album B";
+        a2.count = 9;
+        AlbumAdapter albumAdapter = new AlbumAdapter(ctx, db);
+        albumAdapter.presentation(CategoryView.GRID, 2);
+        albumAdapter.onAttachedToRecyclerView(rv);
+        albumAdapter.setItems(java.util.Arrays.asList(a1, a2));
+
+        AlbumAdapter.Holder albumHolder = albumAdapter.onCreateViewHolder(rv, CategoryView.GRID);
+        albumAdapter.onBindViewHolder(albumHolder, 0);
+        ViewGroup.LayoutParams firstAlbumCardLp = albumHolder.card.getLayoutParams();
+        assertTrue(firstAlbumCardLp instanceof FrameLayout.LayoutParams);
+        albumAdapter.onBindViewHolder(albumHolder, 1);
+        assertSame("Rebound AlbumAdapter card must not swap LayoutParams",
+                firstAlbumCardLp, albumHolder.card.getLayoutParams());
+    }
+
+    @Test
+    public void thumbnailLoader_deliveryQueue_throttlesPerFrameAndDrainsAll() {
+        ThumbnailLoader loader = ThumbnailLoader.get(ctx);
+        int total = 10;
+        ImageView[] views = new ImageView[total];
+        Bitmap[] bitmaps = new Bitmap[total];
+        try {
+            for (int i = 0; i < total; i++) {
+                String uri = "content://throttle-test/img-" + i + ".png";
+                String key = ThumbnailLoader.key(uri, 256, "", false);
+                ImageView iv = new ImageView(ctx);
+                iv.setTag(key);
+                views[i] = iv;
+                bitmaps[i] = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+
+                ThumbnailLoader.Request req = loader.new Request(key, uri, 256, false, false, true);
+                req.views.add(new java.lang.ref.WeakReference<>(iv));
+                synchronized (loader.requests) {
+                    loader.requests.put(key, req);
+                }
+                req.deliver(bitmaps[i]);
+            }
+
+            // First frame drain binds at most 4 ImageViews and schedules the next frame
+            loader.drainDeliveryQueue();
+            int boundAfterFirstFrame = 0;
+            for (ImageView iv : views) {
+                if (iv.getDrawable() != null) boundAfterFirstFrame++;
+            }
+            assertEquals("First drainDeliveryQueue() must throttle to 4 bitmaps per frame",
+                    4, boundAfterFirstFrame);
+            synchronized (loader.pendingDeliveries) {
+                assertEquals(6, loader.pendingDeliveries.size());
+                assertTrue(loader.deliveryDrainScheduled);
+            }
+
+            // Idling main looper drains remaining frames until all 10 ImageViews are bound
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            int boundAfterAllFrames = 0;
+            for (ImageView iv : views) {
+                if (iv.getDrawable() != null) boundAfterAllFrames++;
+            }
+            assertEquals("All 10 ImageViews must be bound after scheduled frame drains complete",
+                    total, boundAfterAllFrames);
+            synchronized (loader.pendingDeliveries) {
+                assertTrue(loader.pendingDeliveries.isEmpty());
+                assertFalse(loader.deliveryDrainScheduled);
+            }
+        } finally {
+            for (Bitmap bmp : bitmaps) {
+                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+            }
+        }
+    }
+
+    @Test
+    public void thumbnailLoader_prefetchUri_enqueuesLowPriorityVersionlessRequest() throws Exception {
+        ThumbnailLoader loader = ThumbnailLoader.get(ctx);
+        int coreCount = loader.diskWorkers.getCorePoolSize();
+        CountDownLatch allStarted = new CountDownLatch(coreCount);
+        CountDownLatch releaseGate = new CountDownLatch(1);
+        for (int i = 0; i < coreCount; i++) {
+            loader.diskWorkers.execute(() -> {
+                allStarted.countDown();
+                try {
+                    if (!releaseGate.await(5, TimeUnit.SECONDS)) {
+                        Thread.currentThread().interrupt();
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+        assertTrue(allStarted.await(5, TimeUnit.SECONDS));
+
+        Bitmap cachedBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        try {
+            // 1. Fresh URI enqueues a low-priority versionless prefetch request
+            String prefetchUri = "content://prefetch-test/fresh.jpg";
+            String prefetchKey = ThumbnailLoader.key(prefetchUri, 384, "", false);
+            loader.prefetchUri(prefetchUri, 384);
+            ThumbnailLoader.Request prefetchReq;
+            synchronized (loader.requests) {
+                prefetchReq = loader.requests.get(prefetchKey);
+            }
+            assertNotNull("prefetchUri() must enqueue request for uncached URI", prefetchReq);
+            assertTrue("prefetchUri() request must be low-priority prefetch", prefetchReq.prefetch);
+            assertTrue("prefetchUri() request must be versionless", prefetchReq.versionless);
+
+            // 2. Visible active request must NOT be overwritten by prefetchUri()
+            String visibleUri = "content://prefetch-test/visible.jpg";
+            ImageView visibleView = new ImageView(ctx);
+            loader.loadUri(visibleUri, false, visibleView, 384);
+            String visibleKey = (String) visibleView.getTag();
+            ThumbnailLoader.Request visibleReqBefore;
+            synchronized (loader.requests) {
+                visibleReqBefore = loader.requests.get(visibleKey);
+            }
+            assertNotNull(visibleReqBefore);
+            assertFalse(visibleReqBefore.prefetch);
+
+            loader.prefetchUri(visibleUri, 384);
+            ThumbnailLoader.Request visibleReqAfter;
+            synchronized (loader.requests) {
+                visibleReqAfter = loader.requests.get(visibleKey);
+            }
+            assertSame("prefetchUri() must not overwrite active visible request",
+                    visibleReqBefore, visibleReqAfter);
+            assertFalse("Active visible request must keep prefetch=false", visibleReqAfter.prefetch);
+
+            // 3. Memory-cached URI must be skipped completely without enqueueing
+            String memUri = "content://prefetch-test/in-memory.jpg";
+            String memKey = ThumbnailLoader.key(memUri, 384, "", false);
+            loader.memory.put(memKey, cachedBitmap);
+            loader.prefetchUri(memUri, 384);
+            synchronized (loader.requests) {
+                assertFalse("prefetchUri() must skip URI already present in memory cache",
+                        loader.requests.containsKey(memKey));
+            }
+        } finally {
+            releaseGate.countDown();
+            cachedBitmap.recycle();
         }
     }
 }

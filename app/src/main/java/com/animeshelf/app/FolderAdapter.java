@@ -290,28 +290,28 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
         ViewGroup parent = attachedRecycler != null
                 ? attachedRecycler
                 : (holder.container.getParent() instanceof ViewGroup ? (ViewGroup) holder.container.getParent() : null);
+        int height = CoverCards.cardHeight(context, parent, mode, columns);
+        ViewGroup.LayoutParams clp = holder.container.getLayoutParams();
+        if (clp == null || clp.height != height) {
+            holder.container.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, height));
+        }
         int count = nested ? f.totalCount : f.directCount;
         View card = CoverCards.collection(context, holder.card, parent, mode, f.name, count,
                 mode == CategoryView.LIST ? f.path : "", f.coverUri, columns);
         if (card != holder.card) {
             holder.container.removeAllViews();
-            ViewGroup.LayoutParams lp = card.getLayoutParams();
-            int height = lp != null && lp.height > 0 ? lp.height : ViewGroup.LayoutParams.WRAP_CONTENT;
-            holder.container.setLayoutParams(new RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, height));
             holder.container.addView(card, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             holder.card = card;
         } else {
             ViewGroup.LayoutParams lp = card.getLayoutParams();
-            int height = lp != null && lp.height > 0 ? lp.height : ViewGroup.LayoutParams.WRAP_CONTENT;
-            ViewGroup.LayoutParams clp = holder.container.getLayoutParams();
-            if (clp == null || clp.height != height) {
-                holder.container.setLayoutParams(new RecyclerView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, height));
+            if (!(lp instanceof FrameLayout.LayoutParams)
+                    || lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                card.setLayoutParams(new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
-            card.setLayoutParams(new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
         if (card.getTag() instanceof CoverCards.Holder) {

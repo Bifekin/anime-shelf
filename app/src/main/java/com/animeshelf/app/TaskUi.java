@@ -35,7 +35,10 @@ public final class TaskUi {
         ThreadPoolExecutor pool=new ThreadPoolExecutor(
                 threads,threads,30L,TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(),
-                task->new Thread(task,"AnimeShelf-AlbumReads-"+seq.getAndIncrement()));
+                task->new Thread(()->{
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                    task.run();
+                },"AnimeShelf-AlbumReads-"+seq.getAndIncrement()));
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }

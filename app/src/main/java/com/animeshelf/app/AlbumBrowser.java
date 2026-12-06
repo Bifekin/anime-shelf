@@ -48,7 +48,8 @@ final class AlbumBrowser extends LinearLayout {
         PullScanLayout area = new PullScanLayout(a);
         grid = new RecyclerView(a);
         grid.setClipToPadding(false);
-        grid.setHasFixedSize(false);
+        grid.setHasFixedSize(true);
+        grid.setItemViewCacheSize(12);
         if (grid.getItemAnimator() instanceof DefaultItemAnimator) {
             ((DefaultItemAnimator) grid.getItemAnimator()).setSupportsChangeAnimations(false);
         }
@@ -162,14 +163,32 @@ final class AlbumBrowser extends LinearLayout {
         RecyclerView.LayoutManager lm = grid.getLayoutManager();
         if (!(lm instanceof GridLayoutManager)) return;
         GridLayoutManager glm = (GridLayoutManager) lm;
-        int first = Math.max(0, glm.findFirstVisibleItemPosition());
-        int last = Math.min(adapter.getCount() - 1, glm.findLastVisibleItemPosition());
+        int firstRaw = glm.findFirstVisibleItemPosition();
+        int lastRaw = glm.findLastVisibleItemPosition();
+        if (firstRaw == RecyclerView.NO_POSITION || lastRaw < firstRaw) return;
+        int first = Math.max(0, firstRaw);
+        int last = Math.min(adapter.getCount() - 1, lastRaw);
         for (int i = first; i <= last; i++) {
             Models.Album album = adapter.getItem(i);
             if (album.smart && album.statsStale) {
                 requestStatsInternal(album, catalogGeneration);
             } else if (!album.statsStale && album.coverUri == null) {
                 requestCover(album);
+            }
+        }
+        if (!settling) {
+            int prefetchStart = last + 1;
+            int prefetchEnd = Math.min(adapter.getCount() - 1, last + columnCount() * 2);
+            if (prefetchStart <= prefetchEnd) {
+                int coverSize = CoverCards.coverSizeBucket(
+                        CoverCards.cardHeight(activity, grid, adapter.mode, columnCount()));
+                ThumbnailLoader loader = ThumbnailLoader.get(activity);
+                for (int i = prefetchStart; i <= prefetchEnd; i++) {
+                    Models.Album album = adapter.getItem(i);
+                    if (album != null && album.coverUri != null) {
+                        loader.prefetchUri(album.coverUri, coverSize);
+                    }
+                }
             }
         }
     }

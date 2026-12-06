@@ -74,7 +74,8 @@ public final class FolderBrowser extends LinearLayout {
         PullScanLayout frame = new PullScanLayout(a);
         grid = new RecyclerView(a);
         grid.setClipToPadding(false);
-        grid.setHasFixedSize(false);
+        grid.setHasFixedSize(true);
+        grid.setItemViewCacheSize(12);
         if (grid.getItemAnimator() instanceof DefaultItemAnimator) {
             ((DefaultItemAnimator) grid.getItemAnimator()).setSupportsChangeAnimations(false);
         }
@@ -352,6 +353,19 @@ public final class FolderBrowser extends LinearLayout {
                     Models.FolderNode f = adapter.getItem(i);
                     if (f.coverUri == null && !requestedCovers.contains(f.path)) {
                         pendingCoverPaths.add(f.path);
+                    }
+                }
+                int prefetchStart = end + 1;
+                int prefetchEnd = Math.min(adapter.getCount() - 1, end + columnCount() * 2);
+                if (prefetchStart <= prefetchEnd) {
+                    int coverSize = CoverCards.coverSizeBucket(
+                            CoverCards.cardHeight(activity, grid, adapter.mode, columnCount()));
+                    ThumbnailLoader loader = ThumbnailLoader.get(activity);
+                    for (int i = prefetchStart; i <= prefetchEnd; i++) {
+                        Models.FolderNode f = adapter.getItem(i);
+                        if (f != null && f.coverUri != null) {
+                            loader.prefetchUri(f.coverUri, coverSize);
+                        }
                     }
                 }
             }
