@@ -14,6 +14,7 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -1314,6 +1315,159 @@ public class CommercialPerformanceGateTest {
             assertEquals(totalFolders, toSort.size());
             assertTrue("1,500-folder Chinese CollationKey sort exceeded 15ms: " + sortMs + "ms", sortMs < 15L);
         } finally {
+            closeCleanDatabase(db);
+        }
+    }
+
+    @Test
+    public void bulkFileOperationsMeetCommercialThroughputSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        Context ctx = RuntimeEnvironment.getApplication();
+        java.lang.reflect.Field jobsField = FileJobs.class.getDeclaredField("instance");
+        jobsField.setAccessible(true);
+        FileJobs prevJobs = (FileJobs) jobsField.get(null);
+        if (prevJobs != null) prevJobs.close();
+        jobsField.set(null, null);
+        ctx.deleteDatabase("file_tasks.db");
+        if (ThumbnailLoader.INSTANCE != null) ThumbnailLoader.INSTANCE.workers.shutdownNow();
+        ThumbnailLoader.INSTANCE = null;
+
+        File root = new File(ctx.getFilesDir(), "v7-sla-" + java.util.UUID.randomUUID());
+        File srcMove = new File(root, "src-move");
+        File dstMove = new File(root, "dst-move");
+        File srcCopy = new File(root, "src-copy");
+        File dstCopy = new File(root, "dst-copy");
+        assertTrue(srcMove.mkdirs() && dstMove.mkdirs() && srcCopy.mkdirs() && dstCopy.mkdirs());
+        byte[] sampleBytes = new byte[16 * 1024];
+        for (int i = 0; i < sampleBytes.length; i++) sampleBytes[i] = (byte) (i * 31 + 7);
+        try {
+            // 1) 500 same-volume atomic MOVE (merged 2-txn journal path)
+            final int moveCount = 500;
+            List<Models.MediaItem> moveItems = new ArrayList<>(moveCount);
+            for (int i = 0; i < moveCount; i++) {
+                String name = String.format(Locale.ROOT, "mv_%04d.png", i);
+                File f = new File(srcMove, name);
+                java.nio.file.Files.write(f.toPath(), sampleBytes);
+                Models.MediaItem m = new Models.MediaItem();
+                m.name = name;
+                m.path = f.getAbsolutePath();
+                m.uri = android.net.Uri.fromFile(f).toString();
+                m.relativePath = "V7MoveSrc/";
+                m.volume = "primary";
+                m.mime = "image/png";
+                m.size = f.length();
+                m.dateModified = f.lastModified();
+                m.id = db.upsertMedia(m);
+                moveItems.add(db.getMedia(m.id));
+            }
+            int[] atomicMoveReads = {0};
+            FileOperations atomicFiles = new FileOperations(ctx) {
+                @Override boolean nativeMovesAvailable() { return true; }
+                @Override boolean moveLocal(File from, File to) throws java.io.IOException {
+                    try { java.nio.file.Files.move(from.toPath(), to.toPath()); return true; }
+                    catch (java.nio.file.FileAlreadyExistsException conflict) { throw new TargetConflict(to.getName()); }
+                }
+                @Override java.io.InputStream input(StorageAccess.Ref ref) throws Exception {
+                    if (ref.file != null && ref.file.getName().endsWith(".png")) atomicMoveReads[0]++;
+                    return super.input(ref);
+                }
+            };
+            atomicFiles.setBulk(true);
+            StorageAccess.Ref dstMoveRef = new StorageAccess.Ref(null, dstMove);
+            long revBeforeMove = LibrarySchema.readLibraryRevision(db.getReadableDatabase());
+            long journalGenBeforeMove = FileOperations.journalGeneration;
+            long tMove0 = System.nanoTime();
+            for (Models.MediaItem item : moveItems) {
+                atomicFiles.transfer(item, dstMoveRef, item.name, true, false, null);
+            }
+            atomicFiles.flushMediaChanges();
+            long moveMs = (System.nanoTime() - tMove0) / 1_000_000L;
+            assertEquals("Same-volume atomic MOVE must read 0 image bytes", 0, atomicMoveReads[0]);
+            assertEquals("Directory listing must only enumerate source and destination once each",
+                    2, atomicFiles.directories.enumerations);
+            assertEquals("Merged same-volume MOVE must only perform 2 journal writes per file (STAGING + COMPLETE)",
+                    moveCount * 2L, FileOperations.journalGeneration - journalGenBeforeMove);
+            assertEquals(0, FileOperations.recoverableCount(ctx));
+            assertTrue("library_rev must advance after MOVE",
+                    LibrarySchema.readLibraryRevision(db.getReadableDatabase()) > revBeforeMove);
+            assertTrue("500 same-volume atomic MOVEs exceeded 15000ms Robolectric SLA: " + moveMs + "ms", moveMs < 15_000L);
+
+            // 2) 200 bulk COPY via FileJobs (fast bulk copy path: no fsync + no second SHA-256 re-read)
+            final int copyCount = 200;
+            List<Long> copyIds = new ArrayList<>(copyCount);
+            long tagId = db.createTag("v7_copy_tag");
+            for (int i = 0; i < copyCount; i++) {
+                String name = String.format(Locale.ROOT, "cp_%04d.png", i);
+                File f = new File(srcCopy, name);
+                java.nio.file.Files.write(f.toPath(), sampleBytes);
+                Models.MediaItem m = new Models.MediaItem();
+                m.name = name;
+                m.path = f.getAbsolutePath();
+                m.uri = android.net.Uri.fromFile(f).toString();
+                m.relativePath = "V7CopySrc/";
+                m.volume = "primary";
+                m.mime = "image/png";
+                m.size = f.length();
+                m.dateModified = f.lastModified();
+                m.id = db.upsertMedia(m);
+                db.addTagToMedia(m.id, tagId, "MANUAL", 1);
+                copyIds.add(m.id);
+            }
+            FileJobs jobs = FileJobs.get(ctx);
+            String copyTask = jobs.create("COPY", copyIds, new StorageAccess.Ref(null, dstCopy));
+            long tCopy0 = System.nanoTime();
+            jobs.run(copyTask, msg -> {});
+            long copyMs = (System.nanoTime() - tCopy0) / 1_000_000L;
+            FileJobs.Summary copySummary = jobs.summary(copyTask);
+            assertNotNull(copySummary);
+            assertEquals("COMPLETE", copySummary.status);
+            assertEquals(copyCount, copySummary.done);
+            assertEquals(0, copySummary.failed);
+            assertEquals(0, FileOperations.recoverableCount(ctx));
+            String[] leftoverParts = dstCopy.list((d, n) -> n.endsWith(".part"));
+            assertNotNull(leftoverParts);
+            assertEquals(0, leftoverParts.length);
+            assertArrayEquals(sampleBytes, java.nio.file.Files.readAllBytes(new File(dstCopy, "cp_0000.png").toPath()));
+            assertArrayEquals(sampleBytes, java.nio.file.Files.readAllBytes(new File(dstCopy, "cp_0199.png").toPath()));
+            assertTrue("200 bulk COPY via FileJobs exceeded 15000ms Robolectric SLA: " + copyMs + "ms", copyMs < 15_000L);
+
+            // 3) 500 bulk TRASH + 500 bulk PURGE (batched RUNNING + batched PURGING + deferred viewPositions flush)
+            List<Long> purgeIds = new ArrayList<>(moveCount);
+            android.content.SharedPreferences.Editor posEdit = ctx.getSharedPreferences("viewPositions", 0).edit();
+            for (Models.MediaItem item : moveItems) {
+                Models.MediaItem current = db.getMedia(item.id);
+                purgeIds.add(current.id);
+                posEdit.putFloat(current.uri + "@1z", 2.0f);
+            }
+            assertTrue(posEdit.commit());
+            for (Models.MediaItem item : moveItems) {
+                atomicFiles.trash(db.getMedia(item.id), null);
+            }
+            String purgeTask = jobs.create("PURGE", purgeIds, null);
+            long journalGenBeforePurge = FileOperations.journalGeneration;
+            long tPurge0 = System.nanoTime();
+            jobs.run(purgeTask, msg -> {});
+            long purgeMs = (System.nanoTime() - tPurge0) / 1_000_000L;
+            FileJobs.Summary purgeSummary = jobs.summary(purgeTask);
+            assertNotNull(purgeSummary);
+            assertEquals("COMPLETE", purgeSummary.status);
+            assertEquals(moveCount, purgeSummary.done);
+            assertEquals(0, purgeSummary.failed);
+            assertEquals(0, FileOperations.recoverableCount(ctx));
+            // 500 items / 64 per page = 8 pages -> 8 batched PURGING writes + 8 batched complete writes = 16 (vs 508 before v7)
+            long purgeJournalWrites = FileOperations.journalGeneration - journalGenBeforePurge;
+            assertTrue("Batched bulk PURGE should coalesce journal writes per 64-item page (actual=" + purgeJournalWrites + ")",
+                    purgeJournalWrites <= 20L);
+            assertTrue("All 500 viewPositions entries must be cleaned after bulk PURGE",
+                    ctx.getSharedPreferences("viewPositions", 0).getAll().isEmpty());
+            assertTrue("500 bulk PURGE via FileJobs exceeded 15000ms Robolectric SLA: " + purgeMs + "ms", purgeMs < 15_000L);
+            System.out.println("V7_SLA move500Ms=" + moveMs + " copy200Ms=" + copyMs + " purge500Ms=" + purgeMs
+                    + " purgeJournalWrites=" + purgeJournalWrites);
+        } finally {
+            FileJobs currentJobs = (FileJobs) jobsField.get(null);
+            if (currentJobs != null) currentJobs.close();
+            jobsField.set(null, null);
+            ctx.deleteDatabase("file_tasks.db");
             closeCleanDatabase(db);
         }
     }

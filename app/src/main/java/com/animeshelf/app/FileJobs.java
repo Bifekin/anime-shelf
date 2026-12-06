@@ -13,7 +13,8 @@ import org.json.JSONObject;
 
 /** Durable user requests live separately from library backups and physical transfer journals. */
 public final class FileJobs extends SQLiteOpenHelper {
-    static final int BULK_THRESHOLD=32;
+    public static final int BULK_THRESHOLD=32;
+    private static final int VIEW_POSITION_FLUSH_THRESHOLD=256;
     private static final int CREATE_PAGE=240;
     private static final int WORK_PAGE=64;
     private static final int VAULT_PAGE=24;
@@ -248,15 +249,43 @@ public final class FileJobs extends SQLiteOpenHelper {
         sql.execSQL("UPDATE tasks SET status='PARTIAL',updated=? WHERE id=? AND status='PENDING'",new Object[]{System.currentTimeMillis(),id});sql.setTransactionSuccessful();
     }finally{sql.endTransaction();}}
     boolean completedJournal(Item item,FileOperations files,TaskUi.Progress p)throws Exception{
-        boolean found=false;try(Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery("SELECT status,payload FROM file_journal WHERE media_id=? AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE') ORDER BY id",new String[]{""+item.media})){
-            while(c.moveToNext()){JSONObject payload=new JSONObject(c.getString(1));if(!item.id.equals(payload.optString("taskItem")))continue;
+        boolean found=false;
+        String marker="%\"taskItem\":\""+item.id+"\"%";
+        try(Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(
+                "SELECT status,payload FROM file_journal WHERE media_id=? AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE') AND payload LIKE ? ORDER BY id",
+                new String[]{""+item.media,marker})){
+            while(c.moveToNext()){
+                JSONObject payload=new JSONObject(c.getString(1));
+                if(!item.id.equals(payload.optString("taskItem")))continue;
                 if("COMMITTED".equals(c.getString(0))){
                     files.recoverFor(item.media,p);
                     return true;
                 }
-                if("COMPLETE".equals(c.getString(0)))return true;if("STAGING".equals(c.getString(0))){found=true;}
+                if("COMPLETE".equals(c.getString(0)))return true;
+                if("STAGING".equals(c.getString(0))){found=true;}
             }
-        }if(found)files.recoverFor(item.media,p);return false;
+        }
+        if(found)files.recoverFor(item.media,p);
+        return false;
+    }
+    private boolean hasActiveOrFailedItems(String task){
+        try(Cursor c=getReadableDatabase().rawQuery(
+                "SELECT 1 FROM items WHERE task_id=? AND status IN('RUNNING','FAILED') LIMIT 1",new String[]{task})){
+            return c.moveToFirst();
+        }
+    }
+    private void batchMarkRunning(List<Item> page){
+        SQLiteDatabase sql=getWritableDatabase();
+        sql.beginTransaction();
+        try(SQLiteStatement update=sql.compileStatement("UPDATE items SET status='RUNNING',error='' WHERE id=? AND status<>'DONE'")){
+            for(Item item:page){
+                if("DONE".equals(item.status))continue;
+                update.clearBindings();
+                update.bindString(1,item.id);
+                update.executeUpdateDelete();
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
     void run(String task,java.util.function.Consumer<String> changed)throws Exception{
         run(task,changed,false);
@@ -266,14 +295,14 @@ public final class FileJobs extends SQLiteOpenHelper {
         runQueued(task,changed,numberConflicts);
     }
     void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts)throws Exception{
-        String operation;long taskEpoch;
+        String operation,initialStatus;long taskEpoch;
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
             if(active.containsKey(task))return;
             if(stopRequested(task)){cancel(task);return;}
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
+            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled,status FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
                 if(!c.moveToFirst()||c.getInt(2)!=0)return;
-                operation=c.getString(0);taskEpoch=c.getLong(1);
+                operation=c.getString(0);taskEpoch=c.getLong(1);initialStatus=c.getString(3);
             }
             active.put(task,p);
         }
@@ -283,47 +312,102 @@ public final class FileJobs extends SQLiteOpenHelper {
             return;
         }
         FileOperations files=new FileOperations(context);
+        TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
+        Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
         try{
             if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");throw new IOException("图库已从备份恢复，旧文件任务已停用，请重新选择图片");}
+            boolean freshTaskRun="PENDING".equals(initialStatus)&&!hasActiveOrFailedItems(task);
             state(task,"RUNNING");
             int total=summary(task).total;
             boolean bulk=total>=BULK_THRESHOLD,failed=false;
             files.bulk=bulk;
-            TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
             for(int after=-1;!p.cancelled&&!stopRequested(task)&&taskEpoch==epoch(context);){
                 List<Item> page=readItems(task,true,0,WORK_PAGE,after);
                 if(page.isEmpty())break;
                 after=page.get(page.size()-1).position;
                 List<Item> outcomes=new ArrayList<>();
                 Map<Item,TrashPurger.Removed> removed=new LinkedHashMap<>();
-                boolean historyChecked=false;
                 if(bulk&&purger!=null){
-                    Set<Long> media=new HashSet<>();for(Item item:page)media.add(item.media);
-                    synchronized(SidecarManager.LOCK){if(taskEpoch==epoch(context))historyChecked=purger.validateBatchHistory(media);}
+                    batchMarkRunning(page);
+                    Map<Item,TrashPurger.Prepared> prepared;
+                    synchronized(SidecarManager.LOCK){
+                        if(taskEpoch!=epoch(context))break;
+                        Set<Long> media=new HashSet<>();
+                        for(Item item:page)if(!"DONE".equals(item.status))media.add(item.media);
+                        boolean historyChecked=purger.validateBatchHistory(media);
+                        prepared=purger.prepareBatch(page,historyChecked,p);
+                    }
+                    int stoppedAt=-1;
+                    for(int i=0;i<page.size();i++){
+                        Item item=page.get(i);
+                        if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context)){stoppedAt=i;break;}
+                        if("DONE".equals(item.status))continue;
+                        changed.accept((item.position+1)+" / "+total+" · "+item.name);
+                        try{
+                            TrashPurger.Prepared prep=prepared.get(item);
+                            TrashPurger.Removed result;
+                            synchronized(SidecarManager.LOCK){
+                                if(taskEpoch!=epoch(context))throw new IOException("图库已更换，旧任务已停用");
+                                p.check();
+                                result=prep==null?null:purger.removePrepared(prep,p);
+                            }
+                            if(result!=null)removed.put(item,result);
+                            item.status="DONE";item.error="";
+                        }catch(Exception error){item.status="FAILED";item.error=SidecarManager.message(error);}
+                        outcomes.add(item);
+                        failed|="FAILED".equals(item.status);
+                    }
+                    if(stoppedAt>=0){
+                        List<Long> unstartedJournals=new ArrayList<>();
+                        for(int i=stoppedAt;i<page.size();i++){
+                            TrashPurger.Prepared prep=prepared.get(page.get(i));
+                            if(prep!=null&&prep.fresh&&prep.journalId>0)unstartedJournals.add(prep.journalId);
+                        }
+                        if(!unstartedJournals.isEmpty()){
+                            synchronized(SidecarManager.LOCK){purger.cleanupUnstartedJournals(unstartedJournals);}
+                        }
+                    }
+                }else{
+                    for(Item item:page){
+                        if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
+                        if("DONE".equals(item.status))continue;
+                        changed.accept((item.position+1)+" / "+total+" · "+item.name);
+                        if(!bulk)itemState(item.id,"RUNNING","");
+                        try{
+                            runItem(item,operation,taskEpoch,files,purger,p,numberConflicts,freshTaskRun);
+                            item.status="DONE";item.error="";
+                        }catch(Exception error){item.status="FAILED";item.error=SidecarManager.message(error);}
+                        if(bulk)outcomes.add(item);else itemState(item.id,item.status,item.error);
+                        failed|="FAILED".equals(item.status);
+                    }
                 }
-                for(Item item:page){
-                    if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
-                    if("DONE".equals(item.status))continue;
-                    changed.accept((item.position+1)+" / "+total+" · "+item.name);
-                    // PURGE needs a durable running marker because success removes its media and journal.
-                    if(!bulk||purger!=null)itemState(item.id,"RUNNING","");
-                    try{
-                        TrashPurger.Removed result=runItem(item,operation,taskEpoch,files,purger,p,bulk,historyChecked,numberConflicts);
-                        if(result!=null)removed.put(item,result);
-                        item.status="DONE";item.error="";
-                    }catch(Exception error){item.status="FAILED";item.error=SidecarManager.message(error);}
-                    if(bulk)outcomes.add(item);else itemState(item.id,item.status,item.error);
-                    failed|="FAILED".equals(item.status);
+                if(!removed.isEmpty()){
+                    completePurges(purger,removed,taskEpoch,pendingViewPositions);
+                    if(purger!=null&&pendingViewPositions!=null&&pendingViewPositions.size()>=VIEW_POSITION_FLUSH_THRESHOLD){
+                        purger.flushViewPositions(pendingViewPositions);
+                        pendingViewPositions.clear();
+                    }
                 }
-                if(!removed.isEmpty())completePurges(purger,removed,taskEpoch);
                 if(!outcomes.isEmpty()){
                     writeOutcomes(outcomes);
                     for(Item item:outcomes)failed|="FAILED".equals(item.status);
                 }
             }
+            if(purger!=null&&pendingViewPositions!=null&&!pendingViewPositions.isEmpty()){
+                purger.flushViewPositions(pendingViewPositions);
+                pendingViewPositions.clear();
+            }
             state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":(p.cancelled||stopRequested(task))?"PAUSED":failed?"PARTIAL":"COMPLETE");
             AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
-        }finally{files.flushMediaChanges();synchronized(this){active.remove(task);}}
+        }finally{
+            if(purger!=null&&pendingViewPositions!=null&&!pendingViewPositions.isEmpty()){
+                try{purger.flushViewPositions(pendingViewPositions);}
+                catch(IOException ignored){}
+                pendingViewPositions.clear();
+            }
+            files.flushMediaChanges();
+            synchronized(this){active.remove(task);}
+        }
     }
     private void runVault(String task,long taskEpoch,TaskUi.Progress progress,java.util.function.Consumer<String> changed)throws Exception{
         if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");return;}
@@ -359,23 +443,22 @@ public final class FileJobs extends SQLiteOpenHelper {
         state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":stopped.getAsBoolean()?"PAUSED":failed[0]?"PARTIAL":"COMPLETE");
     }
 
-    private TrashPurger.Removed runItem(Item item,String operation,long taskEpoch,FileOperations files,
-                                      TrashPurger purger,TaskUi.Progress progress,boolean bulk,boolean historyChecked,boolean numberConflicts)throws Exception{
+    private void runItem(Item item,String operation,long taskEpoch,FileOperations files,
+                         TrashPurger purger,TaskUi.Progress progress,boolean numberConflicts,boolean freshTaskRun)throws Exception{
         synchronized(SidecarManager.LOCK){
             if(taskEpoch!=epoch(context))throw new IOException("图库已更换，旧任务已停用");
             files.taskItem=item.id;
             files.expectedSource=item.sourceProof;
-            if(completedJournal(item,files,progress))return null;
+            if(!freshTaskRun&&completedJournal(item,files,progress))return;
             Models.MediaItem media=files.db.getMedia(item.media);
-            if(purger!=null&&media==null&&"RUNNING".equals(item.status))return null;
+            if(purger!=null&&media==null&&"RUNNING".equals(item.status))return;
             if(media==null||!Objects.equals(item.uri,media.uri)||!Objects.equals(item.name,media.name)
                     ||item.sourcePath!=null&&!Objects.equals(item.sourcePath,media.path))
                 throw new IOException("文件位置或记录已改变，请核对后重新选择");
             progress.check();
             if(purger!=null){
-                if(bulk)return purger.removeFiles(item.media,progress,historyChecked);
                 purger.purge(item.media,progress);
-                return null;
+                return;
             }
             if(item.sourceProof==null&&hasLocation(item.error))throw new IOException(item.error+"，请重新选择文件");
             switch(operation){
@@ -386,21 +469,20 @@ public final class FileJobs extends SQLiteOpenHelper {
                 case "RESTORE":
                     files.requireSourceSnapshot(media,item.sourceProof);files.restore(media,progress);break;
             }
-            return null;
         }
     }
-    private void completePurges(TrashPurger purger,Map<Item,TrashPurger.Removed> removed,long taskEpoch){
+    private void completePurges(TrashPurger purger,Map<Item,TrashPurger.Removed> removed,long taskEpoch,Set<String> pendingViewPositions){
         synchronized(SidecarManager.LOCK){
             if(taskEpoch!=epoch(context)){
                 for(Item item:removed.keySet()){item.status="FAILED";item.error="图库已更换，旧任务已停用";}
                 return;
             }
-            try{purger.complete(removed.values());}
+            try{purger.complete(removed.values(),pendingViewPositions);}
             catch(Exception batchError){
                 for(Map.Entry<Item,TrashPurger.Removed> entry:removed.entrySet()){
                     // Recovery may already have finalized an item between this page's file operations.
                     if(purger.db.mediaState(entry.getKey().media)==-1)continue;
-                    try{purger.complete(Collections.singletonList(entry.getValue()));}
+                    try{purger.complete(Collections.singletonList(entry.getValue()),pendingViewPositions);}
                     catch(Exception error){entry.getKey().status="FAILED";entry.getKey().error=SidecarManager.message(error);}
                 }
             }
