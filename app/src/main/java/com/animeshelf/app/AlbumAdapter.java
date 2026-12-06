@@ -60,6 +60,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
 
     int mode;
     int columns = 3;
+    private RecyclerView attachedRecycler;
     AlbumSelection selection;
     Consumer<Models.Album> requestCover;
     Consumer<Models.Album> requestStats;
@@ -191,6 +192,20 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
         return mode;
     }
 
+    @Override
+    public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onAttachedToRecyclerView(recyclerView);
+        attachedRecycler = recyclerView;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        if (attachedRecycler == recyclerView) {
+            attachedRecycler = null;
+        }
+    }
+
     @NonNull
     @Override
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -232,9 +247,9 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
         Models.Album album = items.get(position);
         if (album.statsStale && requestStats != null) requestStats.accept(album);
         if (!album.statsStale && requestCover != null) requestCover.accept(album);
-        ViewGroup parent = holder.container.getParent() instanceof ViewGroup
-                ? (ViewGroup) holder.container.getParent()
-                : holder.container;
+        ViewGroup parent = attachedRecycler != null
+                ? attachedRecycler
+                : (holder.container.getParent() instanceof ViewGroup ? (ViewGroup) holder.container.getParent() : null);
         View card = CoverCards.album(context, holder.card, parent, mode, album, columns);
         if (card != holder.card) {
             holder.container.removeAllViews();

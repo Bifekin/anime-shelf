@@ -69,6 +69,7 @@ public final class TagAdapter extends RecyclerView.Adapter<TagAdapter.Holder> {
 
     int mode;
     int columns = 2;
+    private RecyclerView attachedRecycler;
     Consumer<Models.Tag> requestCover;
     Consumer<Models.Tag> onClick;
     Predicate<Models.Tag> onLongClick;
@@ -236,6 +237,20 @@ public final class TagAdapter extends RecyclerView.Adapter<TagAdapter.Holder> {
         return mode;
     }
 
+    @Override
+    public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onAttachedToRecyclerView(recyclerView);
+        attachedRecycler = recyclerView;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        if (attachedRecycler == recyclerView) {
+            attachedRecycler = null;
+        }
+    }
+
     @NonNull
     @Override
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -278,9 +293,9 @@ public final class TagAdapter extends RecyclerView.Adapter<TagAdapter.Holder> {
         if (tag.coverUri == null && requestCover != null) {
             requestCover.accept(tag);
         }
-        ViewGroup parent = holder.container.getParent() instanceof ViewGroup
-                ? (ViewGroup) holder.container.getParent()
-                : holder.container;
+        ViewGroup parent = attachedRecycler != null
+                ? attachedRecycler
+                : (holder.container.getParent() instanceof ViewGroup ? (ViewGroup) holder.container.getParent() : null);
         View card = CoverCards.collection(context, holder.card, parent, mode, tag.name, tag.count, "", tag.coverUri, columns);
         if (card != holder.card) {
             holder.container.removeAllViews();
