@@ -3,11 +3,14 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import java.util.*;
 
 /** Durable membership, bounded reads, one writer. Completed items never re-enter a resumed batch. */
 final class MetadataWriteBatch {
     static final int PAGE=128;
+    static final int BULK_THRESHOLD=16;
+    static final int COMMIT_CHUNK=24;
     static final int CONFLICT_LIBRARY=2, CONFLICT_EXTERNAL=3;
     static final class Run {
         long id,epoch,updated;String status,error;int total,processed,saved,failed,policy;boolean force;
@@ -48,12 +51,17 @@ final class MetadataWriteBatch {
     Run run(long id,Progress progress)throws Exception{
         Run initial=get(id);if(initial==null||!initial.active())return initial;
         writer=writer==null?new SidecarManager(context,db,true):writer;
-        finish(id,"RUNNING",null);long lastUpdate=0;
+        finish(id,"RUNNING",null);long[] lastUpdate={0};
         try{
             while(true){
                 if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){finish(id,"PAUSED",null);return get(id);}
                 List<Long> page=new ArrayList<>();try(Cursor q=sql.rawQuery("SELECT media_id FROM metadata_save_items WHERE run_id=? AND status='PENDING' ORDER BY volume,folder,media_id LIMIT "+PAGE,new String[]{""+id})){while(q.moveToNext())page.add(q.getLong(0));}
                 if(page.isEmpty()){finish(id,"COMPLETED",null);return get(id);}
+                if(page.size()>=BULK_THRESHOLD&&!initial.conflictsOnly()){
+                    Run early=runBulkPage(id,page,progress,lastUpdate);
+                    if(early!=null)return early;
+                    continue;
+                }
                 for(long media:page){
                     if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){finish(id,"PAUSED",null);return get(id);}
                     synchronized(SidecarManager.LOCK){
@@ -96,10 +104,262 @@ final class MetadataWriteBatch {
                             sql.execSQL("UPDATE metadata_save_runs SET processed=processed+1,saved=saved+?,failed=failed+?,updated_at=? WHERE id=?",new Object[]{success?1:0,success?0:1,System.currentTimeMillis(),id});sql.setTransactionSuccessful();
                         }finally{sql.endTransaction();}
                     }
-                    afterItem.run();long now=android.os.SystemClock.elapsedRealtime();if(progress!=null&&now-lastUpdate>=350){lastUpdate=now;progress.update(get(id));}
+                    afterItem.run();long now=android.os.SystemClock.elapsedRealtime();if(progress!=null&&now-lastUpdate[0]>=350){lastUpdate[0]=now;progress.update(get(id));}
                 }
             }
         }catch(Exception e){finish(id,"PAUSED",SidecarManager.message(e));throw e;}
         finally{directoryListings=writer.directoryListings;}
+    }
+
+    /**
+     * Bulk write fast path (>= 16 pending items): prefetches media, sidecar_jobs, file_journal,
+     * tags, receipts and shared sidecar keys in batched IN queries, then commits in 24-item chunks.
+     * Returns non-null Run only if the run terminated/paused early; returns null to continue paging.
+     */
+    private Run runBulkPage(long runId,List<Long> page,Progress progress,long[] lastUpdate){
+        List<SidecarManager.BulkPrepared> prepared;
+        Run current;
+        synchronized(SidecarManager.LOCK){
+            current=get(runId);if(current==null)return null;if(!current.active())return current;
+            if(current.epoch!=FileJobs.epoch(context)){finish(runId,"INVALIDATED","图库已还原，请重新开始保存");return get(runId);}
+            prepared=prefetchPage(runId,page);
+        }
+        for(int start=0;start<prepared.size();start+=COMMIT_CHUNK){
+            if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){finish(runId,"PAUSED",null);return get(runId);}
+            int end=Math.min(prepared.size(),start+COMMIT_CHUNK);
+            List<SidecarManager.StagedWrite> stagedList=new ArrayList<>(end-start);
+            List<SidecarManager.StagedWrite> receiptStaged=new ArrayList<>();
+            synchronized(SidecarManager.LOCK){
+                current=get(runId);if(current==null)return null;if(!current.active())return current;
+                if(current.epoch!=FileJobs.epoch(context)){finish(runId,"INVALIDATED","图库已还原，请重新开始保存");return get(runId);}
+                for(int i=start;i<end;i++){
+                    SidecarManager.BulkPrepared item=prepared.get(i);
+                    if("SAVED".equals(item.job.status)&&item.savedAt>item.savedBefore){
+                        SidecarManager.BulkOutcome ack=new SidecarManager.BulkOutcome(item.mediaId,true,true,item.job.revision,
+                                item.job.baseline,item.job.fileModified,item.job.fileSize,null,null,false,false,item.media,item.tagNames);
+                        stagedList.add(new SidecarManager.StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,ack));
+                    }else{
+                        SidecarManager.StagedWrite staged=writer.stageBulkExport(item,current.force);
+                        stagedList.add(staged);
+                        if(staged.immediateOutcome==null&&staged.needsReceipt)receiptStaged.add(staged);
+                    }
+                }
+                if(!receiptStaged.isEmpty()){
+                    insertReceiptsBatch(receiptStaged);
+                }
+            }
+            List<SidecarManager.BulkOutcome> outcomes=new ArrayList<>(stagedList.size());
+            List<Long> unusedReceiptIds=new ArrayList<>();
+            for(int i=0;i<stagedList.size();i++){
+                if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){
+                    for(int j=i;j<stagedList.size();j++){
+                        SidecarManager.StagedWrite rem=stagedList.get(j);
+                        if(rem.immediateOutcome==null&&rem.needsReceipt)unusedReceiptIds.add(rem.item.mediaId);
+                    }
+                    synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,unusedReceiptIds);}
+                    finish(runId,"PAUSED",null);
+                    return get(runId);
+                }
+                SidecarManager.StagedWrite staged=stagedList.get(i);
+                boolean invalidated=false;
+                synchronized(SidecarManager.LOCK){
+                    if(current.epoch!=FileJobs.epoch(context)){
+                        for(int j=i;j<stagedList.size();j++){
+                            SidecarManager.StagedWrite rem=stagedList.get(j);
+                            if(rem.immediateOutcome==null&&rem.needsReceipt)unusedReceiptIds.add(rem.item.mediaId);
+                        }
+                        commitBulkOutcomes(runId,outcomes,unusedReceiptIds);
+                        finish(runId,"INVALIDATED","图库已还原，请重新开始保存");
+                        invalidated=true;
+                    }else{
+                        SidecarManager.BulkOutcome outcome=writer.writeStagedBulk(staged);
+                        outcomes.add(outcome);
+                        if(outcome.success&&outcome.hasSharedSiblings){
+                            commitBulkOutcomes(runId,outcomes,Collections.emptyList());
+                            outcomes.clear();
+                            writer.refreshSharedSiblings(outcome.media,outcome.tagNames);
+                        }
+                    }
+                }
+                if(invalidated)return get(runId);
+                afterItem.run();
+                long now=android.os.SystemClock.elapsedRealtime();
+                if(progress!=null&&now-lastUpdate[0]>=350){
+                    lastUpdate[0]=now;
+                    if(!outcomes.isEmpty()){
+                        synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
+                        outcomes.clear();
+                    }
+                    progress.update(get(runId));
+                }
+            }
+            if(!outcomes.isEmpty()){
+                synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
+            }
+        }
+        return null;
+    }
+
+    private List<SidecarManager.BulkPrepared> prefetchPage(long runId,List<Long> page){
+        int n=page.size();
+        String marks=BulkMetadataEdit.marks(n);
+        String[] idArgs=new String[n];
+        for(int i=0;i<n;i++)idArgs[i]=Long.toString(page.get(i));
+
+        // 1. Prefetch live (non-deleted) media rows
+        Map<Long,Models.MediaItem> mediaMap=new HashMap<>(n*2);
+        Set<String> sidecarKeys=new LinkedHashSet<>();
+        for(Models.MediaItem m:db.rawMedia("SELECT * FROM media WHERE deleted=0 AND id IN("+marks+")",idArgs)){
+            mediaMap.put(m.id,m);
+            sidecarKeys.add(LibrarySchema.key(m.volume,m.relativePath,m.name));
+        }
+
+        // 2. Prefetch sidecar_jobs + saved_before
+        Map<Long,SidecarManager.Job> jobMap=new HashMap<>(n*2);
+        Map<Long,Long> savedAtMap=new HashMap<>(n*2);
+        Map<Long,Long> savedBeforeMap=new HashMap<>(n*2);
+        String[] jobArgs=new String[n+1];
+        jobArgs[0]=Long.toString(runId);
+        System.arraycopy(idArgs,0,jobArgs,1,n);
+        try(Cursor c=sql.rawQuery("SELECT i.media_id,i.saved_before,j.revision,j.status,j.baseline_hash,j.file_modified,j.file_size,j.saved_at "
+                +"FROM metadata_save_items i LEFT JOIN sidecar_jobs j ON j.media_id=i.media_id "
+                +"WHERE i.run_id=? AND i.media_id IN("+marks+")",jobArgs)){
+            while(c.moveToNext()){
+                long mid=c.getLong(0);
+                savedBeforeMap.put(mid,c.getLong(1));
+                SidecarManager.Job j=new SidecarManager.Job();
+                if(!c.isNull(3)){
+                    j.revision=c.getInt(2);
+                    j.status=c.getString(3);
+                    j.baseline=c.getString(4);
+                    j.fileModified=c.getLong(5);
+                    j.fileSize=c.getLong(6);
+                    savedAtMap.put(mid,c.getLong(7));
+                }
+                jobMap.put(mid,j);
+            }
+        }
+
+        // 3. Prefetch pending file_journal tasks
+        Set<Long> pendingFiles=new HashSet<>();
+        try(Cursor c=sql.rawQuery("SELECT media_id FROM file_journal WHERE media_id IN("+marks+") AND status IN('STAGING','COMMITTED','PURGING')",idArgs)){
+            while(c.moveToNext())pendingFiles.add(c.getLong(0));
+        }
+
+        // 4. Prefetch tag names per media
+        Map<Long,List<String>> tagMap=new HashMap<>(n*2);
+        try(Cursor c=sql.rawQuery("SELECT mt.media_id,t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id IN("+marks+") ORDER BY mt.media_id,t.id",idArgs)){
+            while(c.moveToNext()){
+                long mid=c.getLong(0);
+                List<String> list=tagMap.get(mid);
+                if(list==null){list=new ArrayList<>(4);tagMap.put(mid,list);}
+                list.add(c.getString(1));
+            }
+        }
+
+        // 5. Prefetch active sidecar_receipts
+        Set<Long> receipts=new HashSet<>();
+        try(Cursor c=sql.rawQuery("SELECT media_id FROM sidecar_receipts WHERE media_id IN("+marks+")",idArgs)){
+            while(c.moveToNext())receipts.add(c.getLong(0));
+        }
+
+        // 6. Identify shared sidecar_keys (same stem files in same directory)
+        Set<String> sharedKeys=new HashSet<>();
+        if(!sidecarKeys.isEmpty()){
+            String[] keyArgs=sidecarKeys.toArray(new String[0]);
+            try(Cursor c=sql.rawQuery("SELECT sidecar_key FROM media WHERE sidecar_key IN("+BulkMetadataEdit.marks(keyArgs.length)+") AND offline=0 AND deleted=0 GROUP BY sidecar_key HAVING COUNT(*)>1",keyArgs)){
+                while(c.moveToNext())sharedKeys.add(c.getString(0));
+            }
+        }
+
+        List<SidecarManager.BulkPrepared> result=new ArrayList<>(n);
+        for(long mid:page){
+            Models.MediaItem m=mediaMap.get(mid);
+            SidecarManager.Job j=jobMap.get(mid);
+            if(j==null)j=new SidecarManager.Job();
+            List<String> tags=tagMap.get(mid);
+            if(tags==null)tags=Collections.emptyList();
+            boolean shared=m!=null&&sharedKeys.contains(LibrarySchema.key(m.volume,m.relativePath,m.name));
+            Long savedAt=savedAtMap.get(mid),savedBefore=savedBeforeMap.get(mid);
+            result.add(new SidecarManager.BulkPrepared(
+                    mid,m,m==null,j,savedAt==null?0L:savedAt,savedBefore==null?0L:savedBefore,
+                    pendingFiles.contains(mid),receipts.contains(mid),shared,tags));
+        }
+        return result;
+    }
+
+    private void insertReceiptsBatch(List<SidecarManager.StagedWrite> stagedList){
+        sql.beginTransaction();
+        try(SQLiteStatement stmt=sql.compileStatement("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)")){
+            for(SidecarManager.StagedWrite s:stagedList){
+                stmt.clearBindings();
+                stmt.bindLong(1,s.item.mediaId);
+                stmt.bindLong(2,s.item.job.revision);
+                stmt.bindString(3,s.hash);
+                stmt.bindString(4,s.receiptTarget);
+                stmt.executeInsert();
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
+    private void commitBulkOutcomes(long runId,List<SidecarManager.BulkOutcome> outcomes,List<Long> unusedReceiptIds){
+        if(outcomes.isEmpty()&&unusedReceiptIds.isEmpty())return;
+        sql.beginTransaction();
+        try(SQLiteStatement ensureJob=sql.compileStatement("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)");
+            SQLiteStatement saveJob=sql.compileStatement("UPDATE sidecar_jobs SET status=CASE WHEN revision=? THEN 'SAVED' ELSE 'PENDING' END,baseline_hash=?,error=NULL,saved_at=MAX(saved_at+1,?),file_modified=?,file_size=? WHERE media_id=?");
+            SQLiteStatement failJob=sql.compileStatement("UPDATE sidecar_jobs SET status=?,error=? WHERE media_id=?");
+            SQLiteStatement deleteReceipt=sql.compileStatement("DELETE FROM sidecar_receipts WHERE media_id=?");
+            SQLiteStatement updateItem=sql.compileStatement("UPDATE metadata_save_items SET status=?,error=? WHERE run_id=? AND media_id=? AND status='PENDING'")){
+            long now=System.currentTimeMillis();
+            int savedDelta=0,failedDelta=0;
+            for(SidecarManager.BulkOutcome o:outcomes){
+                if(o.success){
+                    if(!o.alreadyCommitted){
+                        ensureJob.clearBindings();ensureJob.bindLong(1,o.mediaId);ensureJob.executeInsert();
+                        saveJob.clearBindings();
+                        saveJob.bindLong(1,o.revision);
+                        saveJob.bindString(2,o.hash);
+                        saveJob.bindLong(3,now);
+                        saveJob.bindLong(4,o.fileModified);
+                        saveJob.bindLong(5,o.fileSize);
+                        saveJob.bindLong(6,o.mediaId);
+                        saveJob.executeUpdateDelete();
+                    }
+                    if(o.hadReceipt){
+                        deleteReceipt.clearBindings();deleteReceipt.bindLong(1,o.mediaId);deleteReceipt.executeUpdateDelete();
+                    }
+                    savedDelta++;
+                }else{
+                    if(o.failStatus!=null){
+                        ensureJob.clearBindings();ensureJob.bindLong(1,o.mediaId);ensureJob.executeInsert();
+                        failJob.clearBindings();
+                        failJob.bindString(1,o.failStatus);
+                        if(o.error==null)failJob.bindNull(2);else failJob.bindString(2,o.error);
+                        failJob.bindLong(3,o.mediaId);
+                        failJob.executeUpdateDelete();
+                    }
+                    if(o.hadReceipt){
+                        deleteReceipt.clearBindings();deleteReceipt.bindLong(1,o.mediaId);deleteReceipt.executeUpdateDelete();
+                    }
+                    failedDelta++;
+                }
+                updateItem.clearBindings();
+                updateItem.bindString(1,o.success?"SAVED":"FAILED");
+                if(o.error==null)updateItem.bindNull(2);else updateItem.bindString(2,o.error);
+                updateItem.bindLong(3,runId);
+                updateItem.bindLong(4,o.mediaId);
+                updateItem.executeUpdateDelete();
+            }
+            for(Long rid:unusedReceiptIds){
+                deleteReceipt.clearBindings();deleteReceipt.bindLong(1,rid);deleteReceipt.executeUpdateDelete();
+            }
+            if(savedDelta>0||failedDelta>0){
+                sql.execSQL("UPDATE metadata_save_runs SET processed=processed+?,saved=saved+?,failed=failed+?,updated_at=? WHERE id=?",
+                        new Object[]{savedDelta+failedDelta,savedDelta,failedDelta,now,runId});
+            }
+            sql.setTransactionSuccessful();
+            writer.sidecarJobWriteTransactions++;
+        }finally{sql.endTransaction();}
     }
 }
