@@ -80,7 +80,7 @@ public class TagOptimizationTest {
 
         db = AppDatabase.get(ctx);
         sql = db.getWritableDatabase();
-        assertEquals(22, sql.getVersion());
+        assertEquals(AppDatabase.DB_VERSION, sql.getVersion());
 
         try (Cursor c = sql.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_stats_cache'", null)) {

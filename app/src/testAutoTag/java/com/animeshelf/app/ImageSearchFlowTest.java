@@ -831,7 +831,7 @@ public class ImageSearchFlowTest {
         }
     }
 
-    private static void tapTile(GridView grid,View tile) {
+    private static void tapTile(android.view.ViewGroup grid,View tile) {
         assertNotNull(tile);
         float x=tile.getLeft()+tile.getWidth()/2f,y=tile.getTop()+tile.getHeight()/2f;
         long time=SystemClock.uptimeMillis();

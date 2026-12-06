@@ -35,6 +35,7 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_folder ON media(deleted,excluded,offline,volume COLLATE NOCASE,folder_key,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_folder_stats ON media(deleted,excluded,offline,volume,folder_key,date_modified)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_modified ON media(deleted,excluded,offline,date_modified DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_taken ON media(deleted,excluded,offline,date_taken DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_effective ON media(deleted,excluded,offline,effective_time DESC,id DESC)");
@@ -68,6 +69,14 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_stats_cache("
                 +"tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,"
                 +"media_count INTEGER NOT NULL DEFAULT 0,"
+                +"cover_uri TEXT,"
+                +"library_rev INTEGER NOT NULL DEFAULT 0,"
+                +"sort_key TEXT NOT NULL DEFAULT '')");
+        db.execSQL("CREATE TABLE IF NOT EXISTS folder_stats_cache("
+                +"folder_path TEXT PRIMARY KEY,"
+                +"volume TEXT NOT NULL,"
+                +"direct_count INTEGER NOT NULL DEFAULT 0,"
+                +"direct_modified INTEGER NOT NULL DEFAULT 0,"
                 +"cover_uri TEXT,"
                 +"library_rev INTEGER NOT NULL DEFAULT 0,"
                 +"sort_key TEXT NOT NULL DEFAULT '')");
@@ -143,7 +152,8 @@ final class LibrarySchema {
                 "lib_rev_ai_ai","lib_rev_ai_ad","lib_rev_ai_au",
                 "lib_rev_albums_ai","lib_rev_albums_au","lib_rev_albums_ad",
                 "lib_rev_tags_ai","lib_rev_tags_au","lib_rev_tags_ad",
-                "lib_rev_alias_ai","lib_rev_alias_au","lib_rev_alias_ad"}){
+                "lib_rev_alias_ai","lib_rev_alias_au","lib_rev_alias_ad",
+                "lib_rev_fc_ai","lib_rev_fc_au","lib_rev_fc_ad"}){
             db.execSQL("DROP TRIGGER IF EXISTS "+name);
         }
         db.execSQL("CREATE TRIGGER lib_rev_media_ai AFTER INSERT ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
@@ -163,6 +173,9 @@ final class LibrarySchema {
         db.execSQL("CREATE TRIGGER lib_rev_alias_ai AFTER INSERT ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_alias_au AFTER UPDATE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_alias_ad AFTER DELETE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_fc_ai AFTER INSERT ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_fc_au AFTER UPDATE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_fc_ad AFTER DELETE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
     }
     static long readLibraryRevision(SQLiteDatabase db){
         return readRevisionKey(db,"library_rev");

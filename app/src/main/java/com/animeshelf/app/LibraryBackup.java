@@ -526,6 +526,7 @@ public final class LibraryBackup {
                     db.delete("duplicate_scan_state",null,null);
                     db.delete("album_stats_cache",null,null);
                     db.delete("tag_stats_cache",null,null);
+                    db.delete("folder_stats_cache",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
                     for(String table:TABLES){
                         db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
@@ -546,7 +547,7 @@ public final class LibraryBackup {
                         ModelRecommendationArchive.restore(db);
                     if(backup.optBoolean("restoreImageSearchIndex"))ImageSearchArchive.restore(db);
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("恢复后的数据关联不完整");}
-                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);LibrarySchema.bumpLibraryRevision(db);LibrarySchema.bumpAlbumDefRevision(db);TagCatalogCache.invalidate();AlbumRules.invalidateCache();db.setTransactionSuccessful();
+                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);LibrarySchema.bumpLibraryRevision(db);LibrarySchema.bumpAlbumDefRevision(db);TagCatalogCache.invalidate();FolderStatsCache.invalidate();AlbumRules.invalidateCache();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
             }finally{db.execSQL("DETACH DATABASE restored");}
             restorePreferences(c,backup,"display");

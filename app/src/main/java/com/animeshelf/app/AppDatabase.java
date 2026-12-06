@@ -16,7 +16,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 22;
+    static final int DB_VERSION = 23;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -59,10 +59,12 @@ public class AppDatabase extends SQLiteOpenHelper {
     @Override
     public void close() {
         TagCatalog.flushPendingCacheWrites();
+        FolderStatsCache.flushPendingCacheWrites();
         synchronized (this) {
             openedOnce = false;
             TagSearchIndex.invalidate();
             TagCatalogCache.invalidate();
+            FolderStatsCache.invalidate();
             AlbumRules.invalidateCache();
             super.close();
         }
@@ -217,6 +219,9 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.reconcileTagCounts(db);
         }
         if(oldVersion<22){
+            LibrarySchema.install(db);
+        }
+        if(oldVersion<23){
             LibrarySchema.install(db);
         }
     }
@@ -444,40 +449,27 @@ public class AppDatabase extends SQLiteOpenHelper {
         return getFolderTree(covers,false);
     }
     List<Models.FolderNode> getFolderTree(boolean covers,boolean imagesOnly) {
-        return readFolderTree(covers,imagesOnly,"",null);
+        FolderStatsCache.TreeResult tree=FolderStatsCache.readTree(context,this,imagesOnly,false);
+        if(covers)resolveFolderCovers(tree.nodes);
+        return tree.roots;
     }
 
-    private List<Models.FolderNode> readFolderTree(boolean covers,boolean imagesOnly,String scope,String[] args) {
-        List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
-        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
-                +(imagesOnly?" AND is_video=0":"")+scope+" GROUP BY volume,folder ORDER BY volume,folder";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
-            while(c.moveToNext()){
-                String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";
-                int count=c.getInt(2);String key=volume+"|";
-                Models.FolderNode parent=nodes.get(key);
-                if(parent==null){parent=new Models.FolderNode();parent.path=key;parent.name="primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;nodes.put(key,parent);roots.add(parent);}
-                parent.modified=Math.max(parent.modified,c.getLong(3));parent.totalCount+=count;
-                for(String part:path.split("/")){
-                    if(part.isEmpty())continue;key+=part;Models.FolderNode node=nodes.get(key);
-                    if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;nodes.put(key,node);parent.children.add(node);}
-                    node.modified=Math.max(node.modified,c.getLong(3));node.totalCount+=count;parent=node;key+="/";
-                }
-                parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(3));
-            }
-        }
-        if(covers)resolveFolderCovers(nodes);
-        CategoryOrder.folders(context,roots);
-        return roots;
+    public List<Models.FolderNode> getFolderTreeDefinitions() {
+        return getFolderTreeDefinitions(false);
+    }
+
+    List<Models.FolderNode> getFolderTreeDefinitions(boolean imagesOnly) {
+        return FolderStatsCache.readTree(context,this,imagesOnly,true).roots;
+    }
+
+    public List<Models.FolderNode> getChildFolderDefinitions(String folderPath) {
+        return FolderStatsCache.readChildFolderDefinitions(context,this,folderPath);
     }
 
     void resolveFolderCovers(Map<String,Models.FolderNode> nodes){
-        CategoryCovers.applyFolders(this,nodes);
-        CategoryCovers.applyDefaultFolders(context,this,nodes);
-        for(Models.FolderNode node:nodes.values()){
-            if(node.coverUri==null&&(node.directCount>0||node.path.endsWith("|")))
-                node.coverUri=CategoryCovers.first(context,this,CategoryCovers.folderMedia(node.path));
-        }
+        if(nodes==null||nodes.isEmpty())return;
+        CategoryCovers.resolveFolderCoversBatch(context,this,new ArrayList<>(nodes.values()),
+                CategoryCovers.folderSortKey(context,this),false);
     }
 
     public List<Models.FolderNode> getChildFolders(String folderPath) {
@@ -493,7 +485,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             scope+=" AND folder_key>=? AND folder_key<?";
             args=new String[]{volume,volume,path+"/",path+"0"};
         }
-        List<Models.FolderNode> roots=readFolderTree(false,false,scope,args);
+        List<Models.FolderNode> roots=readFolderTreeScoped(scope,args);
         if(roots.isEmpty())return new ArrayList<>();
         Models.FolderNode found=findFolder(roots.get(0),folderPath);
         if(found==null)return new ArrayList<>();
@@ -501,6 +493,29 @@ public class AppDatabase extends SQLiteOpenHelper {
         for(Models.FolderNode child:found.children)children.put(child.path,child);
         if(!children.isEmpty())resolveFolderCovers(children);
         return found.children;
+    }
+
+    private List<Models.FolderNode> readFolderTreeScoped(String scope,String[] args) {
+        List<Models.FolderNode> roots=new ArrayList<>();java.util.Map<String,Models.FolderNode> nodes=new java.util.LinkedHashMap<>();
+        String sql="SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,COUNT(*),MAX(date_modified) FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
+                +scope+" GROUP BY volume,folder ORDER BY volume,folder";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
+            while(c.moveToNext()){
+                String volume=c.getString(0),path=c.getString(1);if(path==null)path="未分类";
+                int count=c.getInt(2);String key=volume+"|";
+                Models.FolderNode parent=nodes.get(key);
+                if(parent==null){parent=new Models.FolderNode();parent.path=key;parent.name="primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume;parent.nameLower();parent.pathLower();nodes.put(key,parent);roots.add(parent);}
+                parent.modified=Math.max(parent.modified,c.getLong(3));parent.totalCount+=count;
+                for(String part:path.split("/")){
+                    if(part.isEmpty())continue;key+=part;Models.FolderNode node=nodes.get(key);
+                    if(node==null){node=new Models.FolderNode();node.path=key;node.name=part;node.nameLower();node.pathLower();nodes.put(key,node);parent.children.add(node);}
+                    node.modified=Math.max(node.modified,c.getLong(3));node.totalCount+=count;parent=node;key+="/";
+                }
+                parent.directCount+=count;parent.directModified=Math.max(parent.directModified,c.getLong(3));
+            }
+        }
+        CategoryOrder.folders(context,roots);
+        return roots;
     }
 
     private Models.FolderNode findFolder(Models.FolderNode node, String path) {

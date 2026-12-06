@@ -75,6 +75,28 @@ public final class Models {
         public int totalCount;
         public String coverUri;
         public final List<FolderNode> children = new ArrayList<>();
+        private String cachedNameSource;
+        private String cachedNameLower;
+        private String cachedPathSource;
+        private String cachedPathLower;
+
+        public String nameLower() {
+            String src = name == null ? "" : name;
+            if (cachedNameLower == null || cachedNameSource != src) {
+                cachedNameSource = src;
+                cachedNameLower = src.toLowerCase(java.util.Locale.ROOT);
+            }
+            return cachedNameLower;
+        }
+
+        public String pathLower() {
+            String src = path == null ? "" : path;
+            if (cachedPathLower == null || cachedPathSource != src) {
+                cachedPathSource = src;
+                cachedPathLower = src.toLowerCase(java.util.Locale.ROOT);
+            }
+            return cachedPathLower;
+        }
     }
 
     public static class Stats {

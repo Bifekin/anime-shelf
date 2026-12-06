@@ -7,6 +7,16 @@ import java.util.*;
 
 /** Cover references are library data; changing them never writes or copies image files. */
 final class CategoryCovers {
+    static final int COVER_BATCH_SIZE = 16;
+    private static final int WINDOW_SQL_CHUNK = 64;
+
+    static String folderSortKey(android.content.Context context, AppDatabase db) {
+        LibraryQuery sample = new LibraryQuery();
+        DisplayOptions.apply(context, sample);
+        return sample.sort + ":" + (sample.isAscending() ? "1" : "0")
+                + ("name".equals(sample.sort) ? ":" + sample.grouping + ":" + sample.namePrefixChars : "");
+    }
+
     static String first(android.content.Context context,AppDatabase db,LibraryQuery q){
         DisplayOptions.apply(context,q);
         SmartRule.Sql where=q.where(db);
@@ -20,10 +30,23 @@ final class CategoryCovers {
     static boolean available(AppDatabase db,long media){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media})){return c.moveToFirst();}}
     static void folder(AppDatabase db,String key,long media){
         if(key==null||!key.contains("|"))throw new IllegalArgumentException("文件夹位置无效");
-        if(media==0){db.getWritableDatabase().delete("folder_covers","folder=?",new String[]{key});return;}
+        android.database.sqlite.SQLiteDatabase wdb=db.getWritableDatabase();
+        if(media==0){
+            wdb.delete("folder_covers","folder=?",new String[]{key});
+            FolderStatsCache.onManualCoverChanged(db,key,null);
+            LibrarySchema.bumpLibraryRevision(wdb);
+            return;
+        }
         LibraryQuery q=folderQuery(key);SmartRule.Sql where=q.where();List<String> args=new ArrayList<>(where.args);args.add(""+media);
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE "+where.where+" AND m.id=?",args.toArray(new String[0]))){if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹直属的可用图片");}
-        ContentValues values=new ContentValues();values.put("folder",key);values.put("media_id",media);db.getWritableDatabase().insertWithOnConflict("folder_covers",null,values,android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
+        String coverUri;
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.uri FROM media m WHERE "+where.where+" AND m.id=?",args.toArray(new String[0]))){
+            if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹直属的可用图片");
+            coverUri=c.getString(0);
+        }
+        ContentValues values=new ContentValues();values.put("folder",key);values.put("media_id",media);
+        wdb.insertWithOnConflict("folder_covers",null,values,android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
+        FolderStatsCache.onManualCoverChanged(db,key,coverUri);
+        LibrarySchema.bumpLibraryRevision(wdb);
     }
     static void album(AppDatabase db,long album,long media){
         if(db.getAlbum(album)==null)throw new IllegalArgumentException("相册已不存在");
@@ -31,42 +54,220 @@ final class CategoryCovers {
         ContentValues v=new ContentValues();v.put("cover_media_id",media);db.getWritableDatabase().update("albums",v,"id=?",new String[]{""+album});
     }
     static void applyFolders(AppDatabase db,Map<String,Models.FolderNode> nodes){
-        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+        if(nodes==null||nodes.isEmpty())return;
+        if(nodes.size()<=200){
+            applyFoldersScoped(db,nodes);
+            return;
+        }
+        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){while(c.moveToNext()){
             String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
-            int split=key.indexOf('|');if(split<0)continue;String path=key.substring(split+1),actual=c.getString(3);
-            if(key.substring(0,split).equalsIgnoreCase(c.getString(2))&&(path.isEmpty()?(c.isNull(4)||c.getString(4).isEmpty()):path.equals(actual)&&c.getString(4)!=null&&!c.getString(4).isEmpty()))node.coverUri=c.getString(1);
+            if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
         }}
     }
-    static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
-        if(nodes==null||nodes.isEmpty())return;
-        Map<String,List<Models.FolderNode>> pending=new HashMap<>();
-        for(Models.FolderNode node:nodes.values()){
-            if(node.coverUri==null&&node.directCount>0&&node.path!=null&&node.path.contains("|")){
-                int split=node.path.indexOf('|');
-                String key=node.path.substring(0,split).toLowerCase(Locale.ROOT)+"|"+node.path.substring(split+1);
-                pending.computeIfAbsent(key,k->new ArrayList<>()).add(node);
-            }
-        }
-        if(pending.size()<2)return;
-        LibraryQuery sample=new LibraryQuery();
-        DisplayOptions.apply(context,sample);
-        if("custom".equals(sample.sort)||"manual".equals(sample.sort))return;
-        String order=sample.order();
-        String sql="SELECT LOWER(volume),CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END,uri FROM ("
-                +"SELECT m.volume,m.relative_path,m.folder_key,m.uri,"
-                +"ROW_NUMBER() OVER (PARTITION BY LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END ORDER BY "+order+") AS rn "
-                +"FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0) WHERE rn=1";
-        try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){
-            while(c.moveToNext()){
-                String key=c.getString(0)+"|"+(c.isNull(1)?"":c.getString(1));
-                List<Models.FolderNode> targets=pending.get(key);
-                if(targets!=null){
-                    String uri=c.getString(2);
-                    for(Models.FolderNode node:targets)if(node.coverUri==null)node.coverUri=uri;
+    private static void applyFoldersScoped(AppDatabase db,Map<String,Models.FolderNode> nodes){
+        List<String> keys=new ArrayList<>(nodes.keySet());
+        for(int start=0;start<keys.size();start+=200){
+            List<String> chunk=keys.subList(start,Math.min(start+200,keys.size()));
+            String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
+                    +" WHERE c.folder IN ("+BulkMetadataEdit.marks(chunk.size())+")"
+                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+            try(Cursor c=db.getReadableDatabase().rawQuery(sql,chunk.toArray(new String[0]))){
+                while(c.moveToNext()){
+                    String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
+                    if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
                 }
             }
-        }catch(Exception ignored){}
+        }
+    }
+    private static boolean matchesFolderCoverRow(String key,String volume,String folderKey,String relativePath){
+        int split=key.indexOf('|');
+        if(split<0)return false;
+        String path=key.substring(split+1);
+        return key.substring(0,split).equalsIgnoreCase(volume)
+                &&(path.isEmpty()?(relativePath==null||relativePath.isEmpty())
+                :(path.equals(folderKey)&&relativePath!=null&&!relativePath.isEmpty()));
+    }
+
+    static String scopedBatchWindowSql(String order,int folderKeyCount){
+        return "SELECT LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END,m.uri FROM ("
+                +"SELECT m.volume,m.relative_path,m.folder_key,m.uri,"
+                +"ROW_NUMBER() OVER (PARTITION BY LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END ORDER BY "+order+") AS rn "
+                +"FROM media m INDEXED BY idx_media_folder_lookup "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                +"AND m.volume=? COLLATE NOCASE "
+                +"AND m.folder_key IN ("+BulkMetadataEdit.marks(folderKeyCount)+") "
+                +"AND COALESCE(m.relative_path,'')<>''"
+                +") m WHERE rn=1";
+    }
+
+    static String scopedSingleFolderSql(String order){
+        return "SELECT m.uri FROM media m INDEXED BY idx_media_folder_lookup "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                +"AND m.volume=? COLLATE NOCASE "
+                +"AND m.folder_key=? "
+                +"AND COALESCE(m.relative_path,'')<>'' "
+                +"ORDER BY "+order+" LIMIT 1";
+    }
+
+    static Map<String,String> resolveFolderCoversBatch(
+            android.content.Context context,
+            AppDatabase db,
+            List<Models.FolderNode> targets,
+            String sortKey){
+        return resolveFolderCoversBatch(context,db,targets,sortKey,true);
+    }
+
+    static Map<String,String> resolveFolderCoversBatch(
+            android.content.Context context,
+            AppDatabase db,
+            List<Models.FolderNode> targets,
+            String sortKey,
+            boolean inheritPureParents){
+        if(targets==null||targets.isEmpty())return Collections.emptyMap();
+
+        android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
+        long revBefore=LibrarySchema.readLibraryRevision(sql);
+        LibraryQuery sample=new LibraryQuery();
+        DisplayOptions.apply(context,sample);
+        String effectiveSortKey=(sortKey!=null&&!sortKey.isEmpty())?sortKey:folderSortKey(context,db);
+
+        Map<String,Models.FolderNode> workByPath=new LinkedHashMap<>();
+        Map<String,List<Models.FolderNode>> pureParentsByLeaf=new HashMap<>();
+        for(int i=0,n=targets.size();i<n;i++){
+            Models.FolderNode node=targets.get(i);
+            if(node==null||node.path==null||!node.path.contains("|")||node.coverUri!=null)continue;
+            if(node.directCount>0||node.path.endsWith("|")){
+                workByPath.putIfAbsent(node.path,node);
+            }else if(inheritPureParents&&node.totalCount>0){
+                Models.FolderNode leaf=FolderStatsCache.firstDirectDescendant(node);
+                if(leaf!=null&&leaf.path!=null&&leaf.path.contains("|")){
+                    if(leaf.coverUri!=null){
+                        node.coverUri=leaf.coverUri;
+                    }else{
+                        workByPath.putIfAbsent(leaf.path,leaf);
+                        pureParentsByLeaf.computeIfAbsent(leaf.path,k->new ArrayList<>()).add(node);
+                    }
+                }
+            }
+        }
+        if(workByPath.isEmpty()){
+            Map<String,String> immediate=new HashMap<>();
+            for(int i=0,n=targets.size();i<n;i++){
+                Models.FolderNode node=targets.get(i);
+                if(node!=null&&node.coverUri!=null)immediate.put(node.path,node.coverUri);
+            }
+            return immediate;
+        }
+
+        // 1. Batch manual overrides in folder_covers
+        applyFoldersScoped(db,workByPath);
+        Set<String> manualPaths=new HashSet<>();
+        for(Models.FolderNode node:workByPath.values()){
+            if(node.coverUri!=null)manualPaths.add(node.path);
+        }
+
+        // 2. Partition remaining unresolved folders by volume for scoped idx_media_folder_lookup queries
+        boolean standardOrder=!"custom".equals(sample.sort)&&!"manual".equals(sample.sort);
+        boolean useWindow=standardOrder&&TagCatalog.supportsWindowFunctions(sql);
+        Map<String,Map<String,List<Models.FolderNode>>> byVolume=new LinkedHashMap<>();
+        List<Models.FolderNode> fallback=new ArrayList<>();
+        for(Models.FolderNode node:workByPath.values()){
+            if(node.coverUri!=null)continue;
+            int split=node.path.indexOf('|');
+            String volume=node.path.substring(0,split);
+            String folderKey=node.path.substring(split+1);
+            if(!standardOrder||folderKey.isEmpty()||node.directCount<=0){
+                fallback.add(node);
+            }else if(useWindow){
+                byVolume.computeIfAbsent(volume.toLowerCase(Locale.ROOT),k->new LinkedHashMap<>())
+                        .computeIfAbsent(folderKey,k->new ArrayList<>()).add(node);
+            }else{
+                fallback.add(node);
+            }
+        }
+
+        String order=sample.order();
+        for(Map.Entry<String,Map<String,List<Models.FolderNode>>> volEntry:byVolume.entrySet()){
+            String volumeLower=volEntry.getKey();
+            Map<String,List<Models.FolderNode>> folderMap=volEntry.getValue();
+            List<String> keys=new ArrayList<>(folderMap.keySet());
+            for(int start=0;start<keys.size();start+=WINDOW_SQL_CHUNK){
+                List<String> chunk=keys.subList(start,Math.min(start+WINDOW_SQL_CHUNK,keys.size()));
+                String[] args=new String[chunk.size()+1];
+                args[0]=volumeLower;
+                for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
+                try(Cursor c=sql.rawQuery(scopedBatchWindowSql(order,chunk.size()),args)){
+                    while(c.moveToNext()){
+                        String fk=c.isNull(1)?"":c.getString(1);
+                        String uri=c.getString(2);
+                        if(uri==null)continue;
+                        List<Models.FolderNode> matched=folderMap.get(fk);
+                        if(matched!=null){
+                            for(int j=0;j<matched.size();j++){
+                                Models.FolderNode m=matched.get(j);
+                                if(m.coverUri==null)m.coverUri=uri;
+                            }
+                        }
+                    }
+                }catch(Exception ignored){
+                    for(int i=0;i<chunk.size();i++){
+                        List<Models.FolderNode> matched=folderMap.get(chunk.get(i));
+                        if(matched!=null)fallback.addAll(matched);
+                    }
+                }
+            }
+        }
+
+        String singleSql=standardOrder?scopedSingleFolderSql(order):null;
+        for(int i=0,n=fallback.size();i<n;i++){
+            Models.FolderNode node=fallback.get(i);
+            if(node.coverUri!=null)continue;
+            int split=node.path.indexOf('|');
+            String volume=split>0?node.path.substring(0,split):"";
+            String folderKey=split>0?node.path.substring(split+1):"";
+            if(singleSql!=null&&!folderKey.isEmpty()&&node.directCount>0){
+                try(Cursor c=sql.rawQuery(singleSql,new String[]{volume,folderKey})){
+                    if(c.moveToFirst())node.coverUri=c.getString(0);
+                }catch(Exception ignored){}
+            }
+            if(node.coverUri==null&&(node.directCount>0||node.path.endsWith("|"))){
+                node.coverUri=first(context,db,folderMedia(node.path));
+            }
+        }
+
+        Map<String,String> resolvedForCallers=new LinkedHashMap<>();
+        Map<String,String> leafCoversToCache=new HashMap<>();
+        for(Models.FolderNode node:workByPath.values()){
+            if(node.coverUri==null)continue;
+            if(!manualPaths.contains(node.path)){
+                leafCoversToCache.put(node.path,node.coverUri);
+            }
+            List<Models.FolderNode> parents=pureParentsByLeaf.get(node.path);
+            if(parents!=null){
+                for(int i=0;i<parents.size();i++){
+                    Models.FolderNode parent=parents.get(i);
+                    if(parent.coverUri==null){
+                        parent.coverUri=node.coverUri;
+                        resolvedForCallers.put(parent.path,parent.coverUri);
+                    }
+                }
+            }
+        }
+        for(int i=0,n=targets.size();i<n;i++){
+            Models.FolderNode node=targets.get(i);
+            if(node!=null&&node.coverUri!=null)resolvedForCallers.put(node.path,node.coverUri);
+        }
+
+        if(!leafCoversToCache.isEmpty()&&revBefore>=0){
+            FolderStatsCache.recordResolvedCovers(db,leafCoversToCache,effectiveSortKey,revBefore);
+        }
+        return resolvedForCallers;
+    }
+
+    static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
+        if(nodes==null||nodes.isEmpty())return;
+        resolveFolderCoversBatch(context,db,new ArrayList<>(nodes.values()),folderSortKey(context,db),false);
     }
     static void folderMenu(Activity a,String key,String name,Runnable done){
         menu(a,name,folderQuery(key),id->folder(AppDatabase.get(a),key,id),done);
