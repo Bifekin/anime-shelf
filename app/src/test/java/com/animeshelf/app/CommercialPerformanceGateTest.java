@@ -1261,7 +1261,7 @@ public class CommercialPerformanceGateTest {
             long enterMs = (System.nanoTime() - tEnter0) / 1_000_000L;
             assertEquals(16, resolved16.size());
             for (Models.FolderNode child : first16) {
-                assertNotNull("Expected cover for " + child.path, child.coverUri);
+                assertNotNull("Expected cover for " + child.path, resolved16.get(child.path));
             }
             assertTrue("Enter 80-child parent + batch 16 covers exceeded 150ms: " + enterMs + "ms", enterMs < 150L);
 

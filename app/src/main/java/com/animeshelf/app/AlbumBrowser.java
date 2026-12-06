@@ -27,7 +27,7 @@ final class AlbumBrowser extends LinearLayout {
     boolean disposed;
     AlbumSelection selection;
 
-    static final java.util.concurrent.ExecutorService coverWorker = TaskUi.serial("AlbumCovers");
+    static final java.util.concurrent.ExecutorService coverWorker = TaskUi.albumReadWorker;
 
     private List<Models.Album> catalog = Collections.emptyList();
     private Map<Long, Models.Album> definitionMap = Collections.emptyMap();
@@ -70,9 +70,8 @@ final class AlbumBrowser extends LinearLayout {
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                boolean wasSettling = settling;
                 settling = newState == RecyclerView.SCROLL_STATE_SETTLING;
-                if (wasSettling && newState == RecyclerView.SCROLL_STATE_IDLE) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisiblePending();
                 }
             }
@@ -267,6 +266,9 @@ final class AlbumBrowser extends LinearLayout {
         empty.setText("没有找到匹配的相册");
         empty.setVisibility(rows.isEmpty() && !query.isEmpty() ? VISIBLE : GONE);
         grid.setVisibility(rows.isEmpty() ? GONE : VISIBLE);
+        if (!rows.isEmpty()) {
+            post(this::dispatchVisiblePending);
+        }
     }
 
     PopupWindow sort() {

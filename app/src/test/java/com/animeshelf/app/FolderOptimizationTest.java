@@ -114,8 +114,10 @@ public class FolderOptimizationTest {
         List<Models.FolderNode> flat = FolderBrowser.flat(db.getFolderTreeDefinitions());
         assertEquals(1, flat.size());
         assertEquals(2, flat.get(0).directCount);
-        CategoryCovers.resolveFolderCoversBatch(ctx, db, flat, CategoryCovers.folderSortKey(ctx, db));
-        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png", flat.get(0).coverUri);
+        Map<String, String> initialCovers = CategoryCovers.resolveFolderCoversBatch(
+                ctx, db, flat, CategoryCovers.folderSortKey(ctx, db));
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png",
+                initialCovers.get(flat.get(0).path));
 
         // Flush cache and confirm warm cache hit preserves cover
         FolderStatsCache.flushPendingCacheWrites();
@@ -132,8 +134,10 @@ public class FolderOptimizationTest {
         FolderStatsCache.TreeResult ascTree = FolderStatsCache.readTree(ctx, db, false, true);
         Models.FolderNode ascNode = ascTree.nodes.get("primary|Pictures/Alpha");
         assertNull("Auto cover from DESC sort must not leak into ASC sort", ascNode.coverUri);
-        CategoryCovers.resolveFolderCoversBatch(ctx, db, Collections.singletonList(ascNode), ascTree.sortKey);
-        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png", ascNode.coverUri);
+        Map<String, String> ascCovers = CategoryCovers.resolveFolderCoversBatch(
+                ctx, db, Collections.singletonList(ascNode), ascTree.sortKey);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png",
+                ascCovers.get(ascNode.path));
 
         // Manual cover survives sort order change
         CategoryCovers.folder(db, "primary|Pictures/Alpha", newPhoto);
@@ -239,9 +243,9 @@ public class FolderOptimizationTest {
                 ctx, db, children, CategoryCovers.folderSortKey(ctx, db));
         assertEquals("content://folder-opt/primary/Pictures/Container/Deep/Leaf/leaf_new.png",
                 resolved.get(container.path));
-        assertEquals("content://folder-opt/primary/Pictures/Container/Deep/Leaf/leaf_new.png",
-                container.coverUri);
-        assertEquals("content://folder-opt/primary/Pictures/Direct/direct.png", direct.coverUri);
+        assertNull("resolveFolderCoversBatch must not mutate input FolderNode", container.coverUri);
+        assertEquals("content://folder-opt/primary/Pictures/Direct/direct.png", resolved.get(direct.path));
+        assertNull("resolveFolderCoversBatch must not mutate input FolderNode", direct.coverUri);
 
         // Flush cache, reload tree -> pure container parent inherits cached leaf cover in post-order pass (0 extra SQL)
         FolderStatsCache.flushPendingCacheWrites();

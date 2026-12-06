@@ -27,7 +27,9 @@ public final class ThumbnailLoader {
     final LruCache<String,Bitmap> memory;
     final ThreadPoolExecutor workers;
     final ThreadPoolExecutor diskWorkers;
+    final ThreadPoolExecutor diskWriteWorkers;
     final ThreadPoolExecutor videoWorkers;
+    volatile long diskEpoch;
     final Handler main=new Handler(Looper.getMainLooper());
     final Map<String,Request> requests=new HashMap<>();
     final File disk;
@@ -66,6 +68,16 @@ public final class ThumbnailLoader {
         int decodeThreads=Math.max(3,Math.min(6,cpus-2));
         workers=newBoundedPool(decodeThreads,128);
         diskWorkers=newBoundedPool(Math.min(4,Math.max(2,cpus/2)),128);
+        diskWriteWorkers=new ThreadPoolExecutor(
+                1,1,20,TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(128),
+                r->{
+                    Thread t=new Thread(r,"AnimeShelf-ThumbDiskWrite");
+                    t.setPriority(Thread.MIN_PRIORITY);
+                    return t;
+                },
+                new ThreadPoolExecutor.DiscardOldestPolicy());
+        diskWriteWorkers.allowCoreThreadTimeOut(true);
         videoWorkers=newBoundedPool(1,64);
         diskWorkers.execute(this::buildDiskIndex);
     }
@@ -150,6 +162,7 @@ public final class ThumbnailLoader {
     private void shutdownPools(){
         workers.shutdownNow();
         diskWorkers.shutdownNow();
+        diskWriteWorkers.shutdownNow();
         videoWorkers.shutdownNow();
     }
 
@@ -410,12 +423,57 @@ public final class ThumbnailLoader {
         }
     }
 
+    static boolean isLikelyVideoUri(String uri){
+        if(uri==null||uri.isEmpty())return false;
+        String lower=uri.toLowerCase(Locale.ROOT);
+        if(lower.contains("/video/"))return true;
+        String ext=NaturalNames.extension(Uri.parse(uri).getLastPathSegment());
+        if(ext==null||ext.isEmpty())return false;
+        switch(ext.toLowerCase(Locale.ROOT)){
+            case "mp4":
+            case "mkv":
+            case "webm":
+            case "mov":
+            case "avi":
+            case "m4v":
+            case "3gp":
+            case "ts":
+            case "flv":
+            case "wmv":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public void loadUri(String uri,boolean video,ImageView view,int size){
-        enqueue(uri,video,view,size,"");
+        enqueue(uri,video||isLikelyVideoUri(uri),view,size,"");
+    }
+
+    public void cancel(ImageView view){
+        if(view==null)return;
+        synchronized(requests){
+            Object previous=view.getTag();
+            view.setTag(null);
+            if(previous instanceof String){
+                Request old=requests.get(previous);
+                if(old!=null){
+                    old.views.removeIf(ref->ref.get()==null||ref.get()==view);
+                    if(!old.prefetch&&old.views.isEmpty()){
+                        old.cancel.cancel();
+                        workers.remove(old);
+                        videoWorkers.remove(old);
+                        if(old.probe!=null)diskWorkers.remove(old.probe);
+                        requests.remove(previous);
+                    }
+                }
+            }
+        }
     }
 
     private void enqueue(String uri,boolean video,ImageView view,int size,String version){
         if(uri==null||view==null)return;
+        boolean versionless=version==null||version.isEmpty();
         String key=key(uri,size,version,video);
         synchronized(requests){
             Object previous=view.getTag();
@@ -441,7 +499,7 @@ public final class ThumbnailLoader {
             view.setImageDrawable(placeholderDrawable(view.getContext()));
             Request r=requests.get(key);
             if(r==null){
-                r=new Request(key,uri,size,video,false);
+                r=new Request(key,uri,size,video,false,versionless);
                 requests.put(key,r);
                 r.views.add(new WeakReference<>(view));
                 dispatch(r);
@@ -480,6 +538,35 @@ public final class ThumbnailLoader {
         }
     }
 
+    private File findBestPrefixCacheFile(String uri,String[] matchedName){
+        try{
+            String prefix=StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-";
+            String bestName=null;
+            long bestBytes=-1L;
+            synchronized(diskLock){
+                if(!diskIndexed)return null;
+                Set<String> names=prefixIndex.get(prefix);
+                if(names==null||names.isEmpty())return null;
+                for(String cand:names){
+                    Long len=diskIndex.get(cand);
+                    long bytes=len!=null?len:0L;
+                    if(bestName==null||bytes>bestBytes){
+                        bestName=cand;
+                        bestBytes=bytes;
+                    }
+                }
+            }
+            if(bestName!=null){
+                File file=existingCacheFile(bestName);
+                if(file!=null){
+                    matchedName[0]=bestName;
+                    return file;
+                }
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+
     final class DiskProbe implements Runnable {
         final Request request;
         DiskProbe(Request r){request=r;}
@@ -488,10 +575,16 @@ public final class ThumbnailLoader {
             Bitmap bitmap=null;
             try{
                 String name=cacheName(request.uri,request.key);
+                String hitName=name;
                 File file=existingCacheFile(name);
+                if(file==null&&request.versionless){
+                    String[] reused=new String[1];
+                    file=findBestPrefixCacheFile(request.uri,reused);
+                    if(file!=null&&reused[0]!=null)hitName=reused[0];
+                }
                 if(file!=null){
                     bitmap=decodeCachedFile(file);
-                    if(bitmap!=null)touchDisk(name,file.length());
+                    if(bitmap!=null)touchDisk(hitName,file.length());
                 }
             }catch(Exception|OutOfMemoryError ignored){}
             if(bitmap!=null){
@@ -535,16 +628,21 @@ public final class ThumbnailLoader {
         final CancellationSignal cancel=new CancellationSignal();
         final List<WeakReference<ImageView>> views=new ArrayList<>();
         final boolean video;
+        final boolean versionless;
         volatile long seq=TASK_SEQ.incrementAndGet();
         volatile boolean prefetch;
         volatile DiskProbe probe;
-        Request(String k,String u,int s){this(k,u,s,false,false);}
-        Request(String k,String u,int s,boolean v){this(k,u,s,v,false);}
-        Request(String k,String u,int s,boolean v,boolean p){key=k;uri=u;size=s;video=v;prefetch=p;}
+        Request(String k,String u,int s){this(k,u,s,false,false,false);}
+        Request(String k,String u,int s,boolean v){this(k,u,s,v,false,false);}
+        Request(String k,String u,int s,boolean v,boolean p){this(k,u,s,v,p,false);}
+        Request(String k,String u,int s,boolean v,boolean p,boolean vl){key=k;uri=u;size=s;video=v;prefetch=p;versionless=vl;}
         @Override public void run(){
             Bitmap bitmap=null;
+            boolean needsDiskWrite=false;
+            String name=null;
+            long writeEpoch=diskEpoch;
             try{
-                String name=cacheName(uri,key);
+                name=cacheName(uri,key);
                 File existing=existingCacheFile(name);
                 if(existing!=null){
                     bitmap=decodeCachedFile(existing);
@@ -553,14 +651,29 @@ public final class ThumbnailLoader {
                 if(bitmap==null&&!cancel.isCanceled()){
                     bitmap=decode(uri,size,cancel,video);
                     if(bitmap!=null&&!cancel.isCanceled()){
-                        try{writeDisk(this,bitmap,cacheFile(name));}catch(Exception ignored){}
+                        needsDiskWrite=true;
                     }
                 }
                 synchronized(requests){
                     if(bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this)memory.put(key,bitmap);
                 }
             }catch(Exception|OutOfMemoryError ignored){}
+
             deliver(bitmap);
+
+            if(needsDiskWrite&&bitmap!=null&&!bitmap.isRecycled()
+                    &&!cancel.isCanceled()&&name!=null&&!diskWriteWorkers.isShutdown()){
+                final Bitmap toSave=bitmap;
+                final File targetFile=cacheFile(name);
+                try{
+                    diskWriteWorkers.execute(()->{
+                        if(cancel.isCanceled()||toSave.isRecycled()||diskEpoch!=writeEpoch)return;
+                        try{
+                            writeDisk(this,toSave,targetFile,writeEpoch);
+                        }catch(Exception ignored){}
+                    });
+                }catch(RejectedExecutionException ignored){}
+            }
         }
 
         void deliver(final Bitmap result){
@@ -627,7 +740,11 @@ public final class ThumbnailLoader {
     }
 
     void writeDisk(Request request,Bitmap bitmap,File file)throws IOException{
-        if(request.cancel.isCanceled())return;
+        writeDisk(request,bitmap,file,-1L);
+    }
+
+    void writeDisk(Request request,Bitmap bitmap,File file,long expectedEpoch)throws IOException{
+        if(request.cancel.isCanceled()||(expectedEpoch>=0&&diskEpoch!=expectedEpoch))return;
         File parent=file.getParentFile();
         if(parent!=null&&!parent.isDirectory()){
             if(!parent.mkdirs()&&!parent.isDirectory()){
@@ -642,10 +759,10 @@ public final class ThumbnailLoader {
             try(FileOutputStream out=new FileOutputStream(temp)){
                 if(!bitmap.compress(webpFormat(),80,out))throw new IOException("缩略图编码失败");
             }
-            if(request.cancel.isCanceled())return;
+            if(request.cancel.isCanceled()||(expectedEpoch>=0&&diskEpoch!=expectedEpoch))return;
             long len=temp.length();
             synchronized(diskLock){
-                if(request.cancel.isCanceled())return;
+                if(request.cancel.isCanceled()||(expectedEpoch>=0&&diskEpoch!=expectedEpoch))return;
                 if(parent!=null&&!parent.isDirectory())parent.mkdirs();
                 Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING);
                 moved=true;
@@ -675,6 +792,7 @@ public final class ThumbnailLoader {
     public void clearDisk(){
         diskWorkers.execute(()->{
             synchronized(diskLock){
+                diskEpoch++;
                 try{clearDiskFilesLocked(false);}catch(IOException ignored){}
             }
         });
@@ -725,6 +843,7 @@ public final class ThumbnailLoader {
             }
         }
         synchronized(loader.diskLock){
+            loader.diskEpoch++;
             if(!loader.diskIndexed)loader.buildDiskIndexLocked();
             for(String prefix:prefixes){
                 Set<String> names=loader.prefixIndex.get(prefix);

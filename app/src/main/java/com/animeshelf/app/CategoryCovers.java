@@ -66,7 +66,16 @@ final class CategoryCovers {
         }}
     }
     private static void applyFoldersScoped(AppDatabase db,Map<String,Models.FolderNode> nodes){
-        List<String> keys=new ArrayList<>(nodes.keySet());
+        Map<String,String> manual=readManualFolderCoversScoped(db,nodes.keySet());
+        for(Map.Entry<String,String> entry:manual.entrySet()){
+            Models.FolderNode node=nodes.get(entry.getKey());
+            if(node!=null)node.coverUri=entry.getValue();
+        }
+    }
+    private static Map<String,String> readManualFolderCoversScoped(AppDatabase db,Collection<String> folderKeys){
+        Map<String,String> manual=new LinkedHashMap<>();
+        if(folderKeys==null||folderKeys.isEmpty())return manual;
+        List<String> keys=new ArrayList<>(folderKeys);
         for(int start=0;start<keys.size();start+=200){
             List<String> chunk=keys.subList(start,Math.min(start+200,keys.size()));
             String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
@@ -74,11 +83,15 @@ final class CategoryCovers {
                     +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
             try(Cursor c=db.getReadableDatabase().rawQuery(sql,chunk.toArray(new String[0]))){
                 while(c.moveToNext()){
-                    String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
-                    if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
+                    String key=c.getString(0);
+                    if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4))){
+                        String uri=c.getString(1);
+                        if(uri!=null)manual.put(key,uri);
+                    }
                 }
             }
         }
+        return manual;
     }
     private static boolean matchesFolderCoverRow(String key,String volume,String folderKey,String relativePath){
         int split=key.indexOf('|');
@@ -134,6 +147,7 @@ final class CategoryCovers {
 
         Map<String,Models.FolderNode> workByPath=new LinkedHashMap<>();
         Map<String,List<Models.FolderNode>> pureParentsByLeaf=new HashMap<>();
+        Map<String,String> resolvedForCallers=new LinkedHashMap<>();
         for(int i=0,n=targets.size();i<n;i++){
             Models.FolderNode node=targets.get(i);
             if(node==null||node.path==null||!node.path.contains("|")||node.coverUri!=null)continue;
@@ -143,7 +157,7 @@ final class CategoryCovers {
                 Models.FolderNode leaf=FolderStatsCache.firstDirectDescendant(node);
                 if(leaf!=null&&leaf.path!=null&&leaf.path.contains("|")){
                     if(leaf.coverUri!=null){
-                        node.coverUri=leaf.coverUri;
+                        resolvedForCallers.put(node.path,leaf.coverUri);
                     }else{
                         workByPath.putIfAbsent(leaf.path,leaf);
                         pureParentsByLeaf.computeIfAbsent(leaf.path,k->new ArrayList<>()).add(node);
@@ -152,20 +166,16 @@ final class CategoryCovers {
             }
         }
         if(workByPath.isEmpty()){
-            Map<String,String> immediate=new HashMap<>();
             for(int i=0,n=targets.size();i<n;i++){
                 Models.FolderNode node=targets.get(i);
-                if(node!=null&&node.coverUri!=null)immediate.put(node.path,node.coverUri);
+                if(node!=null&&node.coverUri!=null)resolvedForCallers.putIfAbsent(node.path,node.coverUri);
             }
-            return immediate;
+            return resolvedForCallers;
         }
 
-        // 1. Batch manual overrides in folder_covers
-        applyFoldersScoped(db,workByPath);
-        Set<String> manualPaths=new HashSet<>();
-        for(Models.FolderNode node:workByPath.values()){
-            if(node.coverUri!=null)manualPaths.add(node.path);
-        }
+        // 1. Batch manual overrides in folder_covers (never mutate caller-owned FolderNode instances)
+        Map<String,String> resolvedByPath=readManualFolderCoversScoped(db,workByPath.keySet());
+        Set<String> manualPaths=new HashSet<>(resolvedByPath.keySet());
 
         // 2. Partition remaining unresolved folders by volume for scoped idx_media_folder_lookup queries
         boolean standardOrder=!"custom".equals(sample.sort)&&!"manual".equals(sample.sort);
@@ -173,7 +183,7 @@ final class CategoryCovers {
         Map<String,Map<String,List<Models.FolderNode>>> byVolume=new LinkedHashMap<>();
         List<Models.FolderNode> fallback=new ArrayList<>();
         for(Models.FolderNode node:workByPath.values()){
-            if(node.coverUri!=null)continue;
+            if(resolvedByPath.containsKey(node.path))continue;
             int split=node.path.indexOf('|');
             String volume=node.path.substring(0,split);
             String folderKey=node.path.substring(split+1);
@@ -205,8 +215,7 @@ final class CategoryCovers {
                         List<Models.FolderNode> matched=folderMap.get(fk);
                         if(matched!=null){
                             for(int j=0;j<matched.size();j++){
-                                Models.FolderNode m=matched.get(j);
-                                if(m.coverUri==null)m.coverUri=uri;
+                                resolvedByPath.putIfAbsent(matched.get(j).path,uri);
                             }
                         }
                     }
@@ -222,41 +231,45 @@ final class CategoryCovers {
         String singleSql=standardOrder?scopedSingleFolderSql(order):null;
         for(int i=0,n=fallback.size();i<n;i++){
             Models.FolderNode node=fallback.get(i);
-            if(node.coverUri!=null)continue;
+            if(resolvedByPath.containsKey(node.path))continue;
             int split=node.path.indexOf('|');
             String volume=split>0?node.path.substring(0,split):"";
             String folderKey=split>0?node.path.substring(split+1):"";
+            String uri=null;
             if(singleSql!=null&&!folderKey.isEmpty()&&node.directCount>0){
                 try(Cursor c=sql.rawQuery(singleSql,new String[]{volume,folderKey})){
-                    if(c.moveToFirst())node.coverUri=c.getString(0);
+                    if(c.moveToFirst())uri=c.getString(0);
                 }catch(Exception ignored){}
             }
-            if(node.coverUri==null&&(node.directCount>0||node.path.endsWith("|"))){
-                node.coverUri=first(context,db,folderMedia(node.path));
+            if(uri==null&&(node.directCount>0||node.path.endsWith("|"))){
+                uri=first(context,db,folderMedia(node.path));
             }
+            if(uri!=null)resolvedByPath.put(node.path,uri);
         }
 
-        Map<String,String> resolvedForCallers=new LinkedHashMap<>();
         Map<String,String> leafCoversToCache=new HashMap<>();
         for(Models.FolderNode node:workByPath.values()){
-            if(node.coverUri==null)continue;
+            String uri=resolvedByPath.get(node.path);
+            if(uri==null)continue;
             if(!manualPaths.contains(node.path)){
-                leafCoversToCache.put(node.path,node.coverUri);
+                leafCoversToCache.put(node.path,uri);
             }
             List<Models.FolderNode> parents=pureParentsByLeaf.get(node.path);
             if(parents!=null){
                 for(int i=0;i<parents.size();i++){
                     Models.FolderNode parent=parents.get(i);
                     if(parent.coverUri==null){
-                        parent.coverUri=node.coverUri;
-                        resolvedForCallers.put(parent.path,parent.coverUri);
+                        resolvedForCallers.putIfAbsent(parent.path,uri);
                     }
                 }
             }
         }
         for(int i=0,n=targets.size();i<n;i++){
             Models.FolderNode node=targets.get(i);
-            if(node!=null&&node.coverUri!=null)resolvedForCallers.put(node.path,node.coverUri);
+            if(node==null)continue;
+            String uri=resolvedByPath.get(node.path);
+            if(uri==null)uri=node.coverUri;
+            if(uri!=null)resolvedForCallers.putIfAbsent(node.path,uri);
         }
 
         if(!leafCoversToCache.isEmpty()&&revBefore>=0){
@@ -267,7 +280,11 @@ final class CategoryCovers {
 
     static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;
-        resolveFolderCoversBatch(context,db,new ArrayList<>(nodes.values()),folderSortKey(context,db),false);
+        Map<String,String> resolved=resolveFolderCoversBatch(context,db,new ArrayList<>(nodes.values()),folderSortKey(context,db),false);
+        for(Map.Entry<String,String> entry:resolved.entrySet()){
+            Models.FolderNode node=nodes.get(entry.getKey());
+            if(node!=null&&node.coverUri==null)node.coverUri=entry.getValue();
+        }
     }
     static void folderMenu(Activity a,String key,String name,Runnable done){
         menu(a,name,folderQuery(key),id->folder(AppDatabase.get(a),key,id),done);
