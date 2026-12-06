@@ -9,13 +9,20 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.*;
 import java.io.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MediaScanner {
     public interface Callback{void onProgress(int done,int total);void onDone(int found);void onError(String message);}
     final Context context;final AppDatabase db;
     final TransferVisibility transfers;
     final Map<String,File> storageRoots=new HashMap<>();
+    private FolderRules.Matcher cachedFolderRules;
     File storageRoot(String volume){
         return storageRoots.computeIfAbsent(volume,key->{
             if(Build.VERSION.SDK_INT>=30&&!"primary".equalsIgnoreCase(key)){
@@ -27,11 +34,20 @@ public final class MediaScanner {
             return StoragePaths.root(key);
         });
     }
+    FolderRules.Matcher folderRules(){
+        if(cachedFolderRules==null)cachedFolderRules=FolderRules.Matcher.load(context,db.getReadableDatabase());
+        return cachedFolderRules;
+    }
     String mediaPath(String volume,String relative,String name){return new File(new File(storageRoot(volume),relative==null?"":relative),name).getAbsolutePath();}
     public volatile boolean cancelled;
-    boolean verifyAllMetadata;long metadataDirectoryListings,metadataSidecarReads,metadataWriteTransactions;
+    boolean verifyAllMetadata;
+    long metadataDirectoryListings,metadataSidecarReads,metadataWriteTransactions;
+    long fastReconcileSkips,fullReconcileRuns;
+    long directoryWriteTransactions,directoryAncestorChecks;
+    long exifWriteTransactions;
+    final AtomicLong mediaOpenCount=new AtomicLong();
     public volatile String phase="扫描媒体";
-    final java.util.EnumMap<SidecarManager.ScanImport,Integer> metadata=new java.util.EnumMap<>(SidecarManager.ScanImport.class);
+    final EnumMap<SidecarManager.ScanImport,Integer> metadata=new EnumMap<>(SidecarManager.ScanImport.class);
     String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0);}
 
     public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;transfers=new TransferVisibility(d);}
@@ -86,6 +102,7 @@ public final class MediaScanner {
     void scan(boolean full,Set<String> requestedFolders,Callback cb){
         try{
             verifyAllMetadata=full;
+            cachedFolderRules=FolderRules.Matcher.load(context,db.getReadableDatabase());
             Set<ScanFolder> affected=new LinkedHashSet<>();
             Set<ScanFolder> current=new LinkedHashSet<>();
             for(String key:requestedFolders)current.addAll(ScanFolder.fromGallery(key));
@@ -147,16 +164,13 @@ public final class MediaScanner {
         long after=0;String lastVolume="",lastFolder="";int processed=0;
         while(true){
             check();
-            List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume});
+            List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume},false);
             if(rows.isEmpty())break;
             sidecar.importScanBatch(rows,verifyAllMetadata,PREFLIGHT_POOL,()->cancelled||Thread.currentThread().isInterrupted(),tagIdCache,metadata);
-            for(Models.MediaItem m:rows){
-                check();
-                if(m.size<=0)m.size=MediaDetails.repairSize(context,db,m);
-                readExif(m);
-                if(readGps)GpsPresence.scanOne(context,db,m);
-                after=m.id;lastVolume=m.volume;lastFolder=FolderUtils.normalize(m.relativePath);processed++;
-            }
+            processMetadataBatch(rows,readGps);
+            Models.MediaItem tail=rows.get(rows.size()-1);
+            after=tail.id;lastVolume=tail.volume;lastFolder=FolderUtils.normalize(tail.relativePath);
+            processed+=rows.size();
             cb.onProgress(processed,Math.max(processed,total));
         }
         metadataDirectoryListings=sidecar.directoryListings;
@@ -176,16 +190,12 @@ public final class MediaScanner {
             while(true){
                 check();
                 List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND "
-                        +folder.where()+" AND id>? ORDER BY id LIMIT 128",folder.args(after));
+                        +folder.where()+" AND id>? ORDER BY id LIMIT 128",folder.args(after),false);
                 if(rows.isEmpty())break;
                 sidecar.importScanBatch(rows,verifyFolder,PREFLIGHT_POOL,()->cancelled||Thread.currentThread().isInterrupted(),tagIdCache,metadata);
-                for(Models.MediaItem item:rows){
-                    check();
-                    if(item.size<=0)item.size=MediaDetails.repairSize(context,db,item);
-                    readExif(item);
-                    if(gps)GpsPresence.scanOne(context,db,item);
-                    after=item.id;processed++;
-                }
+                processMetadataBatch(rows,gps);
+                after=rows.get(rows.size()-1).id;
+                processed+=rows.size();
                 cb.onProgress(processed,processed);
             }
         }
@@ -199,11 +209,63 @@ public final class MediaScanner {
             if(!GpsPresence.allowed(context))throw new IOException("尚未允许读取原始位置元数据；GPS 状态保持未知");
             int total;try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0",null)){c.moveToFirst();total=c.getInt(0);}
             long after=0;int processed=0,resolved=0;
-            while(true){check();List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after});if(rows.isEmpty())break;
-                for(Models.MediaItem m:rows){check();if(GpsPresence.scanOne(context,db,m)!=null)resolved++;after=m.id;processed++;}cb.onProgress(processed,total);
+            while(true){
+                check();
+                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after},false);
+                if(rows.isEmpty())break;
+                Boolean[] values=readGpsBatch(rows);
+                check();
+                SQLiteDatabase sql=db.getWritableDatabase();
+                boolean hasAny=false;
+                for(Boolean v:values)if(v!=null){hasAny=true;break;}
+                if(hasAny){
+                    sql.beginTransaction();
+                    try{
+                        ContentValues update=new ContentValues(1);
+                        for(int i=0;i<rows.size();i++){
+                            Boolean value=values[i];
+                            if(value==null)continue;
+                            Models.MediaItem m=rows.get(i);
+                            update.put("gps_present",value?1:0);
+                            if(sql.update("media",update,"id=? AND uri=? AND date_modified=? AND size=? AND deleted=0 AND gps_present IS NULL",
+                                    new String[]{""+m.id,m.uri,""+m.dateModified,""+m.size})>0){
+                                m.gpsPresent=value?1:0;
+                                resolved++;
+                            }
+                        }
+                        sql.setTransactionSuccessful();
+                    }finally{sql.endTransaction();}
+                }
+                after=rows.get(rows.size()-1).id;
+                processed+=rows.size();
+                cb.onProgress(processed,total);
             }
             cb.onDone(resolved);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
+    }
+    private Boolean[] readGpsBatch(List<Models.MediaItem> rows)throws Exception{
+        Boolean[] out=new Boolean[rows.size()];
+        if(rows.size()<4){
+            for(int i=0;i<rows.size();i++){
+                check();
+                try{out[i]=GpsPresence.read(context,rows.get(i));}catch(Exception ignored){}
+            }
+            return out;
+        }
+        List<Future<?>> futures=new ArrayList<>(3);
+        int chunks=Math.min(3,rows.size());
+        int slice=(rows.size()+chunks-1)/chunks;
+        for(int start=0;start<rows.size();start+=slice){
+            final int from=start,to=Math.min(rows.size(),start+slice);
+            futures.add(PREFLIGHT_POOL.submit(()->{
+                for(int i=from;i<to;i++){
+                    if(cancelled||Thread.currentThread().isInterrupted())return;
+                    try{out[i]=GpsPresence.read(context,rows.get(i));}catch(Exception ignored){}
+                }
+            }));
+        }
+        awaitFutures(futures);
+        return out;
     }
     int scanCollection(Uri collection,boolean video,String volume,long generation,long token,Callback cb)throws Exception{
         return scanCollection(collection,video,volume,generation,token,cb,null);
@@ -213,6 +275,9 @@ public final class MediaScanner {
         if(video)columns.add("duration");
         String where=Build.VERSION.SDK_INT>=30&&generation>0?"generation_modified>?":null;
         String[] args=where==null?null:new String[]{""+generation};
+        boolean incremental=where!=null;
+        String prefix=collection+"/";
+        int[] skippedInIncremental={0};
         int found=0;SQLiteDatabase sql=db.getWritableDatabase();
         try(Cursor c=context.getContentResolver().query(collection,columns.toArray(new String[0]),where,args,"_id")){
             if(c==null)throw new IOException("无法读取系统媒体索引");int total=c.getCount();
@@ -225,18 +290,27 @@ public final class MediaScanner {
                 m.video=video;m.duration=video?c.getLong(10):0;m.volume=volume;
                 if(m.relativePath==null)m.relativePath="";
                 m.path=mediaPath(volume,m.relativePath,m.name);
-                if(TrashPurger.trashPath(m.relativePath))continue;
+                if(TrashPurger.trashPath(m.relativePath)){
+                    if(incremental)skippedInIncremental[0]++;
+                    continue;
+                }
                 batch.add(m);
-                if(batch.size()==128){found+=indexBatch(batch,token,affected,where!=null);batch.clear();cb.onProgress(found,total);}
+                if(batch.size()==128){found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null);batch.clear();cb.onProgress(found,total);}
             }
-            found+=indexBatch(batch,token,affected,where!=null);
+            found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null);
         }
-        // Reconcile access using primitive long IDs (avoids allocating 100k+ Uri/String objects).
+        // Reconcile access: reuse a single _id cursor so the count fast path incurs zero extra Binder queries.
         long[] accessibleIds;
         int accessibleCount=0;
         try(Cursor c=context.getContentResolver().query(collection,new String[]{"_id"},null,null,null)){
             if(c==null)throw new IOException("无法核对系统媒体索引");
-            accessibleIds=new long[Math.max(16,c.getCount())];
+            int mediaStoreTotal=c.getCount();
+            if(incremental&&skippedInIncremental[0]==0&&canSkipReconcile(collection,volume,video,prefix,mediaStoreTotal)){
+                fastReconcileSkips++;
+                return affected==null?mediaStoreTotal:found;
+            }
+            fullReconcileRuns++;
+            accessibleIds=new long[Math.max(16,mediaStoreTotal)];
             while(c.moveToNext()){
                 check();
                 if(accessibleCount==accessibleIds.length)accessibleIds=Arrays.copyOf(accessibleIds,accessibleIds.length*2);
@@ -244,7 +318,6 @@ public final class MediaScanner {
             }
         }
         Arrays.sort(accessibleIds,0,accessibleCount);
-        String prefix=collection+"/";
         int prefixLen=prefix.length();
         List<Long> toOffline=new ArrayList<>();
         List<Long> toOnline=new ArrayList<>();
@@ -274,6 +347,32 @@ public final class MediaScanner {
         }
         return affected==null?accessibleCount:found;
     }
+    /**
+     * Mathematical sufficiency check for skipping full _id offline reconciliation:
+     * Given incremental == true and skippedInIncremental == 0, every current MediaStore row is in S_local
+     * when localOffline == 0 and localDeleted == 0 (S_ms subseteq S_local).
+     * Under that condition, |S_local| == |S_ms| holds if and only if S_local == S_ms (zero external deletions).
+     */
+    private boolean canSkipReconcile(Uri collection,String volume,boolean video,String prefix,int mediaStoreTotal){
+        if(mediaStoreTotal<0)return false;
+        // '/' is ASCII 47, '0' is ASCII 48, so [prefix, collection+"0") is an exact B-tree range for startsWith(prefix).
+        String prefixUpper=collection+"0";
+        long localOnline=0,localOffline=0,localDeleted=0;
+        try(Cursor q=db.getReadableDatabase().rawQuery(
+                "SELECT "
+                +"COALESCE(SUM(CASE WHEN deleted=0 AND offline=0 THEN 1 ELSE 0 END),0),"
+                +"COALESCE(SUM(CASE WHEN deleted=0 AND offline=1 THEN 1 ELSE 0 END),0),"
+                +"COALESCE(SUM(CASE WHEN deleted=1 THEN 1 ELSE 0 END),0) "
+                +"FROM media WHERE uri>=? AND uri<? AND volume=? AND is_video=?",
+                new String[]{prefix,prefixUpper,volume,video?"1":"0"})){
+            if(q.moveToFirst()){
+                localOnline=q.getLong(0);
+                localOffline=q.getLong(1);
+                localDeleted=q.getLong(2);
+            }
+        }
+        return localOffline==0&&localDeleted==0&&localOnline==mediaStoreTotal;
+    }
     private static long parseTrailingLong(String uri,int prefixLen){
         if(uri==null||uri.length()<=prefixLen)return -1L;
         long value=0;
@@ -286,7 +385,7 @@ public final class MediaScanner {
         }
         return value;
     }
-    private void batchUpdateOffline(SQLiteDatabase sql,List<Long> ids,int offline)throws Exception{
+    void batchUpdateOffline(SQLiteDatabase sql,List<Long> ids,int offline)throws Exception{
         for(int off=0;off<ids.size();off+=256){
             check();
             int end=Math.min(ids.size(),off+256);
@@ -314,6 +413,43 @@ public final class MediaScanner {
         catch(FileNotFoundException|SecurityException missing){return false;}
     }
 
+    private List<Models.MediaItem> filterReadable(List<Models.MediaItem> batch,boolean allowParallel)throws Exception{
+        int size=batch.size();
+        if(!allowParallel||size<16){
+            List<Models.MediaItem> readable=new ArrayList<>(size);
+            for(Models.MediaItem m:batch){
+                check();
+                if(readableNow(m))readable.add(m);
+            }
+            return readable;
+        }
+        boolean[] ok=new boolean[size];
+        Exception[] failure={null};
+        int chunks=3;
+        int slice=(size+chunks-1)/chunks;
+        List<Future<?>> futures=new ArrayList<>(chunks);
+        for(int start=0;start<size;start+=slice){
+            final int from=start,to=Math.min(size,start+slice);
+            futures.add(PREFLIGHT_POOL.submit(()->{
+                for(int i=from;i<to;i++){
+                    if(cancelled||Thread.currentThread().isInterrupted()||failure[0]!=null)return;
+                    try{
+                        ok[i]=readableNow(batch.get(i));
+                    }catch(Exception e){
+                        failure[0]=e;
+                        return;
+                    }
+                }
+            }));
+        }
+        awaitFutures(futures);
+        check();
+        if(failure[0]!=null)throw failure[0];
+        List<Models.MediaItem> readable=new ArrayList<>(size);
+        for(int i=0;i<size;i++)if(ok[i])readable.add(batch.get(i));
+        return readable;
+    }
+
     private static final class ExistingRow {
         final long id,size,dateModified,scanToken;
         final String name,relativePath,path,documentParent;
@@ -326,17 +462,20 @@ public final class MediaScanner {
     }
 
     int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental)throws Exception{
+        return indexBatch(batch,token,affected,incremental,null,null);
+    }
+
+    private int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental,String expectedPrefix,int[] skippedOut)throws Exception{
         if(batch.isEmpty())return 0;
-        List<Models.MediaItem> readable=new ArrayList<>(batch.size());
-        for(Models.MediaItem m:batch){
-            check();
-            if(readableNow(m))readable.add(m);
-        }
+        List<Models.MediaItem> readable=filterReadable(batch,true);
+        if(skippedOut!=null)skippedOut[0]+=(batch.size()-readable.size());
         if(readable.isEmpty())return 0;
+        FolderRules.Matcher rules=folderRules();
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
                 if(!transfers.hides(m.path))candidates.add(m);
+                else if(skippedOut!=null)skippedOut[0]++;
             }
             if(candidates.isEmpty())return 0;
 
@@ -399,8 +538,11 @@ public final class MediaScanner {
                     if(row!=null&&row.offline==1&&(!Objects.equals(m.name,row.name)||m.size!=row.size||m.dateModified!=row.dateModified)){
                         sql.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{"offline:"+UUID.randomUUID(),row.id});
                     }
-                    m.id=db.upsertMedia(m);
-                    applyFolderRules(m);
+                    int excluded=rules.isExcluded(m.volume,m.relativePath,null,m.name)?1:0;
+                    m.id=db.upsertMedia(m,excluded);
+                    if(skippedOut!=null&&expectedPrefix!=null&&(m.uri==null||!m.uri.startsWith(expectedPrefix))){
+                        skippedOut[0]++;
+                    }
                     sql.execSQL("UPDATE media SET scan_token=? WHERE id=?",new Object[]{token,m.id});
                     found++;
                 }
@@ -410,7 +552,7 @@ public final class MediaScanner {
         }
     }
     int indexBatch(List<Models.MediaItem> batch,long token)throws Exception{
-        return indexBatch(batch,token,null,false);
+        return indexBatch(batch,token,null,false,null,null);
     }
     void reconcileIdentity(Models.MediaItem incoming){
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,name,size,date_modified,offline FROM media WHERE uri=?",new String[]{incoming.uri})){
@@ -428,9 +570,10 @@ public final class MediaScanner {
         String volume=folder.volume,rel=folder.path.isEmpty()?"":folder.path+"/";
         Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,id);
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
-        List<Models.MediaItem> baseline=db.rawMedia("SELECT * FROM media WHERE document_parent=? AND deleted=0",new String[]{parent.toString()});
+        List<Models.MediaItem> baseline=db.rawMedia("SELECT * FROM media WHERE document_parent=? AND deleted=0",new String[]{parent.toString()},false);
         Set<String> seen=new HashSet<>();
         List<Models.MediaItem> batch=new ArrayList<>(128);
+        boolean excludeDotFiles=folderRules().excludeDotFiles;
         try(Cursor q=context.getContentResolver().query(children,new String[]{"document_id","_display_name","mime_type","_size","last_modified"},null,null,null)){
             if(q==null)return 0;
             while(q.moveToNext()){
@@ -448,7 +591,7 @@ public final class MediaScanner {
                 if(mime==null||(!mime.startsWith("image/")&&!mime.startsWith("video/")))continue;
                 String uri=DocumentsContract.buildDocumentUriUsingTree(tree,child).toString();
                 seen.add(uri);
-                if(name.startsWith(".")&&FolderRules.excludeDot(context,FolderRules.DOT_FILES))continue;
+                if(name.startsWith(".")&&excludeDotFiles)continue;
                 Models.MediaItem m=new Models.MediaItem();m.volume=volume;m.relativePath=rel;m.name=name;
                 m.uri=uri;m.documentParent=parent.toString();
                 m.mime=mime;m.size=q.getLong(3);m.dateModified=q.getLong(4);m.dateAdded=m.dateModified;m.video=mime.startsWith("video/");
@@ -463,13 +606,10 @@ public final class MediaScanner {
 
     private int indexSafBatch(String parentUri,String volume,String rel,List<Models.MediaItem> batch)throws Exception{
         if(batch.isEmpty())return 0;
-        List<Models.MediaItem> readable=new ArrayList<>(batch.size());
-        for(Models.MediaItem m:batch){
-            check();
-            if(readableNow(m))readable.add(m);
-        }
+        List<Models.MediaItem> readable=filterReadable(batch,StorageAccess.allFilesAccess());
         if(readable.isEmpty())return 0;
         String folderKey=FolderUtils.normalize(rel);
+        FolderRules.Matcher rules=folderRules();
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
@@ -525,8 +665,8 @@ public final class MediaScanner {
                             sql.execSQL("UPDATE media SET document_parent=?,uri=?,offline=0 WHERE id=?",new Object[]{parentUri,m.uri,media});
                         }
                     }
-                    m.id=db.upsertMedia(m);
-                    applyFolderRules(m);
+                    int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
+                    m.id=db.upsertMedia(m,excluded);
                     found++;
                 }
                 sql.setTransactionSuccessful();
@@ -553,56 +693,340 @@ public final class MediaScanner {
     }
     InputStream openMedia(Models.MediaItem m)throws IOException{
         Uri uri=Uri.parse(m.uri);
-        if("file".equals(uri.getScheme())&&m.path!=null)return new FileInputStream(m.path);
+        if("file".equals(uri.getScheme())&&m.path!=null&&!m.path.isEmpty())return new FileInputStream(m.path);
         return context.getContentResolver().openInputStream(uri);
     }
-    private static final java.util.concurrent.ExecutorService PREFLIGHT_POOL=java.util.concurrent.Executors.newFixedThreadPool(3,r->{
+    private InputStream openUriStream(Uri uri,Models.MediaItem m)throws IOException{
+        if("file".equals(uri.getScheme())){
+            String path=m.path!=null&&!m.path.isEmpty()?m.path:uri.getPath();
+            if(path==null)throw new FileNotFoundException("Missing file path");
+            return new FileInputStream(path);
+        }
+        return context.getContentResolver().openInputStream(uri);
+    }
+    private static final ExecutorService PREFLIGHT_POOL=Executors.newFixedThreadPool(3,r->{
         Thread t=new Thread(r,"Scanner-Preflight");t.setDaemon(true);return t;
     });
-    void readExif(Models.MediaItem m){
-        if(m.metadataRead)return;
-        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT metadata_done FROM media WHERE id=?",new String[]{""+m.id})){if(q.moveToFirst()&&q.getInt(0)==1)return;}
-        ContentValues v=new ContentValues();v.put("metadata_done",1);
-        if(m.video&&(m.width==0||m.height==0||m.duration==0)){
-            android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
-            try{retriever.setDataSource(context,Uri.parse(m.uri));
-                for(String[] field:new String[][]{{"width","18"},{"height","19"},{"duration","9"}}){
-                    String value=retriever.extractMetadata(Integer.parseInt(field[1]));if(value!=null)v.put(field[0],Long.parseLong(value));
-                }
-            }catch(Exception ignored){}finally{try{retriever.release();}catch(Exception ignored){}}
+    private static final ThreadLocal<SimpleDateFormat> EXIF_DATE_FORMAT=ThreadLocal.withInitial(()->{
+        SimpleDateFormat format=new SimpleDateFormat("yyyy:MM:dd HH:mm:ss",Locale.ROOT);
+        format.setLenient(false);
+        return format;
+    });
+    private static final int STREAM_MARK_LIMIT=256*1024;
+
+    private static final class ParsedMetadata {
+        final Models.MediaItem item;
+        long repairedSize;
+        ContentValues exifValues;
+        XmpCodec.Data embedded;
+        Boolean gpsPresent;
+        ParsedMetadata(Models.MediaItem item){this.item=item;}
+        boolean hasDbWrite(){
+            return repairedSize>0||exifValues!=null||gpsPresent!=null||(embedded!=null&&(embedded.tagsPresent||embedded.rating!=null||embedded.favorite!=null));
         }
-        if(!m.video&&(m.width==0||m.height==0)){
-            try(InputStream in=openMedia(m)){
-                android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-                android.graphics.BitmapFactory.decodeStream(in,null,bounds);if(bounds.outWidth>0){v.put("width",bounds.outWidth);v.put("height",bounds.outHeight);}
+    }
+
+    private static void awaitFutures(List<Future<?>> futures)throws Exception{
+        for(Future<?> f:futures){
+            try{
+                f.get();
+            }catch(InterruptedException ie){
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("扫描已暂停，已有进度已保存");
+            }catch(ExecutionException ee){
+                Throwable cause=ee.getCause();
+                if(cause instanceof Exception)throw (Exception)cause;
+                if(cause instanceof Error)throw (Error)cause;
+                throw new IOException(cause);
+            }
+        }
+    }
+
+    private void processMetadataBatch(List<Models.MediaItem> rows,boolean readGps)throws Exception{
+        List<Models.MediaItem> pending=new ArrayList<>();
+        for(Models.MediaItem m:rows){
+            boolean needSize=m.size<=0;
+            boolean needExif=!m.metadataRead;
+            boolean needGps=readGps&&m.gpsPresent==null;
+            if(needSize||needExif||needGps)pending.add(m);
+        }
+        if(pending.isEmpty())return;
+
+        ParsedMetadata[] parsed=new ParsedMetadata[pending.size()];
+        if(pending.size()<4){
+            for(int i=0;i<pending.size();i++){
+                check();
+                Models.MediaItem m=pending.get(i);
+                parsed[i]=parseMediaMetadata(m,m.size<=0,!m.metadataRead,readGps&&m.gpsPresent==null);
+            }
+        }else{
+            int chunks=Math.min(3,pending.size());
+            int slice=(pending.size()+chunks-1)/chunks;
+            List<Future<?>> futures=new ArrayList<>(chunks);
+            for(int start=0;start<pending.size();start+=slice){
+                final int from=start,to=Math.min(pending.size(),start+slice);
+                futures.add(PREFLIGHT_POOL.submit(()->{
+                    for(int i=from;i<to;i++){
+                        if(cancelled||Thread.currentThread().isInterrupted())return;
+                        Models.MediaItem m=pending.get(i);
+                        parsed[i]=parseMediaMetadata(m,m.size<=0,!m.metadataRead,readGps&&m.gpsPresent==null);
+                    }
+                }));
+            }
+            awaitFutures(futures);
+            check();
+        }
+
+        boolean anyWrite=false;
+        for(ParsedMetadata r:parsed){
+            if(r!=null&&r.hasDbWrite()){anyWrite=true;break;}
+        }
+        if(!anyWrite)return;
+
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        exifWriteTransactions++;
+        try{
+            Map<Models.MediaItem,XmpCodec.Data> embeddedBatch=new LinkedHashMap<>();
+            ContentValues sizeCv=new ContentValues(1);
+            ContentValues gpsCv=new ContentValues(1);
+            for(ParsedMetadata r:parsed){
+                if(r==null||!r.hasDbWrite())continue;
+                check();
+                applyParsedInTransaction(sql,r,sizeCv,gpsCv,embeddedBatch);
+            }
+            if(!embeddedBatch.isEmpty()){
+                EmbeddedMetadata.applyBatchInTransaction(context,db,sql,embeddedBatch);
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
+    private void applyParsedInTransaction(SQLiteDatabase sql,ParsedMetadata r,ContentValues sizeCv,ContentValues gpsCv,Map<Models.MediaItem,XmpCodec.Data> embeddedBatch){
+        Models.MediaItem m=r.item;
+        if(r.repairedSize>0){
+            sizeCv.put("size",r.repairedSize);
+            if(sql.update("media",sizeCv,"id=? AND uri=? AND size<=0 AND deleted=0",new String[]{""+m.id,m.uri})>0){
+                m.size=r.repairedSize;
+            }
+        }
+        boolean gpsApplied=false;
+        if(r.exifValues!=null){
+            boolean mergedGps=r.gpsPresent!=null;
+            int updated;
+            if(mergedGps){
+                r.exifValues.put("gps_present",r.gpsPresent?1:0);
+                updated=sql.update("media",r.exifValues,"id=? AND uri=? AND date_modified=? AND size=? AND metadata_done=0 AND deleted=0",
+                        new String[]{""+m.id,m.uri,""+m.dateModified,""+m.size});
+                if(updated>0){
+                    gpsApplied=true;
+                    m.gpsPresent=r.gpsPresent?1:0;
+                }else{
+                    r.exifValues.remove("gps_present");
+                    updated=sql.update("media",r.exifValues,"id=? AND metadata_done=0 AND deleted=0",new String[]{""+m.id});
+                }
+            }else{
+                updated=sql.update("media",r.exifValues,"id=? AND metadata_done=0 AND deleted=0",new String[]{""+m.id});
+            }
+            if(updated>0){
+                Integer done=r.exifValues.getAsInteger("metadata_done");
+                m.metadataRead=done!=null&&done==1;
+                if(BuildConfig.IMAGE_SEARCH&&!m.video&&r.exifValues.containsKey("width")&&r.exifValues.containsKey("height")){
+                    ImageSearchIndex.syncDimensions(sql,m,r.exifValues.getAsInteger("width"),r.exifValues.getAsInteger("height"));
+                }
+                if(r.embedded!=null&&(r.embedded.tagsPresent||r.embedded.rating!=null||r.embedded.favorite!=null)){
+                    embeddedBatch.put(m,r.embedded);
+                }
+            }
+        }
+        if(r.gpsPresent!=null&&!gpsApplied){
+            gpsCv.put("gps_present",r.gpsPresent?1:0);
+            if(sql.update("media",gpsCv,"id=? AND uri=? AND date_modified=? AND size=? AND deleted=0 AND gps_present IS NULL",
+                    new String[]{""+m.id,m.uri,""+m.dateModified,""+m.size})>0){
+                m.gpsPresent=r.gpsPresent?1:0;
+            }
+        }
+    }
+
+    private ParsedMetadata parseMediaMetadata(Models.MediaItem m,boolean needSize,boolean needExif,boolean needGps){
+        ParsedMetadata out=new ParsedMetadata(m);
+        if(needSize){
+            long size=MediaDetails.fileSize(context,m);
+            if(size>0)out.repairedSize=size;
+        }
+        if(!needExif&&!needGps)return out;
+
+        if(m.video){
+            boolean needDims=needExif&&(m.width==0||m.height==0||m.duration==0);
+            ContentValues v=needExif?new ContentValues():null;
+            if(v!=null)v.put("metadata_done",1);
+            if(needDims||needGps){
+                android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
+                try{
+                    Uri source=null;
+                    boolean gpsEligible=false;
+                    if(needGps){
+                        try{
+                            source=GpsPresence.original(context,Uri.parse(m.uri));
+                            gpsEligible=true;
+                        }catch(Exception ignored){}
+                    }
+                    if(source==null&&needDims)source=Uri.parse(m.uri);
+                    if(source!=null){
+                        mediaOpenCount.incrementAndGet();
+                        retriever.setDataSource(context,source);
+                        if(needDims){
+                            for(String[] field:new String[][]{{"width","18"},{"height","19"},{"duration","9"}}){
+                                String value=retriever.extractMetadata(Integer.parseInt(field[1]));
+                                if(value!=null)v.put(field[0],Long.parseLong(value));
+                            }
+                        }
+                        if(needGps&&gpsEligible){
+                            out.gpsPresent=GpsPresence.video(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION));
+                        }
+                    }
+                }catch(Exception ignored){
+                }finally{try{retriever.release();}catch(Exception ignored){}}
+            }
+            out.exifValues=v;
+            return out;
+        }
+
+        // Static image: single-pass open for dimensions + EXIF + GPS + legacy JPEG metadata.
+        if(!needExif){
+            // Only GPS is needed (EXIF already read).
+            try{
+                Uri original=GpsPresence.original(context,Uri.parse(m.uri));
+                mediaOpenCount.incrementAndGet();
+                try(InputStream in=openUriStream(original,m)){
+                    if(in!=null)out.gpsPresent=GpsPresence.photo(in);
+                }
+            }catch(Exception ignored){}
+            return out;
+        }
+
+        ContentValues v=new ContentValues();
+        v.put("metadata_done",1);
+        Uri sourceUri=Uri.parse(m.uri);
+        boolean gpsEligible=false;
+        if(needGps){
+            try{
+                sourceUri=GpsPresence.original(context,sourceUri);
+                gpsEligible=true;
             }catch(Exception ignored){}
         }
-        if(!m.video)try(InputStream in=openMedia(m)){
-            ExifInterface ex=new ExifInterface(in);
-            v.put("camera_make",ex.getAttribute(ExifInterface.TAG_MAKE));v.put("camera_model",ex.getAttribute(ExifInterface.TAG_MODEL));
+        boolean needDims=m.width==0||m.height==0;
+        boolean isJpeg="image/jpeg".equals(m.mime)||(m.name!=null&&m.name.toLowerCase(Locale.ROOT).matches(".*\\.jpe?g$"));
+        mediaOpenCount.incrementAndGet();
+        InputStream extraStream=null;
+        try(InputStream raw=openUriStream(sourceUri,m)){
+            if(raw==null)throw new FileNotFoundException("无法打开媒体文件");
+            boolean seekableFile=raw.getClass()==FileInputStream.class;
+            InputStream stream=seekableFile?raw:new BufferedInputStream(raw,65536);
+
+            if(needDims){
+                if(!seekableFile)stream.mark(STREAM_MARK_LIMIT);
+                try{
+                    android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();
+                    bounds.inJustDecodeBounds=true;
+                    android.graphics.BitmapFactory.decodeStream(stream,null,bounds);
+                    if(bounds.outWidth>0){v.put("width",bounds.outWidth);v.put("height",bounds.outHeight);}
+                }catch(Exception ignored){}
+                InputStream next=rewindOrReopen(stream,seekableFile,sourceUri,m);
+                if(next!=stream){
+                    extraStream=next;
+                    stream=next;
+                    seekableFile=stream.getClass()==FileInputStream.class;
+                }
+            }
+
+            if(isJpeg&&!seekableFile)stream.mark(STREAM_MARK_LIMIT);
+            ExifInterface ex=new ExifInterface(stream);
+            v.put("camera_make",ex.getAttribute(ExifInterface.TAG_MAKE));
+            v.put("camera_model",ex.getAttribute(ExifInterface.TAG_MODEL));
             v.put("lens",ex.getAttribute(ExifInterface.TAG_LENS_MODEL));
             String originalDate=ex.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
-            if(originalDate!=null)try{
-                java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss",Locale.ROOT);format.setLenient(false);
-                String offset=ex.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL);if(offset!=null&&offset.matches("[+-]\\d{2}:\\d{2}"))format.setTimeZone(TimeZone.getTimeZone("GMT"+offset));
-                java.util.Date date=format.parse(originalDate);if(date!=null)v.put("date_taken",date.getTime());
-            }catch(Exception ignored){}
-            byte[] xmp=ex.getAttributeBytes(ExifInterface.TAG_XMP);
-            XmpCodec.Data embedded=xmp==null?new XmpCodec.Data():XmpCodec.read(xmp);
-            if(("image/jpeg".equals(m.mime)||m.name.toLowerCase(Locale.ROOT).matches(".*\\.jpe?g$"))&&!embedded.tagsPresent){
-                try(InputStream legacy=openMedia(m)){
-                    XmpCodec.Data extra=EmbeddedMetadata.readJpeg(legacy);embedded.tags.addAll(extra.tags);embedded.tagsPresent=extra.tagsPresent;
-                    if(embedded.rating==null)embedded.rating=extra.rating;
+            if(originalDate!=null){
+                try{
+                    SimpleDateFormat format=EXIF_DATE_FORMAT.get();
+                    if(format!=null){
+                        String offset=ex.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL);
+                        if(offset!=null&&offset.matches("[+-]\\d{2}:\\d{2}"))format.setTimeZone(TimeZone.getTimeZone("GMT"+offset));
+                        else format.setTimeZone(TimeZone.getDefault());
+                        Date date=format.parse(originalDate);
+                        if(date!=null)v.put("date_taken",date.getTime());
+                    }
                 }catch(Exception ignored){}
             }
-            EmbeddedMetadata.apply(context,m,embedded);
-            for(String[] p:new String[][]{{"iso",ExifInterface.TAG_ISO_SPEED_RATINGS},{"aperture",ExifInterface.TAG_F_NUMBER},{"exposure",ExifInterface.TAG_EXPOSURE_TIME},{"focal_length",ExifInterface.TAG_FOCAL_LENGTH}}){
-                double value=ex.getAttributeDouble(p[1],Double.NaN);if(Double.isFinite(value))v.put(p[0],value);
+            if(needGps&&gpsEligible){
+                out.gpsPresent=GpsPresence.photo(ex);
             }
-        }catch(Exception error){v.put("metadata_error",error.getClass().getSimpleName()+": "+SidecarManager.message(error));v.put("metadata_done",0);}
-        db.getWritableDatabase().update("media",v,"id=?",new String[]{""+m.id});
-        if(BuildConfig.IMAGE_SEARCH&&!m.video&&v.containsKey("width")&&v.containsKey("height")){
-            ImageSearchIndex.syncDimensions(db.getWritableDatabase(),m,v.getAsInteger("width"),v.getAsInteger("height"));
+            byte[] xmp=ex.getAttributeBytes(ExifInterface.TAG_XMP);
+            XmpCodec.Data embedded=xmp==null?new XmpCodec.Data():XmpCodec.read(xmp);
+            if(isJpeg&&!embedded.tagsPresent){
+                try{
+                    InputStream legacy=rewindOrReopen(stream,seekableFile,sourceUri,m);
+                    try{
+                        XmpCodec.Data extra=EmbeddedMetadata.readJpeg(legacy);
+                        embedded.tags.addAll(extra.tags);
+                        embedded.tagsPresent=extra.tagsPresent;
+                        if(embedded.rating==null)embedded.rating=extra.rating;
+                    }finally{
+                        if(legacy!=stream)closeQuietly(legacy);
+                    }
+                }catch(Exception ignored){}
+            }
+            out.embedded=embedded;
+            for(String[] p:new String[][]{{"iso",ExifInterface.TAG_ISO_SPEED_RATINGS},{"aperture",ExifInterface.TAG_F_NUMBER},{"exposure",ExifInterface.TAG_EXPOSURE_TIME},{"focal_length",ExifInterface.TAG_FOCAL_LENGTH}}){
+                double value=ex.getAttributeDouble(p[1],Double.NaN);
+                if(Double.isFinite(value))v.put(p[0],value);
+            }
+        }catch(Exception error){
+            v.put("metadata_error",error.getClass().getSimpleName()+": "+SidecarManager.message(error));
+            v.put("metadata_done",0);
+        }finally{
+            if(extraStream!=null)closeQuietly(extraStream);
         }
+        out.exifValues=v;
+        return out;
+    }
+
+    private static void closeQuietly(Closeable c){
+        try{c.close();}catch(Exception ignored){}
+    }
+
+    private InputStream rewindOrReopen(InputStream stream,boolean seekableFile,Uri sourceUri,Models.MediaItem m)throws IOException{
+        if(seekableFile){
+            ((FileInputStream)stream).getChannel().position(0);
+            return stream;
+        }
+        try{
+            stream.reset();
+            return stream;
+        }catch(IOException exceededMark){
+            mediaOpenCount.incrementAndGet();
+            InputStream reopened=openUriStream(sourceUri,m);
+            if(reopened==null)throw new FileNotFoundException("无法重新打开媒体文件");
+            return reopened;
+        }
+    }
+
+    void readExif(Models.MediaItem m){
+        if(m.metadataRead)return;
+        try(Cursor q=db.getReadableDatabase().rawQuery("SELECT metadata_done FROM media WHERE id=?",new String[]{""+m.id})){
+            if(q.moveToFirst()&&q.getInt(0)==1){m.metadataRead=true;return;}
+        }
+        ParsedMetadata parsed=parseMediaMetadata(m,false,true,false);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        exifWriteTransactions++;
+        try{
+            Map<Models.MediaItem,XmpCodec.Data> embeddedBatch=new LinkedHashMap<>();
+            applyParsedInTransaction(sql,parsed,new ContentValues(1),new ContentValues(1),embeddedBatch);
+            if(!embeddedBatch.isEmpty()){
+                EmbeddedMetadata.applyBatchInTransaction(context,db,sql,embeddedBatch);
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
 }

@@ -20,11 +20,14 @@ final class GpsPresence {
         Uri media=MediaStore.getMediaUri(c,uri);if(media!=null)return MediaStore.setRequireOriginal(media);
         throw new IOException("此来源无法确认原始位置元数据");
     }
-    static Boolean photo(InputStream input)throws IOException {
-        ExifInterface exif=new ExifInterface(input);double[] location=exif.getLatLong();
+    static Boolean photo(ExifInterface exif){
+        double[] location=exif.getLatLong();
         if(location!=null&&Double.isFinite(location[0])&&Double.isFinite(location[1])&&Math.abs(location[0])<=90&&Math.abs(location[1])<=180)return true;
         if(exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE)!=null||exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE)!=null)return null;
         return false;
+    }
+    static Boolean photo(InputStream input)throws IOException {
+        return photo(new ExifInterface(input));
     }
     static Boolean video(String location){
         if(location==null||location.trim().isEmpty())return false;

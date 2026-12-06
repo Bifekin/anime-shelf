@@ -112,28 +112,40 @@ public final class EmbeddedMetadata {
     /** Applies embedded metadata for multiple items in one transaction, reusing tag lookups. */
     public static void applyBatch(Context context,Map<Models.MediaItem,XmpCodec.Data> batch)throws Exception{
         if(batch==null||batch.isEmpty())return;
+        AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            applyBatchInTransaction(context,db,sql,batch);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
+    /** Applies embedded metadata inside an already-open write transaction. */
+    static void applyBatchInTransaction(Context context,AppDatabase db,SQLiteDatabase sql,Map<Models.MediaItem,XmpCodec.Data> batch){
+        if(batch==null||batch.isEmpty())return;
         List<Map.Entry<Models.MediaItem,XmpCodec.Data>> valid=new ArrayList<>();
         for(Map.Entry<Models.MediaItem,XmpCodec.Data> entry:batch.entrySet()){
             if(entry.getKey()!=null&&hasData(entry.getValue()))valid.add(entry);
         }
         if(valid.isEmpty())return;
-        AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-        try{
-            LibraryOps ops=new LibraryOps(context);
-            Map<String,Long> tagCache=new HashMap<>();
-            boolean syncEnabled=false;
-            for(Map.Entry<Models.MediaItem,XmpCodec.Data> entry:valid){
-                Models.MediaItem m=entry.getKey();
-                if(!canApply(sql,m.id))continue;
-                if(!syncEnabled){
-                    sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-                    syncEnabled=true;
-                }
-                applyInTransaction(db,sql,ops,tagCache,m,entry.getValue());
+        LibraryOps ops=new LibraryOps(context);
+        Map<String,Long> tagCache=new HashMap<>();
+        boolean syncEnabled=false;
+        boolean tagsChanged=false;
+        for(Map.Entry<Models.MediaItem,XmpCodec.Data> entry:valid){
+            Models.MediaItem m=entry.getKey();
+            if(!canApply(sql,m.id))continue;
+            if(!syncEnabled){
+                sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+                syncEnabled=true;
             }
-            if(syncEnabled){sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(sql);LibrarySchema.bumpLibraryRevision(sql);}
-            sql.setTransactionSuccessful();
-        }finally{sql.endTransaction();}
+            applyInTransaction(db,sql,ops,tagCache,m,entry.getValue());
+            if(entry.getValue().tagsPresent)tagsChanged=true;
+        }
+        if(syncEnabled){
+            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            if(tagsChanged)TagSearchIndex.bumpRevision(sql);
+            LibrarySchema.bumpLibraryRevision(sql);
+        }
     }
 
     private static boolean hasData(XmpCodec.Data data){

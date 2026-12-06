@@ -35,6 +35,7 @@ public final class Models {
         public boolean favorite;
         public int rating;
         public boolean analyzed,metadataRead;
+        public Integer gpsPresent;
         public boolean hasTags,metadataPending,modelRead;
         public String metadataSaveState="SAVED";
     }
