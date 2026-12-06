@@ -22,6 +22,13 @@ public final class ThumbnailLoader {
     private int cachedPlaceholderColor;
     private ColorDrawable cachedPlaceholderDrawable;
 
+    private static final int MAX_DELIVERIES_PER_FRAME=4;
+    private static final class PendingDelivery {
+        final Request request;
+        final Bitmap bitmap;
+        PendingDelivery(Request r,Bitmap b){request=r;bitmap=b;}
+    }
+
     static ThumbnailLoader INSTANCE;
     final Context context;
     final LruCache<String,Bitmap> memory;
@@ -32,6 +39,9 @@ public final class ThumbnailLoader {
     volatile long diskEpoch;
     final Handler main=new Handler(Looper.getMainLooper());
     final Map<String,Request> requests=new HashMap<>();
+    final ArrayDeque<PendingDelivery> pendingDeliveries=new ArrayDeque<>();
+    boolean deliveryDrainScheduled;
+    private final Runnable drainDeliveries=this::drainDeliveryQueue;
     final File disk;
     final long maxDiskBytes;
     final Object diskLock=new Object();
@@ -66,19 +76,22 @@ public final class ThumbnailLoader {
         };
         int cpus=Math.max(2,Runtime.getRuntime().availableProcessors());
         int decodeThreads=Math.max(3,Math.min(6,cpus-2));
-        workers=newBoundedPool(decodeThreads,128);
-        diskWorkers=newBoundedPool(Math.min(4,Math.max(2,cpus/2)),128);
+        workers=newBoundedPool(decodeThreads,128,"AnimeShelf-ThumbDecode");
+        diskWorkers=newBoundedPool(Math.min(4,Math.max(2,cpus/2)),128,"AnimeShelf-ThumbDisk");
         diskWriteWorkers=new ThreadPoolExecutor(
                 1,1,20,TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(128),
                 r->{
-                    Thread t=new Thread(r,"AnimeShelf-ThumbDiskWrite");
+                    Thread t=new Thread(()->{
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                        r.run();
+                    },"AnimeShelf-ThumbDiskWrite");
                     t.setPriority(Thread.MIN_PRIORITY);
                     return t;
                 },
                 new ThreadPoolExecutor.DiscardOldestPolicy());
         diskWriteWorkers.allowCoreThreadTimeOut(true);
-        videoWorkers=newBoundedPool(1,64);
+        videoWorkers=newBoundedPool(1,64,"AnimeShelf-ThumbVideo");
         diskWorkers.execute(this::buildDiskIndex);
     }
 
@@ -113,8 +126,17 @@ public final class ThumbnailLoader {
     }
 
     ThreadPoolExecutor newBoundedPool(int threads,int queueCapacity){
+        return newBoundedPool(threads,queueCapacity,"AnimeShelf-Thumb");
+    }
+
+    ThreadPoolExecutor newBoundedPool(int threads,int queueCapacity,String namePrefix){
         PriorityBlockingQueue<Runnable> queue=new PriorityBlockingQueue<>(Math.max(16,queueCapacity),TASK_ORDER);
-        ThreadPoolExecutor pool=new ThreadPoolExecutor(threads,threads,20,TimeUnit.SECONDS,queue){
+        java.util.concurrent.atomic.AtomicInteger threadSeq=new java.util.concurrent.atomic.AtomicInteger(1);
+        ThreadFactory factory=r->new Thread(()->{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        },namePrefix+"-"+threadSeq.getAndIncrement());
+        ThreadPoolExecutor pool=new ThreadPoolExecutor(threads,threads,20,TimeUnit.SECONDS,queue,factory){
             @Override public void execute(Runnable command){
                 if(command==null)return;
                 if(getQueue().size()>=queueCapacity){
@@ -164,6 +186,15 @@ public final class ThumbnailLoader {
         diskWorkers.shutdownNow();
         diskWriteWorkers.shutdownNow();
         videoWorkers.shutdownNow();
+        clearPendingDeliveries();
+    }
+
+    void clearPendingDeliveries(){
+        synchronized(pendingDeliveries){
+            pendingDeliveries.clear();
+            deliveryDrainScheduled=false;
+        }
+        main.removeCallbacks(drainDeliveries);
     }
 
     private static long computeDiskCap(File dir){
@@ -450,6 +481,22 @@ public final class ThumbnailLoader {
         enqueue(uri,video||isLikelyVideoUri(uri),view,size,"");
     }
 
+    public void prefetchUri(String uri,int size){
+        if(uri==null||uri.isEmpty()||size<=0)return;
+        if(diskWorkers.isShutdown()||workers.isShutdown())return;
+        if(diskWorkers.getQueue().size()>64||workers.getQueue().size()>48)return;
+        boolean video=isLikelyVideoUri(uri);
+        String key=key(uri,size,"",video);
+        Bitmap cached=memory.get(key);
+        if(cached!=null&&!cached.isRecycled())return;
+        synchronized(requests){
+            if(requests.containsKey(key))return;
+            Request r=new Request(key,uri,size,video,true,true);
+            requests.put(key,r);
+            dispatch(r);
+        }
+    }
+
     public void cancel(ImageView view){
         if(view==null)return;
         synchronized(requests){
@@ -588,9 +635,11 @@ public final class ThumbnailLoader {
                 }
             }catch(Exception|OutOfMemoryError ignored){}
             if(bitmap!=null){
+                boolean shouldCache;
                 synchronized(requests){
-                    if(!request.cancel.isCanceled()&&requests.get(request.key)==request)memory.put(request.key,bitmap);
+                    shouldCache=!request.cancel.isCanceled()&&requests.get(request.key)==request;
                 }
+                if(shouldCache)memory.put(request.key,bitmap);
                 request.deliver(bitmap);
                 return;
             }
@@ -654,9 +703,11 @@ public final class ThumbnailLoader {
                         needsDiskWrite=true;
                     }
                 }
+                boolean shouldCache;
                 synchronized(requests){
-                    if(bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this)memory.put(key,bitmap);
+                    shouldCache=bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this;
                 }
+                if(shouldCache)memory.put(key,bitmap);
             }catch(Exception|OutOfMemoryError ignored){}
 
             deliver(bitmap);
@@ -677,17 +728,62 @@ public final class ThumbnailLoader {
         }
 
         void deliver(final Bitmap result){
-            main.post(()->{
-                synchronized(requests){
-                    if(requests.get(key)!=this)return;
-                    requests.remove(key);
-                    if(result==null||result.isRecycled()||cancel.isCanceled())return;
-                    for(WeakReference<ImageView> ref:views){
-                        ImageView view=ref.get();
-                        if(view!=null&&key.equals(view.getTag()))view.setImageBitmap(result);
+            boolean schedule=false;
+            synchronized(pendingDeliveries){
+                pendingDeliveries.addLast(new PendingDelivery(this,result));
+                if(!deliveryDrainScheduled){
+                    deliveryDrainScheduled=true;
+                    schedule=true;
+                }
+            }
+            if(schedule){
+                main.post(drainDeliveries);
+            }
+        }
+    }
+
+    void drainDeliveryQueue(){
+        int delivered=0;
+        boolean more=false;
+        while(delivered<MAX_DELIVERIES_PER_FRAME){
+            PendingDelivery next;
+            synchronized(pendingDeliveries){
+                next=pendingDeliveries.pollFirst();
+                if(next==null){
+                    deliveryDrainScheduled=false;
+                    return;
+                }
+            }
+            boolean applied=false;
+            Request req=next.request;
+            Bitmap result=next.bitmap;
+            synchronized(requests){
+                if(requests.get(req.key)==req){
+                    requests.remove(req.key);
+                    if(result!=null&&!result.isRecycled()&&!req.cancel.isCanceled()){
+                        for(WeakReference<ImageView> ref:req.views){
+                            ImageView view=ref.get();
+                            if(view!=null&&req.key.equals(view.getTag())){
+                                view.setImageBitmap(result);
+                                applied=true;
+                            }
+                        }
                     }
                 }
-            });
+            }
+            if(applied){
+                delivered++;
+            }
+        }
+        synchronized(pendingDeliveries){
+            if(pendingDeliveries.isEmpty()){
+                deliveryDrainScheduled=false;
+            }else{
+                more=true;
+            }
+        }
+        if(more){
+            main.post(drainDeliveries);
         }
     }
 
