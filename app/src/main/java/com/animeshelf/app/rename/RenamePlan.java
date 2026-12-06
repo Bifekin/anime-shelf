@@ -2,6 +2,7 @@ package com.animeshelf.app.rename;
 
 import android.content.Context;
 import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.MetadataQueue;
 import com.animeshelf.app.Models;
@@ -142,21 +143,26 @@ public final class RenamePlan {
 
     public String execute(Context c, TaskUi.Progress progress) throws Exception {
         FileOperations files = new FileOperations(c);
+        files.setBulk(entries.size() >= FileJobs.BULK_THRESHOLD);
         AppDatabase db = AppDatabase.get(c);
         int done = 0, skipped = 0;
-        for (Entry row : entries) {
-            progress.check();
-            if (!row.changed) {
-                skipped++;
-                continue;
+        try {
+            for (Entry row : entries) {
+                progress.check();
+                if (!row.changed) {
+                    skipped++;
+                    continue;
+                }
+                Models.MediaItem current = db.getMedia(row.id);
+                if (current == null || !row.before.equals(current.name) || !Objects.equals(row.uri, current.uri))
+                    throw new Exception("预览后文件位置已经改变，请重新预览。已完成 " + done + " 张");
+                progress.set((done + skipped + 1) + " / " + entries.size() + " · " + row.before + " → " + row.after);
+                files.requireSourceSnapshot(current, row.sourceProof);
+                files.transfer(current, row.directory, row.after, true, false, progress);
+                done++;
             }
-            Models.MediaItem current = db.getMedia(row.id);
-            if (current == null || !row.before.equals(current.name) || !Objects.equals(row.uri, current.uri))
-                throw new Exception("预览后文件位置已经改变，请重新预览。已完成 " + done + " 张");
-            progress.set((done + skipped + 1) + " / " + entries.size() + " · " + row.before + " → " + row.after);
-            files.requireSourceSnapshot(current, row.sourceProof);
-            files.transfer(current, row.directory, row.after, true, false, progress);
-            done++;
+        } finally {
+            files.flushMediaChanges();
         }
         MetadataQueue.changed(c);
         return "已重命名 " + done + " 张；名称不变跳过 " + skipped + " 张";

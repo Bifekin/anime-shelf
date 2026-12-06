@@ -310,5 +310,70 @@ public class FileTransfer99Test {
         assertEquals(0, files.mediaReads);
     }
 
+    @Test public void bulkCopySkipsDestinationReReadWhileCrossVolumeMoveStillVerifiesCopy() throws Exception {
+        Models.MediaItem copyItem = media("bulk-copy.png");
+        db.addTagToMedia(copyItem.id, "复制保留标签", "MANUAL", 1);
+        LocalMoves copyFiles = new LocalMoves();
+        copyFiles.setBulk(true);
+        Models.MediaItem copied = copyFiles.transfer(copyItem, target(), copyItem.name, false, false, null);
+        assertEquals("Bulk COPY should read source once and skip full destination SHA-256 re-read",
+                1, copyFiles.mediaReads);
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(target(copyItem).toPath()));
+        assertTrue(new File(copyItem.path).isFile());
+        assertEquals("复制保留标签", db.getTagsForMedia(copied.id).get(0).name);
+        assertEquals(0, destination.list((dir, name) -> name.endsWith(".part")).length);
+        assertEquals(0, FileOperations.recoverableCount(context));
+
+        // Cross-volume MOVE (durableDeleteSource == true) MUST still run full verifyCopy() even when bulk == true
+        Models.MediaItem moveItem = media("cross-vol-move.png");
+        LocalMoves crossVolMove = new LocalMoves() {
+            @Override boolean moveLocal(File from, File to) throws IOException {
+                if (from.getParentFile().equals(source)) return false;
+                return super.moveLocal(from, to);
+            }
+        };
+        crossVolMove.setBulk(true);
+        crossVolMove.transfer(moveItem, target(), moveItem.name, true, false, null);
+        assertTrue("Cross-volume MOVE must still verify copied destination via full read (reads=" + crossVolMove.mediaReads + ")",
+                crossVolMove.mediaReads >= 2);
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(target(moveItem).toPath()));
+        assertFalse(new File(moveItem.path).exists());
+        assertEquals(0, FileOperations.recoverableCount(context));
+    }
+
+    @Test public void trashPrepopulatesEmptyBucketWithoutDirectoryListing() throws Exception {
+        Models.MediaItem[] batch = new Models.MediaItem[5];
+        for (int i = 0; i < batch.length; i++) batch[i] = media("trash-empty-" + i + ".png");
+        LocalMoves files = new LocalMoves();
+        for (Models.MediaItem item : batch) {
+            files.trash(item, null);
+            assertFalse(new File(item.path).exists());
+            assertTrue(new File(db.getMedia(item.id).path).isFile());
+        }
+        assertEquals("Only source directory should be enumerated; freshly created empty trash buckets skip listFiles()",
+                1, files.directories.enumerations);
+        assertEquals(0, files.mediaReads);
+    }
+
+    @Test public void renamePlanExecuteEnablesBulkAndCompletesLargeRename() throws Exception {
+        java.util.List<Long> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < FileJobs.BULK_THRESHOLD + 4; i++) {
+            ids.add(media("orig-" + i + ".png").id);
+        }
+        com.animeshelf.app.rename.RenameSpec spec = new com.animeshelf.app.rename.RenameSpec();
+        spec.pattern = "renamed_{n}";
+        spec.start = 1;
+        spec.digits = 3;
+        com.animeshelf.app.rename.RenamePlan plan = com.animeshelf.app.rename.RenamePlan.preview(context, ids, spec);
+        String summary = plan.execute(context, new TaskUi.Progress(null, null));
+        assertTrue(summary.contains("已重命名 " + ids.size()));
+        assertEquals(0, FileOperations.recoverableCount(context));
+        for (int i = 0; i < ids.size(); i++) {
+            Models.MediaItem updated = db.getMedia(ids.get(i));
+            assertEquals(String.format(java.util.Locale.ROOT, "renamed_%03d.png", i + 1), updated.name);
+            assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(updated.path).toPath()));
+        }
+    }
+
     private static final class SimulatedDeath extends Error { }
 }

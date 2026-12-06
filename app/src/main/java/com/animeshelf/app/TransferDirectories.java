@@ -43,6 +43,17 @@ final class TransferDirectories {
         }
     }
 
+    void putEmpty(StorageAccess.Ref directory) throws Exception {
+        StorageAccess.Ref dir = storage.resolved(directory);
+        if (dir.file == null) return;
+        try {
+            FileTime stamp = Files.getLastModifiedTime(dir.file.toPath());
+            cache.put(dir.token(), new Listing(dir, stamp, Collections.emptyMap()));
+        } catch (IOException ignored) {
+            cache.remove(dir.token());
+        }
+    }
+
     void clear() { cache.clear(); }
 
     static final class Listing {
