@@ -1,23 +1,58 @@
 package com.animeshelf.app;
 
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.webkit.MimeTypeMap;
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 
 /** Walks only direct affected folders for quick refresh, and roots for full scans. */
 final class ScanDirectories {
     private final MediaScanner scanner;
     private final boolean localAccess;
+    private final FolderRules.Matcher rules;
     private final List<Uri> trees=new ArrayList<>();
     private final Set<ScanFolder> visited=new HashSet<>();
     private final Set<ScanFolder> known=new HashSet<>();
+    private final Map<String,File> canonicalRoots=new HashMap<>();
+    long writeTransactions;
+    long ancestorNomediaWalks;
+
+    private static final class LocalEntry {
+        final File file;
+        final String name,path,mime;
+        final long modified,size;
+        LocalEntry(File file,String name,String path,String mime,long modified,long size){
+            this.file=file;this.name=name;this.path=path;this.mime=mime;
+            this.modified=modified;this.size=size;
+        }
+    }
+
+    private static final class SlimRow {
+        final long id,dateModified,size;
+        final String name,uri,path;
+        final boolean offline;
+        SlimRow(long id,String name,String uri,String path,boolean offline,long dateModified,long size){
+            this.id=id;this.name=name;this.uri=uri;this.path=path;
+            this.offline=offline;this.dateModified=dateModified;this.size=size;
+        }
+    }
+
+    private static final class UpdateTarget {
+        final long id;
+        final LocalEntry entry;
+        UpdateTarget(long id,LocalEntry entry){this.id=id;this.entry=entry;}
+    }
 
     ScanDirectories(MediaScanner scanner){
         this.scanner=scanner;
-        localAccess=StorageAccess.allFilesAccess();
+        this.localAccess=StorageAccess.allFilesAccess();
+        this.rules=scanner.folderRules();
         for(Uri tree:new StorageAccess(scanner.context).roots())if(DocumentsContract.isTreeUri(tree)
                 &&"com.android.externalstorage.documents".equals(tree.getAuthority()))trees.add(tree);
     }
@@ -25,7 +60,7 @@ final class ScanDirectories {
     int full(Set<String> volumes,MediaScanner.Callback progress)throws Exception{
         int found=0;
         if(localAccess){
-            try(android.database.Cursor rows=scanner.db.getReadableDatabase().rawQuery(
+            try(Cursor rows=scanner.db.getReadableDatabase().rawQuery(
                     "SELECT DISTINCT volume,relative_path FROM media WHERE deleted=0 AND offline=0",null)){
                 while(rows.moveToNext()){scanner.check();known.add(new ScanFolder(rows.getString(0),rows.getString(1)));}
             }
@@ -39,7 +74,7 @@ final class ScanDirectories {
             }
             for(String volume:roots){
                 ScanFolder scope=new ScanFolder(volume,"");
-                found+=local(scope,true,0);
+                found+=local(scope,true,0,false);
             }
         }
         for(Uri tree:trees){
@@ -48,6 +83,8 @@ final class ScanDirectories {
             if(visited.contains(ScanFolder.fromDocument(id)))continue;
             found+=scanner.scanTree(tree,id,progress,new HashSet<>(),0);
         }
+        scanner.directoryWriteTransactions+=writeTransactions;
+        scanner.directoryAncestorChecks+=ancestorNomediaWalks;
         return found;
     }
 
@@ -55,8 +92,8 @@ final class ScanDirectories {
         int found=0;
         for(ScanFolder folder:affected){
             scanner.check();
-            if(localAccess)found+=local(folder,false,0);
-            if(visited.contains(folder)||hidden(scanner.context,folder.path))continue;
+            if(localAccess)found+=local(folder,false,0,false);
+            if(visited.contains(folder)||hiddenPath(folder.path,rules.excludeDotDirectories))continue;
             for(Uri tree:trees){
                 String document=documentId(DocumentsContract.getTreeDocumentId(tree),folder);
                 if(document==null)continue;
@@ -64,6 +101,8 @@ final class ScanDirectories {
                 break;
             }
         }
+        scanner.directoryWriteTransactions+=writeTransactions;
+        scanner.directoryAncestorChecks+=ancestorNomediaWalks;
         return found;
     }
 
@@ -76,89 +115,164 @@ final class ScanDirectories {
         return id+(id.endsWith(":")?"":"/")+folder.path.substring(prefix.length());
     }
 
-    private int local(ScanFolder folder,boolean recursive,int depth)throws Exception{
+    private File canonicalRoot(String volume)throws IOException{
+        File cached=canonicalRoots.get(volume);
+        if(cached!=null)return cached;
+        File resolved=scanner.storageRoot(volume).getCanonicalFile();
+        canonicalRoots.put(volume,resolved);
+        return resolved;
+    }
+
+    private int local(ScanFolder folder,boolean recursive,int depth,boolean ancestorsChecked)throws Exception{
         scanner.check();
-        if(depth>64||hidden(scanner.context,folder.path)||!folder.volume.matches("[a-z0-9_-]+")||visited.contains(folder))return 0;
-        File root=scanner.storageRoot(folder.volume).getCanonicalFile();
-        File directory=new File(root,folder.path).getAbsoluteFile();
-        if(!directory.getCanonicalFile().equals(directory))return 0;
-        for(File parent=directory;parent!=null;parent=parent.getParentFile()){
-            if(new File(parent,".nomedia").exists()||new File(parent,VaultRepository.HEADER).exists()){
-                visited.add(folder);
-                return 0;
+        if(depth>64||hiddenPath(folder.path,rules.excludeDotDirectories)||!folder.volume.matches("[a-z0-9_-]+")||visited.contains(folder))return 0;
+        File root=canonicalRoot(folder.volume);
+        File directory=folder.path.isEmpty()?root:new File(root,folder.path).getAbsoluteFile();
+        if(!ancestorsChecked){
+            if(!directory.getCanonicalFile().equals(directory))return 0;
+            ancestorNomediaWalks++;
+            for(File parent=directory;parent!=null;parent=parent.getParentFile()){
+                if(new File(parent,".nomedia").exists()||new File(parent,VaultRepository.HEADER).exists()){
+                    visited.add(folder);
+                    return 0;
+                }
+                if(parent.equals(root))break;
             }
-            if(parent.equals(root))break;
         }
         File[] files=directory.listFiles();
         if(files==null)return 0;
         visited.add(folder);
+        // Check .nomedia / vault marker directly from the listed entries with 0 extra syscalls.
+        if(ancestorsChecked){
+            for(File file:files){
+                String name=file.getName();
+                if(".nomedia".equalsIgnoreCase(name)||VaultRepository.HEADER.equals(name))return 0;
+            }
+        }
         List<File> children=new ArrayList<>();
-        Map<String,File> media=new LinkedHashMap<>();
-        Map<String,String> mimes=new HashMap<>();
+        Map<String,LocalEntry> media=new LinkedHashMap<>();
+        boolean excludeDotFiles=rules.excludeDotFiles;
         for(File file:files){
             scanner.check();
-            if(Files.isSymbolicLink(file.toPath()))continue;
-            if(file.isDirectory()){
+            String name=file.getName();
+            BasicFileAttributes attrs;
+            try{
+                attrs=Files.readAttributes(file.toPath(),BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            }catch(IOException ignored){
+                continue;
+            }
+            if(attrs.isSymbolicLink())continue;
+            if(attrs.isDirectory()){
                 if(recursive)children.add(file);
-            }else if(file.isFile()&&(!file.getName().startsWith(".")||!FolderRules.excludeDot(scanner.context,FolderRules.DOT_FILES))){
-                String mime=mime(file.getName());
-                if(mime!=null){media.put(file.getName(),file);mimes.put(file.getName(),mime);}
+            }else if(attrs.isRegularFile()&&(!name.startsWith(".")||!excludeDotFiles)){
+                String mime=mime(name);
+                if(mime!=null){
+                    media.put(name,new LocalEntry(file,name,file.getAbsolutePath(),mime,
+                            attrs.lastModifiedTime().toMillis(),attrs.size()));
+                }
             }
         }
         int found=0;
         if(!recursive||!media.isEmpty()||known.contains(folder)){
-            synchronized(SidecarManager.LOCK){
-                Map<String,Models.MediaItem> previous=new HashMap<>();
-                android.database.sqlite.SQLiteDatabase sql=scanner.db.getWritableDatabase();
-                sql.beginTransaction();
-                try{
-                    for(Models.MediaItem row:scanner.db.rawMedia("SELECT * FROM media WHERE deleted=0 AND "+folder.where()
-                            +" ORDER BY offline DESC,id",folder.args())){
-                        scanner.check();
-                        if(row.uri.startsWith("offline:"))continue;
-                        previous.put(row.name,row);
-                        if(!row.offline&&!scanner.transfers.protects(row.id)&&!media.containsKey(row.name)&&row.path!=null&&!row.path.isEmpty()
-                                &&!new File(row.path).isFile())
-                            sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{row.id});
-                    }
-                    for(File file:media.values()){
-                        scanner.check();
-                        if(!scanner.transfers.hides(file.getAbsolutePath())&&indexLocal(folder,file,mimes.get(file.getName()),previous.get(file.getName())))found++;
-                    }
-                    sql.setTransactionSuccessful();
-                }finally{sql.endTransaction();}
-            }
+            found+=reconcileLocalFolder(folder,media);
         }
         for(File child:children){
             String path=folder.path.isEmpty()?child.getName():folder.path+"/"+child.getName();
-            found+=local(new ScanFolder(folder.volume,path),true,depth+1);
+            found+=local(new ScanFolder(folder.volume,path),true,depth+1,true);
         }
         return found;
     }
 
-    private boolean indexLocal(ScanFolder folder,File file,String mime,Models.MediaItem previous){
-        long modified=file.lastModified(),size=file.length();
-        if(previous!=null&&!previous.offline&&previous.dateModified==modified&&previous.size==size)return false;
-        if(previous!=null&&!previous.offline){
-            previous.dateModified=modified;
-            previous.size=size;
-            previous.id=scanner.db.upsertMedia(previous);
-            scanner.applyFolderRules(previous);
-            return true;
+    private int reconcileLocalFolder(ScanFolder folder,Map<String,LocalEntry> media)throws Exception{
+        // Phase 1: Slim read-only query outside LOCK & write transaction.
+        Map<String,SlimRow> previous=new HashMap<>();
+        List<Long> toOffline=new ArrayList<>();
+        try(Cursor c=scanner.db.getReadableDatabase().rawQuery(
+                "SELECT id,name,uri,path,offline,date_modified,size FROM media WHERE deleted=0 AND "+folder.where()
+                        +" ORDER BY offline DESC,id",folder.args())){
+            while(c.moveToNext()){
+                scanner.check();
+                String uri=c.getString(2);
+                if(uri!=null&&uri.startsWith("offline:"))continue;
+                SlimRow row=new SlimRow(c.getLong(0),c.getString(1),uri,c.getString(3),
+                        c.getInt(4)!=0,c.getLong(5),c.getLong(6));
+                previous.put(row.name,row);
+                if(!row.offline&&!scanner.transfers.protects(row.id)&&!media.containsKey(row.name)
+                        &&row.path!=null&&!row.path.isEmpty()&&!new File(row.path).isFile()){
+                    toOffline.add(row.id);
+                }
+            }
         }
-        Models.MediaItem media=new Models.MediaItem();
-        media.name=file.getName();media.path=file.getAbsolutePath();media.uri=Uri.fromFile(file).toString();
-        media.volume=folder.volume;media.relativePath=folder.path.isEmpty()?"":folder.path+"/";
-        media.dateModified=modified;media.dateAdded=modified;media.size=size;media.mime=mime;
-        media.video=mime.startsWith("video/");
-        media.id=scanner.db.upsertMedia(media);
-        scanner.applyFolderRules(media);
-        return true;
+        List<UpdateTarget> toUpdate=new ArrayList<>();
+        List<LocalEntry> toInsert=new ArrayList<>();
+        for(LocalEntry entry:media.values()){
+            scanner.check();
+            if(scanner.transfers.hides(entry.path))continue;
+            SlimRow prev=previous.get(entry.name);
+            if(prev!=null&&!prev.offline){
+                if(prev.dateModified!=entry.modified||prev.size!=entry.size){
+                    toUpdate.add(new UpdateTarget(prev.id,entry));
+                }
+            }else{
+                toInsert.add(entry);
+            }
+        }
+        // Fast path: 0 changes in this folder -> skip LOCK and skip SQLite write transaction completely.
+        if(toOffline.isEmpty()&&toUpdate.isEmpty()&&toInsert.isEmpty())return 0;
+
+        String relativePath=folder.path.isEmpty()?"":folder.path+"/";
+        String folderKey=FolderUtils.normalize(relativePath);
+        int found=0;
+        synchronized(SidecarManager.LOCK){
+            SQLiteDatabase sql=scanner.db.getWritableDatabase();
+            sql.beginTransaction();
+            writeTransactions++;
+            try{
+                if(!toOffline.isEmpty()){
+                    scanner.batchUpdateOffline(sql,toOffline,1);
+                }
+                for(UpdateTarget target:toUpdate){
+                    scanner.check();
+                    if(scanner.transfers.hides(target.entry.path))continue;
+                    Models.MediaItem item=scanner.db.getMedia(target.id);
+                    if(item==null||item.offline)continue;
+                    item.dateModified=target.entry.modified;
+                    item.size=target.entry.size;
+                    int excluded=rules.isExcluded(item.volume,item.relativePath,null,item.name)?1:0;
+                    item.id=scanner.db.upsertMedia(item,excluded);
+                    found++;
+                }
+                for(LocalEntry entry:toInsert){
+                    scanner.check();
+                    if(scanner.transfers.hides(entry.path))continue;
+                    Models.MediaItem item=new Models.MediaItem();
+                    item.name=entry.name;
+                    item.path=entry.path;
+                    item.uri=Uri.fromFile(entry.file).toString();
+                    item.volume=folder.volume;
+                    item.relativePath=relativePath;
+                    item.dateModified=entry.modified;
+                    item.dateAdded=entry.modified;
+                    item.size=entry.size;
+                    item.mime=entry.mime;
+                    item.video=entry.mime.startsWith("video/");
+                    int excluded=rules.isExcluded(item.volume,relativePath,folderKey,item.name)?1:0;
+                    item.id=scanner.db.upsertMedia(item,excluded);
+                    found++;
+                }
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+        }
+        return found;
     }
 
     static boolean hidden(android.content.Context context,String path){
+        return hiddenPath(path,FolderRules.excludeDot(context,FolderRules.DOT_DIRECTORIES));
+    }
+
+    private static boolean hiddenPath(String path,boolean excludeDotDirs){
         if(TrashPurger.trashPath(path))return true;
-        if(FolderRules.excludeDot(context,FolderRules.DOT_DIRECTORIES))
+        if(excludeDotDirs)
             for(String part:path.split("/"))if(part.startsWith("."))return true;
         String lower=path.toLowerCase(Locale.ROOT);
         return lower.equals("android/data")||lower.startsWith("android/data/")

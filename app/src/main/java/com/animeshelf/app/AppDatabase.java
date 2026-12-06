@@ -231,6 +231,10 @@ public class AppDatabase extends SQLiteOpenHelper {
     // ------------------------------------------------------------
 
     public long upsertMedia(Models.MediaItem m) {
+        return upsertMedia(m, null);
+    }
+
+    long upsertMedia(Models.MediaItem m, Integer excluded) {
         SQLiteDatabase db = getWritableDatabase();
         if(m.uri!=null&&m.uri.startsWith("content://media/")){
             try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
@@ -263,6 +267,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         v.put("document_parent",m.documentParent);
         v.put("sidecar_key",LibrarySchema.key(m.volume,m.relativePath,m.name));
         v.put("offline",0);
+        if (excluded != null) v.put("excluded", excluded);
         v.put("duration",m.duration);
         v.put("date_taken",m.dateTaken);
         v.put("path", m.path == null ? "" : m.path);
@@ -295,6 +300,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 if(m.documentParent!=null&&!m.documentParent.isEmpty())u.put("document_parent",m.documentParent);
                 u.put("sidecar_key",LibrarySchema.key(m.volume,m.relativePath,m.name));
                 u.put("offline",0);
+                if (excluded != null) u.put("excluded", excluded);
                 u.put("duration",m.duration);
                 u.put("date_taken",m.dateTaken);
                 u.put("folder_key", FolderUtils.normalize(m.relativePath));
@@ -937,6 +943,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.favorite = c.getInt(c.getColumnIndexOrThrow("favorite")) == 1;
         m.rating = c.getInt(c.getColumnIndexOrThrow("rating"));
         m.analyzed = c.getInt(c.getColumnIndexOrThrow("analyzed")) == 1;
+        int gpsCol = c.getColumnIndex("gps_present");
+        if (gpsCol >= 0) m.gpsPresent = c.isNull(gpsCol) ? null : c.getInt(gpsCol);
         return m;
     }
 
