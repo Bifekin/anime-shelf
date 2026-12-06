@@ -83,6 +83,9 @@ public class NestedFolderGridTest {
     private PagedGrid loadNestedGrid(GalleryActivity activity)throws Exception{
         java.util.concurrent.ExecutorService folders=(java.util.concurrent.ExecutorService)f.field(activity,"io");
         folders.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        TaskUi.drainAlbumReads();
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         PagedGrid pager=(PagedGrid)f.field(activity,"pager");
         f.drain(pager);

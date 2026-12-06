@@ -75,6 +75,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
     private int animationGeneration;
     private final Set<Long> inflightPrefetch=new HashSet<>();
     private final Set<Long> requestedTagCovers=new HashSet<>();
+    private final Set<Long> requestedFolderCovers=new HashSet<>();
     private final ExecutorService prefetchExecutor=Executors.newSingleThreadExecutor();
     private volatile boolean destroyed;
     private final Runnable edgeScroll=new Runnable(){
@@ -109,6 +110,8 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 prefetchAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
             }else if("tag".equals(category)&&item!=null&&item.uri.isEmpty()&&!busy){
                 prefetchTagCoversAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
+            }else if("folder".equals(category)&&item!=null&&item.uri.isEmpty()&&!busy){
+                prefetchFolderCoversAround(position,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
             }
             FrameLayout tile=(FrameLayout)recycled;
             if(tile==null){
@@ -229,12 +232,14 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 if(scrollState==SCROLL_STATE_IDLE&&!busy&&!visible.isEmpty()){
                     if(category.isEmpty())prefetchAround(view.getFirstVisiblePosition(),view.getChildCount());
                     else if("tag".equals(category))prefetchTagCoversAround(view.getFirstVisiblePosition(),view.getChildCount());
+                    else if("folder".equals(category))prefetchFolderCoversAround(view.getFirstVisiblePosition(),view.getChildCount());
                 }
             }
             @Override public void onScroll(AbsListView view,int firstVisibleItem,int visibleItemCount,int totalItemCount){
                 if(!busy&&visibleItemCount>0&&!visible.isEmpty()){
                     if(category.isEmpty())prefetchAround(firstVisibleItem,visibleItemCount);
                     else if("tag".equals(category))prefetchTagCoversAround(firstVisibleItem,visibleItemCount);
+                    else if("folder".equals(category))prefetchFolderCoversAround(firstVisibleItem,visibleItemCount);
                 }
             }
         });
@@ -329,7 +334,63 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         grid.setSelection(targetPos);
         if(category.isEmpty())prefetchAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
         else if("tag".equals(category))prefetchTagCoversAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
+        else if("folder".equals(category))prefetchFolderCoversAround(targetPos,Math.max(grid.getChildCount(),grid.getNumColumns()*6));
         Ui.toast(this,"已将 "+moved.size()+" 项移到"+(toTop?"最前":"最后"));
+    }
+
+    private void prefetchFolderCoversAround(int firstVisible,int visibleCount){
+        if(destroyed||busy||!"folder".equals(category)||visible.isEmpty())return;
+        int total=visible.size();
+        int count=Math.max(visibleCount,grid.getNumColumns()*4);
+        int from=Math.max(0,firstVisible-8);
+        int to=Math.min(total,firstVisible+count+16);
+        List<Models.FolderNode> missing=new ArrayList<>(CategoryCovers.COVER_BATCH_SIZE);
+        Map<String,Long> pathToId=new HashMap<>();
+        for(int i=from;i<to&&missing.size()<CategoryCovers.COVER_BATCH_SIZE;i++){
+            long id=visible.get(i);
+            Models.MediaItem item=categoryMedia.get(id);
+            String path=categoryKeys.get(id);
+            if(item!=null&&item.uri.isEmpty()&&path!=null&&requestedFolderCovers.add(id)){
+                Models.FolderNode node=new Models.FolderNode();
+                node.path=path;
+                node.directCount=1;
+                missing.add(node);
+                pathToId.put(path,id);
+            }
+        }
+        if(missing.isEmpty())return;
+        prefetchExecutor.execute(()->{
+            Map<String,String> loaded;
+            try{
+                AppDatabase db=AppDatabase.get(this);
+                loaded=CategoryCovers.resolveFolderCoversBatch(this,db,missing,
+                        CategoryCovers.folderSortKey(this,db),false);
+            }catch(Exception ignored){
+                loaded=Collections.emptyMap();
+            }
+            Map<String,String> finalLoaded=loaded;
+            runOnUiThread(()->{
+                if(destroyed||isDestroyed()||isFinishing()||finalLoaded.isEmpty())return;
+                Set<Long> updatedIds=new HashSet<>();
+                for(Map.Entry<String,String> entry:finalLoaded.entrySet()){
+                    Long id=pathToId.get(entry.getKey());
+                    if(id==null)continue;
+                    Models.MediaItem item=categoryMedia.get(id);
+                    if(item!=null&&entry.getValue()!=null){
+                        item.uri=entry.getValue();
+                        updatedIds.add(id);
+                    }
+                }
+                if(!dragging&&!updatedIds.isEmpty()){
+                    int first=grid.getFirstVisiblePosition(),last=grid.getLastVisiblePosition();
+                    boolean touchesViewport=false;
+                    for(int i=Math.max(0,first);i<=last&&i<visible.size();i++){
+                        if(updatedIds.contains(visible.get(i))){touchesViewport=true;break;}
+                    }
+                    if(touchesViewport)adapter.notifyDataSetChanged();
+                }
+            });
+        });
     }
 
     private void prefetchTagCoversAround(int firstVisible,int visibleCount){
@@ -468,6 +529,8 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 draft=ready;busy=false;refresh(0,null,Collections.emptySet());status();
                 if("tag".equals(category)&&!visible.isEmpty()){
                     prefetchTagCoversAround(0,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
+                }else if("folder".equals(category)&&!visible.isEmpty()){
+                    prefetchFolderCoversAround(0,Math.max(grid.getChildCount(),grid.getNumColumns()*4));
                 }
             });
         }catch(Exception error){runOnUiThread(()->{if(destroyed||isDestroyed())return;Ui.toast(this,SidecarManager.message(error));finish();});}

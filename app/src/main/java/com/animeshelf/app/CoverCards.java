@@ -9,7 +9,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 /** Shared collection presentation. */
 public final class CoverCards {
-    static final class Holder{int mode;long itemId;ImageView image,badge;TextView name,detail,extra;}
+    static final class Holder{int mode;long itemId;String itemKey;ImageView image,badge;TextView name,detail,extra;}
     // Keep the final column width: singleLine's horizontal scrolling can retain
     // the first GridView probe's scroll offset and move its caption out of view.
     static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setMaxLines(1);t.setHorizontallyScrolling(false);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
@@ -90,6 +90,14 @@ public final class CoverCards {
         }else{
             card.setContentDescription(tag.name+"，"+tag.count);
         }
+    }
+    static void updateFolderCount(View card,int mode,Models.FolderNode folder,boolean nested){
+        Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;
+        if(h==null)return;
+        int count=nested?folder.totalCount:folder.directCount;
+        ((Caption)h.name).bind(folder.name," "+count);
+        String detail=mode==CategoryView.LIST?folder.path:"";
+        card.setContentDescription(folder.name+"，"+count+(detail.isEmpty()?"":"，"+detail));
     }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
         int cols=parentColumns(parent,3);

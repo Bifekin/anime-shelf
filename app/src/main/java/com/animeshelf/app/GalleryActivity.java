@@ -49,7 +49,6 @@ public class GalleryActivity extends BaseGalleryActivity {
     private PagedGrid pager;private LinearLayout selectionTop;
     private volatile int childrenGeneration;
     private String childrenFolder;
-    private boolean loadingFolder;
     private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
     private boolean lastShowGroupHeaders=true;
@@ -170,7 +169,6 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();
         showChildren();
-        if(loadingFolder)return;
         if(pager!=null)pager.refreshAt(anchor);
         else load();
     }
@@ -282,41 +280,63 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private void loadChildFolders(int token){
         String path=folderPath==null?"":folderPath;
-        if(!path.equals(childrenFolder)){
+        boolean changedFolder=!path.equals(childrenFolder);
+        if(changedFolder){
             childrenFolder=path;
-            loadingFolder=true;
             if(folderSelection!=null)folderSelection.rows(java.util.Collections.emptyList());
             grid.setPrefix(null);
-            grid.setVisibility(View.GONE);
         }
-        io.execute(()->{
-            if(token!=childrenGeneration)return;
+        TaskUi.interactionWorker.execute(()->{
+            if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
             try{
-                List<Models.FolderNode> folders=db.getChildFolders(path);
-                runOnUiThread(()->applyChildFolders(token,folders));
+                List<Models.FolderNode> folders=db.getChildFolderDefinitions(path);
+                runOnUiThread(()->applyChildFolders(token,folders,changedFolder));
             }catch(Exception error){
                 runOnUiThread(()->{
                     if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
-                    if(loadingFolder)applyChildFolders(token,java.util.Collections.emptyList());
                     Ui.toast(this,SidecarManager.message(error));
                 });
             }
         });
     }
 
-    private void applyChildFolders(int token,List<Models.FolderNode> folders){
+    private void applyChildFolders(int token,List<Models.FolderNode> folders,boolean changedFolder){
         if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
-        long[] anchor=loadingFolder?null:grid.scrollAnchor();
+        long[] anchor=changedFolder?null:grid.scrollAnchor();
         if(folders.isEmpty()&&folderSelection!=null)folderSelection.rows(folders);
-        grid.setPrefix(folders.isEmpty()?null:new FolderPrefix(this,grid,folders));
-        if(loadingFolder){
-            loadingFolder=false;
-            load();
-            return;
-        }
-        grid.restoreAnchor(anchor);
+        FolderPrefix prefix=folders.isEmpty()?null:new FolderPrefix(this,grid,folders);
+        grid.setPrefix(prefix);
+        if(anchor!=null)grid.restoreAnchor(anchor);
         empty.setVisibility(View.GONE);
         grid.setVisibility((pager==null||pager.total==0)&&!grid.hasPrefix()?View.GONE:View.VISIBLE);
+        if(prefix!=null)refreshChildFoldersAsync(token,prefix,folders);
+    }
+
+    private void refreshChildFoldersAsync(int token,FolderPrefix prefix,List<Models.FolderNode> folders){
+        List<Models.FolderNode> needsCover=new ArrayList<>();
+        for(int i=0,n=folders.size();i<n;i++){
+            Models.FolderNode child=folders.get(i);
+            if(child.coverUri==null&&(child.directCount>0||child.totalCount>0||child.path.endsWith("|"))){
+                needsCover.add(child);
+            }
+        }
+        if(needsCover.isEmpty())return;
+        String sortKey=CategoryCovers.folderSortKey(this,db);
+        for(int start=0;start<needsCover.size();start+=CategoryCovers.COVER_BATCH_SIZE){
+            List<Models.FolderNode> batch=new ArrayList<>(needsCover.subList(
+                    start,Math.min(start+CategoryCovers.COVER_BATCH_SIZE,needsCover.size())));
+            TaskUi.albumReadWorker.execute(()->{
+                if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+                try{
+                    java.util.Map<String,String> resolved=CategoryCovers.resolveFolderCoversBatch(this,db,batch,sortKey,true);
+                    if(resolved.isEmpty())return;
+                    runOnUiThread(()->{
+                        if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+                        prefix.updateCovers(resolved);
+                    });
+                }catch(Exception ignored){}
+            });
+        }
     }
 
     private void viewMenu(){
@@ -455,10 +475,10 @@ public class GalleryActivity extends BaseGalleryActivity {
     void selectAlbum(Models.Album album){if(adapter.isSelectionMode()){adapter.setSelectionMode(false);updateSelection();}albumSelection.toggle(album);}
     AlbumSelection albumSelection(List<Models.Album> albums){if(albumSelection==null){albumSelection=new AlbumSelection(this,findViewById(R.id.title),()->grid.invalidatePrefixViews(),this::showChildren);albumSelection.restore(savedAlbumSelection);savedAlbumSelection=null;}albumSelection.rows(albums);return albumSelection;}
     private void load() {
-        if(loadingFolder||checkingDuplicates||readingDuplicateCache)return;
+        if(checkingDuplicates||readingDuplicateCache)return;
         if(pager==null){
             pager=new PagedGrid(this,grid,adapter,count->{
-                if(loadingFolder||checkingDuplicates||duplicateResults()&&!pager.ready())return;
+                if(checkingDuplicates||duplicateResults()&&!pager.ready())return;
                 ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
                 if(duplicateResults()){
                     if(count==0){

@@ -18,7 +18,7 @@ import static org.junit.Assert.*;
 public class Feedback38Test {
  MediaBrowseTest f;
  @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();}
- void settle()throws Exception{for(int n=0;n<6;n++){TaskUi.worker.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
+ void settle()throws Exception{for(int n=0;n<6;n++){TaskUi.worker.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);TaskUi.interactionWorker.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);FolderBrowser.filterWorker.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);TaskUi.drainAlbumReads();Shadows.shadowOf(Looper.getMainLooper()).idle();}}
  @Test public void offlineIsHiddenFromEveryRegularScopeAndFolderCounts(){f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{f.first});for(LibraryQuery q:Arrays.asList(new LibraryQuery(),AlbumSelection.query(f.db.getAlbum(f.album)),CategoryCovers.folderQuery("primary|Pictures/Test"))){assertFalse(q.ids(f.db).contains(f.first));}assertEquals(1,f.db.getAlbum(f.album).count);LibraryQuery offline=new LibraryQuery();offline.filter="offline";
  assertEquals(Collections.singletonList(f.first),offline.ids(f.db));
  assertEquals(1,FolderBrowser.flat(f.db.getFolderTree()).size());}
@@ -54,9 +54,9 @@ public class Feedback38Test {
  assertFalse(a.isFinishing());
  assertEquals(f.second,((Models.MediaItem)f.field(a,"media")).id);a.onBackPressed();
  assertTrue(a.isFinishing());}}
- @Test public void folderSelectionMarksCardsOffersSixActionsAndPinWinsSort()throws Exception{try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",3)).setup()){MainActivity a=h.get();settle();FolderBrowser b=(FolderBrowser)f.field(a,"folderBrowser");Models.FolderNode folder=b.adapter.getItem(0);b.grid.getOnItemLongClickListener().onItemLongClick(b.grid,b.adapter.getView(0,null,b.grid),0,0);
+ @Test public void folderSelectionMarksCardsOffersSixActionsAndPinWinsSort()throws Exception{try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",3)).setup()){MainActivity a=h.get();settle();FolderBrowser b=(FolderBrowser)f.field(a,"folderBrowser");Models.FolderNode folder=b.adapter.getItem(0);FolderAdapter.Holder vh=b.adapter.onCreateViewHolder(b.grid,0);b.adapter.onBindViewHolder(vh,0);vh.container.performLongClick();
  assertTrue(b.selection.active());
- assertTrue(b.adapter.getView(0,null,b.grid).isActivated());PopupMenu menu=b.selection.menu();
+ b.adapter.onBindViewHolder(vh,0);assertTrue(vh.card.isActivated());PopupMenu menu=b.selection.menu();
  assertEquals(6,menu.getMenu().size());menu.getMenu().performIdentifierAction(2,0);settle();
  assertTrue(FolderOps.pinned(a,folder.path));a.getSharedPreferences("display",0).edit().putBoolean("folderAscending",false).apply();b.reload();settle();
  assertEquals(folder.path,b.adapter.getItem(0).path);a.onBackPressed();

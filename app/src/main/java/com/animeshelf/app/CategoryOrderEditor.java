@@ -30,7 +30,7 @@ final class CategoryOrderEditor {
             rows.sort(Comparator.comparingLong((Models.Tag tag)->tag.createdAt).reversed());
             for(Models.Tag tag:rows)add(covers,keys,defaults,tag.id,Long.toString(tag.id),tag.name,tag.coverUri);
         }else{
-            List<Models.FolderNode> rows=FolderBrowser.flat(db.getFolderTree());
+            List<Models.FolderNode> rows=FolderBrowser.flat(db.getFolderTreeDefinitions());
             rows.sort(Comparator.comparingLong((Models.FolderNode folder)->folder.directModified)
                     .reversed().thenComparing(folder->folder.path));
             for(Models.FolderNode folder:rows){

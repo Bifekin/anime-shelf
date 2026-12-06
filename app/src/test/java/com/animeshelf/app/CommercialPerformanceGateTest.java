@@ -54,10 +54,14 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(22, AppDatabase.DB_VERSION);
+            assertEquals(23, AppDatabase.DB_VERSION);
             try (Cursor q = sql.rawQuery(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_stats_cache'", null)) {
                 assertTrue("Missing tag_stats_cache table", q.moveToFirst());
+            }
+            try (Cursor q = sql.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_stats_cache'", null)) {
+                assertTrue("Missing folder_stats_cache table", q.moveToFirst());
             }
 
             String[] requiredIndexes = {
@@ -72,6 +76,7 @@ public class CommercialPerformanceGateTest {
                     "idx_media_camera_meta",
                     "idx_media_folder_lookup",
                     "idx_media_live_folder",
+                    "idx_media_live_folder_stats",
                     "idx_media_tags_tag_media",
                     "idx_media_live_tag_count"
             };
@@ -1158,6 +1163,156 @@ public class CommercialPerformanceGateTest {
                 assertTrue(editor.selected.contains(100L));
                 assertTrue("TagGroupEditor single chip toggle exceeded 20ms: " + toggleMs + "ms", toggleMs < 20L);
             }
+        } finally {
+            closeCleanDatabase(db);
+        }
+    }
+
+    @Test
+    public void largeFolderTreeAndNestedBrowsingMeetCommercialSla() throws Exception {
+        AppDatabase db = openCleanDatabase();
+        Context ctx = RuntimeEnvironment.getApplication();
+        try {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            final int mediaCount = 50_000;
+            final int totalFolders = 1_500;
+            final String[] folderKeys = new String[totalFolders];
+            // 80 direct child folders under Pictures/Hub (pure container parent)
+            for (int i = 0; i < 80; i++) {
+                folderKeys[i] = String.format(Locale.ROOT, "Pictures/Hub/Sub_%02d", i);
+            }
+            // Remaining 1,420 folders across depth 3-5 with Chinese/English mix and pure container parents
+            String[] themes = {"插画", "壁纸", "漫画", "设定集", "同人", "角色", "风景", "草稿", "Pixiv", "Sketch"};
+            for (int i = 80; i < totalFolders; i++) {
+                int idx = i - 80;
+                String theme = themes[idx % themes.length];
+                int group = idx / 40;
+                if (idx % 3 == 0) {
+                    folderKeys[i] = String.format(Locale.ROOT, "Pictures/%s/系列_%02d/章节_%02d/子集_%04d",
+                            theme, group, idx % 10, idx);
+                } else {
+                    folderKeys[i] = String.format(Locale.ROOT, "Pictures/%s/分组_%02d/目录_%04d",
+                            theme, group, idx);
+                }
+            }
+
+            sql.beginTransaction();
+            try (SQLiteStatement ins = sql.compileStatement(
+                    "INSERT INTO media(uri,name,folder_key,relative_path,volume,date_added,date_modified,date_taken,effective_time,width,height,size,rating,sort_name,extension,sidecar_key) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+                for (int i = 0; i < mediaCount; i++) {
+                    String folderKey = folderKeys[i % totalFolders];
+                    String name = String.format(Locale.ROOT, "f_%05d.png", i);
+                    long ts = 1_700_000_000_000L + (long) i * 1000L;
+                    ins.bindString(1, "content://v6/" + i);
+                    ins.bindString(2, name);
+                    ins.bindString(3, folderKey);
+                    ins.bindString(4, folderKey + "/");
+                    ins.bindString(5, "primary");
+                    ins.bindLong(6, i);
+                    ins.bindLong(7, ts);
+                    ins.bindLong(8, ts);
+                    ins.bindLong(9, ts);
+                    ins.bindLong(10, 1920);
+                    ins.bindLong(11, 1080);
+                    ins.bindLong(12, 120_000L + i);
+                    ins.bindLong(13, i % 6);
+                    ins.bindString(14, name);
+                    ins.bindString(15, "png");
+                    ins.bindString(16, LibrarySchema.key("primary", folderKey, name));
+                    ins.executeInsert();
+                }
+                sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+                LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+            FolderStatsCache.invalidate();
+            db.optimizePlanner();
+
+            // Pre-warm Collator, DisplayOptions, and FolderStatsCache classloading once (not part of cold SQL SLA)
+            CategoryCovers.folderSortKey(ctx, db);
+            Models.FolderNode warmA = new Models.FolderNode();
+            warmA.path = "primary|A";
+            warmA.name = "测试A";
+            Models.FolderNode warmB = new Models.FolderNode();
+            warmB.path = "primary|B";
+            warmB.name = "测试B";
+            CategoryOrder.flatFolders(ctx, new ArrayList<>(java.util.Arrays.asList(warmA, warmB)));
+
+            // SLA 2: Cold cache 1,500-folder tree definitions (incl. pure-parent inheritance) < 120ms
+            long tCold0 = System.nanoTime();
+            List<Models.FolderNode> coldRoots = db.getFolderTreeDefinitions();
+            long coldMs = (System.nanoTime() - tCold0) / 1_000_000L;
+            List<Models.FolderNode> flat = FolderBrowser.flat(coldRoots);
+            assertEquals(totalFolders, flat.size());
+            assertTrue("Cold 1,500-folder tree definitions exceeded 120ms: " + coldMs + "ms", coldMs < 120L);
+
+            // SLA 3: Enter 80-child parent + batch resolve 16 visible child covers < 150ms
+            long tEnter0 = System.nanoTime();
+            List<Models.FolderNode> hubChildren = db.getChildFolderDefinitions("primary|Pictures/Hub");
+            assertEquals(80, hubChildren.size());
+            List<Models.FolderNode> first16 = hubChildren.subList(0, Math.min(16, hubChildren.size()));
+            String sortKey = CategoryCovers.folderSortKey(ctx, db);
+            Map<String, String> resolved16 = CategoryCovers.resolveFolderCoversBatch(ctx, db, first16, sortKey);
+            long enterMs = (System.nanoTime() - tEnter0) / 1_000_000L;
+            assertEquals(16, resolved16.size());
+            for (Models.FolderNode child : first16) {
+                assertNotNull("Expected cover for " + child.path, child.coverUri);
+            }
+            assertTrue("Enter 80-child parent + batch 16 covers exceeded 150ms: " + enterMs + "ms", enterMs < 150L);
+
+            // SLA 1: Flush write-behind cache so we genuinely measure SQLite folder_stats_cache read (< 30ms)
+            FolderStatsCache.flushPendingCacheWrites();
+            long tWarm0 = System.nanoTime();
+            FolderStatsCache.TreeResult warm = FolderStatsCache.readTree(ctx, db, false, true);
+            List<Models.FolderNode> warmFlat = FolderBrowser.flat(warm.roots);
+            long warmMs = (System.nanoTime() - tWarm0) / 1_000_000L;
+            assertTrue("Warm read must hit folder_stats_cache", warm.cacheHit);
+            assertEquals(totalFolders, warmFlat.size());
+            Models.FolderNode hubNode = warm.nodes.get("primary|Pictures/Hub");
+            assertNotNull(hubNode);
+            assertEquals(0, hubNode.directCount);
+            assertTrue(hubNode.totalCount > 0);
+            assertNotNull("Pure container parent must inherit cached child cover in post-order pass", hubNode.coverUri);
+            assertTrue("Warm 1,500-folder cache hit exceeded 30ms: " + warmMs + "ms", warmMs < 30L);
+
+            // SLA 4: EXPLAIN QUERY PLAN for scoped folder cover lookup must use idx_media_folder_lookup
+            LibraryQuery orderQ = new LibraryQuery();
+            DisplayOptions.apply(ctx, orderQ);
+            String windowSql = CategoryCovers.scopedBatchWindowSql(orderQ.order(), 16);
+            assertTrue("Window batch cover SQL must pin idx_media_folder_lookup",
+                    windowSql.contains("INDEXED BY idx_media_folder_lookup"));
+            if (TagCatalog.supportsWindowFunctions(sql)) {
+                String[] planArgs = new String[17];
+                planArgs[0] = "primary";
+                System.arraycopy(folderKeys, 0, planArgs, 1, 16);
+                assertExplainUsesIndex(sql, windowSql, planArgs, "idx_media_folder_lookup");
+            } else {
+                String singleSql = CategoryCovers.scopedSingleFolderSql(orderQ.order());
+                assertExplainUsesIndex(sql, singleSql, new String[]{"primary", folderKeys[0]}, "idx_media_folder_lookup");
+            }
+
+            // SLA 5: 1,500-folder realtime search + Chinese CollationKey sort < 15ms each
+            FolderBrowser.searchFolders(warmFlat, "插画", false); // warm up
+            long tSearch0 = System.nanoTime();
+            List<Models.FolderNode> searchHits = FolderBrowser.searchFolders(warmFlat, "sub_0", false);
+            long searchMs = (System.nanoTime() - tSearch0) / 1_000_000L;
+            assertEquals(10, searchHits.size());
+            assertTrue("1,500-folder realtime search exceeded 15ms: " + searchMs + "ms", searchMs < 15L);
+
+            ctx.getSharedPreferences("display", 0).edit()
+                    .putString("folderSort", "name")
+                    .putBoolean("folderAscending", true)
+                    .commit();
+            List<Models.FolderNode> toSort = new ArrayList<>(warmFlat);
+            long tSort0 = System.nanoTime();
+            CategoryOrder.flatFolders(ctx, toSort);
+            long sortMs = (System.nanoTime() - tSort0) / 1_000_000L;
+            assertEquals(totalFolders, toSort.size());
+            assertTrue("1,500-folder Chinese CollationKey sort exceeded 15ms: " + sortMs + "ms", sortMs < 15L);
         } finally {
             closeCleanDatabase(db);
         }

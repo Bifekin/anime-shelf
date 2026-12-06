@@ -23,7 +23,7 @@ public class DestinationPicker50Test {
  long photo(File dir,String name)throws Exception{File file=new File(dir,name);Files.write(file.toPath(),new byte[]{1,2,3});Models.MediaItem m=new Models.MediaItem();m.path=file.getPath();m.uri=Uri.fromFile(file).toString();m.name=name;m.relativePath=dir.getPath()+"/";m.mime="image/jpeg";m.size=3;return db.upsertMedia(m);}
  ActivityController<DestinationPickerActivity> open(){return Robolectric.buildActivity(DestinationPickerActivity.class,new Intent(c,DestinationPickerActivity.class).putExtra("action","move")).setup();}
  ActivityController<DestinationPickerActivity> open(String action){return Robolectric.buildActivity(DestinationPickerActivity.class,new Intent(c,DestinationPickerActivity.class).putExtra("action",action)).setup();}
- void settle(DestinationPickerActivity p)throws Exception{for(int n=0;n<5;n++){p.io.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
+ void settle(DestinationPickerActivity p)throws Exception{Shadows.shadowOf(Looper.getMainLooper()).idleFor(DestinationPickerActivity.SEARCH_DEBOUNCE_MS,TimeUnit.MILLISECONDS);for(int n=0;n<5;n++){p.io.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
  String token(File file){return file.toURI().toASCIIString();}
  @Test public void destinationSearchFocusesTheFieldAndBackClearsTheQuery()throws Exception{
   for(String action:List.of("move","copy")){

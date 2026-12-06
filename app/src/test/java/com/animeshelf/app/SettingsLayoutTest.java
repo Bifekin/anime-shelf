@@ -18,7 +18,7 @@ import static org.junit.Assert.*;
 public class SettingsLayoutTest {
     LibraryDatabaseTest f;
     @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();MetadataWriteService.running=false;}
-    static void settle()throws Exception{for(int n=0;n<4;n++){TaskUi.worker.submit(()->{}).get(15,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();}}
+    static void settle()throws Exception{for(int n=0;n<4;n++){TaskUi.worker.submit(()->{}).get(15,TimeUnit.SECONDS);TaskUi.interactionWorker.submit(()->{}).get(15,TimeUnit.SECONDS);FolderBrowser.filterWorker.submit(()->{}).get(15,TimeUnit.SECONDS);TaskUi.drainAlbumReads();Shadows.shadowOf(Looper.getMainLooper()).idle();}}
     static View text(View root,String label){if(root instanceof TextView&&label.contentEquals(((TextView)root).getText()))return root;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++){View found=text(((ViewGroup)root).getChildAt(n),label);if(found!=null)return found;}return null;}
     static int images(View root){int count=root instanceof ImageView?1:0;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)count+=images(((ViewGroup)root).getChildAt(n));return count;}
     static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}

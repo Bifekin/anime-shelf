@@ -211,7 +211,7 @@ public class ActivitySmokeTest {
     }
     static void drain(){
         try{
-            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TaskUi.interactionWorker,TaskUi.presentationWorker,TagBrowser.filterWorker))
+            for(var executor:java.util.List.of(TaskUi.worker,TaskUi.associationWorker,TaskUi.annotationWorker,TaskUi.recommendationWorker,TaskUi.interactionWorker,TaskUi.presentationWorker,TagBrowser.filterWorker,FolderBrowser.filterWorker))
                 executor.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             TaskUi.drainAlbumReads();
