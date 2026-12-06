@@ -183,6 +183,19 @@ public final class StorageAccess {
             if(out==null)throw new IOException("目录没有写入权限");out.write(data);out.flush();
         }
     }
+    static final String PART_PREFIX=".animeshelf-";
+    static final String PART_SUFFIX=".xmp.part";
+    static boolean isPartFileName(String name){
+        return name!=null&&name.startsWith(PART_PREFIX)&&name.endsWith(PART_SUFFIX);
+    }
+    interface AtomicMover {
+        boolean available();
+        boolean move(File source,File target)throws IOException;
+    }
+    AtomicMover atomicMover=new AtomicMover(){
+        @Override public boolean available(){return LocalFileMove.available();}
+        @Override public boolean move(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
+    };
     public File journalDir(){File d=new File(context.getFilesDir(),"sidecar-journal");d.mkdirs();return d;}
     void forgetSidecarHistory(Ref directory,Collection<String> names)throws Exception{
         for(String name:names){
@@ -191,27 +204,58 @@ public final class StorageAccess {
         }
     }
     public synchronized Ref save(Ref dir,String name,Ref existing,byte[] data)throws Exception{
-        return saveInternal(dir,name,existing,data,null,false);
+        return saveInternal(dir,name,existing,data,null,false,false,-1,-1);
     }
     synchronized Ref saveChecked(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal)throws Exception{
-        return saveInternal(dir,name,existing,data,expectedOriginal,true);
+        return saveInternal(dir,name,existing,data,expectedOriginal,true,false,-1,-1);
     }
-    private Ref saveInternal(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,boolean checkOriginal)throws Exception{
+    synchronized Ref saveCheckedBulk(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,long expectedModified,long expectedSize)throws Exception{
+        return saveInternal(dir,name,existing,data,expectedOriginal,true,true,expectedModified,expectedSize);
+    }
+    private Ref saveInternal(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,boolean checkOriginal,boolean bulk,long expectedModified,long expectedSize)throws Exception{
+        dir=resolved(dir);
+        if(name.contains("/")||name.contains("\\")||name.equals(".")||name.equals(".."))throw new IOException("无效文件名");
         String id=hash((dir.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         File meta=new File(journalDir(),id+".json"), backup=new File(journalDir(),id+".bak");
         if(meta.exists())throw new IOException("上次保存尚未恢复，请先重试保存队列");
+        if(dir.file!=null&&existing==null&&atomicMover!=null&&atomicMover.available()){
+            File targetFile=new File(dir.file,name);
+            File part=new File(dir.file,PART_PREFIX+UUID.randomUUID()+PART_SUFFIX);
+            try{
+                try(FileOutputStream out=new FileOutputStream(part)){out.write(data);}
+                if(part.length()!=data.length)throw new IOException("写入校验失败");
+                if(atomicMover.move(part,targetFile))return new Ref(null,targetFile);
+                part.delete();
+            }catch(FileOperations.TargetConflict conflict){
+                part.delete();
+                if(checkOriginal)throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
+                throw new IOException("目标文件已存在，未覆盖："+name,conflict);
+            }catch(Exception failure){
+                part.delete();
+                throw failure;
+            }
+        }
         Ref target=existing;
-        byte[] old=existing==null?null:read(existing,16*1024*1024);
-        if(checkOriginal&&!Arrays.equals(old,expectedOriginal))throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
+        byte[] old;
+        if(existing==null){
+            old=null;
+        }else if(bulk&&checkOriginal&&existing.file!=null&&expectedOriginal!=null&&expectedModified>0
+                &&existing.modified()==expectedModified&&existing.size()==expectedSize){
+            old=expectedOriginal;
+        }else{
+            old=read(existing,16*1024*1024);
+            if(checkOriginal&&!Arrays.equals(old,expectedOriginal))throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
+        }
         if(old!=null)try(FileOutputStream out=new FileOutputStream(backup)){out.write(old);out.getFD().sync();}
         // For new documents, persist the allocated URI before writing any content.
         if(target==null)target=create(dir,name,"application/rdf+xml");
+        String expectedHash=hash(data);
         JSONObject j=new JSONObject().put("target",target.token()).put("hadOriginal",old!=null)
-                .put("backup",backup.getAbsolutePath()).put("expected",hash(data));
+                .put("backup",backup.getAbsolutePath()).put("expected",expectedHash);
         try(FileOutputStream out=new FileOutputStream(meta)){out.write(j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));out.getFD().sync();}
         try{
             write(target,data);
-            if(!hash(read(target,16*1024*1024)).equals(hash(data)))throw new IOException("写入校验失败");
+            if(!hash(read(target,16*1024*1024)).equals(expectedHash))throw new IOException("写入校验失败");
             // Keep previous bytes for recovery/history; only remove the intent after verification.
             if(!meta.delete())throw new IOException("无法提交保存记录");
             return target;

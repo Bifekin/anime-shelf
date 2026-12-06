@@ -735,13 +735,30 @@ public class AppDatabase extends SQLiteOpenHelper {
     public long createMetadataTag(String name){
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("元数据标签名为空");
         SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
-            long id=-1;try(Cursor q=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
-            if(id<0)id=sql.insertOrThrow("tags",null,tagValues(clean,0));
-            sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id});sql.setTransactionSuccessful();
+            long id=createMetadataTagInTransaction(sql,clean,null,null);
+            sql.setTransactionSuccessful();
             TagSearchIndex.invalidate();
             TagCatalogCache.invalidate();
             return id;
         }finally{sql.endTransaction();}
+    }
+
+    /** Resolves or creates a literal metadata tag inside an active transaction, reusing a session cache. */
+    long createMetadataTagInTransaction(SQLiteDatabase sql,String name,Map<String,Long> cache,boolean[] created){
+        String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("元数据标签名为空");
+        Long cached=cache==null?null:cache.get(clean);
+        if(cached!=null)return cached;
+        long id=-1;
+        try(Cursor q=sql.rawQuery("SELECT id FROM tags WHERE name=?",new String[]{clean})){if(q.moveToFirst())id=q.getLong(0);}
+        if(id<0){
+            id=sql.insertOrThrow("tags",null,tagValues(clean,0));
+            if(created!=null&&created.length>0)created[0]=true;
+        }
+        if(sql.delete("tag_aliases","alias=? AND tag_id<>?",new String[]{clean,""+id})>0){
+            if(created!=null&&created.length>0)created[0]=true;
+        }
+        if(cache!=null)cache.put(clean,id);
+        return id;
     }
     public boolean renameTag(long id, String name) {
         String clean=name==null?"":name.trim();if(clean.isEmpty())return false;
