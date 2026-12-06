@@ -4,6 +4,8 @@ import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 /** Shared collection presentation. */
 public final class CoverCards {
@@ -11,15 +13,44 @@ public final class CoverCards {
     // Keep the final column width: singleLine's horizontal scrolling can retain
     // the first GridView probe's scroll offset and move its caption out of view.
     static TextView text(Context c,int size,int color){TextView t=new TextView(c);t.setTextColor(color);t.setTextSize(size);t.setMaxLines(1);t.setHorizontallyScrolling(false);t.setEllipsize(TextUtils.TruncateAt.END);return t;}
+
+    private static int parentColumns(ViewGroup parent,int fallback){
+        if(parent instanceof GridView)return Math.max(1,((GridView)parent).getNumColumns());
+        if(parent instanceof RecyclerView){
+            RecyclerView.LayoutManager lm=((RecyclerView)parent).getLayoutManager();
+            if(lm instanceof GridLayoutManager)return Math.max(1,((GridLayoutManager)lm).getSpanCount());
+        }
+        return fallback;
+    }
+
     public static View bind(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
+        return bind(c,recycled,parent,mode,name,detail,uri,parentColumns(parent,2));
+    }
+
+    private static View bind(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri,int columns){
         Holder h=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():null;View root=recycled;
         if(h==null||h.mode!=mode){h=new Holder();h.mode=mode;h.image=new ImageView(c);h.image.setScaleType(ImageView.ScaleType.CENTER_CROP);LinearLayout caption=new LinearLayout(c);caption.setOrientation(LinearLayout.VERTICAL);caption.setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));
             h.name=new Caption(c);h.name.setTextColor(mode==1?c.getColor(R.color.text):Color.WHITE);h.detail=text(c,12,mode==1?c.getColor(R.color.muted):0xffdddddd);caption.addView(h.name);caption.addView(h.detail);
             if(mode==1){h.extra=text(c,12,c.getColor(R.color.muted));caption.addView(h.extra);LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));row.addView(h.image,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,64)));row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));root=row;}
             else{FrameLayout card=new FrameLayout(c);card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));caption.setBackgroundColor(0xa6000000);card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));root=card;}root.setTag(h);
         }
-        int columns=parent instanceof GridView?Math.max(1,((GridView)parent).getNumColumns()):2;int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
-        int height=mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(columns+1)))/columns;root.setLayoutParams(new AbsListView.LayoutParams(-1,Math.max(Ui.dp(c,64),height)));
+        int safeCols=Math.max(1,columns);
+        int width=parent.getWidth()>0?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
+        int height=Math.max(Ui.dp(c,64),mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(safeCols+1)))/safeCols);
+        if(parent instanceof RecyclerView){
+            ViewGroup.LayoutParams lp=root.getLayoutParams();
+            if(lp instanceof RecyclerView.LayoutParams){
+                if(lp.height!=height||lp.width!=ViewGroup.LayoutParams.MATCH_PARENT){
+                    lp.width=ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.height=height;
+                    root.setLayoutParams(lp);
+                }
+            }else{
+                root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,height));
+            }
+        }else{
+            root.setLayoutParams(new AbsListView.LayoutParams(-1,height));
+        }
         ((View)h.name.getParent()).setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));root.setForeground(null);root.setActivated(false);h.name.setCompoundDrawables(null,null,null,null);if(h.badge!=null)h.badge.setVisibility(View.GONE);if(h.extra!=null)h.extra.setVisibility(View.GONE);h.name.setTextSize(16);h.name.setGravity(Gravity.START);h.detail.setTextSize(12);h.detail.setVisibility(View.VISIBLE);((Caption)h.name).bind(name,"");h.detail.setText(detail);h.detail.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);root.setContentDescription(name+"，"+detail);h.image.setBackgroundColor(uri==null?c.getColor(R.color.media_placeholder):c.getColor(R.color.surface2));showCover(c,root,uri);return root;
     }
     static void showCover(Context context,View card,String uri){
@@ -32,17 +63,34 @@ public final class CoverCards {
         int height=card.getLayoutParams().height;
         ThumbnailLoader.get(context).loadUri(uri,false,image,Math.min(720,Math.max(160,height)));
     }
+    static void updateCover(Context c,View card,String uri){
+        Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;
+        if(h==null)return;
+        h.image.setBackgroundColor(uri==null?c.getColor(R.color.media_placeholder):c.getColor(R.color.surface2));
+        showCover(c,card,uri);
+    }
+    static void updateAlbumStats(Context c,View card,int mode,Models.Album album){
+        Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;
+        if(h==null)return;
+        String name=(album.depth>0?"↳ ":"")+album.name;
+        String detail=(album.smart?"智能相册":"")+(album.childCount>0?(album.smart?" · ":"")+album.childCount+" 个子相册":"");
+        ((Caption)h.name).bind(name," "+album.count);
+        String listDetail=mode==CategoryView.LIST?detail:"";
+        h.detail.setText(listDetail);
+        h.detail.setVisibility(listDetail.isEmpty()?View.GONE:View.VISIBLE);
+        card.setContentDescription(name+"，"+album.count+(detail.isEmpty()?"":"，"+detail));
+    }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,String detail,String uri){
-        View card=bind(c,recycled,parent,mode,name,detail,uri);
-        gridCaption(c,card,mode,parent instanceof GridView?((GridView)parent).getNumColumns():3);
+        int cols=parentColumns(parent,3);
+        View card=bind(c,recycled,parent,mode,name,detail,uri,cols);
+        gridCaption(c,card,mode,cols);
         return card;
     }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,int count,String detail,String uri){
-        return collection(c,recycled,parent,mode,name,count,detail,uri,
-                parent instanceof GridView?((GridView)parent).getNumColumns():3);
+        return collection(c,recycled,parent,mode,name,count,detail,uri,parentColumns(parent,3));
     }
     static View collection(Context c,View recycled,ViewGroup parent,int mode,String name,int count,String detail,String uri,int columns){
-        View card=bind(c,recycled,parent,mode,name,detail,uri);
+        View card=bind(c,recycled,parent,mode,name,detail,uri,columns);
         gridCaption(c,card,mode,columns);
         Holder h=(Holder)card.getTag();
         if(mode!=CategoryView.LIST)h.name.setGravity(Gravity.CENTER);
@@ -60,7 +108,7 @@ public final class CoverCards {
         ((View)h.name.getParent()).setPadding(padding,padding,padding,padding);
     }
     static View album(Context c,View recycled,ViewGroup parent,int mode,Models.Album album){
-        return album(c,recycled,parent,mode,album,parent instanceof GridView?((GridView)parent).getNumColumns():3);
+        return album(c,recycled,parent,mode,album,parentColumns(parent,3));
     }
     static View album(Context c,View recycled,ViewGroup parent,int mode,Models.Album album,int columns){
         String name=(album.depth>0?"↳ ":"")+album.name;

@@ -536,6 +536,7 @@ public final class AssistStore {
     }
     int apply(List<Confirmation> decisions,String session,TaskUi.Progress progress)throws Exception{
         synchronized(SidecarManager.LOCK){
+            int result;
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
                 Map<Long,Set<Long>> additions=new LinkedHashMap<>();
                 AnnotationInputs inputs=annotationInputs(decisions);
@@ -593,8 +594,11 @@ public final class AssistStore {
                     count+=ids.size();
                 }
                 if(batch>0&&session!=null)sql.execSQL("INSERT INTO assist_review_batches(batch_id,session,ordinal) SELECT ?,?,COALESCE(MAX(ordinal),0)+1 FROM assist_review_batches WHERE session=?",new Object[]{batch,session,session});
-                sql.setTransactionSuccessful();return count;
+                sql.setTransactionSuccessful();
+                result=count;
             }finally{sql.endTransaction();}
+            if(result>500)library.optimizePlanner();
+            return result;
         }
     }
     private record MediaRevision(String uri,long size,long modified,int width,int height) {

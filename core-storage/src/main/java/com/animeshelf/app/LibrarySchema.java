@@ -20,17 +20,21 @@ final class LibrarySchema {
         columns.put("excluded","INTEGER DEFAULT 0");columns.put("offline","INTEGER DEFAULT 0");
         columns.put("trashed_at","INTEGER DEFAULT 0");columns.put("hash","TEXT");
         columns.put("scan_token","INTEGER DEFAULT 0");
+        columns.put("tag_count","INTEGER NOT NULL DEFAULT 0");
         Set<String> existing=new HashSet<>();
         try(Cursor c=db.rawQuery("PRAGMA table_info(media)",null)){while(c.moveToNext())existing.add(c.getString(1));}
+        boolean addedTagCount=!existing.contains("tag_count");
         for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
             db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
         db.execSQL("UPDATE media SET effective_time=CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END"
                 +" WHERE effective_time IS NULL OR effective_time<>(CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END)");
+        db.execSQL("UPDATE media SET extension=LOWER(extension) WHERE extension IS NOT NULL AND extension<>LOWER(extension)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_identity ON media(volume COLLATE NOCASE,folder_key,name,offline,deleted,size,date_modified)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_metadata_scan ON media(volume,folder_key,id) WHERE deleted=0 AND excluded=0 AND offline=0");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_page ON media(deleted,excluded,date_added DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder_lookup ON media(volume COLLATE NOCASE,folder_key,deleted,excluded,offline)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_folder ON media(deleted,excluded,offline,volume COLLATE NOCASE,folder_key,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_modified ON media(deleted,excluded,offline,date_modified DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_taken ON media(deleted,excluded,offline,date_taken DESC,id DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_effective ON media(deleted,excluded,offline,effective_time DESC,id DESC)");
@@ -41,11 +45,26 @@ final class LibrarySchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_path ON media(deleted,excluded,offline,volume COLLATE NOCASE,relative_path COLLATE NOCASE,sort_name COLLATE BINARY,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_ext ON media(deleted,excluded,offline,extension,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_fav ON media(deleted,excluded,offline,favorite,date_modified DESC,id DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_tag_count ON media(deleted,excluded,offline,tag_count,id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_tags_tag_media ON media_tags(tag_id,media_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_camera_meta ON media(camera_make,camera_model,lens,mime,extension,id) WHERE camera_make IS NOT NULL OR camera_model IS NOT NULL OR lens IS NOT NULL OR mime>'~' OR extension>'~'");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sidecar ON media(sidecar_key)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)");
         db.execSQL("CREATE TABLE IF NOT EXISTS library_settings(key TEXT PRIMARY KEY,value TEXT)");
         db.execSQL("INSERT OR IGNORE INTO library_settings VALUES('sync_import','0')");
+        db.execSQL("INSERT OR IGNORE INTO library_settings VALUES('library_rev','1')");
+        db.execSQL("INSERT OR IGNORE INTO library_settings VALUES('album_def_rev','1')");
+        db.execSQL("CREATE TABLE IF NOT EXISTS album_stats_cache("
+                +"album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,"
+                +"media_count INTEGER NOT NULL DEFAULT 0,"
+                +"latest_modified INTEGER NOT NULL DEFAULT 0,"
+                +"cover_uri TEXT,"
+                +"cover_order TEXT NOT NULL DEFAULT '',"
+                +"library_rev INTEGER NOT NULL DEFAULT 0,"
+                +"rule_hash TEXT NOT NULL DEFAULT '',"
+                +"computed_day INTEGER NOT NULL DEFAULT 0,"
+                +"time_sensitive INTEGER NOT NULL DEFAULT 0,"
+                +"updated_at INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_jobs(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'SAVED',baseline_hash TEXT,file_modified INTEGER DEFAULT 0,file_size INTEGER DEFAULT 0,error TEXT,saved_at INTEGER DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_receipts(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL,expected_hash TEXT NOT NULL,target TEXT NOT NULL)");
@@ -86,7 +105,13 @@ final class LibrarySchema {
         db.execSQL("CREATE TRIGGER IF NOT EXISTS dirty_tag_name AFTER UPDATE OF name ON tags WHEN OLD.name<>NEW.name BEGIN INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT media_id FROM media_tags WHERE tag_id=NEW.id; UPDATE sidecar_jobs SET revision=revision+1,status='PENDING' WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=NEW.id); INSERT OR IGNORE INTO tag_aliases(alias,tag_id) VALUES(OLD.name,NEW.id); END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_ai AFTER INSERT ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_au AFTER UPDATE OF date_taken,date_modified ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
+        db.execSQL("DROP TRIGGER IF EXISTS media_tag_count_ai");
+        db.execSQL("CREATE TRIGGER media_tag_count_ai AFTER INSERT ON media_tags BEGIN UPDATE media SET tag_count=tag_count+1 WHERE id=NEW.media_id; END");
+        db.execSQL("DROP TRIGGER IF EXISTS media_tag_count_ad");
+        db.execSQL("CREATE TRIGGER media_tag_count_ad AFTER DELETE ON media_tags BEGIN UPDATE media SET tag_count=MAX(0,tag_count-1) WHERE id=OLD.media_id; END");
+        installRevisionTriggers(db);
         TagSearchIndex.installTriggers(db);
+        if(addedTagCount)reconcileTagCounts(db);
         List<Object[]> pending=new ArrayList<>();
         try(Cursor c=db.rawQuery("SELECT id,name,relative_path,path FROM media WHERE sidecar_key IS NULL",null)){
             while(c.moveToNext())pending.add(new Object[]{c.getLong(0),c.getString(1),c.getString(2),c.getString(3)});
@@ -95,6 +120,70 @@ final class LibrarySchema {
             String volume=volumeForPath((String)r[3]);
             db.execSQL("UPDATE media SET volume=?,folder_key=?,sidecar_key=?,sort_name=?,extension=? WHERE id=?",new Object[]{volume,FolderUtils.normalize((String)r[2]),key(volume,(String)r[2],(String)r[1]),NaturalNames.key((String)r[1]),NaturalNames.extension((String)r[1]),r[0]});
         }
+    }
+    static void reconcileTagCounts(SQLiteDatabase db){
+        db.execSQL("UPDATE media SET tag_count=(SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id=media.id)");
+    }
+    private static void installRevisionTriggers(SQLiteDatabase db){
+        String guard="COALESCE((SELECT value FROM library_settings WHERE key='sync_import'),'0')='0'";
+        // Avoid INSERT OR IGNORE in triggers: SQLite overrides OR IGNORE under outer REPLACE or FK cascade/SET NULL.
+        String bumpLib="INSERT INTO library_settings(key,value) SELECT 'library_rev','1' WHERE NOT EXISTS(SELECT 1 FROM library_settings WHERE key='library_rev');"
+                +"UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='library_rev';";
+        String bumpDef="INSERT INTO library_settings(key,value) SELECT 'album_def_rev','1' WHERE NOT EXISTS(SELECT 1 FROM library_settings WHERE key='album_def_rev');"
+                +"UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='album_def_rev';";
+        for(String name:new String[]{
+                "lib_rev_media_ai","lib_rev_media_au","lib_rev_media_ad",
+                "lib_rev_mt_ai","lib_rev_mt_ad",
+                "lib_rev_ai_ai","lib_rev_ai_ad","lib_rev_ai_au",
+                "lib_rev_albums_ai","lib_rev_albums_au","lib_rev_albums_ad",
+                "lib_rev_tags_ai","lib_rev_tags_au","lib_rev_tags_ad",
+                "lib_rev_alias_ai","lib_rev_alias_au","lib_rev_alias_ad"}){
+            db.execSQL("DROP TRIGGER IF EXISTS "+name);
+        }
+        db.execSQL("CREATE TRIGGER lib_rev_media_ai AFTER INSERT ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_media_au AFTER UPDATE OF deleted,excluded,offline,rating,favorite,date_modified,date_taken,date_added,folder_key,relative_path,volume,name,path,mime,extension,width,height,size,duration,is_video,gps_present,camera_make,camera_model,lens,iso,aperture,exposure,focal_length ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_media_ad AFTER DELETE ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_mt_ai AFTER INSERT ON media_tags WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_mt_ad AFTER DELETE ON media_tags WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_ai AFTER INSERT ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_ad AFTER DELETE ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_au AFTER UPDATE ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_albums_ai AFTER INSERT ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_albums_au AFTER UPDATE OF parent_id,is_smart,rule_json,cover_media_id ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_albums_ad AFTER DELETE ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_ai AFTER INSERT ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_au AFTER UPDATE OF name ON tags WHEN "+guard+" AND OLD.name<>NEW.name BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_ad AFTER DELETE ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_ai AFTER INSERT ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_au AFTER UPDATE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_ad AFTER DELETE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
+    }
+    static long readLibraryRevision(SQLiteDatabase db){
+        return readRevisionKey(db,"library_rev");
+    }
+    static long readAlbumDefRevision(SQLiteDatabase db){
+        return readRevisionKey(db,"album_def_rev");
+    }
+    static void bumpLibraryRevision(SQLiteDatabase db){
+        bumpRevisionKey(db,"library_rev");
+    }
+    static void bumpAlbumDefRevision(SQLiteDatabase db){
+        bumpRevisionKey(db,"album_def_rev");
+    }
+    private static long readRevisionKey(SQLiteDatabase db,String key){
+        if(db==null)return -1L;
+        try(Cursor c=db.rawQuery("SELECT value FROM library_settings WHERE key=?",new String[]{key})){
+            if(c.moveToFirst()){
+                String v=c.getString(0);
+                if(v!=null)return Long.parseLong(v);
+            }
+        }catch(Exception ignored){}
+        return -1L;
+    }
+    private static void bumpRevisionKey(SQLiteDatabase db,String key){
+        if(db==null)return;
+        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES(?,'1')",new Object[]{key});
+        db.execSQL("UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key=?",new Object[]{key});
     }
     static String volumeForPath(String path){
         if(path!=null&&path.startsWith("/storage/")&&!path.startsWith("/storage/emulated/")){

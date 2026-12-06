@@ -43,6 +43,7 @@ final class BulkMetadataEdit {
                 sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id IN(SELECT id FROM bulk_metadata_changed)");
             }
             sql.execSQL("DELETE FROM bulk_metadata_changed");sql.execSQL("UPDATE library_settings SET value=? WHERE key='sync_import'",new Object[]{previous});
+            if(!ids.isEmpty()&&(!add.isEmpty()||!remove.isEmpty()))LibrarySchema.bumpLibraryRevision(sql);
             if(refreshRecommendations)AssistRecommendationCache.endBulkTags(sql);
             if(progress!=null)progress.check();sql.setTransactionSuccessful();return ids.size();
         }finally{sql.endTransaction();}

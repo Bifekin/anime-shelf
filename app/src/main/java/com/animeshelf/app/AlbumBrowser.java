@@ -1,99 +1,344 @@
 package com.animeshelf.app;
+
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.view.*;
 import android.widget.*;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DefaultItemAnimator;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import java.util.*;
 import java.util.function.*;
 
-/** Album collection browsing keeps filtering in the toolbar and the hierarchy intact. */
+/** Album collection browsing with 2-phase stale-while-revalidate and RecyclerView partial updates. */
 final class AlbumBrowser extends LinearLayout {
-    final Activity activity;final GridView grid;final AlbumAdapter adapter;final TextView empty;final Runnable create,smart;String text;MediaBrowseUi header;volatile int generation;boolean disposed;AlbumSelection selection;
-    static final java.util.concurrent.ExecutorService coverWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
-    private List<Models.Album> catalog=Collections.emptyList();
+    private static final int INITIAL_STALE_BATCH = 16;
+
+    final Activity activity;
+    final RecyclerView grid;
+    final AlbumAdapter adapter;
+    final TextView empty;
+    final Runnable create, smart;
+    String text;
+    MediaBrowseUi header;
+    volatile int generation;
+    boolean disposed;
+    AlbumSelection selection;
+
+    static final java.util.concurrent.ExecutorService coverWorker = TaskUi.serial("AlbumCovers");
+
+    private List<Models.Album> catalog = Collections.emptyList();
+    private Map<Long, Models.Album> definitionMap = Collections.emptyMap();
     private int catalogGeneration;
-    private final Set<Long> requestedCovers=new HashSet<>();
-    private boolean coverUpdateQueued;
-    private final Runnable drawCovers=this::drawCovers;
-    AlbumBrowser(Activity a,String text,Consumer<Models.Album> open,Runnable create,Runnable smart){super(a);activity=a;this.text=text;this.create=create;this.smart=smart;PullScanLayout area=new PullScanLayout(a);grid=new GridView(a);grid.setHorizontalSpacing(Ui.dp(a,2));grid.setVerticalSpacing(Ui.dp(a,2));adapter=new AlbumAdapter(a,AppDatabase.get(a));adapter.requestCover=this::requestCover;grid.setAdapter(adapter);area.addView(grid);empty=Ui.muted(a,"");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));if(a instanceof BaseGalleryActivity)area.bind((BaseGalleryActivity)a,grid,()->selection!=null&&selection.active());addView(area,new LayoutParams(-1,-1));grid.setOnItemClickListener((p,v,n,id)->{if(selection!=null&&selection.active())selection.toggle(adapter.getItem(n));else open.accept(adapter.getItem(n));});grid.setOnItemLongClickListener((p,v,n,id)->{selection.toggle(adapter.getItem(n));return true;});reload();}
-    void attachHeader(TextView title,boolean expanded){header=new MediaBrowseUi(activity,title,activity.findViewById(R.id.btnSearch),text,expanded,"相册","按相册名称实时搜索",value->{text=value;filterRows();if(adapter.getCount()>0)grid.setSelection(0);});selection=new AlbumSelection(activity,title,adapter::notifyDataSetChanged,this::reload);adapter.selection=selection;}
-    void search(){header.toggle();}
-    void reload(){
-        int token=++generation;
-        removeCallbacks(drawCovers);
-        coverUpdateQueued=false;
-        requestedCovers.clear();
-        adapter.presentation(CategoryView.ALBUMS.configure(grid));
-        TaskUi.worker.execute(()->{
-            try{
-                AppDatabase db=AppDatabase.get(activity);
-                List<Models.Album> rows=Models.flattenAlbums(db.getAlbums());
-                CategoryOrder.albums(activity,rows);
-                activity.runOnUiThread(()->{
-                    if(!current(token))return;
-                    catalog=rows;
-                    catalogGeneration=token;
-                    filterRows();
-                });
-            }catch(Exception error){activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,SidecarManager.message(error));});}
+    private final Set<Long> requestedCovers = new HashSet<>();
+    private final Set<Long> requestedStats = new HashSet<>();
+    private boolean settling;
+    private boolean resortScheduled;
+    private final Runnable resortVisible = this::performDeferredResort;
+
+    AlbumBrowser(Activity a, String text, Consumer<Models.Album> open, Runnable create, Runnable smart) {
+        super(a);
+        activity = a;
+        this.text = text;
+        this.create = create;
+        this.smart = smart;
+
+        PullScanLayout area = new PullScanLayout(a);
+        grid = new RecyclerView(a);
+        grid.setClipToPadding(false);
+        grid.setHasFixedSize(false);
+        if (grid.getItemAnimator() instanceof DefaultItemAnimator) {
+            ((DefaultItemAnimator) grid.getItemAnimator()).setSupportsChangeAnimations(false);
+        }
+        int spacing = Ui.dp(a, 2);
+        grid.addItemDecoration(new SpacingDecoration(spacing));
+
+        adapter = new AlbumAdapter(a, AppDatabase.get(a));
+        adapter.requestCover = this::requestCover;
+        adapter.requestStats = this::requestStats;
+        adapter.onClick = album -> {
+            if (selection != null && selection.active()) selection.toggle(album);
+            else open.accept(album);
+        };
+        adapter.onLongClick = album -> {
+            if (selection != null) selection.toggle(album);
+        };
+        CategoryView.ALBUMS.configure(grid);
+        grid.setAdapter(adapter);
+        grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                boolean wasSettling = settling;
+                settling = newState == RecyclerView.SCROLL_STATE_SETTLING;
+                if (wasSettling && newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    dispatchVisiblePending();
+                }
+            }
         });
+
+        area.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        empty = Ui.muted(a, "");
+        empty.setGravity(Gravity.CENTER);
+        area.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        if (a instanceof BaseGalleryActivity) {
+            area.bind((BaseGalleryActivity) a, grid, () -> selection != null && selection.active());
+        }
+        addView(area, new LayoutParams(-1, -1));
+        reload();
     }
 
-    private void requestCover(Models.Album album){
-        int token=catalogGeneration;
-        if(disposed||generation!=token||album.count==0&&album.coverMediaId==0||!requestedCovers.add(album.id))return;
-        coverWorker.execute(()->{
-            if(token!=generation)return;
-            try{
-                String cover=AppDatabase.get(activity).getAlbumCoverUri(album);
-                if(cover==null)return;
-                activity.runOnUiThread(()->{
-                    if(!current(token))return;
-                    album.coverUri=cover;
-                    if(!coverUpdateQueued){
-                        coverUpdateQueued=true;
-                        postOnAnimation(drawCovers);
-                    }
+    int columnCount() {
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        return lm instanceof GridLayoutManager ? ((GridLayoutManager) lm).getSpanCount() : 1;
+    }
+
+    void attachHeader(TextView title, boolean expanded) {
+        header = new MediaBrowseUi(activity, title, activity.findViewById(R.id.btnSearch), text, expanded,
+                "相册", "按相册名称实时搜索", value -> {
+            text = value;
+            filterRows();
+            if (adapter.getCount() > 0) grid.scrollToPosition(0);
+        });
+        selection = new AlbumSelection(activity, title, adapter::refreshSelection, this::reload);
+        adapter.selection = selection;
+    }
+
+    void search() {
+        header.toggle();
+    }
+
+    void reload() {
+        int token = ++generation;
+        removeCallbacks(resortVisible);
+        resortScheduled = false;
+        requestedCovers.clear();
+        requestedStats.clear();
+        int mode = CategoryView.ALBUMS.configure(grid);
+        adapter.presentation(mode, columnCount());
+
+        // Phase 1: fast definitions + persistent cache hit on interactionWorker (never blocked by scans/XMP)
+        TaskUi.interactionWorker.execute(() -> {
+            try {
+                AppDatabase db = AppDatabase.get(activity);
+                List<Models.Album> defs = db.getAlbumDefinitions(true);
+                Map<Long, Models.Album> defMap = new HashMap<>(defs.size() * 2);
+                for (int i = 0; i < defs.size(); i++) {
+                    Models.Album item = defs.get(i);
+                    defMap.put(item.id, item);
+                }
+                List<Models.Album> rows = Models.flattenAlbums(defs);
+                CategoryOrder.albums(activity, rows);
+                activity.runOnUiThread(() -> {
+                    if (!current(token)) return;
+                    catalog = rows;
+                    definitionMap = defMap;
+                    catalogGeneration = token;
+                    filterRows();
+                    dispatchInitialStaleStats(token);
                 });
-            }catch(Exception error){
-                android.util.Log.w("AlbumBrowser","Cannot read album cover",error);
+            } catch (Exception error) {
+                activity.runOnUiThread(() -> {
+                    if (current(token)) Ui.toast(activity, SidecarManager.message(error));
+                });
             }
         });
     }
 
-    private void drawCovers(){
-        coverUpdateQueued=false;
-        if(current(catalogGeneration))adapter.notifyDataSetChanged();
+    private void dispatchInitialStaleStats(int token) {
+        int dispatched = 0;
+        int total = adapter.getCount();
+        for (int i = 0; i < total && dispatched < INITIAL_STALE_BATCH; i++) {
+            Models.Album album = adapter.getItem(i);
+            if (album.smart && album.statsStale) {
+                requestStatsInternal(album, token);
+                dispatched++;
+            }
+        }
     }
 
-    private boolean current(int token){return !disposed&&token==generation&&!activity.isFinishing();}
-    private void filterRows(){
-        String query=text.trim().toLowerCase(Locale.ROOT);
-        List<Models.Album> rows=new ArrayList<>();
-        for(Models.Album album:catalog){
-            if(query.isEmpty()?album.parentId==null:album.name.toLowerCase(Locale.ROOT).contains(query))rows.add(album);
+    private void dispatchVisiblePending() {
+        if (disposed || catalogGeneration != generation) return;
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        if (!(lm instanceof GridLayoutManager)) return;
+        GridLayoutManager glm = (GridLayoutManager) lm;
+        int first = Math.max(0, glm.findFirstVisibleItemPosition());
+        int last = Math.min(adapter.getCount() - 1, glm.findLastVisibleItemPosition());
+        for (int i = first; i <= last; i++) {
+            Models.Album album = adapter.getItem(i);
+            if (album.smart && album.statsStale) {
+                requestStatsInternal(album, catalogGeneration);
+            } else if (!album.statsStale && album.coverUri == null) {
+                requestCover(album);
+            }
+        }
+    }
+
+    private void requestStats(Models.Album album) {
+        if (settling) return;
+        requestStatsInternal(album, catalogGeneration);
+    }
+
+    private void requestStatsInternal(Models.Album album, int token) {
+        if (disposed || album == null || !album.smart || !album.statsStale
+                || generation != token || !requestedStats.add(album.id)) {
+            return;
+        }
+        Map<Long, Models.Album> sharedDefs = definitionMap;
+        TaskUi.albumReadWorker.execute(() -> {
+            if (!current(token)) return;
+            try {
+                AppDatabase db = AppDatabase.get(activity);
+                AlbumRepository.RefreshResult res = AlbumRepository.refreshSmartAlbum(db, album, sharedDefs);
+                activity.runOnUiThread(() -> {
+                    if (!current(token)) return;
+                    boolean statsChanged = album.count != res.count || album.modified != res.modified;
+                    boolean coverChanged = res.coverComputed && !Objects.equals(album.coverUri, res.coverUri);
+                    album.count = res.count;
+                    album.modified = res.modified;
+                    if (res.coverComputed) album.coverUri = res.coverUri;
+                    album.statsStale = false;
+                    if (statsChanged || coverChanged) {
+                        adapter.notifyAlbumUpdated(album.id, statsChanged, coverChanged);
+                    }
+                    if (statsChanged && isCountSorted() && !resortScheduled) {
+                        resortScheduled = true;
+                        postDelayed(resortVisible, 120);
+                    }
+                });
+            } catch (Exception error) {
+                android.util.Log.w("AlbumBrowser", "Cannot refresh smart album stats", error);
+            }
+        });
+    }
+
+    private boolean isCountSorted() {
+        return "count".equals(activity.getSharedPreferences("display", 0).getString("albumSort", "name"));
+    }
+
+    private void performDeferredResort() {
+        resortScheduled = false;
+        if (!current(catalogGeneration)) return;
+        CategoryOrder.albums(activity, catalog);
+        filterRows();
+    }
+
+    private void requestCover(Models.Album album) {
+        int token = catalogGeneration;
+        if (settling || disposed || generation != token || album == null || album.coverUri != null
+                || (album.count == 0 && album.coverMediaId == 0) || !requestedCovers.add(album.id)) {
+            return;
+        }
+        coverWorker.execute(() -> {
+            if (token != generation) return;
+            try {
+                AppDatabase db = AppDatabase.get(activity);
+                String cover = db.getAlbumCoverUri(album);
+                if (cover == null) return;
+                if (!album.smart) AlbumRepository.cacheOrdinaryCover(db, album, cover);
+                activity.runOnUiThread(() -> {
+                    if (!current(token)) return;
+                    if (!Objects.equals(album.coverUri, cover)) {
+                        album.coverUri = cover;
+                        adapter.notifyAlbumUpdated(album.id, false, true);
+                    }
+                });
+            } catch (Exception error) {
+                android.util.Log.w("AlbumBrowser", "Cannot read album cover", error);
+            }
+        });
+    }
+
+    private boolean current(int token) {
+        return !disposed && token == generation && !activity.isFinishing();
+    }
+
+    private void filterRows() {
+        String query = text.trim().toLowerCase(Locale.ROOT);
+        List<Models.Album> rows = new ArrayList<>();
+        for (Models.Album album : catalog) {
+            if (query.isEmpty() ? album.parentId == null : album.name.toLowerCase(Locale.ROOT).contains(query)) {
+                rows.add(album);
+            }
         }
         adapter.setItems(rows);
-        if(selection!=null)selection.rows(rows);
+        if (selection != null) selection.rows(rows);
         empty.setText("没有找到匹配的相册");
-        empty.setVisibility(rows.isEmpty()&&!query.isEmpty()?VISIBLE:GONE);
-        grid.setVisibility(rows.isEmpty()?GONE:VISIBLE);
+        empty.setVisibility(rows.isEmpty() && !query.isEmpty() ? VISIBLE : GONE);
+        grid.setVisibility(rows.isEmpty() ? GONE : VISIBLE);
     }
-    PopupWindow sort(){return ToolbarChoices.sort(activity,activity.findViewById(R.id.btnSort),"album",new String[]{"name","created","count"},new String[]{"名称","创建时间","媒体文件数量"},true,this::reload);}
-    PopupWindow presentation(){return CategoryView.ALBUMS.show(activity,activity.findViewById(R.id.topBadge),this::reload);}
-    PopupMenu createMenu(){PopupMenu menu=new PopupMenu(activity,activity.findViewById(R.id.btnAlbumAdd));menu.getMenu().add(0,0,0,"新建普通相册");menu.getMenu().add(0,1,1,"新建智能相册");menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)create.run();else smart.run();return true;});menu.show();return menu;}
-    PopupMenu more(){
-        PopupMenu popup=new PopupMenu(activity,activity.findViewById(R.id.topBadge));
-        Menu menu=popup.getMenu();
+
+    PopupWindow sort() {
+        return ToolbarChoices.sort(activity, activity.findViewById(R.id.btnSort), "album",
+                new String[]{"name", "created", "count"},
+                new String[]{"名称", "创建时间", "媒体文件数量"}, true, this::reload);
+    }
+
+    PopupWindow presentation() {
+        return CategoryView.ALBUMS.show(activity, activity.findViewById(R.id.topBadge), this::reload);
+    }
+
+    PopupMenu createMenu() {
+        PopupMenu menu = new PopupMenu(activity, activity.findViewById(R.id.btnAlbumAdd));
+        menu.getMenu().add(0, 0, 0, "新建普通相册");
+        menu.getMenu().add(0, 1, 1, "新建智能相册");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 0) create.run();
+            else smart.run();
+            return true;
+        });
+        menu.show();
+        return menu;
+    }
+
+    PopupMenu more() {
+        PopupMenu popup = new PopupMenu(activity, activity.findViewById(R.id.topBadge));
+        Menu menu = popup.getMenu();
         menu.setGroupDividerEnabled(true);
-        menu.add(1,10,0,"更改视图").setOnMenuItemClickListener(item->{presentation();return true;});
-        menu.add(2,2,10,"备份相册").setOnMenuItemClickListener(item->{archive("export");return true;});
-        menu.add(2,4,11,"还原相册").setOnMenuItemClickListener(item->{archive("restore");return true;});
+        menu.add(1, 10, 0, "更改视图").setOnMenuItemClickListener(item -> { presentation(); return true; });
+        menu.add(2, 2, 10, "备份相册").setOnMenuItemClickListener(item -> { archive("export"); return true; });
+        menu.add(2, 4, 11, "还原相册").setOnMenuItemClickListener(item -> { archive("restore"); return true; });
         popup.show();
         return popup;
     }
-    private void archive(String action){
-        activity.startActivity(new Intent(activity,AlbumArchiveActivity.class).putExtra("action",action));
+
+    private void archive(String action) {
+        activity.startActivity(new Intent(activity, AlbumArchiveActivity.class).putExtra("action", action));
     }
-    @Override protected void onDetachedFromWindow(){disposed=true;generation++;removeCallbacks(drawCovers);super.onDetachedFromWindow();}
+
+    @Override
+    protected void onDetachedFromWindow() {
+        disposed = true;
+        generation++;
+        removeCallbacks(resortVisible);
+        super.onDetachedFromWindow();
+    }
+
+    private static final class SpacingDecoration extends RecyclerView.ItemDecoration {
+        private final int space;
+
+        SpacingDecoration(int space) {
+            this.space = space;
+        }
+
+        @Override
+        public void getItemOffsets(@NonNull Rect outRect, @NonNull View view,
+                                   @NonNull RecyclerView parent, @NonNull RecyclerView.State state) {
+            int pos = parent.getChildAdapterPosition(view);
+            if (pos == RecyclerView.NO_POSITION) return;
+            int spanCount = 1;
+            RecyclerView.LayoutManager lm = parent.getLayoutManager();
+            if (lm instanceof GridLayoutManager) spanCount = ((GridLayoutManager) lm).getSpanCount();
+            if (spanCount <= 1) {
+                outRect.set(0, pos == 0 ? 0 : space, 0, 0);
+                return;
+            }
+            int col = pos % spanCount;
+            outRect.left = col * space / spanCount;
+            outRect.right = space - (col + 1) * space / spanCount;
+            outRect.top = pos >= spanCount ? space : 0;
+            outRect.bottom = 0;
+        }
+    }
 }

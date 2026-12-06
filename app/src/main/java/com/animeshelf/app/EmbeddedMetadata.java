@@ -104,6 +104,7 @@ public final class EmbeddedMetadata {
             applyInTransaction(db,sql,new LibraryOps(context),new HashMap<>(),m,data);
             sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
             if(data.tagsPresent)TagSearchIndex.bumpRevision(sql);
+            LibrarySchema.bumpLibraryRevision(sql);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }
@@ -130,7 +131,7 @@ public final class EmbeddedMetadata {
                 }
                 applyInTransaction(db,sql,ops,tagCache,m,entry.getValue());
             }
-            if(syncEnabled){sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(sql);}
+            if(syncEnabled){sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(sql);LibrarySchema.bumpLibraryRevision(sql);}
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }

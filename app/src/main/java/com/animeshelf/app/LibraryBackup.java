@@ -524,8 +524,12 @@ public final class LibraryBackup {
                     db.delete("metadata_save_runs",null,null);db.delete("sidecar_receipts",null,null);
                     if(BuildConfig.IMAGE_SEARCH)db.delete("similar_image_state",null,null);
                     db.delete("duplicate_scan_state",null,null);
+                    db.delete("album_stats_cache",null,null);
                     for(int i=TABLES.length-1;i>=0;i--)db.delete(TABLES[i],null,null);
-                    for(String table:TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
+                    for(String table:TABLES){
+                        db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
+                        if("media".equals(table))db.execSQL("UPDATE media SET tag_count=0");
+                    }
                     if(backup.optBoolean("restoreAssistSettings"))for(String table:ASSIST_TABLES)db.execSQL("INSERT INTO "+table+" SELECT * FROM restored."+table);
                     // A library archive is not proof that old physical file jobs
                     // still own today's paths. Keep their history, never replay it.
@@ -541,7 +545,7 @@ public final class LibraryBackup {
                         ModelRecommendationArchive.restore(db);
                     if(backup.optBoolean("restoreImageSearchIndex"))ImageSearchArchive.restore(db);
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){if(q.moveToFirst())throw new IOException("恢复后的数据关联不完整");}
-                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);TagCatalogCache.invalidate();db.setTransactionSuccessful();
+                    db.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");TagSearchIndex.bumpRevision(db);LibrarySchema.bumpLibraryRevision(db);LibrarySchema.bumpAlbumDefRevision(db);TagCatalogCache.invalidate();AlbumRules.invalidateCache();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
             }finally{db.execSQL("DETACH DATABASE restored");}
             restorePreferences(c,backup,"display");

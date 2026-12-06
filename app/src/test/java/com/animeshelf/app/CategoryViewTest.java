@@ -29,7 +29,7 @@ public class CategoryViewTest {
             for(int section=1;section<=5;section++){
                 activity.showSection(section);
                 Object browser=ReflectionHelpers.getField(activity,browsers[section-1]);
-                GridView grid=browser instanceof GridView?(GridView)browser:ReflectionHelpers.getField(browser,"grid");
+                View grid=browser instanceof View?(browser instanceof GridView || browser instanceof androidx.recyclerview.widget.RecyclerView?(View)browser:ReflectionHelpers.getField(browser,"grid")):ReflectionHelpers.getField(browser,"grid");
                 View button=activity.findViewById(R.id.btnView);
                 openViews(activity,section);
                 PopupWindow modes=latest();
@@ -50,17 +50,26 @@ public class CategoryViewTest {
                 ActivitySmokeTest.text(columns.getContentView(),"4 列").performClick();
                 assertFalse(modes.isShowing());
                 GalleryInteractionTest.layout(grid,320,700);
-                assertEquals(4,grid.getNumColumns());
+                assertEquals(4,columnCount(grid));
                 openViews(activity,section);
                 ActivitySmokeTest.text(latest().getContentView(),"大缩略图").performClick();
                 GalleryInteractionTest.layout(grid,320,700);
-                assertEquals(1,grid.getNumColumns());
+                assertEquals(1,columnCount(grid));
                 openViews(activity,section);
                 ActivitySmokeTest.text(latest().getContentView(),section==2?"增强列表视图":"列表视图").performClick();
                 GalleryInteractionTest.layout(grid,320,700);
-                assertEquals(1,grid.getNumColumns());
+                assertEquals(1,columnCount(grid));
             }
         }
+    }
+
+    private static int columnCount(View grid){
+        if(grid instanceof GridView)return ((GridView)grid).getNumColumns();
+        if(grid instanceof androidx.recyclerview.widget.RecyclerView){
+            androidx.recyclerview.widget.RecyclerView.LayoutManager lm=((androidx.recyclerview.widget.RecyclerView)grid).getLayoutManager();
+            if(lm instanceof androidx.recyclerview.widget.GridLayoutManager)return ((androidx.recyclerview.widget.GridLayoutManager)lm).getSpanCount();
+        }
+        throw new AssertionError("Unsupported grid view: "+grid);
     }
 
     @Test public void submenusPreferTheRightAndUseTheLeftWhenNeeded(){

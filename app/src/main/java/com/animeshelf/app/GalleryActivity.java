@@ -207,7 +207,77 @@ public class GalleryActivity extends BaseGalleryActivity {
             return;
         }
         if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0){grid.setPrefix(null);return;}
-        TaskUi.worker.execute(()->{try{List<Models.Album> children=db.getChildAlbums(id);CategoryOrder.albums(this,children);for(Models.Album child:children)child.coverUri=db.getAlbumCoverUri(child.id);runOnUiThread(()->{if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;long[] anchor=grid.scrollAnchor();if(albumSelection!=null)albumSelection.rows(children);grid.setPrefix(children.isEmpty()?null:new AlbumPrefix(this,grid,children,this::showChildren));grid.restoreAnchor(anchor);int count=pager==null?0:pager.total;empty.setVisibility(View.GONE);grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed()&&token==childrenGeneration)Ui.toast(this,SidecarManager.message(e));});}});
+        TaskUi.interactionWorker.execute(()->{
+            try{
+                List<Models.Album> children=db.getChildAlbumDefinitions(id);
+                CategoryOrder.albums(this,children);
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+                    applyChildAlbums(children);
+                    refreshChildAlbumsAsync(token,children);
+                });
+            }catch(Exception e){
+                runOnUiThread(()->{if(!isDestroyed()&&token==childrenGeneration)Ui.toast(this,SidecarManager.message(e));});
+            }
+        });
+    }
+
+    private void applyChildAlbums(List<Models.Album> children){
+        long[] anchor=grid.scrollAnchor();
+        if(albumSelection!=null)albumSelection.rows(children);
+        grid.setPrefix(children.isEmpty()?null:new AlbumPrefix(this,grid,children,this::showChildren));
+        grid.restoreAnchor(anchor);
+        int count=pager==null?0:pager.total;
+        empty.setVisibility(View.GONE);
+        grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);
+    }
+
+    private void refreshChildAlbumsAsync(int token,List<Models.Album> children){
+        if(children.isEmpty())return;
+        List<Models.Album> needsWork=new ArrayList<>();
+        for(int i=0;i<children.size();i++){
+            Models.Album child=children.get(i);
+            if((child.smart&&child.statsStale)||(child.coverUri==null&&(child.count>0||child.coverMediaId>0))){
+                needsWork.add(child);
+            }
+        }
+        if(needsWork.isEmpty())return;
+        TaskUi.albumReadWorker.execute(()->{
+            if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+            try{
+                java.util.Map<Long,Models.Album> sharedDefs=null;
+                boolean changed=false;
+                for(int i=0;i<needsWork.size();i++){
+                    if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+                    Models.Album child=needsWork.get(i);
+                    if(child.smart&&child.statsStale){
+                        if(sharedDefs==null)sharedDefs=AlbumRepository.buildDefinitionMap(db);
+                        AlbumRepository.RefreshResult res=AlbumRepository.refreshSmartAlbum(db,child,sharedDefs);
+                        if(child.count!=res.count||child.modified!=res.modified
+                                ||(res.coverComputed&&!java.util.Objects.equals(child.coverUri,res.coverUri))){
+                            changed=true;
+                        }
+                        child.count=res.count;
+                        child.modified=res.modified;
+                        if(res.coverComputed)child.coverUri=res.coverUri;
+                        child.statsStale=false;
+                    }else if(child.coverUri==null&&(child.count>0||child.coverMediaId>0)){
+                        String cover=db.getAlbumCoverUri(child);
+                        if(cover!=null&&!cover.equals(child.coverUri)){
+                            child.coverUri=cover;
+                            if(!child.smart)AlbumRepository.cacheOrdinaryCover(db,child,cover);
+                            changed=true;
+                        }
+                    }
+                }
+                if(!changed)return;
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+                    CategoryOrder.albums(this,children);
+                    applyChildAlbums(children);
+                });
+            }catch(Exception ignored){}
+        });
     }
 
     private void loadChildFolders(int token){

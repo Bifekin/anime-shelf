@@ -36,10 +36,10 @@ public class SmartRule {
         String[][] nums={{"rating","m.rating"},{"width","m.width"},{"height","m.height"},{"size","m.size"},
             {"dateAdded","m.date_added"},{"dateModified","m.date_modified"},{"dateTaken","m.date_taken"},{"duration","m.duration"},
             {"aspectRatio","(CAST(m.width AS REAL)/NULLIF(m.height,0))"},{"megapixels","(CAST(m.width AS REAL)*m.height/1000000.0)"},
-            {"tagCount","(SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id=m.id)"},{"iso","m.iso"},{"aperture","m.aperture"},
+            {"tagCount","m.tag_count"},{"iso","m.iso"},{"aperture","m.aperture"},
             {"exposure","m.exposure"},{"focalLength","m.focal_length"}};
         for(String[] x:nums)NUM.put(x[0],x[1]);
-        String[][] texts={{"extension","LOWER(m.extension)"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
+        String[][] texts={{"extension","m.extension"},{"name","m.name"},{"path","m.relative_path"},{"mime","m.mime"},{"cameraMake","m.camera_make"},
             {"cameraModel","m.camera_model"},{"lens","m.lens"}};
         for(String[] x:texts)TEXT.put(x[0],x[1]);
     }
@@ -121,8 +121,8 @@ public class SmartRule {
         String op=c.op,v=c.value==null?"":c.value.trim();
         if(Arrays.asList("between","in","notIn","isEmpty","isNotEmpty").contains(op))return null;
         double n;try{n=number(v);}catch(IllegalArgumentException e){return null;}
-        if(("eq".equals(op)||"lte".equals(op))&&n==0)return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
-        if((("gt".equals(op)||"neq".equals(op))&&n==0)||("gte".equals(op)&&n==1))return "EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+        if(("eq".equals(op)||"lte".equals(op))&&n==0)return "m.tag_count=0";
+        if((("gt".equals(op)||"neq".equals(op))&&n==0)||("gte".equals(op)&&n==1))return "m.tag_count>0";
         return null;
     }
     private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if(tagCountExistsSql(c)!=null)continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else if(c.field.startsWith("date")&&c.value!=null&&c.value.trim().matches("\\d{4}-\\d{2}-\\d{2}")&&("eq".equals(c.op)||"neq".equals(c.op)))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
@@ -255,9 +255,9 @@ public class SmartRule {
         if(SmartValues.isFolder(f)){Sql folders=SmartValues.folderSql(c,"notIn".equals(op));a.addAll(folders.args);return folders.where;}
         if(SmartTagRules.matches(c)){Sql tags=SmartTagRules.sql(c);a.addAll(tags.args);return tags.where;}
         if("tag".equals(f)||"tagId".equals(f)){
-            if("none".equals(op))return "NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)";
+            if("none".equals(op))return "m.tag_count=0";
             boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
-            if("tagId".equals(f)){a.add(v);return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)";}
+            if("tagId".equals(f)){a.add(v);return neg?"NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)":"m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";}
             if(Arrays.asList("contains","startsWith","endsWith","notContains","notStartsWith","notEndsWith").contains(op)){
                 String q=text("t.name",op.replace("notContains","contains").replace("notStartsWith","startsWith").replace("notEndsWith","endsWith"),v,a);
                 return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";
@@ -265,15 +265,17 @@ public class SmartRule {
             a.add(v);a.add(v);
             return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN (SELECT id FROM tags WHERE name=? UNION SELECT tag_id FROM tag_aliases WHERE alias=?))";
         }
-        if("albumId".equals(f)){a.add(v);return ("neq".equals(op)?"NOT ":"")+"EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";}
+        if("albumId".equals(f)){a.add(v);return "neq".equals(op)?"NOT EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)":"m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";}
         if("orientation".equals(f)){
             List<String> comparisons=new ArrayList<>();for(String direction:orientationValues(c))comparisons.add("m.width"+("portrait".equals(direction)?"<":"landscape".equals(direction)?">":"=")+"m.height");
             return (Arrays.asList("neq","notIn").contains(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND ("+String.join(" OR ",comparisons)+"))";
         }
         if(textField(f)){
             String column="fullPath".equals(f)?fullPathExpression():TEXT.get(f);
-            if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add("extension".equals(f)?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}return "COALESCE("+column+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
-            return text(column,op,"extension".equals(f)?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
+            boolean ext="extension".equals(f);
+            if(Arrays.asList("in","notIn").contains(op)){try{JSONArray values=new JSONArray(v);List<String> marks=new ArrayList<>();for(int n=0;n<values.length();n++){String item=values.getString(n);a.add(ext?item.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):item);marks.add("?");}if(ext&&"in".equals(op))return column+" IN ("+String.join(",",marks)+")";return "COALESCE("+column+",'')"+("notIn".equals(op)?" NOT IN (":" IN (")+String.join(",",marks)+")";}catch(Exception e){throw new IllegalArgumentException(e);}}
+            if(ext&&"eq".equals(op)){a.add(v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT));return column+"=?";}
+            return text(column,op,ext?v.replaceFirst("^\\.","").toLowerCase(Locale.ROOT):v,a);
         }
         if("hasGps".equals(f)){if("isEmpty".equals(op)||"isNotEmpty".equals(op))return "m.gps_present"+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");a.add("1".equals(v)||"true".equalsIgnoreCase(v)?"1":"0");return "m.gps_present"+("neq".equals(op)?"<>":"=")+"CAST(? AS INTEGER)";}
         if(Arrays.asList("favorite","video","offline").contains(f)){
