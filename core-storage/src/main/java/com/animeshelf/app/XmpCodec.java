@@ -194,6 +194,25 @@ public final class XmpCodec {
         return out;
     }
 
+    /**
+     * Returns true iff raw is a valid XMP containing no tags, rating == 0 (or absent),
+     * favorite == false (or absent), and no third-party/unknown XMP fields.
+     * Corrupt or unreadable XML returns false so it is never deleted automatically.
+     */
+    public static boolean isEmptyShell(byte[] raw) {
+        if (raw == null || raw.length == 0) return false;
+        try {
+            Data data = read(raw);
+            if (data.hasUnknownFields) return false;
+            if (!data.tags.isEmpty()) return false;
+            if (data.rating != null && data.rating != 0) return false;
+            if (Boolean.TRUE.equals(data.favorite)) return false;
+            return true;
+        } catch (Exception unreadableOrMalformed) {
+            return false;
+        }
+    }
+
     private static int favoriteNamespaceIndex(String ns) {
         if (FSTOP.equals(ns)) return 0;
         if (FSTOP_LEGACY_1.equals(ns)) return 1;

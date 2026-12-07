@@ -29,7 +29,7 @@ public class Feedback45RenderTest {
    f.c.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
    try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){draw(h.get(),theme+"-albums");}
    try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",5)).setup()){draw(h.get(),theme+"-ratings");}
-   try(ActivityController<FileJobsActivity> h=Robolectric.buildActivity(FileJobsActivity.class).setup()){FileJobsActivity a=h.get();draw(a,theme+"-file-tasks");a.selected=copy;a.render();draw(a,theme+"-task-details");a.incomplete=true;a.render();draw(a,theme+"-task-incomplete");}
+   try(ActivityController<FileJobsActivity> h=Robolectric.buildActivity(FileJobsActivity.class).setup()){FileJobsActivity a=h.get();draw(a,theme+"-file-tasks");a.selected=copy;a.render();draw(a,theme+"-task-details");a.itemFilter="failed";a.render();draw(a,theme+"-task-incomplete");}
   }
  }
  @Test public void renderVideoBeforePlaybackAndSmallControlsInBothOrientations()throws Exception{
