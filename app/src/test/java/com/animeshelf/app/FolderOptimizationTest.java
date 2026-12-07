@@ -105,19 +105,95 @@ public class FolderOptimizationTest {
     }
 
     @Test
+    public void upgradeFromV23ToV24AddsCoverMediaIdColumnsIdempotently() throws Exception {
+        db = AppDatabase.get(ctx);
+        long m1 = seedMedia("primary", "Pictures/UpgradeV24/", "u1.png", 1_000L);
+        long tag = db.createTag("升级标签");
+        db.addTagToMedia(m1, tag, "MANUAL", 1.0);
+        long album = db.createAlbum("升级相册", null, false, null);
+        db.addToAlbum(album, Collections.singletonList(m1));
+
+        SQLiteDatabase sql = db.getWritableDatabase();
+        sql.beginTransaction();
+        try {
+            sql.execSQL("DROP TABLE IF EXISTS folder_stats_cache");
+            sql.execSQL("CREATE TABLE folder_stats_cache("
+                    + "folder_path TEXT PRIMARY KEY,"
+                    + "volume TEXT NOT NULL,"
+                    + "direct_count INTEGER NOT NULL DEFAULT 0,"
+                    + "direct_modified INTEGER NOT NULL DEFAULT 0,"
+                    + "cover_uri TEXT,"
+                    + "library_rev INTEGER NOT NULL DEFAULT 0,"
+                    + "sort_key TEXT NOT NULL DEFAULT '')");
+            sql.execSQL("DROP TABLE IF EXISTS tag_stats_cache");
+            sql.execSQL("CREATE TABLE tag_stats_cache("
+                    + "tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,"
+                    + "media_count INTEGER NOT NULL DEFAULT 0,"
+                    + "cover_uri TEXT,"
+                    + "library_rev INTEGER NOT NULL DEFAULT 0,"
+                    + "sort_key TEXT NOT NULL DEFAULT '')");
+            sql.execSQL("DROP TABLE IF EXISTS album_stats_cache");
+            sql.execSQL("CREATE TABLE album_stats_cache("
+                    + "album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,"
+                    + "media_count INTEGER NOT NULL DEFAULT 0,"
+                    + "latest_modified INTEGER NOT NULL DEFAULT 0,"
+                    + "cover_uri TEXT,"
+                    + "cover_order TEXT NOT NULL DEFAULT '',"
+                    + "library_rev INTEGER NOT NULL DEFAULT 0,"
+                    + "rule_hash TEXT NOT NULL DEFAULT '',"
+                    + "computed_day INTEGER NOT NULL DEFAULT 0,"
+                    + "time_sensitive INTEGER NOT NULL DEFAULT 0,"
+                    + "updated_at INTEGER NOT NULL DEFAULT 0)");
+            sql.setVersion(23);
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+        db.close();
+        resetDbSingleton();
+
+        db = AppDatabase.get(ctx);
+        sql = db.getWritableDatabase();
+        assertEquals(AppDatabase.DB_VERSION, sql.getVersion());
+
+        for (String table : new String[]{"folder_stats_cache", "tag_stats_cache", "album_stats_cache"}) {
+            boolean found = false;
+            try (Cursor c = sql.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+                while (c.moveToNext()) {
+                    if ("cover_media_id".equalsIgnoreCase(c.getString(1))) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            assertTrue("cover_media_id must exist on " + table + " after v23->v24 upgrade", found);
+        }
+        try (Cursor fk = sql.rawQuery("PRAGMA foreign_key_check", null)) {
+            assertFalse("Foreign key check must pass after v23->v24 upgrade", fk.moveToFirst());
+        }
+
+        // Calling ensureCacheCoverColumns again must be idempotent
+        LibrarySchema.ensureCacheCoverColumns(sql);
+        List<Models.FolderNode> flat = FolderBrowser.flat(db.getFolderTreeDefinitions());
+        assertEquals(1, flat.size());
+        assertEquals("content://folder-opt/primary/Pictures/UpgradeV24/u1.png", flat.get(0).coverUri);
+        List<Models.Tag> tags = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals("content://folder-opt/primary/Pictures/UpgradeV24/u1.png", tags.get(0).coverUri);
+        List<Models.Album> albums = db.getAlbumDefinitions(true);
+        assertEquals("content://folder-opt/primary/Pictures/UpgradeV24/u1.png", albums.get(0).coverUri);
+    }
+
+    @Test
     public void folderStatsCacheStaysConsistentAcrossInsertMoveDeleteExcludeManualCoverAndSortChange() {
         db = AppDatabase.get(ctx);
         long oldPhoto = seedMedia("primary", "Pictures/Alpha/", "a_old.png", 1_000L);
         long newPhoto = seedMedia("primary", "Pictures/Alpha/", "z_new.png", 5_000L);
 
-        // Initial default sort (modified DESC): cover is z_new.png
+        // Cold read resolves MAX(media_id) cover immediately on first frame (z_new.png)
         List<Models.FolderNode> flat = FolderBrowser.flat(db.getFolderTreeDefinitions());
         assertEquals(1, flat.size());
         assertEquals(2, flat.get(0).directCount);
-        Map<String, String> initialCovers = CategoryCovers.resolveFolderCoversBatch(
-                ctx, db, flat, CategoryCovers.folderSortKey(ctx, db));
-        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png",
-                initialCovers.get(flat.get(0).path));
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png", flat.get(0).coverUri);
 
         // Flush cache and confirm warm cache hit preserves cover
         FolderStatsCache.flushPendingCacheWrites();
@@ -126,45 +202,65 @@ public class FolderOptimizationTest {
         assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png",
                 warm.nodes.get("primary|Pictures/Alpha").coverUri);
 
-        // Sort order change (modified ASC) invalidates automatic cover -> resolves to a_old.png
+        // Sort order change (modified ASC) preserves sticky default cover (z_new.png)
         ctx.getSharedPreferences("display", 0).edit()
                 .putString("sort", "modified")
                 .putBoolean("sortAscending", true)
                 .commit();
         FolderStatsCache.TreeResult ascTree = FolderStatsCache.readTree(ctx, db, false, true);
         Models.FolderNode ascNode = ascTree.nodes.get("primary|Pictures/Alpha");
-        assertNull("Auto cover from DESC sort must not leak into ASC sort", ascNode.coverUri);
-        Map<String, String> ascCovers = CategoryCovers.resolveFolderCoversBatch(
-                ctx, db, Collections.singletonList(ascNode), ascTree.sortKey);
-        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png",
-                ascCovers.get(ascNode.path));
+        assertTrue(ascTree.cacheHit);
+        assertEquals("Sticky default cover must survive sort change",
+                "content://folder-opt/primary/Pictures/Alpha/z_new.png", ascNode.coverUri);
 
-        // Manual cover survives sort order change
-        CategoryCovers.folder(db, "primary|Pictures/Alpha", newPhoto);
+        // Adding a newer photo to the same folder keeps the sticky default cover stable
+        long newestPhoto = seedMedia("primary", "Pictures/Alpha/", "zz_newest.png", 9_000L);
+        FolderStatsCache.TreeResult afterInsert = FolderStatsCache.readTree(ctx, db, false, true);
+        assertEquals(3, afterInsert.nodes.get("primary|Pictures/Alpha").directCount);
+        assertEquals("Sticky default cover must survive new media insertion",
+                "content://folder-opt/primary/Pictures/Alpha/z_new.png",
+                afterInsert.nodes.get("primary|Pictures/Alpha").coverUri);
+        FolderStatsCache.flushPendingCacheWrites();
+
+        // Manual cover overrides sticky cover and survives sort order change
+        CategoryCovers.folder(db, "primary|Pictures/Alpha", oldPhoto);
         FolderStatsCache.flushPendingCacheWrites();
         ctx.getSharedPreferences("display", 0).edit()
                 .putBoolean("sortAscending", false)
                 .commit();
         FolderStatsCache.TreeResult manualTree = FolderStatsCache.readTree(ctx, db, false, true);
-        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png",
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png",
                 manualTree.nodes.get("primary|Pictures/Alpha").coverUri);
 
-        // Reset manual cover -> clears cached cover cleanly
+        // Reset manual cover -> clears sticky cache and next read immediately falls back to MAX(media_id) (zz_newest.png)
         CategoryCovers.folder(db, "primary|Pictures/Alpha", 0L);
         FolderStatsCache.flushPendingCacheWrites();
         FolderStatsCache.TreeResult resetTree = FolderStatsCache.readTree(ctx, db, false, true);
-        assertNull(resetTree.nodes.get("primary|Pictures/Alpha").coverUri);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/zz_newest.png",
+                resetTree.nodes.get("primary|Pictures/Alpha").coverUri);
+        FolderStatsCache.flushPendingCacheWrites();
 
-        // Move one photo to Pictures/Beta -> Alpha drops to 1, Beta appears with 1
+        // Move newestPhoto to Pictures/Beta -> Alpha falls back to next surviving MAX(id) (z_new.png), Beta gets zz_newest.png
         ContentValues move = new ContentValues();
         move.put("folder_key", "Pictures/Beta");
         move.put("relative_path", "Pictures/Beta/");
-        db.getWritableDatabase().update("media", move, "id=?", new String[]{Long.toString(newPhoto)});
+        db.getWritableDatabase().update("media", move, "id=?", new String[]{Long.toString(newestPhoto)});
         FolderStatsCache.TreeResult moved = FolderStatsCache.readTree(ctx, db, false, true);
-        assertEquals(1, moved.nodes.get("primary|Pictures/Alpha").directCount);
+        assertEquals(2, moved.nodes.get("primary|Pictures/Alpha").directCount);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/z_new.png",
+                moved.nodes.get("primary|Pictures/Alpha").coverUri);
         assertEquals(1, moved.nodes.get("primary|Pictures/Beta").directCount);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/zz_newest.png",
+                moved.nodes.get("primary|Pictures/Beta").coverUri);
+        FolderStatsCache.flushPendingCacheWrites();
 
-        // Soft-delete oldPhoto -> Alpha disappears from live folders; restore brings it back
+        // Soft-delete z_new.png -> Alpha falls back to a_old.png; soft-delete a_old.png -> Alpha disappears
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{newPhoto});
+        FolderStatsCache.TreeResult afterDeleteOne = FolderStatsCache.readTree(ctx, db, false, true);
+        assertEquals(1, afterDeleteOne.nodes.get("primary|Pictures/Alpha").directCount);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png",
+                afterDeleteOne.nodes.get("primary|Pictures/Alpha").coverUri);
+
         db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{oldPhoto});
         FolderStatsCache.TreeResult trashed = FolderStatsCache.readTree(ctx, db, false, true);
         assertNull(trashed.nodes.get("primary|Pictures/Alpha"));
@@ -173,9 +269,11 @@ public class FolderOptimizationTest {
         db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?", new Object[]{oldPhoto});
         FolderStatsCache.TreeResult restored = FolderStatsCache.readTree(ctx, db, false, true);
         assertEquals(1, restored.nodes.get("primary|Pictures/Alpha").directCount);
+        assertEquals("content://folder-opt/primary/Pictures/Alpha/a_old.png",
+                restored.nodes.get("primary|Pictures/Alpha").coverUri);
 
-        // Exclude newPhoto -> Beta disappears
-        db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id=?", new Object[]{newPhoto});
+        // Exclude newestPhoto -> Beta disappears
+        db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id=?", new Object[]{newestPhoto});
         FolderStatsCache.TreeResult excluded = FolderStatsCache.readTree(ctx, db, false, true);
         assertNull(excluded.nodes.get("primary|Pictures/Beta"));
     }
@@ -237,8 +335,14 @@ public class FolderOptimizationTest {
         assertNotNull(direct);
         assertEquals(0, container.directCount);
         assertEquals(2, container.totalCount);
+        // First-frame child definitions already carry inherited / direct covers immediately
+        assertEquals("content://folder-opt/primary/Pictures/Container/Deep/Leaf/leaf_new.png",
+                container.coverUri);
+        assertEquals("content://folder-opt/primary/Pictures/Direct/direct.png", direct.coverUri);
 
-        // Scoped batch cover resolution resolves both direct folder and pure container parent's leaf cover
+        // Clear coverUri to verify scoped batch cover resolution resolves both without mutating caller nodes
+        container.coverUri = null;
+        direct.coverUri = null;
         Map<String, String> resolved = CategoryCovers.resolveFolderCoversBatch(
                 ctx, db, children, CategoryCovers.folderSortKey(ctx, db));
         assertEquals("content://folder-opt/primary/Pictures/Container/Deep/Leaf/leaf_new.png",

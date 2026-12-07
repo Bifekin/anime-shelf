@@ -16,7 +16,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 23;
+    static final int DB_VERSION = 24;
     private volatile boolean openedOnce;
     private static AppDatabase INSTANCE;
     private final Context context;
@@ -60,6 +60,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     public void close() {
         TagCatalog.flushPendingCacheWrites();
         FolderStatsCache.flushPendingCacheWrites();
+        AlbumRepository.flushPendingCacheWrites();
         synchronized (this) {
             openedOnce = false;
             TagSearchIndex.invalidate();
@@ -82,6 +83,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         super.onOpen(db);
         if(!db.isReadOnly() && !openedOnce){
             openedOnce=true;
+            LibrarySchema.ensureCacheCoverColumns(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
@@ -222,6 +224,9 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.install(db);
         }
         if(oldVersion<23){
+            LibrarySchema.install(db);
+        }
+        if(oldVersion<24){
             LibrarySchema.install(db);
         }
     }
@@ -652,11 +657,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     String getAlbumCoverUri(Models.Album album) {
-        try(Cursor selected=getReadableDatabase().rawQuery("SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id WHERE a.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0",new String[]{""+album.id})){
-            if(selected.moveToFirst())return selected.getString(0);
-        }
-        LibraryQuery q=new LibraryQuery();q.mode=album.smart?"smart":"album";q.id=album.id;
-        return CategoryCovers.first(context,this,q);
+        return AlbumRepository.resolveAlbumCoverUri(this, album);
     }
 
     private int countSmart(SmartRule rule) {

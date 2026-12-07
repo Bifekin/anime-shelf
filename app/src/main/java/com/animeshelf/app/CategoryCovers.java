@@ -3,18 +3,30 @@ package com.animeshelf.app;
 import android.app.*;
 import android.content.ContentValues;
 import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
 /** Cover references are library data; changing them never writes or copies image files. */
 final class CategoryCovers {
     static final int COVER_BATCH_SIZE = 16;
-    private static final int WINDOW_SQL_CHUNK = 64;
+    private static final int BATCH_SQL_CHUNK = 64;
+    private static final String RATING_COVER_PREFIX = "ratingCover:";
+    private static final String RATING_DEFAULT_COVER_PREFIX = "ratingDefaultCover:";
+
+    static final class RatingStat {
+        final int rating;
+        final int count;
+        final String coverUri;
+
+        RatingStat(int rating, int count, String coverUri) {
+            this.rating = rating;
+            this.count = count;
+            this.coverUri = coverUri;
+        }
+    }
 
     static String folderSortKey(android.content.Context context, AppDatabase db) {
-        LibraryQuery sample = new LibraryQuery();
-        DisplayOptions.apply(context, sample);
-        return sample.sort + ":" + (sample.isAscending() ? "1" : "0")
-                + ("name".equals(sample.sort) ? ":" + sample.grouping + ":" + sample.namePrefixChars : "");
+        return FolderStatsCache.STICKY_SORT_KEY;
     }
 
     static String first(android.content.Context context,AppDatabase db,LibraryQuery q){
@@ -30,10 +42,10 @@ final class CategoryCovers {
     static boolean available(AppDatabase db,long media){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media})){return c.moveToFirst();}}
     static void folder(AppDatabase db,String key,long media){
         if(key==null||!key.contains("|"))throw new IllegalArgumentException("文件夹位置无效");
-        android.database.sqlite.SQLiteDatabase wdb=db.getWritableDatabase();
+        SQLiteDatabase wdb=db.getWritableDatabase();
         if(media==0){
             wdb.delete("folder_covers","folder=?",new String[]{key});
-            FolderStatsCache.onManualCoverChanged(db,key,null);
+            FolderStatsCache.onManualCoverChanged(db,key,0L,null);
             LibrarySchema.bumpLibraryRevision(wdb);
             return;
         }
@@ -44,14 +56,23 @@ final class CategoryCovers {
             coverUri=c.getString(0);
         }
         ContentValues values=new ContentValues();values.put("folder",key);values.put("media_id",media);
-        wdb.insertWithOnConflict("folder_covers",null,values,android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
-        FolderStatsCache.onManualCoverChanged(db,key,coverUri);
+        wdb.insertWithOnConflict("folder_covers",null,values,SQLiteDatabase.CONFLICT_REPLACE);
+        FolderStatsCache.onManualCoverChanged(db,key,media,coverUri);
         LibrarySchema.bumpLibraryRevision(wdb);
     }
     static void album(AppDatabase db,long album,long media){
         if(db.getAlbum(album)==null)throw new IllegalArgumentException("相册已不存在");
         if(media!=0&&!available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");
-        ContentValues v=new ContentValues();v.put("cover_media_id",media);db.getWritableDatabase().update("albums",v,"id=?",new String[]{""+album});
+        SQLiteDatabase wdb=db.getWritableDatabase();
+        ContentValues v=new ContentValues();v.put("cover_media_id",media);
+        wdb.update("albums",v,"id=?",new String[]{""+album});
+        if(media==0){
+            wdb.execSQL("UPDATE album_stats_cache SET cover_media_id=0,cover_uri=NULL,cover_order='' WHERE album_id=?",
+                    new Object[]{album});
+        }else{
+            wdb.execSQL("UPDATE album_stats_cache SET cover_media_id=?,cover_uri=(SELECT uri FROM media WHERE id=?),cover_order=? WHERE album_id=?",
+                    new Object[]{media,media,AlbumRepository.STICKY_COVER_ORDER,album});
+        }
     }
     static void applyFolders(AppDatabase db,Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;
@@ -62,44 +83,36 @@ final class CategoryCovers {
         String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){while(c.moveToNext()){
             String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
-            if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
+            if(FolderStatsCache.matchesFolderRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
         }}
     }
     private static void applyFoldersScoped(AppDatabase db,Map<String,Models.FolderNode> nodes){
-        Map<String,String> manual=readManualFolderCoversScoped(db,nodes.keySet());
-        for(Map.Entry<String,String> entry:manual.entrySet()){
+        Map<String,FolderStatsCache.ValidCover> manual=readManualFolderCoversScoped(db,nodes.keySet());
+        for(Map.Entry<String,FolderStatsCache.ValidCover> entry:manual.entrySet()){
             Models.FolderNode node=nodes.get(entry.getKey());
-            if(node!=null)node.coverUri=entry.getValue();
+            if(node!=null)node.coverUri=entry.getValue().uri;
         }
     }
-    private static Map<String,String> readManualFolderCoversScoped(AppDatabase db,Collection<String> folderKeys){
-        Map<String,String> manual=new LinkedHashMap<>();
+    private static Map<String,FolderStatsCache.ValidCover> readManualFolderCoversScoped(AppDatabase db,Collection<String> folderKeys){
+        Map<String,FolderStatsCache.ValidCover> manual=new LinkedHashMap<>();
         if(folderKeys==null||folderKeys.isEmpty())return manual;
         List<String> keys=new ArrayList<>(folderKeys);
         for(int start=0;start<keys.size();start+=200){
             List<String> chunk=keys.subList(start,Math.min(start+200,keys.size()));
-            String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
+            String sql="SELECT c.folder,m.id,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
                     +" WHERE c.folder IN ("+BulkMetadataEdit.marks(chunk.size())+")"
                     +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
             try(Cursor c=db.getReadableDatabase().rawQuery(sql,chunk.toArray(new String[0]))){
                 while(c.moveToNext()){
                     String key=c.getString(0);
-                    if(matchesFolderCoverRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4))){
-                        String uri=c.getString(1);
-                        if(uri!=null)manual.put(key,uri);
+                    String uri=c.getString(2);
+                    if(uri!=null&&FolderStatsCache.matchesFolderRow(key,c.getString(3),c.getString(4),c.isNull(5)?null:c.getString(5))){
+                        manual.put(key,new FolderStatsCache.ValidCover(c.getLong(1),uri));
                     }
                 }
             }
         }
         return manual;
-    }
-    private static boolean matchesFolderCoverRow(String key,String volume,String folderKey,String relativePath){
-        int split=key.indexOf('|');
-        if(split<0)return false;
-        String path=key.substring(split+1);
-        return key.substring(0,split).equalsIgnoreCase(volume)
-                &&(path.isEmpty()?(relativePath==null||relativePath.isEmpty())
-                :(path.equals(folderKey)&&relativePath!=null&&!relativePath.isEmpty()));
     }
 
     static String scopedBatchWindowSql(String order,int folderKeyCount){
@@ -139,11 +152,9 @@ final class CategoryCovers {
             boolean inheritPureParents){
         if(targets==null||targets.isEmpty())return Collections.emptyMap();
 
-        android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
+        SQLiteDatabase sql=db.getReadableDatabase();
         long revBefore=LibrarySchema.readLibraryRevision(sql);
-        LibraryQuery sample=new LibraryQuery();
-        DisplayOptions.apply(context,sample);
-        String effectiveSortKey=(sortKey!=null&&!sortKey.isEmpty())?sortKey:folderSortKey(context,db);
+        String effectiveSortKey=FolderStatsCache.STICKY_SORT_KEY;
 
         Map<String,Models.FolderNode> workByPath=new LinkedHashMap<>();
         Map<String,List<Models.FolderNode>> pureParentsByLeaf=new HashMap<>();
@@ -173,13 +184,30 @@ final class CategoryCovers {
             return resolvedForCallers;
         }
 
-        // 1. Batch manual overrides in folder_covers (never mutate caller-owned FolderNode instances)
-        Map<String,String> resolvedByPath=readManualFolderCoversScoped(db,workByPath.keySet());
-        Set<String> manualPaths=new HashSet<>(resolvedByPath.keySet());
+        // 1. Batch manual overrides in folder_covers
+        Map<String,FolderStatsCache.ValidCover> manualMap=readManualFolderCoversScoped(db,workByPath.keySet());
+        Map<String,String> resolvedByPath=new LinkedHashMap<>();
+        Map<String,Long> resolvedIdsByPath=new LinkedHashMap<>();
+        Set<String> manualPaths=new HashSet<>(manualMap.keySet());
+        for(Map.Entry<String,FolderStatsCache.ValidCover> entry:manualMap.entrySet()){
+            resolvedByPath.put(entry.getKey(),entry.getValue().uri);
+            resolvedIdsByPath.put(entry.getKey(),entry.getValue().mediaId);
+        }
 
-        // 2. Partition remaining unresolved folders by volume for scoped idx_media_folder_lookup queries
-        boolean standardOrder=!"custom".equals(sample.sort)&&!"manual".equals(sample.sort);
-        boolean useWindow=standardOrder&&TagCatalog.supportsWindowFunctions(sql);
+        // 2. Surviving sticky covers in folder_stats_cache
+        List<String> unresolvedPaths=new ArrayList<>();
+        for(String path:workByPath.keySet()){
+            if(!resolvedByPath.containsKey(path))unresolvedPaths.add(path);
+        }
+        if(!unresolvedPaths.isEmpty()){
+            Map<String,FolderStatsCache.ValidCover> stickyMap=FolderStatsCache.readSurvivingStickyCoversForKeys(sql,unresolvedPaths);
+            for(Map.Entry<String,FolderStatsCache.ValidCover> entry:stickyMap.entrySet()){
+                resolvedByPath.putIfAbsent(entry.getKey(),entry.getValue().uri);
+                resolvedIdsByPath.putIfAbsent(entry.getKey(),entry.getValue().mediaId);
+            }
+        }
+
+        // 3. Fallback: GROUP BY LOWER(volume), folder_key using MAX(id) (no ROW_NUMBER() window sort)
         Map<String,Map<String,List<Models.FolderNode>>> byVolume=new LinkedHashMap<>();
         List<Models.FolderNode> fallback=new ArrayList<>();
         for(Models.FolderNode node:workByPath.values()){
@@ -187,35 +215,44 @@ final class CategoryCovers {
             int split=node.path.indexOf('|');
             String volume=node.path.substring(0,split);
             String folderKey=node.path.substring(split+1);
-            if(!standardOrder||folderKey.isEmpty()||node.directCount<=0){
+            if(folderKey.isEmpty()||node.directCount<=0){
                 fallback.add(node);
-            }else if(useWindow){
+            }else{
                 byVolume.computeIfAbsent(volume.toLowerCase(Locale.ROOT),k->new LinkedHashMap<>())
                         .computeIfAbsent(folderKey,k->new ArrayList<>()).add(node);
-            }else{
-                fallback.add(node);
             }
         }
 
-        String order=sample.order();
         for(Map.Entry<String,Map<String,List<Models.FolderNode>>> volEntry:byVolume.entrySet()){
             String volumeLower=volEntry.getKey();
             Map<String,List<Models.FolderNode>> folderMap=volEntry.getValue();
             List<String> keys=new ArrayList<>(folderMap.keySet());
-            for(int start=0;start<keys.size();start+=WINDOW_SQL_CHUNK){
-                List<String> chunk=keys.subList(start,Math.min(start+WINDOW_SQL_CHUNK,keys.size()));
+            for(int start=0;start<keys.size();start+=BATCH_SQL_CHUNK){
+                List<String> chunk=keys.subList(start,Math.min(start+BATCH_SQL_CHUNK,keys.size()));
                 String[] args=new String[chunk.size()+1];
                 args[0]=volumeLower;
                 for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
-                try(Cursor c=sql.rawQuery(scopedBatchWindowSql(order,chunk.size()),args)){
+                String batchSql="SELECT agg.fk,agg.latest_id,ml.uri FROM ("
+                        +"SELECT m.folder_key AS fk,MAX(m.id) AS latest_id "
+                        +"FROM media m INDEXED BY idx_media_folder_lookup "
+                        +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                        +"AND m.volume=? COLLATE NOCASE "
+                        +"AND m.folder_key IN ("+BulkMetadataEdit.marks(chunk.size())+") "
+                        +"AND COALESCE(m.relative_path,'')<>'' "
+                        +"GROUP BY LOWER(m.volume),m.folder_key"
+                        +") agg JOIN media ml ON ml.id=agg.latest_id";
+                try(Cursor c=sql.rawQuery(batchSql,args)){
                     while(c.moveToNext()){
-                        String fk=c.isNull(1)?"":c.getString(1);
+                        String fk=c.isNull(0)?"":c.getString(0);
+                        long mediaId=c.getLong(1);
                         String uri=c.getString(2);
-                        if(uri==null)continue;
+                        if(uri==null||uri.isEmpty())continue;
                         List<Models.FolderNode> matched=folderMap.get(fk);
                         if(matched!=null){
                             for(int j=0;j<matched.size();j++){
-                                resolvedByPath.putIfAbsent(matched.get(j).path,uri);
+                                String p=matched.get(j).path;
+                                resolvedByPath.putIfAbsent(p,uri);
+                                resolvedIdsByPath.putIfAbsent(p,mediaId);
                             }
                         }
                     }
@@ -228,31 +265,56 @@ final class CategoryCovers {
             }
         }
 
-        String singleSql=standardOrder?scopedSingleFolderSql(order):null;
         for(int i=0,n=fallback.size();i<n;i++){
             Models.FolderNode node=fallback.get(i);
             if(resolvedByPath.containsKey(node.path))continue;
             int split=node.path.indexOf('|');
             String volume=split>0?node.path.substring(0,split):"";
             String folderKey=split>0?node.path.substring(split+1):"";
+            long mediaId=0L;
             String uri=null;
-            if(singleSql!=null&&!folderKey.isEmpty()&&node.directCount>0){
-                try(Cursor c=sql.rawQuery(singleSql,new String[]{volume,folderKey})){
-                    if(c.moveToFirst())uri=c.getString(0);
+            if(folderKey.isEmpty()){
+                if(node.directCount>0){
+                    try(Cursor c=sql.rawQuery(
+                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                                    +" AND m.volume=? COLLATE NOCASE AND COALESCE(m.relative_path,'')=''"
+                                    +" ORDER BY m.id DESC LIMIT 1",
+                            new String[]{volume})){
+                        if(c.moveToFirst()){mediaId=c.getLong(0);uri=c.getString(1);}
+                    }catch(Exception ignored){}
+                }
+                if(uri==null&&node.path.endsWith("|")){
+                    try(Cursor c=sql.rawQuery(
+                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                                    +" AND m.volume=? COLLATE NOCASE ORDER BY m.id DESC LIMIT 1",
+                            new String[]{volume})){
+                        if(c.moveToFirst()){mediaId=c.getLong(0);uri=c.getString(1);}
+                    }catch(Exception ignored){}
+                }
+            }else if(node.directCount>0){
+                try(Cursor c=sql.rawQuery(
+                        "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                                +" AND m.volume=? COLLATE NOCASE AND m.folder_key=? AND COALESCE(m.relative_path,'')<>''"
+                                +" ORDER BY m.id DESC LIMIT 1",
+                        new String[]{volume,folderKey})){
+                    if(c.moveToFirst()){mediaId=c.getLong(0);uri=c.getString(1);}
                 }catch(Exception ignored){}
             }
-            if(uri==null&&(node.directCount>0||node.path.endsWith("|"))){
-                uri=first(context,db,folderMedia(node.path));
+            if(uri!=null&&!uri.isEmpty()){
+                resolvedByPath.put(node.path,uri);
+                resolvedIdsByPath.put(node.path,mediaId);
             }
-            if(uri!=null)resolvedByPath.put(node.path,uri);
         }
 
         Map<String,String> leafCoversToCache=new HashMap<>();
+        Map<String,Long> leafIdsToCache=new HashMap<>();
         for(Models.FolderNode node:workByPath.values()){
             String uri=resolvedByPath.get(node.path);
             if(uri==null)continue;
             if(!manualPaths.contains(node.path)){
                 leafCoversToCache.put(node.path,uri);
+                Long cid=resolvedIdsByPath.get(node.path);
+                if(cid!=null&&cid>0L)leafIdsToCache.put(node.path,cid);
             }
             List<Models.FolderNode> parents=pureParentsByLeaf.get(node.path);
             if(parents!=null){
@@ -273,14 +335,14 @@ final class CategoryCovers {
         }
 
         if(!leafCoversToCache.isEmpty()&&revBefore>=0){
-            FolderStatsCache.recordResolvedCovers(db,leafCoversToCache,effectiveSortKey,revBefore);
+            FolderStatsCache.recordResolvedCovers(db,leafCoversToCache,leafIdsToCache,effectiveSortKey,revBefore);
         }
         return resolvedForCallers;
     }
 
     static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;
-        Map<String,String> resolved=resolveFolderCoversBatch(context,db,new ArrayList<>(nodes.values()),folderSortKey(context,db),false);
+        Map<String,String> resolved=resolveFolderCoversBatch(context,db,new ArrayList<>(nodes.values()),FolderStatsCache.STICKY_SORT_KEY,false);
         for(Map.Entry<String,String> entry:resolved.entrySet()){
             Models.FolderNode node=nodes.get(entry.getKey());
             if(node!=null&&node.coverUri==null)node.coverUri=entry.getValue();
@@ -294,14 +356,155 @@ final class CategoryCovers {
         menu(a,tag.name,q,id->TagCatalog.cover(AppDatabase.get(a),tag.id,id),done);
     }
     interface Save {void set(long id);}
-    static void rating(AppDatabase db,int bucket,long media){if(bucket<0||bucket>5)throw new IllegalArgumentException("评级无效");if(media==0){db.getWritableDatabase().delete("library_settings","key=?",new String[]{"ratingCover:"+bucket});return;}try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND rating=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media,""+bucket})){if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前评级中的可用图片");}db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{"ratingCover:"+bucket,""+media});}
+    static void rating(AppDatabase db,int bucket,long media){
+        if(bucket<0||bucket>5)throw new IllegalArgumentException("评级无效");
+        SQLiteDatabase wdb=db.getWritableDatabase();
+        if(media==0){
+            wdb.delete("library_settings","key IN (?,?)",
+                    new String[]{RATING_COVER_PREFIX+bucket,RATING_DEFAULT_COVER_PREFIX+bucket});
+            return;
+        }
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT 1 FROM media WHERE id=? AND rating=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",
+                new String[]{""+media,""+bucket})){
+            if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前评级中的可用图片");
+        }
+        wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                new Object[]{RATING_COVER_PREFIX+bucket,""+media});
+    }
+
+    static List<RatingStat> loadRatingStats(AppDatabase db){
+        SQLiteDatabase sql=db.getReadableDatabase();
+        int[] counts=new int[6];
+        long[] latestIds=new long[6];
+        try(Cursor c=sql.rawQuery(
+                "SELECT rating,COUNT(*) AS cnt,MAX(id) AS latest_id FROM media"
+                        +" WHERE deleted=0 AND excluded=0 AND offline=0 AND rating BETWEEN 0 AND 5"
+                        +" GROUP BY rating",null)){
+            while(c.moveToNext()){
+                int r=c.getInt(0);
+                if(r>=0&&r<=5){
+                    counts[r]=c.getInt(1);
+                    latestIds[r]=c.getLong(2);
+                }
+            }
+        }
+        String[] manualUris=new String[6];
+        String[] stickyUris=new String[6];
+        try(Cursor c=sql.rawQuery(
+                "SELECT s.key,m.uri,m.rating,m.is_video FROM library_settings s"
+                        +" JOIN media m ON CAST(s.value AS INTEGER)=m.id"
+                        +" WHERE (s.key LIKE 'ratingCover:%' OR s.key LIKE 'ratingDefaultCover:%')"
+                        +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0",null)){
+            while(c.moveToNext()){
+                String key=c.getString(0);
+                String uri=c.getString(1);
+                int mediaRating=c.getInt(2);
+                boolean isVideo=c.getInt(3)!=0;
+                if(uri==null||uri.isEmpty())continue;
+                if(key.startsWith(RATING_COVER_PREFIX)){
+                    int bucket=parseBucket(key.substring(RATING_COVER_PREFIX.length()));
+                    if(bucket>=0&&bucket==mediaRating&&!isVideo)manualUris[bucket]=uri;
+                }else if(key.startsWith(RATING_DEFAULT_COVER_PREFIX)){
+                    int bucket=parseBucket(key.substring(RATING_DEFAULT_COVER_PREFIX.length()));
+                    if(bucket>=0&&bucket==mediaRating)stickyUris[bucket]=uri;
+                }
+            }
+        }
+        List<Long> needLatestIds=new ArrayList<>(6);
+        for(int b=0;b<6;b++){
+            if(counts[b]>0&&manualUris[b]==null&&stickyUris[b]==null&&latestIds[b]>0L){
+                needLatestIds.add(latestIds[b]);
+            }
+        }
+        Map<Long,String> latestUriById=new HashMap<>(needLatestIds.size()*2+2);
+        if(!needLatestIds.isEmpty()){
+            String[] args=new String[needLatestIds.size()];
+            for(int i=0;i<needLatestIds.size();i++)args[i]=Long.toString(needLatestIds.get(i));
+            try(Cursor c=sql.rawQuery(
+                    "SELECT id,uri FROM media WHERE id IN ("+BulkMetadataEdit.marks(needLatestIds.size())+")",args)){
+                while(c.moveToNext()){
+                    String uri=c.getString(1);
+                    if(uri!=null&&!uri.isEmpty())latestUriById.put(c.getLong(0),uri);
+                }
+            }
+        }
+        Map<Integer,Long> toPersistSticky=new LinkedHashMap<>();
+        List<RatingStat> out=new ArrayList<>(6);
+        for(int b=0;b<6;b++){
+            String cover=null;
+            if(counts[b]>0){
+                if(manualUris[b]!=null){
+                    cover=manualUris[b];
+                }else if(stickyUris[b]!=null){
+                    cover=stickyUris[b];
+                }else if(latestIds[b]>0L){
+                    cover=latestUriById.get(latestIds[b]);
+                    if(cover!=null)toPersistSticky.put(b,latestIds[b]);
+                }
+            }
+            out.add(new RatingStat(b,counts[b],cover));
+        }
+        if(!toPersistSticky.isEmpty()){
+            try{
+                SQLiteDatabase wdb=db.getWritableDatabase();
+                if(!wdb.isReadOnly()){
+                    wdb.beginTransactionNonExclusive();
+                    try{
+                        for(Map.Entry<Integer,Long> entry:toPersistSticky.entrySet()){
+                            wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                                    new Object[]{RATING_DEFAULT_COVER_PREFIX+entry.getKey(),Long.toString(entry.getValue())});
+                        }
+                        wdb.setTransactionSuccessful();
+                    }finally{wdb.endTransaction();}
+                }
+            }catch(Exception ignored){}
+        }
+        return out;
+    }
+
+    private static int parseBucket(String s){
+        try{
+            int v=Integer.parseInt(s);
+            return (v>=0&&v<=5)?v:-1;
+        }catch(NumberFormatException ignored){return -1;}
+    }
+
     static String ratingCover(AppDatabase db,int bucket){
-        try(Cursor pinned=db.getReadableDatabase().rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
+        if(bucket<0||bucket>5)return null;
+        SQLiteDatabase sql=db.getReadableDatabase();
+        try(Cursor pinned=sql.rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
                 +"ON CAST(s.value AS INTEGER)=m.id WHERE s.key=? AND m.rating=? AND m.deleted=0 "
-                +"AND m.offline=0 AND m.excluded=0 AND m.is_video=0",new String[]{"ratingCover:"+bucket,""+bucket})){
+                +"AND m.offline=0 AND m.excluded=0 AND m.is_video=0",
+                new String[]{RATING_COVER_PREFIX+bucket,""+bucket})){
             if(pinned.moveToFirst())return pinned.getString(0);
         }
-        return db.firstCover(RatingBrowser.query(bucket));
+        try(Cursor sticky=sql.rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
+                +"ON CAST(s.value AS INTEGER)=m.id WHERE s.key=? AND m.rating=? AND m.deleted=0 "
+                +"AND m.offline=0 AND m.excluded=0",
+                new String[]{RATING_DEFAULT_COVER_PREFIX+bucket,""+bucket})){
+            if(sticky.moveToFirst())return sticky.getString(0);
+        }
+        long latestId=0L;
+        String latestUri=null;
+        try(Cursor latest=sql.rawQuery(
+                "SELECT id,uri FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND rating=? ORDER BY id DESC LIMIT 1",
+                new String[]{""+bucket})){
+            if(latest.moveToFirst()){
+                latestId=latest.getLong(0);
+                latestUri=latest.getString(1);
+            }
+        }
+        if(latestId>0L&&latestUri!=null&&!latestUri.isEmpty()){
+            try{
+                SQLiteDatabase wdb=db.getWritableDatabase();
+                if(!wdb.isReadOnly()){
+                    wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                            new Object[]{RATING_DEFAULT_COVER_PREFIX+bucket,Long.toString(latestId)});
+                }
+            }catch(Exception ignored){}
+        }
+        return latestUri;
     }
     static String currentAction(LibraryQuery q){
         if(q==null||(!q.categoryCover&&!"folder".equals(q.mode))||"pending".equals(q.filter)||"trash".equals(q.filter)||"offline".equals(q.filter))return null;

@@ -142,7 +142,7 @@ public class TagBrowserUiTest {
             TagBrowser browser=(TagBrowser)field(host.get(),"tagBrowser");
             assertEquals(3001,browser.adapter.getCount());
             Models.Tag rare=browser.catalog.stream().filter(tag->tag.id==1842).findFirst().orElseThrow();
-            assertNull(rare.coverUri);
+            assertEquals("content://large-tags/1159",rare.coverUri);
             TagAdapter.Holder firstHolder=browser.adapter.onCreateViewHolder(browser.grid,CategoryView.GRID);
             browser.adapter.onBindViewHolder(firstHolder,0);
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();

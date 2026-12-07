@@ -44,7 +44,7 @@ public class AlbumBrowserUiTest {
             AlbumBrowser browser=browser(activity);
             java.util.List<Models.Album> catalog=org.robolectric.util.ReflectionHelpers.getField(browser,"catalog");
             Models.Album nested=catalog.stream().filter(album->album.id==child).findFirst().orElseThrow();
-            assertNull(nested.coverUri);
+            assertEquals(item.uri,nested.coverUri);
 
             browser.header.input.setText("角色");
             assertEquals(1,browser.adapter.getCount());

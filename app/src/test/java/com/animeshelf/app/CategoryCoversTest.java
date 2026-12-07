@@ -72,9 +72,16 @@ public class CategoryCoversTest {
         Map<Long,String> covers=new HashMap<>();
         for(Models.Tag tag:TagCatalog.load(db,TagGroups.ALL,"","name",true,false))covers.put(tag.id,tag.coverUri);
         assertEquals(b.uri,covers.get(custom));
-        assertEquals(a.uri,covers.get(fallback));
-        scope.id=fallback;
-        assertEquals(db.firstCover(scope),covers.get(fallback));
+        assertEquals(b.uri,covers.get(fallback));
+        // Persist sticky covers via readCatalog, then add newer media & change sort -> TagCatalog.load keeps sticky cover
+        TagCatalog.readCatalog(db,TagGroups.ALL,false);
+        TagCatalog.flushPendingCacheWrites();
+        Models.MediaItem c=image("c.jpg","Pictures/Test");
+        db.addTagToMedia(c.id,fallback,"MANUAL",1);
+        context.getSharedPreferences("display",0).edit().putString("sort","name").putBoolean("sortAscending",true).apply();
+        covers.clear();
+        for(Models.Tag tag:TagCatalog.load(db,TagGroups.ALL,"","name",true,false))covers.put(tag.id,tag.coverUri);
+        assertEquals(b.uri,covers.get(fallback));
     }
     @Test public void deletedOfflineAndMovedCoversFallBackWithoutWritingMetadata(){
         Models.MediaItem first=image("a.jpg","Pictures/Test"),chosen=image("b.jpg","Pictures/Test");long album=db.createAlbum("相册",null,false,null);db.addToAlbum(album,Arrays.asList(first.id,chosen.id));
