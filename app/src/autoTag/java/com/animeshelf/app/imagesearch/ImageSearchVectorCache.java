@@ -46,6 +46,9 @@ public final class ImageSearchVectorCache {
     public static final int IVF_THRESHOLD = 30_000;
     public static final int IVF_BUCKETS = 256;
     public static final int IVF_PROBE_BUCKETS = 16;
+    public static final int IVF_MAGIC = 0x41495646; // "AIVF"
+    public static final int IVF_FORMAT_VERSION = 1;
+    private static final int IVF_HEADER_BYTES = 24;
     static final int COMPACT_THRESHOLD = 256;
     private static final int DELTA_MAGIC = 0x444C5441; // "DLTA"
     private static final byte DELTA_OP_UPSERT = 1;
@@ -54,6 +57,9 @@ public final class ImageSearchVectorCache {
     private static final String FILE_PREFIX = "image-search-vectors";
     private static final String FILE_SUFFIX = ".bin";
     private static final String DELTA_SUFFIX = ".delta";
+    private static final String IVF_FILE_NAME = FILE_PREFIX + ".ivf";
+    private static final Object IVF_IO_LOCK = new Object();
+    private static volatile int ivfThresholdOverride = -1;
 
     private static final ExecutorService COMPACT_POOL = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ImageSearch-Compact");
@@ -67,6 +73,11 @@ public final class ImageSearchVectorCache {
                 t.setDaemon(true);
                 return t;
             });
+    private static final ExecutorService IVF_PERSIST_POOL = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ImageSearch-IVF-IO");
+        t.setDaemon(true);
+        return t;
+    });
 
     public static final class DeltaRecord {
         public final long id;
@@ -230,6 +241,102 @@ public final class ImageSearchVectorCache {
         }
 
         /**
+         * Persists this IVF index atomically to disk (.tmp + fsync + renameTo) with a strict
+         * header bound to {@code mainCount} and {@code mainFileSize}.
+         */
+        public boolean save(File target, long mainFileSize) {
+            if (target == null || buckets <= 0 || totalCount <= 0) return false;
+            File parent = target.getParentFile();
+            if (parent != null) parent.mkdirs();
+            File tmp = new File(parent, target.getName() + ".tmp");
+            synchronized (IVF_IO_LOCK) {
+                try {
+                    long totalBytes = expectedFileSize(buckets, totalCount);
+                    if (totalBytes > Integer.MAX_VALUE) return false;
+                    ByteBuffer buf = ByteBuffer.allocate((int) totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+                    buf.putInt(IVF_MAGIC);
+                    buf.putInt(IVF_FORMAT_VERSION);
+                    buf.putInt(totalCount);
+                    buf.putLong(mainFileSize);
+                    buf.putInt(buckets);
+                    for (float v : centroids) buf.putFloat(v);
+                    for (int off : bucketOffsets) buf.putInt(off);
+                    for (int m : bucketMembers) buf.putInt(m);
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(buf.array());
+                        fos.flush();
+                        fos.getFD().sync();
+                    }
+                    if (target.exists() && !target.delete()) return false;
+                    return tmp.renameTo(target);
+                } catch (Exception ignored) {
+                    return false;
+                } finally {
+                    if (tmp.exists()) tmp.delete();
+                }
+            }
+        }
+
+        /**
+         * Loads a persisted IVF index in < 10ms when its header and structural invariants
+         * exactly match {@code expectedMainCount} and {@code expectedMainFileSize}.
+         */
+        public static IvfIndex load(File file, int expectedMainCount, long expectedMainFileSize) {
+            if (file == null || !file.isFile() || expectedMainCount <= IVF_BUCKETS || expectedMainFileSize <= 0L) {
+                return null;
+            }
+            synchronized (IVF_IO_LOCK) {
+                try {
+                    long expectedBytes = expectedFileSize(IVF_BUCKETS, expectedMainCount);
+                    if (file.length() != expectedBytes || expectedBytes > Integer.MAX_VALUE) return null;
+                    byte[] raw = java.nio.file.Files.readAllBytes(file.toPath());
+                    if (raw.length != expectedBytes) return null;
+                    ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+                    if (buf.getInt() != IVF_MAGIC) return null;
+                    if (buf.getInt() != IVF_FORMAT_VERSION) return null;
+                    int mainCount = buf.getInt();
+                    long mainFileSize = buf.getLong();
+                    int buckets = buf.getInt();
+                    if (mainCount != expectedMainCount || mainFileSize != expectedMainFileSize || buckets != IVF_BUCKETS) {
+                        return null;
+                    }
+                    float[] centroids = new float[buckets * SKETCH_DIMS];
+                    for (int i = 0; i < centroids.length; i++) {
+                        float v = buf.getFloat();
+                        if (Float.isNaN(v) || Float.isInfinite(v)) return null;
+                        centroids[i] = v;
+                    }
+                    int[] offsets = new int[buckets + 1];
+                    int prev = 0;
+                    for (int i = 0; i < offsets.length; i++) {
+                        int off = buf.getInt();
+                        if (i == 0 && off != 0) return null;
+                        if (off < prev || off > mainCount) return null;
+                        offsets[i] = off;
+                        prev = off;
+                    }
+                    if (offsets[buckets] != mainCount) return null;
+                    int[] members = new int[mainCount];
+                    for (int i = 0; i < mainCount; i++) {
+                        int member = buf.getInt();
+                        if (member < 0 || member >= mainCount) return null;
+                        members[i] = member;
+                    }
+                    return new IvfIndex(buckets, mainCount, centroids, offsets, members);
+                } catch (Exception ignored) {
+                    return null;
+                }
+            }
+        }
+
+        private static long expectedFileSize(int buckets, int mainCount) {
+            return (long) IVF_HEADER_BYTES
+                    + (long) buckets * SKETCH_DIMS * 4L
+                    + (long) (buckets + 1) * 4L
+                    + (long) mainCount * 4L;
+        }
+
+        /**
          * Selects candidate record indices from the Top-{@code probeBuckets} nearest Voronoi cells.
          * Returns null when the query has no valid DINO vector (fallback to full scan).
          */
@@ -349,6 +456,57 @@ public final class ImageSearchVectorCache {
         return new File(context.getNoBackupFilesDir(), FILE_PREFIX + FILE_SUFFIX);
     }
 
+    public static File ivfFile(Context context) {
+        return new File(context.getNoBackupFilesDir(), IVF_FILE_NAME);
+    }
+
+    static int effectiveIvfThreshold() {
+        return ivfThresholdOverride > 0 ? ivfThresholdOverride : IVF_THRESHOLD;
+    }
+
+    public static void setIvfThresholdForTest(int threshold) {
+        ivfThresholdOverride = threshold;
+    }
+
+    public static void resetInMemoryForTest() {
+        synchronized (SYNC_LOCK) {
+            cachedBuffer = null;
+            cachedIvf = null;
+            builtDbId = null;
+            builtRev = Long.MIN_VALUE;
+            builtPath = null;
+            activeDeltaFile = null;
+            deltaOverlay.clear();
+            deltaOpsCount = 0;
+            cachedDeltaUpserts = new DeltaRecord[0];
+            cachedSkipMainIds = new long[0];
+            deltaArraysDirty = false;
+        }
+    }
+
+    public static void awaitIvfPersistForTest() {
+        try {
+            IVF_PERSIST_POOL.submit(() -> {}).get();
+        } catch (Exception ignored) {}
+    }
+
+    private static IvfIndex loadOrBuildIvf(File dir, MappedByteBuffer mapped, int mainCount,
+                                           long mainFileSize, long tableOffset, boolean allowDiskHit,
+                                           BooleanSupplier stop) {
+        if (mainCount <= effectiveIvfThreshold()) return null;
+        File sidecar = new File(dir, IVF_FILE_NAME);
+        if (allowDiskHit) {
+            IvfIndex loaded = IvfIndex.load(sidecar, mainCount, mainFileSize);
+            if (loaded != null) return loaded;
+        }
+        IvfIndex built = IvfIndex.build(mapped, mainCount, tableOffset, stop);
+        if (built != null) {
+            final IvfIndex toPersist = built;
+            IVF_PERSIST_POOL.execute(() -> toPersist.save(sidecar, mainFileSize));
+        }
+        return built;
+    }
+
     public static boolean isFullLibraryScope(LibraryQuery scope) {
         if (scope == null) return true;
         return "filter".equals(scope.mode) && "all".equals(scope.filter)
@@ -460,11 +618,9 @@ public final class ImageSearchVectorCache {
                 return false;
             }
             int mainCount = mapped.getInt(4);
-            IvfIndex ivf = mainCount > IVF_THRESHOLD
-                    ? IvfIndex.build(mapped, mainCount, mapped.getLong(16), () -> false)
-                    : null;
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
+            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, target.length(), mapped.getLong(16), false, () -> false);
             builtVersion = targetVersion;
             builtEpoch = epoch;
             builtDbId = dbId;
@@ -544,11 +700,9 @@ public final class ImageSearchVectorCache {
                 return null;
             }
             int mainCount = mapped.getInt(4);
-            IvfIndex ivf = mainCount > IVF_THRESHOLD
-                    ? IvfIndex.build(mapped, mainCount, mapped.getLong(16), stop)
-                    : null;
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
+            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, target.length(), mapped.getLong(16), true, stop);
             builtVersion = buildStartVersion;
             builtEpoch = buildEpoch;
             builtDbId = buildDbId;
@@ -644,9 +798,11 @@ public final class ImageSearchVectorCache {
     private static void cleanupOldFiles(File dir, String keepMain, String keepDelta) {
         File[] files = dir.listFiles();
         if (files == null) return;
+        String keepIvfTmp = IVF_FILE_NAME + ".tmp";
         for (File f : files) {
             String name = f.getName();
-            if (name.startsWith(FILE_PREFIX) && !name.equals(keepMain) && !name.equals(keepDelta)) {
+            if (name.startsWith(FILE_PREFIX) && !name.equals(keepMain) && !name.equals(keepDelta)
+                    && !name.equals(IVF_FILE_NAME) && !name.equals(keepIvfTmp)) {
                 f.delete();
             }
         }

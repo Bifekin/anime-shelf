@@ -1009,4 +1009,111 @@ public class ImageSearchFlowTest {
             assertFalse(opened.hasExtra("imageSearchScope"));
         }
     }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void parallelExactByteSearchFindsAllCopiesAndBackfillsMediaHash() throws Exception {
+        Models.MediaItem query=readableImage("exact-par-q","Pictures/Origin/");
+        List<Models.MediaItem> copies=new java.util.ArrayList<>();
+        for (int i=0;i<6;i++) {
+            Models.MediaItem copy=readableImage("exact-par-copy-"+i,"Pictures/Copies/");
+            assertTrue(copy.hash==null || copy.hash.isEmpty());
+            copies.add(copy);
+        }
+        // None are indexed; >= 4 same-size candidates exercises 4-thread parallel SHA-256 + async media.hash backfill.
+        ImageSearchEngine engine=new ImageSearchEngine(context);
+        List<ImageSearchEngine.Hit> hits=engine.search(Uri.parse(query.uri),query.id,null,all,()->false);
+        assertEquals(copies.size(),hits.size());
+        for (ImageSearchEngine.Hit hit:hits) {
+            assertTrue(hit.same());
+            assertEquals("文件内容一致",hit.evidence());
+        }
+        ImageSearchEngine.awaitHashBackfillForTest();
+        String expectedSha=StorageAccess.hash(context,Uri.parse(query.uri),()->false,new byte[64*1024]);
+        for (Models.MediaItem copy:copies) {
+            assertEquals("Expected async media.hash backfill for "+copy.name,
+                    expectedSha,db.getMedia(copy.id).hash);
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void parallelLocalAlignmentUsesDiskThumbnailCacheAndPreservesResults() throws Exception {
+        // Create textured PNGs so local corner alignment produces real keypoints.
+        int w=360,h=360;
+        int[] rgb=new int[w*h];
+        java.util.Random rng=new java.util.Random(4242L);
+        for (int y=0;y<h;y++) {
+            for (int x=0;x<w;x++) {
+                int block=(((x/12)^(y/12))&1)==0?215:35;
+                int n=rng.nextInt(30);
+                rgb[y*w+x]=0xff000000|((Math.min(255,block+n))<<16)|((Math.min(255,(block^0x33)+n))<<8)|((x*2+y*3)&0xff);
+            }
+        }
+        android.graphics.Bitmap srcBmp=android.graphics.Bitmap.createBitmap(rgb,w,h,android.graphics.Bitmap.Config.ARGB_8888);
+        File qFile=File.createTempFile("align-q-",".png",context.getCacheDir());
+        try (java.io.FileOutputStream out=new java.io.FileOutputStream(qFile)) {
+            assertTrue(srcBmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out));
+        }
+        Models.MediaItem query=new Models.MediaItem();
+        query.name="align-q.png";
+        query.uri=Uri.fromFile(qFile).toString();
+        query.relativePath="Pictures/A/";
+        query.dateModified=qFile.lastModified();
+        query.size=qFile.length();
+        query.width=w;
+        query.height=h;
+        query=db.getMedia(db.upsertMedia(query));
+
+        VisualFingerprint qFp=new VisualFingerprint(new VisualFingerprint.Frame(w,h,rgb));
+        byte[] dino=new byte[ImageSearchModel.DIMS*ImageSearchModel.BLOCKS];
+        byte[] sscd=new byte[ImageSearchIndex.SSCD_DIMS];
+        rng.nextBytes(dino);
+        rng.nextBytes(sscd);
+        assertTrue(index.save(query,new ImageSearchIndex.Features("sha-align-q",qFp.summary(),qFp.local(),dino,sscd)));
+
+        // Create 4 candidates that require alignment (tweaked pixel hash byte so !f.identical()).
+        byte[] tweakedSummary=qFp.summary().clone();
+        tweakedSummary[0]^=0x55;
+        List<Long> candIds=new java.util.ArrayList<>();
+        ThumbnailLoader loader=ThumbnailLoader.get(context);
+        for (int i=0;i<4;i++) {
+            File cFile=File.createTempFile("align-c-"+i+"-",".png",context.getCacheDir());
+            Files.copy(qFile.toPath(),cFile.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Models.MediaItem cand=new Models.MediaItem();
+            cand.name="align-c-"+i+".png";
+            cand.uri=Uri.fromFile(cFile).toString();
+            cand.relativePath="Pictures/B/";
+            cand.dateModified=cFile.lastModified()+i;
+            cand.size=cFile.length();
+            cand.width=w;
+            cand.height=h;
+            cand=db.getMedia(db.upsertMedia(cand));
+            candIds.add(cand.id);
+            assertTrue(index.save(cand,new ImageSearchIndex.Features("sha-align-c-"+i,tweakedSummary,qFp.local(),dino,sscd)));
+            // Pre-populate a 480px WebP disk thumbnail for candidate 0 to exercise fast thumbnail decode path.
+            if (i==0) {
+                String key=cand.uri+"@480@"+cand.dateModified+":"+cand.size;
+                String cacheName=ReflectionHelpers.callStaticMethod(ThumbnailLoader.class,"cacheName",
+                        ReflectionHelpers.ClassParameter.from(String.class,cand.uri),
+                        ReflectionHelpers.ClassParameter.from(String.class,key));
+                File thumbFile=loader.cacheFile(cacheName);
+                File parent=thumbFile.getParentFile();
+                if (parent!=null) parent.mkdirs();
+                try (java.io.FileOutputStream out=new java.io.FileOutputStream(thumbFile)) {
+                    assertTrue(srcBmp.compress(android.graphics.Bitmap.CompressFormat.WEBP,90,out));
+                }
+                assertNotNull("Expected ThumbnailLoader to locate >=320px disk thumbnail",
+                        loader.existingDiskThumbnail(cand,320));
+            }
+        }
+        srcBmp.recycle();
+
+        ImageSearchEngine engine=new ImageSearchEngine(context);
+        List<ImageSearchEngine.Hit> hits=engine.search(Uri.parse(query.uri),query.id,null,all,()->false);
+        assertEquals(4,hits.size());
+        for (ImageSearchEngine.Hit hit:hits) {
+            assertTrue(candIds.contains(hit.media().id));
+            assertNotNull(hit.queryBox());
+            assertNotNull(hit.matchBox());
+        }
+    }
 }

@@ -286,6 +286,29 @@ Java_com_animeshelf_app_VectorSimd_cosineInt8(JNIEnv *env, jclass type,
 }
 
 JNIEXPORT jint JNICALL
+Java_com_animeshelf_app_VectorSimd_dotInt8Native(JNIEnv *env, jclass type,
+                                                 jbyteArray aArr, jint aOff,
+                                                 jbyteArray bArr, jint bOff,
+                                                 jint count) {
+    (void) type;
+    if (count <= 0 || aArr == NULL || bArr == NULL || aOff < 0 || bOff < 0) return 0;
+    jsize aLen = (*env)->GetArrayLength(env, aArr);
+    jsize bLen = (*env)->GetArrayLength(env, bArr);
+    if (aOff > aLen || bOff > bLen || count > aLen - aOff || count > bLen - bOff) return 0;
+    jbyte *aPtr = (*env)->GetPrimitiveArrayCritical(env, aArr, NULL);
+    if (aPtr == NULL) return 0;
+    jbyte *bPtr = (*env)->GetPrimitiveArrayCritical(env, bArr, NULL);
+    if (bPtr == NULL) {
+        (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
+        return 0;
+    }
+    int32_t sum = dot_int8_fast((const int8_t *)(aPtr + aOff), (const int8_t *)(bPtr + bOff), (int)count);
+    (*env)->ReleasePrimitiveArrayCritical(env, bArr, bPtr, JNI_ABORT);
+    (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
+    return (jint)sum;
+}
+
+JNIEXPORT jint JNICALL
 Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
         JNIEnv *env, jclass type,
         jobject mappedBuf, jint fromIdx, jint toIdx, jintArray candIdxArr,

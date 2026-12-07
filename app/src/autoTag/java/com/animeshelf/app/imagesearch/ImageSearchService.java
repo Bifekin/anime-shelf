@@ -27,16 +27,25 @@ import com.animeshelf.app.TaskFeedback;
 import com.animeshelf.app.TaskUi;
 import com.animeshelf.app.Ui;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /** Uses the existing model task history and yields at image boundaries to file operations. */
 public final class ImageSearchService extends Service {
     private static final String CHANNEL="image_search_index";
     private static final int NOTICE=190;
+    private static final int PREP_THREADS=2;
+    private static final int PREP_QUEUE_CAPACITY=4;
+    private static final int SAVE_BATCH_SIZE=16;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     public static volatile String liveToken;
     public static volatile boolean pausing;
@@ -133,6 +142,14 @@ public final class ImageSearchService extends Service {
             }
             return interrupted[0];
         };
+        ExecutorService prepPool=Executors.newFixedThreadPool(PREP_THREADS,r->{
+            Thread t=new Thread(()->{
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                r.run();
+            },"ImageSearch-Prep");
+            t.setDaemon(true);
+            return t;
+        });
         try {
             tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
             LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
@@ -163,36 +180,113 @@ public final class ImageSearchService extends Service {
                 return;
             }
             long ceiling=engine.index.ceiling(), after=0, reported=0;
-            byte[] buffer=new byte[128*1024];
+            List<ImageSearchEngine.PendingSave> pendingSaves=new ArrayList<>(SAVE_BATCH_SIZE);
             try (ImageSearchModel model=new ImageSearchModel(this)) {
                 while (!stop.getAsBoolean()) {
+                    if (!AutoTagScanService.waitForIdle(this,stop)) break;
                     List<Models.MediaItem> items=engine.index.pending(query,after,ceiling);
                     if (items.isEmpty()) break;
-                    for (Models.MediaItem item:items) {
-                        if (!AutoTagScanService.waitForIdle(this,stop)) break;
-                        after=item.id;
-                        try {
-                            ImageSearchEngine.BuildResult result=engine.build(item,model,token,buffer,stop);
-                            if (result==ImageSearchEngine.BuildResult.INDEXED) done++;
-                            else if (result==ImageSearchEngine.BuildResult.STALE && !stop.getAsBoolean()) {
-                                failed++;
-                                android.util.Log.w("ImageSearch","Skipped indexing media "+item.id+" (file or metadata changed during scan)");
+                    int pageSize=items.size();
+                    ArrayBlockingQueue<ImageSearchEngine.PreparedImage> queue=new ArrayBlockingQueue<>(PREP_QUEUE_CAPACITY);
+                    AtomicInteger nextIdx=new AtomicInteger(0);
+                    AtomicBoolean pageAbort=new AtomicBoolean(false);
+                    BooleanSupplier prepStop=()->pageAbort.get() || stop.getAsBoolean();
+                    int workers=Math.min(PREP_THREADS,pageSize);
+                    List<Future<?>> producers=new ArrayList<>(workers);
+                    for (int w=0;w<workers;w++) {
+                        producers.add(prepPool.submit(()->{
+                            byte[] buf=new byte[128*1024];
+                            for (;;) {
+                                if (prepStop.getAsBoolean()) return;
+                                int idx=nextIdx.getAndIncrement();
+                                if (idx>=pageSize) return;
+                                ImageSearchEngine.PreparedImage prepared=engine.prepare(items.get(idx),buf,prepStop);
+                                try {
+                                    while (!prepStop.getAsBoolean()) {
+                                        if (queue.offer(prepared,100,TimeUnit.MILLISECONDS)) {
+                                            prepared=null;
+                                            break;
+                                        }
+                                    }
+                                } catch (InterruptedException ignored) {
+                                    Thread.currentThread().interrupt();
+                                } finally {
+                                    if (prepared!=null) prepared.recycle();
+                                }
                             }
-                        } catch (IOException | SecurityException | IllegalArgumentException error) {
-                            failed++;
-                            android.util.Log.w("ImageSearch","Failed indexing media "+item.id+": "+SidecarManager.message(error));
+                        }));
+                    }
+
+                    int consumed=0;
+                    try {
+                        while (consumed<pageSize && !stop.getAsBoolean()) {
+                            if (!AutoTagScanService.waitForIdle(this,stop)) break;
+                            ImageSearchEngine.PreparedImage prepared=queue.poll(100,TimeUnit.MILLISECONDS);
+                            if (prepared==null) {
+                                boolean allDone=true;
+                                for (Future<?> f:producers) {
+                                    if (!f.isDone()) { allDone=false; break; }
+                                }
+                                if (allDone && queue.isEmpty()) break;
+                                continue;
+                            }
+                            consumed++;
+                            after=Math.max(after,prepared.item.id);
+                            try {
+                                ImageSearchEngine.PendingSave save=engine.finishPrepared(prepared,model,stop);
+                                pendingSaves.add(save);
+                            } catch (InterruptedException interruptedErr) {
+                                throw interruptedErr;
+                            } catch (IOException | SecurityException | IllegalArgumentException error) {
+                                failed++;
+                                android.util.Log.w("ImageSearch","Failed indexing media "+prepared.item.id+": "+SidecarManager.message(error));
+                            }
+                            if (pendingSaves.size()>=SAVE_BATCH_SIZE) {
+                                int[] counts=engine.saveBatch(pendingSaves,token,stop);
+                                pendingSaves.clear();
+                                done+=counts[0];
+                                if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                            }
+                            long now=SystemClock.elapsedRealtime();
+                            if (now-reported>=1000) {
+                                if (!pendingSaves.isEmpty()) {
+                                    int[] counts=engine.saveBatch(pendingSaves,token,stop);
+                                    pendingSaves.clear();
+                                    done+=counts[0];
+                                    if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                                }
+                                coverage=engine.index.coverage(query);
+                                total=coverage.total();
+                                Progress snapshot=new Progress(token,scope,coverage,done,failed);
+                                tasks.progress(token,done,failed,total);
+                                liveProgress=snapshot;
+                                AutoTagScanService.changed(this);
+                                TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
+                                        +(failed==0?"":" · 失败 "+failed+" 张"),true));
+                                reported=now;
+                            }
                         }
-                        long now=SystemClock.elapsedRealtime();
-                        if (now-reported>=1000) {
-                            coverage=engine.index.coverage(query);
-                            total=coverage.total();
-                            Progress snapshot=new Progress(token,scope,coverage,done,failed);
-                            tasks.progress(token,done,failed,total);
-                            liveProgress=snapshot;
-                            AutoTagScanService.changed(this);
-                            TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
-                                    +(failed==0?"":" · 失败 "+failed+" 张"),true));
-                            reported=now;
+                    } finally {
+                        pageAbort.set(true);
+                        for (Future<?> f:producers) f.cancel(true);
+                        // Drain and recycle any unconsumed bitmaps immediately.
+                        for (ImageSearchEngine.PreparedImage leftover;(leftover=queue.poll())!=null;) {
+                            leftover.recycle();
+                        }
+                        for (Future<?> f:producers) {
+                            try { f.get(2,TimeUnit.SECONDS); }
+                            catch (Exception ignored) {}
+                        }
+                        for (ImageSearchEngine.PreparedImage leftover;(leftover=queue.poll())!=null;) {
+                            leftover.recycle();
+                        }
+                        if (!pendingSaves.isEmpty()) {
+                            try {
+                                int[] counts=engine.saveBatch(pendingSaves,token,()->false);
+                                done+=counts[0];
+                                if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                            } catch (Exception ignored) {}
+                            pendingSaves.clear();
                         }
                     }
                 }
@@ -210,6 +304,7 @@ public final class ImageSearchService extends Service {
         } catch (OutOfMemoryError | LinkageError error) {
             state="ERROR"; message="设备无法运行图像搜索模型";
         } finally {
+            prepPool.shutdownNow();
             try {
                 tasks.progress(token,done,failed,total);
                 tasks.finish(token,state,message);

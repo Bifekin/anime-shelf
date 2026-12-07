@@ -22,6 +22,8 @@ public final class ImageSearchIndex {
 
     public record Features(String digest, byte[] summary, byte[] local, byte[] dino, byte[] sscd) {}
     public record Coverage(int total, int ready) {}
+    public record HashUpdate(long id, String uri, long size, long dateModified, String hash) {}
+    public record BatchSaveEntry(Models.MediaItem item, Features features) {}
 
     public final AppDatabase library;
 
@@ -128,6 +130,45 @@ public final class ImageSearchIndex {
         }
     }
 
+    /** Batch-fetches local alignment descriptors for a list of media IDs in a single SQL query. */
+    public java.util.Map<Long, byte[]> cachedLocals(List<Long> ids) {
+        java.util.Map<Long, byte[]> out = new java.util.HashMap<>();
+        if (ids == null || ids.isEmpty()) return out;
+        String[] args = new String[ids.size()];
+        for (int i = 0; i < ids.size(); i++) args[i] = Long.toString(ids.get(i));
+        try (Cursor rows = db().rawQuery("SELECT m.id,e.local FROM media m"+JOIN
+                +" WHERE e.summary IS NOT NULL AND "+AutoTagStore.LIVE
+                +" AND m.id IN ("+BulkMetadataEdit.marks(ids.size())+")", args)) {
+            while (rows.moveToNext()) {
+                byte[] local = rows.getBlob(1);
+                if (local != null) out.put(rows.getLong(0), local);
+            }
+        }
+        return out;
+    }
+
+    /** Backfills verified SHA-256 digests onto matching live media rows in one transaction. */
+    public void backfillMediaHashes(List<HashUpdate> updates) {
+        if (updates == null || updates.isEmpty()) return;
+        SQLiteDatabase sql = db();
+        sql.beginTransactionNonExclusive();
+        try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
+                "UPDATE media SET hash=? WHERE id=? AND uri=? AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=?")) {
+            for (HashUpdate u : updates) {
+                if (u.hash == null || u.hash.length() != 64) continue;
+                stmt.bindString(1, u.hash);
+                stmt.bindLong(2, u.id);
+                stmt.bindString(3, u.uri);
+                stmt.bindLong(4, u.size);
+                stmt.bindLong(5, u.dateModified);
+                stmt.executeUpdateDelete();
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+    }
+
     public Features previous(long id, String digest) {
         try (Cursor rows = db().rawQuery("SELECT "+FEATURES+" FROM image_search_features e "+
                 "WHERE e.media_id=? AND e.version=? AND e.digest=? AND "+HAS_COPY,
@@ -213,6 +254,64 @@ public final class ImageSearchIndex {
             if (saved) notifyVectorCacheUpsert(library.appContext(), item.id, value, revBefore, revisionNumber());
             return saved;
         }
+    }
+
+    /**
+     * Persists a batch of newly indexed features in a single SQLite transaction,
+     * returning a boolean array indicating which entries were committed.
+     */
+    public boolean[] saveBatch(List<BatchSaveEntry> entries, String taskToken) {
+        int n = entries == null ? 0 : entries.size();
+        boolean[] results = new boolean[n];
+        if (n == 0) return results;
+        if (n == 1) {
+            BatchSaveEntry only = entries.get(0);
+            results[0] = save(only.item, only.features, taskToken);
+            return results;
+        }
+        SQLiteDatabase sql = db();
+        int committed = 0;
+        sql.beginTransactionNonExclusive();
+        try (android.database.sqlite.SQLiteStatement statement = sql.compileStatement(
+                "INSERT OR REPLACE INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
+                +" SELECT m.id,?,m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),?,?,?,?,?,?"
+                +" FROM media m WHERE "+AutoTagStore.LIVE+" AND m.id=? AND m.uri=? AND COALESCE(m.size,0)=?"
+                +" AND COALESCE(m.date_modified,0)=? AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=?"
+                +(taskToken==null?"":" AND EXISTS(SELECT 1 FROM model_tasks WHERE token=? AND state='RUNNING' AND kind='image_search')"))) {
+            for (int idx = 0; idx < n; idx++) {
+                BatchSaveEntry entry = entries.get(idx);
+                Models.MediaItem item = entry.item;
+                Features value = entry.features;
+                statement.clearBindings();
+                statement.bindLong(1, VERSION);
+                if (value == null) {
+                    for (int i = 2; i <= 7; i++) statement.bindNull(i);
+                } else {
+                    statement.bindString(2, value.digest);
+                    statement.bindBlob(3, value.summary);
+                    statement.bindBlob(4, Arrays.copyOf(value.dino, DINO_DIMS));
+                    if (value.sscd == null) statement.bindNull(5); else statement.bindBlob(5, value.sscd);
+                    statement.bindBlob(6, value.dino);
+                    statement.bindBlob(7, value.local);
+                }
+                statement.bindLong(8, item.id);
+                statement.bindString(9, item.uri);
+                statement.bindLong(10, item.size);
+                statement.bindLong(11, item.dateModified);
+                statement.bindLong(12, item.width);
+                statement.bindLong(13, item.height);
+                if (taskToken != null) statement.bindString(14, taskToken);
+                if (statement.executeInsert() != -1) {
+                    results[idx] = true;
+                    committed++;
+                }
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+        if (committed > 0) notifyVectorCacheDirty();
+        return results;
     }
 
     /** Preserves verified image-search features across byte-identical in-app copies, moves, and renames. */

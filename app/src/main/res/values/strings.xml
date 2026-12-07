@@ -49,6 +49,8 @@
     <string name="gallery_selected_zero">已选 0</string>
     <string name="badge_smart">智能</string>
     <string name="startup_recovering_folders">正在恢复文件夹位置…</string>
+    <string name="startup_upgrading_library">正在升级图库数据，请稍候…</string>
+    <string name="startup_loading_library">正在载入图库…</string>
 
     <!-- Thumbnail state descriptions -->
     <string name="badge_desc_favorited">已收藏</string>

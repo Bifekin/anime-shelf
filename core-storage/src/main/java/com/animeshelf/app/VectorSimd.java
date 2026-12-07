@@ -49,6 +49,13 @@ public final class VectorSimd {
         return normSq == 0L ? 0f : (float) (1.0 / Math.sqrt((double) normSq));
     }
 
+    public static int dotInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
+        if (NATIVE_READY && count >= 64) {
+            return dotInt8Native(a, aOffset, b, bOffset, count);
+        }
+        return dotInt8Java(a, aOffset, b, bOffset, count);
+    }
+
     public static int dotInt8Java(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
         int sum = 0;
         for (int i = 0; i < count; i++) {
@@ -356,6 +363,8 @@ public final class VectorSimd {
     }
 
     private static native float cosineInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count);
+
+    private static native int dotInt8Native(byte[] a, int aOffset, byte[] b, int bOffset, int count);
 
     private static native int scanAsv2BatchNative(
             ByteBuffer mapped, int fromIdx, int toIdx, int[] candidateIndices,

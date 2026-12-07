@@ -78,6 +78,8 @@ public class MainActivity extends BaseGalleryActivity {
     private int loadSeq;
     private boolean checkingInterruptedTasks,foreground;
     private boolean recoveringStartup;
+    private TextView startupStatusView;
+    private Runnable showStartupIndicator;
     private Bundle deferredStartupState;
     private Intent startupGallery;
     private PagedGrid photosPager;
@@ -127,6 +129,10 @@ public class MainActivity extends BaseGalleryActivity {
         if(savedInstanceState!=null)folderSearchExpanded=savedInstanceState.getBoolean("folderSearchExpanded",!folderSearch.isEmpty());
         if(savedInstanceState!=null)mediaFilterExpanded=savedInstanceState.getBoolean("mediaFilterExpanded",!query.isEmpty());
         if(savedInstanceState!=null){savedTagSelection=savedInstanceState.getLongArray("tagSelection");savedTagSelecting=savedInstanceState.getBoolean("tagSelecting");}
+        if(!db.isOpened()&&AppDatabase.hasExistingDatabaseFile(this)){
+            warmUpStartup(savedInstanceState);
+            return;
+        }
         try{
             if(FolderOps.needsRecovery(this)){
                 recoverStartup(savedInstanceState);
@@ -136,12 +142,67 @@ public class MainActivity extends BaseGalleryActivity {
         openStartupView(savedInstanceState);
     }
 
+    private void warmUpStartup(Bundle savedInstanceState){
+        recoveringStartup=true;
+        deferredStartupState=savedInstanceState;
+        startupControls(false);
+        boolean upgrading=AppDatabase.needsUpgrade(this);
+        TextView message=Ui.muted(this,getString(upgrading?R.string.startup_upgrading_library:R.string.startup_loading_library));
+        message.setGravity(android.view.Gravity.CENTER);
+        message.setVisibility(upgrading?View.VISIBLE:View.INVISIBLE);
+        startupStatusView=message;
+        content.addView(message,new FrameLayout.LayoutParams(-1,-1));
+        if(!upgrading){
+            showStartupIndicator=()->{
+                if(recoveringStartup&&startupStatusView!=null)startupStatusView.setVisibility(View.VISIBLE);
+            };
+            searchHandler.postDelayed(showStartupIndicator,180L);
+        }
+        android.content.Context app=getApplicationContext();
+        TaskUi.worker.execute(()->{
+            String warning=null;
+            try{
+                AppDatabase appDb=AppDatabase.get(app);
+                appDb.prepareForUpgradeIfNeeded();
+                appDb.getWritableDatabase();
+                if(FolderOps.needsRecovery(app)){
+                    runOnUiThread(()->{
+                        if(isFinishing()||isDestroyed()||!recoveringStartup||startupStatusView==null)return;
+                        if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}
+                        startupStatusView.setText(R.string.startup_recovering_folders);
+                        startupStatusView.setVisibility(View.VISIBLE);
+                    });
+                    FolderOps.recover(app);
+                }
+            }catch(Exception error){
+                warning=SidecarManager.message(error);
+            }
+            String result=warning;
+            runOnUiThread(()->{
+                if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}
+                if(isFinishing()||isDestroyed())return;
+                if(startupStatusView!=null){content.removeView(startupStatusView);startupStatusView=null;}
+                recoveringStartup=false;
+                startupControls(true);
+                openStartupView(deferredStartupState);
+                deferredStartupState=null;
+                if(result!=null)Ui.toast(this,result);
+                if(foreground){
+                    scheduleMetadataCount();
+                    AutoScan.resume(this);
+                    resumeLibrary();
+                }
+            });
+        });
+    }
+
     private void recoverStartup(Bundle savedInstanceState){
         recoveringStartup=true;
         deferredStartupState=savedInstanceState;
         startupControls(false);
         TextView message=Ui.muted(this,getString(R.string.startup_recovering_folders));
         message.setGravity(android.view.Gravity.CENTER);
+        startupStatusView=message;
         content.addView(message,new FrameLayout.LayoutParams(-1,-1));
         TaskUi.worker.execute(()->{
             String warning=null;
@@ -150,12 +211,14 @@ public class MainActivity extends BaseGalleryActivity {
             String result=warning;
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
+                if(startupStatusView!=null){content.removeView(startupStatusView);startupStatusView=null;}
                 recoveringStartup=false;
                 startupControls(true);
                 openStartupView(deferredStartupState);
                 deferredStartupState=null;
                 if(result!=null)Ui.toast(this,result);
                 if(foreground){
+                    scheduleMetadataCount();
                     AutoScan.resume(this);
                     resumeLibrary();
                 }
@@ -197,8 +260,8 @@ public class MainActivity extends BaseGalleryActivity {
         boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
         lastShowGroupHeaders=showHeaders;
         boolean wasFirstResume=firstResume;
-        scheduleMetadataCount();
         if(!recoveringStartup){
+            scheduleMetadataCount();
             resumeLibrary();
             if(headerPrefChanged&&!wasFirstResume&&tab==0)loadPhotos();
         }
@@ -766,5 +829,5 @@ public class MainActivity extends BaseGalleryActivity {
     private void deleteMedia(List<Long> ids) {TrashUi.confirm(this,ids);}
 
     @Override protected void onSaveInstanceState(Bundle out){if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
-    @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);if(photosPager!=null)photosPager.close();io.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);searchHandler.removeCallbacks(refreshMetadataCount);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();io.shutdownNow();super.onDestroy();}
 }
