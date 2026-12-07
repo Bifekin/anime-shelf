@@ -14,20 +14,29 @@ import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.SidecarManager;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Builds one membership per image and publishes complete runs without blocking result readers. */
 public final class SimilarImageClusters {
-    private static final int BATCH=128;
+    private static final int BATCH=1024;
     private static final String FEATURES=" FROM image_search_features e CROSS JOIN media m WHERE m.id=e.media_id"
             +" AND "+ImageSearchIndex.MATCH+" AND "+AutoTagStore.LIVE+" AND e.summary IS NOT NULL";
     public record Status(int compared,ImageSearchIndex.Coverage coverage) {}
     public record Progress(int compared,int total,boolean saving) {}
-    private record Membership(SimilarImageMatcher.Image image,SimilarImageMatcher.Leader leader) {}
+    private record Membership(long mediaId,long leaderId) {}
+    private record RawMappedItem(long id,long digestHi,long digestLo,
+                                 byte[] header,byte[] dino,byte[] sscd,
+                                 float dinoInvNorm,float sscdInvNorm,int mmapRecordOffset) {}
     private final Context context;
     private final ImageSearchIndex index;
     private final LibraryQuery scope=new LibraryQuery();
@@ -66,36 +75,27 @@ public final class SimilarImageClusters {
     }
 
     public void refresh(BooleanSupplier stopped,Consumer<Progress> progress)throws Exception{
-        long epoch=FileJobs.epoch(context),ceiling=index.ceiling(),after=0;
-        int total=index.coverage(scope).ready(),compared=0;
+        refresh(stopped,progress,true);
+    }
+
+    public void refresh(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap)throws Exception{
+        long epoch=FileJobs.epoch(context),ceiling=index.ceiling();
+        int total=index.coverage(scope).ready();
         progress.accept(new Progress(0,total,false));
         String run=UUID.randomUUID().toString();
         check(stopped,epoch);
         removeInactive(stopped,epoch);
-        File spool=File.createTempFile("similar-groups-",".bin",context.getCacheDir());
-        try(SimilarImageMatcher matcher=new SimilarImageMatcher(spool)){
-            while(true){
-                check(stopped,epoch);
-                List<Membership> batch=new ArrayList<>(BATCH);
-                long last=after;
-                try(Cursor rows=db().rawQuery("SELECT e.media_id,e.digest,substr(e.summary,1,"+SimilarImageMatcher.HEADER+"),e.dino_global,e.sscd"
-                        +FEATURES+" AND e.media_id>? AND e.media_id<=? AND e.digest IS NOT NULL"
-                        +" ORDER BY e.media_id LIMIT "+BATCH,new String[]{Long.toString(last),Long.toString(ceiling)})){
-                    // Read a bounded page and release the cursor before saving any memberships.
-                    while(rows.moveToNext()){
-                        check(stopped,epoch);
-                        after=rows.getLong(0);
-                        byte[] header=rows.getBlob(2),dino=rows.getBlob(3),copy=rows.getBlob(4);
-                        if(header==null||header.length!=SimilarImageMatcher.HEADER||dino==null||dino.length!=ImageSearchIndex.DINO_DIMS
-                                ||copy==null||copy.length!=ImageSearchIndex.SSCD_DIMS)continue;
-                        var image=new SimilarImageMatcher.Image(after,rows.getString(1),header,dino,copy);
-                        batch.add(new Membership(image,matcher.classify(image)));
-                        compared++;
-                    }
-                }
-                if(after==last)break;
-                stage(run,batch,stopped,epoch);
-                progress.accept(new Progress(compared,Math.max(total,compared),false));
+
+        ImageSearchVectorCache.CacheSnapshot snapshot=allowMmap
+                ?ImageSearchVectorCache.openSnapshot(context,index,stopped)
+                :null;
+        int compared;
+        File spool=new File(context.getCacheDir(),"similar-groups-"+UUID.randomUUID()+".bin");
+        try{
+            if(snapshot!=null&&snapshot.mapped!=null){
+                compared=refreshFromSnapshot(snapshot,run,ceiling,total,stopped,epoch,progress,spool);
+            }else{
+                compared=refreshFromSqlite(run,ceiling,total,stopped,epoch,progress,spool);
             }
             progress.accept(new Progress(compared,Math.max(total,compared),true));
             synchronized(SidecarManager.LOCK){
@@ -104,6 +104,179 @@ public final class SimilarImageClusters {
                         new Object[]{run,compared});
             }
         }finally{spool.delete();}
+    }
+
+    private int refreshFromSnapshot(ImageSearchVectorCache.CacheSnapshot snapshot,String run,
+                                    long ceiling,int total,BooleanSupplier stopped,long epoch,
+                                    Consumer<Progress> progress,File spool)throws Exception{
+        ByteBuffer slice=snapshot.mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int mainCount=snapshot.mainCount;
+        long tableOffset=slice.getLong(16);
+        long[] skipMainIds=snapshot.skipMainIds;
+        ImageSearchVectorCache.DeltaRecord[] deltas=snapshot.deltaUpserts.clone();
+        Arrays.sort(deltas,Comparator.comparingLong(r->r.id));
+
+        int mainIdx=0, deltaIdx=0, compared=0;
+        List<RawMappedItem> rawBatch=new ArrayList<>(BATCH);
+        List<Membership> stagedBatch=new ArrayList<>(BATCH);
+
+        try(SimilarImageMatcher matcher=new SimilarImageMatcher(spool,snapshot.mapped)){
+            while(true){
+                check(stopped,epoch);
+                rawBatch.clear();
+                while(rawBatch.size()<BATCH&&(mainIdx<mainCount||deltaIdx<deltas.length)){
+                    check(stopped,epoch);
+                    // Advance mainIdx past skipped IDs
+                    long nextMainId=Long.MAX_VALUE;
+                    int nextMainRecOff=-1;
+                    while(mainIdx<mainCount){
+                        long recOffL=slice.getLong((int)(tableOffset+(long)mainIdx*8L));
+                        int recOff=(int)recOffL;
+                        long id=slice.getLong(recOff);
+                        if(id>ceiling){
+                            mainIdx=mainCount;
+                            break;
+                        }
+                        if(skipMainIds.length>0&&Arrays.binarySearch(skipMainIds,id)>=0){
+                            mainIdx++;
+                            continue;
+                        }
+                        nextMainId=id;
+                        nextMainRecOff=recOff;
+                        break;
+                    }
+                    long nextDeltaId=Long.MAX_VALUE;
+                    while(deltaIdx<deltas.length){
+                        if(deltas[deltaIdx].id>ceiling){
+                            deltaIdx=deltas.length;
+                            break;
+                        }
+                        nextDeltaId=deltas[deltaIdx].id;
+                        break;
+                    }
+                    if(nextMainId==Long.MAX_VALUE&&nextDeltaId==Long.MAX_VALUE)break;
+
+                    if(nextMainId<=nextDeltaId){
+                        mainIdx++;
+                        int summaryLen=slice.getInt(nextMainRecOff+24);
+                        if(summaryLen<SimilarImageMatcher.HEADER)continue;
+                        long dHi=slice.getLong(nextMainRecOff+8);
+                        long dLo=slice.getLong(nextMainRecOff+16);
+                        float dinoInv=slice.getFloat(nextMainRecOff+28);
+                        float sscdInv=slice.getFloat(nextMainRecOff+32);
+                        byte[] dino=new byte[ImageSearchIndex.DINO_DIMS];
+                        byte[] sscd=new byte[ImageSearchIndex.SSCD_DIMS];
+                        byte[] header=new byte[SimilarImageMatcher.HEADER];
+                        slice.position(nextMainRecOff+36);
+                        slice.get(dino,0,ImageSearchIndex.DINO_DIMS);
+                        slice.get(sscd,0,ImageSearchIndex.SSCD_DIMS);
+                        slice.get(header,0,SimilarImageMatcher.HEADER);
+                        rawBatch.add(new RawMappedItem(nextMainId,dHi,dLo,header,dino,sscd,dinoInv,sscdInv,nextMainRecOff));
+                    }else{
+                        ImageSearchVectorCache.DeltaRecord rec=deltas[deltaIdx++];
+                        if(rec.summary==null||rec.summary.length<SimilarImageMatcher.HEADER
+                                ||rec.dino==null||rec.dino.length!=ImageSearchIndex.DINO_DIMS
+                                ||rec.sscd==null||rec.sscd.length!=ImageSearchIndex.SSCD_DIMS)continue;
+                        byte[] header=rec.summary.length==SimilarImageMatcher.HEADER
+                                ?rec.summary:Arrays.copyOf(rec.summary,SimilarImageMatcher.HEADER);
+                        rawBatch.add(new RawMappedItem(rec.id,rec.digestHi,rec.digestLo,
+                                header,rec.dino,rec.sscd,rec.dinoInvNorm,rec.sscdInvNorm,-1));
+                    }
+                }
+                if(rawBatch.isEmpty())break;
+
+                SimilarImageMatcher.Prepared[] prepared=prepareMappedBatch(rawBatch,stopped);
+                check(stopped,epoch);
+                stagedBatch.clear();
+                for(SimilarImageMatcher.Prepared item:prepared){
+                    check(stopped,epoch);
+                    SimilarImageMatcher.Leader leader=matcher.classifyPrepared(item);
+                    stagedBatch.add(new Membership(item.id,leader.id()));
+                    compared++;
+                }
+                stage(run,stagedBatch,stopped,epoch);
+                progress.accept(new Progress(compared,Math.max(total,compared),false));
+            }
+        }
+        return compared;
+    }
+
+    private int refreshFromSqlite(String run,long ceiling,int total,BooleanSupplier stopped,
+                                  long epoch,Consumer<Progress> progress,File spool)throws Exception{
+        long after=0;
+        int compared=0;
+        List<SimilarImageMatcher.Image> rawBatch=new ArrayList<>(BATCH);
+        List<Membership> stagedBatch=new ArrayList<>(BATCH);
+        try(SimilarImageMatcher matcher=new SimilarImageMatcher(spool)){
+            while(true){
+                check(stopped,epoch);
+                rawBatch.clear();
+                long last=after;
+                try(Cursor rows=db().rawQuery("SELECT e.media_id,e.digest,substr(e.summary,1,"+SimilarImageMatcher.HEADER+"),e.dino_global,e.sscd"
+                        +FEATURES+" AND e.media_id>? AND e.media_id<=? AND e.digest IS NOT NULL"
+                        +" ORDER BY e.media_id LIMIT "+BATCH,new String[]{Long.toString(last),Long.toString(ceiling)})){
+                    while(rows.moveToNext()){
+                        check(stopped,epoch);
+                        after=rows.getLong(0);
+                        byte[] header=rows.getBlob(2),dino=rows.getBlob(3),copy=rows.getBlob(4);
+                        if(header==null||header.length!=SimilarImageMatcher.HEADER||dino==null||dino.length!=ImageSearchIndex.DINO_DIMS
+                                ||copy==null||copy.length!=ImageSearchIndex.SSCD_DIMS)continue;
+                        rawBatch.add(new SimilarImageMatcher.Image(after,rows.getString(1),header,dino,copy));
+                    }
+                }
+                if(after==last)break;
+                if(rawBatch.isEmpty())continue;
+                SimilarImageMatcher.Prepared[] prepared=SimilarImageMatcher.prepareBatch(rawBatch,ImageSearchEngine.SEARCH_POOL);
+                check(stopped,epoch);
+                stagedBatch.clear();
+                for(SimilarImageMatcher.Prepared item:prepared){
+                    check(stopped,epoch);
+                    SimilarImageMatcher.Leader leader=matcher.classifyPrepared(item);
+                    stagedBatch.add(new Membership(item.id,leader.id()));
+                    compared++;
+                }
+                stage(run,stagedBatch,stopped,epoch);
+                progress.accept(new Progress(compared,Math.max(total,compared),false));
+            }
+        }
+        return compared;
+    }
+
+    private static SimilarImageMatcher.Prepared[] prepareMappedBatch(List<RawMappedItem> raw,BooleanSupplier stopped)throws InterruptedException{
+        int n=raw.size();
+        SimilarImageMatcher.Prepared[] out=new SimilarImageMatcher.Prepared[n];
+        if(n<64){
+            for(int i=0;i<n;i++){
+                RawMappedItem r=raw.get(i);
+                out[i]=SimilarImageMatcher.prepare(r.id,null,r.digestHi,r.digestLo,
+                        r.header,r.dino,r.sscd,r.dinoInvNorm,r.sscdInvNorm,r.mmapRecordOffset);
+            }
+            return out;
+        }
+        int workers=Math.min(4,Math.max(2,(n+63)/64));
+        int chunk=(n+workers-1)/workers;
+        List<Future<?>> futures=new ArrayList<>(workers);
+        try{
+            for(int w=0;w<workers;w++){
+                final int from=w*chunk, to=Math.min(n,from+chunk);
+                if(from>=to)break;
+                futures.add(ImageSearchEngine.SEARCH_POOL.submit(()->{
+                    for(int i=from;i<to;i++){
+                        if(stopped.getAsBoolean()||Thread.currentThread().isInterrupted())return;
+                        RawMappedItem r=raw.get(i);
+                        out[i]=SimilarImageMatcher.prepare(r.id,null,r.digestHi,r.digestLo,
+                                r.header,r.dino,r.sscd,r.dinoInvNorm,r.sscdInvNorm,r.mmapRecordOffset);
+                    }
+                }));
+            }
+            for(Future<?> f:futures){
+                try{f.get();}
+                catch(ExecutionException e){throw new RuntimeException(e.getCause());}
+            }
+        }finally{
+            for(Future<?> f:futures)f.cancel(true);
+        }
+        return out;
     }
 
     private void check(BooleanSupplier stopped,long epoch)throws InterruptedException{
@@ -116,16 +289,12 @@ public final class SimilarImageClusters {
         if(batch.isEmpty())return;
         SQLiteDatabase db=db();
         db.beginTransactionNonExclusive();
-        try(SQLiteStatement insert=db.compileStatement("INSERT INTO similar_image_members(run,media_id,leader)"
-                +" SELECT ?,e.media_id,?"+FEATURES+" AND e.media_id=? AND e.digest=?"
-                +" AND EXISTS(SELECT 1 FROM image_search_features leader WHERE leader.media_id=? AND leader.digest=? AND leader.version="+ImageSearchIndex.VERSION+")")){
+        try(SQLiteStatement insert=db.compileStatement(
+                "INSERT INTO similar_image_members(run,media_id,leader) VALUES(?,?,?)")){
             for(Membership member:batch){
                 insert.bindString(1,run);
-                insert.bindLong(2,member.leader.id());
-                insert.bindLong(3,member.image.id());
-                insert.bindString(4,member.image.digest());
-                insert.bindLong(5,member.leader.id());
-                insert.bindString(6,member.leader.digest());
+                insert.bindLong(2,member.mediaId);
+                insert.bindLong(3,member.leaderId);
                 insert.executeInsert();
             }
             check(stopped,epoch);

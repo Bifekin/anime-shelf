@@ -234,6 +234,24 @@ public final class ThumbnailLoader {
         return !flat.equals(sharded)&&flat.isFile()?flat:null;
     }
 
+    /**
+     * Returns an existing version-matched disk WebP thumbnail for {@code item} whose target edge
+     * is at least {@code minEdge}, preferring sizes closest to or above 480px.
+     */
+    public File existingDiskThumbnail(Models.MediaItem item,int minEdge){
+        if(item==null||item.uri==null||item.uri.isEmpty())return null;
+        int[] candidateSizes={480,512,640,720,320};
+        for(int size:candidateSizes){
+            if(size<minEdge)continue;
+            try{
+                String key=item.uri+"@"+size+"@"+item.dateModified+":"+item.size;
+                File file=existingCacheFile(cacheName(item.uri,key));
+                if(file!=null&&file.length()>0)return file;
+            }catch(Exception ignored){}
+        }
+        return null;
+    }
+
     private boolean isFlatFile(File file){
         File parent=file.getParentFile();
         return parent!=null&&parent.equals(disk);

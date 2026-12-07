@@ -7,6 +7,10 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -15,9 +19,12 @@ import java.util.Set;
 
 public class AppDatabase extends SQLiteOpenHelper {
 
-    private static final String DB_NAME = "anime_shelf.db";
+    static final String DB_NAME = "anime_shelf.db";
     static final int DB_VERSION = 24;
+    private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
+    private final Object upgradePrepLock = new Object();
+    private int preUpgradeSnapshotVersion = -1;
     private static AppDatabase INSTANCE;
     private final Context context;
 
@@ -36,6 +43,100 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public Context appContext() {
         return context;
+    }
+
+    boolean isOpened() {
+        return openedOnce;
+    }
+
+    static boolean hasExistingDatabaseFile(Context context) {
+        File dbFile = context.getDatabasePath(DB_NAME);
+        return dbFile != null && dbFile.isFile() && dbFile.length() > 0;
+    }
+
+    /**
+     * Reads SQLite header bytes 60..63 (big-endian user_version) with zero SQLite overhead.
+     * Returns 0 when the database file does not exist yet or is not a valid SQLite 3 file.
+     */
+    static int peekFileVersion(Context context) {
+        File dbFile = context.getDatabasePath(DB_NAME);
+        if (dbFile == null || !dbFile.isFile() || dbFile.length() < 64) return 0;
+        byte[] header = new byte[64];
+        try (InputStream in = new FileInputStream(dbFile)) {
+            int read = 0;
+            while (read < header.length) {
+                int n = in.read(header, read, header.length - read);
+                if (n < 0) return 0;
+                read += n;
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+        for (int i = 0; i < SQLITE_MAGIC.length; i++) {
+            if (header[i] != SQLITE_MAGIC[i]) return 0;
+        }
+        return ((header[60] & 0xff) << 24)
+                | ((header[61] & 0xff) << 16)
+                | ((header[62] & 0xff) << 8)
+                | (header[63] & 0xff);
+    }
+
+    static boolean needsUpgrade(Context context) {
+        int fileVersion = peekFileVersion(context);
+        return fileVersion > 0 && fileVersion < DB_VERSION;
+    }
+
+    /**
+     * Runs LibraryBackup.beforeUpgrade() outside SQLiteOpenHelper's upgrade transaction so
+     * VACUUM INTO / wal_checkpoint + atomic copy can complete in <1s instead of slow row-by-row copy.
+     */
+    void prepareForUpgradeIfNeeded() {
+        if (openedOnce) return;
+        int headerVersion = peekFileVersion(context);
+        if (headerVersion <= 0 || headerVersion >= DB_VERSION) return;
+        synchronized (upgradePrepLock) {
+            if (openedOnce || preUpgradeSnapshotVersion == headerVersion) return;
+            File dbFile = context.getDatabasePath(DB_NAME);
+            if (dbFile == null || !dbFile.isFile()) return;
+            SQLiteDatabase standalone = null;
+            try {
+                standalone = SQLiteDatabase.openDatabase(dbFile.getPath(), null, SQLiteDatabase.OPEN_READWRITE);
+                int actualVersion = standalone.getVersion();
+                if (actualVersion > 0 && actualVersion < DB_VERSION) {
+                    if (preUpgradeSnapshotVersion != actualVersion) {
+                        LibraryBackup.beforeUpgrade(context, standalone, actualVersion);
+                        preUpgradeSnapshotVersion = actualVersion;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back cleanly to onUpgrade()'s own LibraryBackup.beforeUpgrade().
+                preUpgradeSnapshotVersion = -1;
+            } finally {
+                if (standalone != null && standalone.isOpen()) standalone.close();
+            }
+        }
+    }
+
+    private boolean consumePreUpgradeSnapshot(int oldVersion) {
+        synchronized (upgradePrepLock) {
+            if (preUpgradeSnapshotVersion == oldVersion && oldVersion > 0) {
+                preUpgradeSnapshotVersion = -1;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    @Override
+    public SQLiteDatabase getWritableDatabase() {
+        if (!openedOnce) prepareForUpgradeIfNeeded();
+        return super.getWritableDatabase();
+    }
+
+    @Override
+    public SQLiteDatabase getReadableDatabase() {
+        if (!openedOnce) prepareForUpgradeIfNeeded();
+        return super.getReadableDatabase();
     }
 
     @Override
@@ -63,6 +164,9 @@ public class AppDatabase extends SQLiteOpenHelper {
         AlbumRepository.flushPendingCacheWrites();
         synchronized (this) {
             openedOnce = false;
+            synchronized (upgradePrepLock) {
+                preUpgradeSnapshotVersion = -1;
+            }
             TagSearchIndex.invalidate();
             TagCatalogCache.invalidate();
             FolderStatsCache.invalidate();
@@ -185,7 +289,9 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        LibraryBackup.beforeUpgrade(context,db,oldVersion);
+        if (!consumePreUpgradeSnapshot(oldVersion)) {
+            LibraryBackup.beforeUpgrade(context, db, oldVersion);
+        }
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE media ADD COLUMN path TEXT");
         }
@@ -926,6 +1032,10 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
         int duplicateHash=c.getColumnIndex("duplicate_hash");
         if(duplicateHash>=0)m.hash=c.getString(duplicateHash);
+        else{
+            int mediaHash=c.getColumnIndex("hash");
+            if(mediaHash>=0)m.hash=c.getString(mediaHash);
+        }
         int similarLeader=c.getColumnIndex("similar_leader");
         if(similarLeader>=0)m.similarLeader=c.getLong(similarLeader);
         m.volume=c.getString(c.getColumnIndexOrThrow("volume"));

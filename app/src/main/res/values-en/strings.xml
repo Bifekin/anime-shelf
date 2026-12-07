@@ -43,6 +43,8 @@
     <string name="gallery_selected_zero">0 selected</string>
     <string name="badge_smart">Smart</string>
     <string name="startup_recovering_folders">Restoring folder positions…</string>
+    <string name="startup_upgrading_library">Upgrading library data, please wait…</string>
+    <string name="startup_loading_library">Loading library…</string>
 
     <!-- Thumbnail state descriptions -->
     <string name="badge_desc_favorited">Favorited</string>

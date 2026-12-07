@@ -515,4 +515,95 @@ public class ImageSearchVectorCacheTest {
         assertTrue("Planted visually similar neighbor must be recalled under IVF", foundNear);
         assertTrue("32k IVF batch scan exceeded 100ms SLA: " + searchMs + "ms", searchMs < 100L);
     }
+
+    @Test
+    public void ivfSidecarPersistsColdLoadsAndFallsBackOnMismatchOrCorruption() throws Exception {
+        int total = 320;
+        Random rng = new Random(202618L);
+        int w = 48, h = 48;
+        int[] solid = new int[w * h];
+        java.util.Arrays.fill(solid, 0xff4477aa);
+        VisualFingerprint baseFp = new VisualFingerprint(new VisualFingerprint.Frame(w, h, solid));
+        byte[] baseSummary = baseFp.summary();
+        byte[] baseLocal = baseFp.local();
+
+        android.database.sqlite.SQLiteDatabase sql = db.getWritableDatabase();
+        sql.beginTransaction();
+        try {
+            sql.execSQL("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<" + total + ") "
+                    + "INSERT INTO media(id,uri,name,folder_key,relative_path,volume,date_modified,effective_time,size,width,height,sort_name,extension,sidecar_key) "
+                    + "SELECT n,'content://ivf-sidecar/'||n,'s_'||n||'.png','Pictures/Sidecar','Pictures/Sidecar/','primary',1700000000000+n,1700000000000+n,512,48,48,'s_'||n,'png','sk'||n FROM seq");
+            byte[] dino = new byte[ImageSearchIndex.DINO_DIMS];
+            byte[] sscd = new byte[ImageSearchIndex.SSCD_DIMS];
+            for (int i = 1; i <= total; i++) {
+                rng.nextBytes(dino);
+                rng.nextBytes(sscd);
+                sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local) "
+                                + "VALUES(?,1,'content://ivf-sidecar/'||?,512,?,48,48,?,?,?,?,?,?)",
+                        new Object[]{i, i, 1700000000000L + i, "sha-sc-" + i, baseSummary, dino.clone(), sscd.clone(), dino.clone(), baseLocal});
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+
+        ImageSearchVectorCache.setIvfThresholdForTest(300);
+        try {
+            File sidecar = ImageSearchVectorCache.ivfFile(context);
+            if (sidecar.exists()) assertTrue(sidecar.delete());
+
+            // 1) Initial build generates and persists image-search-vectors.ivf
+            ImageSearchVectorCache.CacheSnapshot first = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+            assertNotNull(first);
+            assertNotNull(first.ivf);
+            ImageSearchVectorCache.awaitIvfPersistForTest();
+            assertTrue("Expected persisted IVF sidecar file", sidecar.isFile() && sidecar.length() > 24);
+            long mainFileSize = new File(ImageSearchVectorCache.currentBuiltPathForTest()).length();
+
+            // 2) Cold-start reload hits disk sidecar cleanly and matches centroids/bucketOffsets/bucketMembers
+            ImageSearchVectorCache.IvfIndex directLoaded =
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize);
+            assertNotNull("Expected direct IVF sidecar hit", directLoaded);
+            assertEquals(first.ivf.buckets, directLoaded.buckets);
+            int[] firstOffsets = org.robolectric.util.ReflectionHelpers.getField(first.ivf, "bucketOffsets");
+            int[] firstMembers = org.robolectric.util.ReflectionHelpers.getField(first.ivf, "bucketMembers");
+            int[] loadedOffsets = org.robolectric.util.ReflectionHelpers.getField(directLoaded, "bucketOffsets");
+            int[] loadedMembers = org.robolectric.util.ReflectionHelpers.getField(directLoaded, "bucketMembers");
+            assertArrayEquals(firstOffsets, loadedOffsets);
+            assertArrayEquals(firstMembers, loadedMembers);
+
+            ImageSearchVectorCache.resetInMemoryForTest();
+            long t0 = System.nanoTime();
+            ImageSearchVectorCache.CacheSnapshot reloaded = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+            long reloadMs = (System.nanoTime() - t0) / 1_000_000L;
+            assertNotNull(reloaded);
+            assertNotNull(reloaded.ivf);
+            int[] reloadedOffsets = org.robolectric.util.ReflectionHelpers.getField(reloaded.ivf, "bucketOffsets");
+            int[] reloadedMembers = org.robolectric.util.ReflectionHelpers.getField(reloaded.ivf, "bucketMembers");
+            assertArrayEquals(firstOffsets, reloadedOffsets);
+            assertArrayEquals(firstMembers, reloadedMembers);
+            assertTrue("Cold-start sidecar load should be fast, took " + reloadMs + "ms", reloadMs < 500L);
+
+            // 3) Main file size mismatch rejects stale sidecar
+            assertNull("Mismatched mainFileSize must reject sidecar",
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize + 16));
+
+            // 4) Corrupted sidecar triggers automatic fallback rebuild and overwrites with valid sidecar
+            try (FileOutputStream fos = new FileOutputStream(sidecar)) {
+                fos.write(new byte[]{1, 2, 3, 4, 5, 6, 7, 8});
+            }
+            assertNull("Corrupted sidecar must fail validation",
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize));
+
+            ImageSearchVectorCache.resetInMemoryForTest();
+            ImageSearchVectorCache.CacheSnapshot rebuilt = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
+            assertNotNull(rebuilt);
+            assertNotNull("Corrupted sidecar must transparently rebuild IVF", rebuilt.ivf);
+            ImageSearchVectorCache.awaitIvfPersistForTest();
+            assertNotNull("Rebuilt sidecar should now validate cleanly",
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize));
+        } finally {
+            ImageSearchVectorCache.setIvfThresholdForTest(-1);
+        }
+    }
 }

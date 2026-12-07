@@ -244,7 +244,103 @@ public class SimilarImageClustersTest {
     }
     private static TextView caption(MediaRecyclerView grid){return firstTile(grid).findViewById(R.id.mediaFilename);}
 
+    @Test public void cosineWithNormsMatchesScalarReferenceAcrossRandomInt8Vectors() {
+        Random random=new Random(202618L);
+        for(int trial=0;trial<64;trial++){
+            int dims=(trial%2==0)?ImageSearchIndex.DINO_DIMS:ImageSearchIndex.SSCD_DIMS;
+            byte[] a=new byte[dims], b=new byte[dims];
+            random.nextBytes(a);
+            random.nextBytes(b);
+            double dot=0, normA=0, normB=0;
+            for(int i=0;i<dims;i++){
+                int av=a[i], bv=b[i];
+                dot+=av*bv;
+                normA+=av*av;
+                normB+=bv*bv;
+            }
+            float expected=(normA==0||normB==0)?0f:(float)(dot/Math.sqrt(normA*normB));
+            float actual=SimilarImageMatcher.cosineWithNorms(
+                    a,0,VectorSimd.inverseL2Norm(a,0,dims),
+                    b,0,VectorSimd.inverseL2Norm(b,0,dims),dims);
+            assertEquals("Mismatch on trial "+trial,expected,actual,1e-4f);
+        }
+    }
+
+    @Test public void mmapSnapshotRefreshMatchesSqliteFallbackAndParallelPrepareMatchesSequential()throws Exception{
+        Random random=new Random(7331L);
+        int seeds=20, copiesPerSeed=7; // 140 images (>= 64 so parallel prepareBatch kicks in)
+        byte[][] seedDinos=new byte[seeds][];
+        byte[][] seedCopies=new byte[seeds][];
+        int seq=1;
+        for(int s=0;s<seeds;s++){
+            seedDinos[s]=new byte[6*ImageSearchIndex.DINO_DIMS];
+            seedCopies[s]=new byte[ImageSearchIndex.SSCD_DIMS];
+            random.nextBytes(seedDinos[s]);
+            random.nextBytes(seedCopies[s]);
+            for(int c=0;c<copiesPerSeed;c++){
+                byte[] dino=seedDinos[s].clone();
+                byte[] copy=seedCopies[s].clone();
+                if(c>0){
+                    for(int j=0;j<ImageSearchIndex.DINO_DIMS;j++)
+                        dino[j]=(byte)Math.max(-128,Math.min(127,dino[j]+random.nextInt(9)-4));
+                    for(int j=0;j<copy.length;j++)
+                        copy[j]=(byte)Math.max(-128,Math.min(127,copy[j]+random.nextInt(9)-4));
+                }
+                addCustom(seq++,dino,copy);
+            }
+        }
+        // Build ASV3 snapshot and also append one incremental delta image so merge path is exercised.
+        assertNotNull(ImageSearchVectorCache.openSnapshot(context,index,()->false));
+        addCustom(seq++,seedDinos[0].clone(),seedCopies[0].clone());
+
+        // 1) Compare ASV3 mmap path vs SQLite fallback path.
+        clusters.refresh(()->false,progress->{},false);
+        java.util.Map<String,Integer> sqliteCounts=new java.util.LinkedHashMap<>(groupCounts());
+        List<Long> sqliteGrid=SimilarImageClusters.gridQuery().ids(db);
+        assertEquals(seeds,sqliteCounts.size());
+
+        clusters.refresh(()->false,progress->{},true);
+        java.util.Map<String,Integer> mmapCounts=new java.util.LinkedHashMap<>(groupCounts());
+        List<Long> mmapGrid=SimilarImageClusters.gridQuery().ids(db);
+        assertEquals("Mmap group counts must match SQLite fallback",sqliteCounts,mmapCounts);
+        assertEquals("Mmap grid ordering must match SQLite fallback",sqliteGrid,mmapGrid);
+
+        // 2) Verify parallel prepareBatch yields 100% identical clustering to sequential classify.
+        List<SimilarImageMatcher.Image> batch=new java.util.ArrayList<>();
+        for(int s=0;s<seeds;s++){
+            for(int c=0;c<copiesPerSeed;c++){
+                int id=s*copiesPerSeed+c+1;
+                byte[] dino=seedDinos[s].clone(), copy=seedCopies[s].clone();
+                if(c>0){
+                    for(int j=0;j<16;j++)dino[j]=(byte)Math.max(-128,Math.min(127,dino[j]+(c-3)));
+                }
+                batch.add(image(id,dino,copy));
+            }
+        }
+        File spoolSeq=File.createTempFile("cluster-seq-",".bin",context.getCacheDir());
+        File spoolPar=File.createTempFile("cluster-par-",".bin",context.getCacheDir());
+        ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(4);
+        try(var mSeq=new SimilarImageMatcher(spoolSeq); var mPar=new SimilarImageMatcher(spoolPar)){
+            SimilarImageMatcher.Prepared[] prepared=SimilarImageMatcher.prepareBatch(batch,pool);
+            for(int i=0;i<batch.size();i++){
+                SimilarImageMatcher.Leader a=mSeq.classify(batch.get(i));
+                SimilarImageMatcher.Leader b=mPar.classifyPrepared(prepared[i]);
+                assertEquals("Leader mismatch at "+i,a.id(),b.id());
+            }
+        }finally{
+            pool.shutdownNow();
+            spoolSeq.delete();
+            spoolPar.delete();
+        }
+    }
+
     private long add(int n,int x,int y){
+        byte[] dino=new byte[6*ImageSearchIndex.DINO_DIMS];
+        dino[0]=(byte)x;dino[1]=(byte)y;
+        return addCustom(n,dino,new byte[ImageSearchIndex.SSCD_DIMS]);
+    }
+
+    private long addCustom(int n,byte[] dino,byte[] copy){
         Models.MediaItem media=new Models.MediaItem();
         media.uri="content://similar-test/"+n;
         media.name="图片 "+n+".png";
@@ -255,9 +351,7 @@ public class SimilarImageClustersTest {
         media.width=100;
         media.height=100;
         long id=db.upsertMedia(media);
-        byte[] dino=new byte[6*ImageSearchIndex.DINO_DIMS];
-        dino[0]=(byte)x;dino[1]=(byte)y;
-        var image=image(n,dino,new byte[ImageSearchIndex.SSCD_DIMS]);
+        var image=image(n,dino,copy);
         assertTrue(index.save(db.getMedia(id),new ImageSearchIndex.Features(image.digest(),image.header(),new byte[0],dino,image.copy())));
         return id;
     }
