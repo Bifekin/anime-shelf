@@ -5,18 +5,35 @@ import android.os.SystemClock;
 import android.text.*;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
+import androidx.annotation.NonNull;
 import com.animeshelf.app.grid.MediaRecyclerView;
+import java.util.Collections;
 
-/** Draws the handle and its floating rounded-capsule drag preview above the media rows. */
+/**
+ * Style A 3-state minimal thin-capsule fast scroller with floating drag preview
+ * and dynamic Android 10+ right-edge system gesture exclusion.
+ */
 final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     public interface SectionLabelProvider {
         String sectionLabel();
     }
 
+    static final int STATE_RESTING = 0;
+    static final int STATE_AWOKEN = 1;
+    static final int STATE_DRAGGING = 2;
+
+    static final long FAST_SCROLL_ARM_MS = 110L;
+    static final long IDLE_COLLAPSE_MS = 1600L;
+    private static final long STATE_EXPAND_MS = 120L;
+    private static final long STATE_COLLAPSE_MS = 220L;
     private static final long BUBBLE_FADE_IN_MS = 110L;
     private static final long BUBBLE_FADE_OUT_MS = 220L;
+    private static final float RESTING_ALPHA = 0.35f;
+
     private final int handleColorIdle, handleColorDrag;
+    private final int handleBorderBaseAlpha;
     private final int bubbleFillAlpha, bubbleBorderAlpha, bubbleShadowAlpha;
 
     private final MediaRecyclerView grid;
@@ -30,14 +47,28 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private final RectF handleRect = new RectF();
     private final RectF bubbleRect = new RectF();
     private final RectF shadowRect = new RectF();
+
     private final int handleHeight, trackInset, hitWidth, hitPadding, touchSlop;
-    private final float handleWidthIdle, handleWidthDrag, handleMarginRight, handleRadius;
+    private final int exclusionThrottleStep, exclusionPadV;
+    private final float handleWidthResting, handleWidthAwoken, handleWidthDrag;
+    private final float handleHeightResting, handleHeightAwoken, handleHeightDrag;
+    private final float handleMarginRightResting, handleMarginRightAwoken, handleMarginRightDrag;
     private final float bubbleMarginRight, bubblePadH, bubblePadV, bubbleMinHeight, bubbleMaxRadius;
     private final float bubbleEdgeMargin, bubbleMaxWidthSingle, bubbleMaxWidthPath, bubbleSlideOffset;
     private final float shadowExpand, shadowOffsetY;
     private final int bubbleMinWidth, bubbleTextPadH, bubbleTextPadV, lineStepHeight;
 
     private SectionLabelProvider sectionLabelProvider;
+    private int state = STATE_RESTING;
+    private float curWidth, curHeight, curMarginRight, curAlpha, curBorderAlpha;
+    private float fromWidth, fromHeight, fromMarginRight, fromAlpha, fromBorderAlpha;
+    private long stateAnimStart;
+    private long stateAnimDuration;
+    private boolean stateAnimating;
+
+    private int lastExclusionState = -1;
+    private int lastExclusionBucket = Integer.MIN_VALUE;
+
     private int activePointer = -1;
     private float grabOffset, dragFraction;
     private String preview = "";
@@ -57,20 +88,39 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
 
     private final Runnable move = () -> { scheduled = false; seek(false); };
     private final Runnable hold = this::arm;
+    private final Runnable idleCollapse = () -> {
+        if (!armed && activePointer == -1 && state == STATE_AWOKEN) {
+            setState(STATE_RESTING);
+        }
+    };
 
     MediaFastScroll(MediaRecyclerView grid, PagedGrid pager) {
         this.grid = grid;
         this.pager = pager;
         handleHeight = dp(48);
         trackInset = dp(8);
-        hitWidth = dp(64);
-        hitPadding = dp(10);
+        hitWidth = dp(44);
+        hitPadding = dp(14);
         touchSlop = ViewConfiguration.get(grid.getContext()).getScaledTouchSlop();
+        exclusionThrottleStep = Math.max(1, dp(8));
+        exclusionPadV = dp(16);
 
-        handleWidthIdle = dp(12);
-        handleWidthDrag = dp(16);
-        handleMarginRight = dp(16);
-        handleRadius = dp(8);
+        handleWidthResting = dp(3);
+        handleWidthAwoken = dp(7);
+        handleWidthDrag = dp(11);
+        handleHeightResting = dp(40);
+        handleHeightAwoken = dp(48);
+        handleHeightDrag = dp(52);
+        handleMarginRightResting = dp(4);
+        handleMarginRightAwoken = dp(5);
+        handleMarginRightDrag = dp(8);
+
+        curWidth = handleWidthResting;
+        curHeight = handleHeightResting;
+        curMarginRight = handleMarginRightResting;
+        curAlpha = RESTING_ALPHA;
+        curBorderAlpha = 0f;
+
         bubbleMarginRight = dp(12);
         bubblePadH = dp(14);
         bubblePadV = dp(9);
@@ -89,6 +139,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         android.content.Context context = grid.getContext();
         handleColorIdle = context.getColor(R.color.fastscroll_handle_idle);
         handleColorDrag = context.getColor(R.color.fastscroll_handle_drag);
+        int handleBorderColor = Ui.isLight(context) ? 0x66FFFFFF : 0x800B0E17;
+        handleBorderBaseAlpha = Color.alpha(handleBorderColor);
         int bubbleFillColor = context.getColor(R.color.fastscroll_bubble_fill);
         int bubbleBorderColor = context.getColor(R.color.fastscroll_bubble_border);
         int bubbleShadowColor = context.getColor(R.color.fastscroll_bubble_shadow);
@@ -100,7 +152,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         handlePaint.setStyle(Paint.Style.FILL);
         handleBorderPaint.setStyle(Paint.Style.STROKE);
         handleBorderPaint.setStrokeWidth(Math.max(1f, dp(1)));
-        handleBorderPaint.setColor(Ui.isLight(context) ? 0x66FFFFFF : 0x800B0E17);
+        handleBorderPaint.setColor(handleBorderColor);
         bubblePaint.setStyle(Paint.Style.FILL);
         bubblePaint.setColor(bubbleFillColor);
         bubbleBorderPaint.setStyle(Paint.Style.STROKE);
@@ -114,6 +166,18 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
                 grid.getResources().getDisplayMetrics()));
         text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         lineStepHeight = Math.max(1, (int) Math.ceil(text.getFontSpacing()));
+
+        grid.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(@NonNull View v) {}
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                grid.removeCallbacks(idleCollapse);
+                grid.removeCallbacks(hold);
+                grid.removeCallbacks(move);
+                clearGestureExclusion();
+            }
+        });
     }
 
     public void setSectionLabelProvider(SectionLabelProvider provider) {
@@ -125,6 +189,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     private int dp(int value) { return Ui.dp(grid.getContext(), value); }
+    int state() { return state; }
     boolean dragging() { return armed; }
     @Override public boolean isDragging() { return dragging(); }
     @Override public boolean onTouch(MotionEvent event) { return touch(event); }
@@ -140,6 +205,127 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private float handleTop() {
         float fraction = dragging() ? dragFraction : (pager != null ? pager.scrollFraction() : 0f);
         return trackInset + fraction * range();
+    }
+
+    private float targetWidth(int s) {
+        return s == STATE_DRAGGING ? handleWidthDrag : (s == STATE_AWOKEN ? handleWidthAwoken : handleWidthResting);
+    }
+
+    private float targetHeight(int s) {
+        return s == STATE_DRAGGING ? handleHeightDrag : (s == STATE_AWOKEN ? handleHeightAwoken : handleHeightResting);
+    }
+
+    private float targetMarginRight(int s) {
+        return s == STATE_DRAGGING ? handleMarginRightDrag : (s == STATE_AWOKEN ? handleMarginRightAwoken : handleMarginRightResting);
+    }
+
+    private float targetAlpha(int s) {
+        return s == STATE_RESTING ? RESTING_ALPHA : 1f;
+    }
+
+    private float targetBorderAlpha(int s) {
+        return s == STATE_RESTING ? 0f : 1f;
+    }
+
+    private void setState(int nextState) {
+        if (state == nextState) {
+            updateGestureExclusion();
+            return;
+        }
+        stepVisualState();
+        fromWidth = curWidth;
+        fromHeight = curHeight;
+        fromMarginRight = curMarginRight;
+        fromAlpha = curAlpha;
+        fromBorderAlpha = curBorderAlpha;
+        state = nextState;
+        stateAnimStart = SystemClock.uptimeMillis();
+        stateAnimDuration = (nextState == STATE_RESTING || nextState == STATE_AWOKEN && fromWidth > handleWidthAwoken)
+                ? STATE_COLLAPSE_MS : STATE_EXPAND_MS;
+        stateAnimating = true;
+        updateGestureExclusion();
+        grid.postInvalidateOnAnimation();
+    }
+
+    private void snapToResting() {
+        state = STATE_RESTING;
+        stateAnimating = false;
+        curWidth = handleWidthResting;
+        curHeight = handleHeightResting;
+        curMarginRight = handleMarginRightResting;
+        curAlpha = RESTING_ALPHA;
+        curBorderAlpha = 0f;
+    }
+
+    private void stepVisualState() {
+        float tw = targetWidth(state);
+        float th = targetHeight(state);
+        float tm = targetMarginRight(state);
+        float ta = targetAlpha(state);
+        float tb = targetBorderAlpha(state);
+        if (!stateAnimating) {
+            curWidth = tw;
+            curHeight = th;
+            curMarginRight = tm;
+            curAlpha = ta;
+            curBorderAlpha = tb;
+            return;
+        }
+        long elapsed = SystemClock.uptimeMillis() - stateAnimStart;
+        float t = stateAnimDuration <= 0 ? 1f : Math.max(0f, Math.min(1f, elapsed / (float) stateAnimDuration));
+        float ease = 1f - (1f - t) * (1f - t);
+        curWidth = fromWidth + (tw - fromWidth) * ease;
+        curHeight = fromHeight + (th - fromHeight) * ease;
+        curMarginRight = fromMarginRight + (tm - fromMarginRight) * ease;
+        curAlpha = fromAlpha + (ta - fromAlpha) * ease;
+        curBorderAlpha = fromBorderAlpha + (tb - fromBorderAlpha) * ease;
+        if (t >= 1f) {
+            curWidth = tw;
+            curHeight = th;
+            curMarginRight = tm;
+            curAlpha = ta;
+            curBorderAlpha = tb;
+            stateAnimating = false;
+        } else {
+            grid.postInvalidateOnAnimation();
+        }
+    }
+
+    private void scheduleIdleCollapse() {
+        grid.removeCallbacks(idleCollapse);
+        if (state == STATE_AWOKEN && !armed && activePointer == -1) {
+            grid.postDelayed(idleCollapse, IDLE_COLLAPSE_MS);
+        }
+    }
+
+    private void updateGestureExclusion() {
+        boolean active = (state == STATE_AWOKEN || state == STATE_DRAGGING) && visible();
+        if (!active) {
+            if (lastExclusionState != STATE_RESTING) {
+                clearGestureExclusion();
+            }
+            return;
+        }
+        int w = grid.getWidth();
+        int h = grid.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int topPx = Math.round(handleTop());
+        int bucket = topPx / exclusionThrottleStep;
+        if (lastExclusionState == state && lastExclusionBucket == bucket) {
+            return;
+        }
+        lastExclusionState = state;
+        lastExclusionBucket = bucket;
+        int left = Math.max(0, w - hitWidth);
+        int top = Math.max(0, topPx - exclusionPadV);
+        int bottom = Math.min(h, topPx + handleHeight + exclusionPadV);
+        grid.setSystemGestureExclusionRects(Collections.singletonList(new Rect(left, top, w, bottom)));
+    }
+
+    private void clearGestureExclusion() {
+        lastExclusionState = STATE_RESTING;
+        lastExclusionBucket = Integer.MIN_VALUE;
+        grid.setSystemGestureExclusionRects(Collections.emptyList());
     }
 
     private String resolvePreview(int targetIndex, boolean seeking) {
@@ -159,15 +345,20 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     boolean touch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            if (state == STATE_RESTING || !visible()) return false;
             float top = handleTop();
-            if (!visible() || event.getX() < grid.getWidth() - hitWidth || event.getY() < top - hitPadding || event.getY() > top + handleHeight + hitPadding)
+            if (event.getX() < grid.getWidth() - hitWidth
+                    || event.getY() < top - hitPadding
+                    || event.getY() > top + handleHeight + hitPadding) {
                 return false;
+            }
             activePointer = event.getPointerId(0);
             moved = false;
             grabOffset = event.getY() - top;
             dragFraction = (top - trackInset) / range();
             pressed = MotionEvent.obtain(event);
-            grid.postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+            grid.removeCallbacks(idleCollapse);
+            grid.postDelayed(hold, FAST_SCROLL_ARM_MS);
             if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
             grid.invalidate();
             return true;
@@ -179,7 +370,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
                 if (pressed != null && Math.hypot(event.getX(index) - pressed.getX(), event.getY(index) - pressed.getY()) > touchSlop) {
                     MotionEvent down = pressed;
                     pressed = null;
-                    reset();
+                    cancelPendingHold();
                     grid.startRegularScroll(down);
                     down.recycle();
                     return false;
@@ -202,9 +393,26 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         return true;
     }
 
+    private void cancelPendingHold() {
+        grid.removeCallbacks(hold);
+        grid.removeCallbacks(move);
+        scheduled = false;
+        if (activePointer != -1 && grid.getParent() != null) {
+            grid.getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        activePointer = -1;
+        armed = false;
+        if (state == STATE_AWOKEN) {
+            scheduleIdleCollapse();
+        }
+        grid.invalidate();
+    }
+
     private void arm() {
         if (activePointer == -1 || !visible()) { reset(); return; }
         armed = true;
+        grid.removeCallbacks(idleCollapse);
+        setState(STATE_DRAGGING);
         preview = resolvePreview(pager.firstVisibleIndex(), false);
         fadingOut = false;
         if (!preview.isEmpty()) {
@@ -216,7 +424,9 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             bubbleAlpha = 0f;
         }
         try {
-            Haptics.perform(grid, HapticFeedbackConstants.LONG_PRESS);
+            if (!Haptics.perform(grid, HapticFeedbackConstants.CLOCK_TICK)) {
+                Haptics.perform(grid, HapticFeedbackConstants.LONG_PRESS);
+            }
         } catch (RuntimeException ignored) {}
         grid.invalidate();
     }
@@ -241,6 +451,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
                 fadeStartTime = SystemClock.uptimeMillis();
             }
         }
+        updateGestureExclusion();
         grid.invalidate();
     }
 
@@ -253,9 +464,28 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     void scrolled() {
+        if (dragging()) {
+            if (!scheduled && !pager.waitingForSeek()) {
+                preview = resolvePreview(pager.firstVisibleIndex(), false);
+            }
+            updateGestureExclusion();
+            grid.invalidate();
+            return;
+        }
+        if (visible()) {
+            setState(STATE_AWOKEN);
+            scheduleIdleCollapse();
+        } else {
+            updateGestureExclusion();
+        }
+        grid.invalidate();
+    }
+
+    void syncPosition() {
         if (dragging() && !scheduled && !pager.waitingForSeek()) {
             preview = resolvePreview(pager.firstVisibleIndex(), false);
         }
+        updateGestureExclusion();
         grid.invalidate();
     }
 
@@ -267,6 +497,12 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         if (pressed != null) { pressed.recycle(); pressed = null; }
         activePointer = -1;
         armed = false;
+        if (visible()) {
+            setState(STATE_AWOKEN);
+            scheduleIdleCollapse();
+        } else {
+            setState(STATE_RESTING);
+        }
         if (wasArmed && !preview.isEmpty() && bubbleAlpha > 0.01f) {
             fadingIn = false;
             fadingOut = true;
@@ -285,6 +521,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     void reset() {
         grid.removeCallbacks(move);
         grid.removeCallbacks(hold);
+        grid.removeCallbacks(idleCollapse);
         scheduled = false;
         if (activePointer != -1 && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
         if (pressed != null) { pressed.recycle(); pressed = null; }
@@ -294,6 +531,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         fadingOut = false;
         bubbleAlpha = 0f;
         preview = "";
+        snapToResting();
+        clearGestureExclusion();
         grid.invalidate();
     }
 
@@ -350,19 +589,32 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     void draw(Canvas canvas) {
-        if (!visible()) return;
-        float right = grid.getWidth() - handleMarginRight;
-        float top = handleTop();
-        float width = dragging() ? handleWidthDrag : handleWidthIdle;
-        handlePaint.setColor(dragging() ? handleColorDrag : handleColorIdle);
-        handleRect.set(right - width, top, right, top + handleHeight);
-        canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handlePaint);
-        canvas.drawRoundRect(handleRect, handleRadius, handleRadius, handleBorderPaint);
+        if (!visible()) {
+            updateGestureExclusion();
+            return;
+        }
+        stepVisualState();
+        updateGestureExclusion();
+
+        float right = grid.getWidth() - curMarginRight;
+        float anchorCenter = handleTop() + handleHeight * 0.5f;
+        float drawTop = Math.max(trackInset, Math.min(grid.getHeight() - trackInset - curHeight, anchorCenter - curHeight * 0.5f));
+        float radius = curWidth * 0.5f;
+
+        int baseColor = dragging() ? handleColorDrag : handleColorIdle;
+        handlePaint.setColor(baseColor);
+        handlePaint.setAlpha(Math.round(Color.alpha(baseColor) * curAlpha));
+        handleRect.set(right - curWidth, drawTop, right, drawTop + curHeight);
+        canvas.drawRoundRect(handleRect, radius, radius, handlePaint);
+        if (curBorderAlpha > 0.01f) {
+            handleBorderPaint.setAlpha(Math.round(handleBorderBaseAlpha * curBorderAlpha));
+            canvas.drawRoundRect(handleRect, radius, radius, handleBorderPaint);
+        }
 
         stepBubbleAlpha();
         if (bubbleAlpha <= 0.01f || preview.isEmpty()) return;
 
-        float middle = dragging() ? (top + handleHeight * 0.5f) : (lastBubbleMiddle >= 0f ? lastBubbleMiddle : top + handleHeight * 0.5f);
+        float middle = dragging() ? (drawTop + curHeight * 0.5f) : (lastBubbleMiddle >= 0f ? lastBubbleMiddle : drawTop + curHeight * 0.5f);
         if (dragging()) lastBubbleMiddle = middle;
 
         float slideX = (1f - bubbleAlpha) * bubbleSlideOffset;
@@ -378,18 +630,18 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         float bubbleLeft = bubbleRight - contentWidth - bubblePadH * 2f;
         float bubbleHeight = Math.max(bubbleMinHeight, label.getHeight() + bubbleTextPadV);
         float bubbleTop = Math.max(bubbleEdgeMargin, Math.min(grid.getHeight() - bubbleHeight - bubbleEdgeMargin, middle - bubbleHeight * 0.5f));
-        float radius = Math.min(bubbleMaxRadius, bubbleHeight * 0.5f);
+        float bubbleRadius = Math.min(bubbleMaxRadius, bubbleHeight * 0.5f);
 
         bubbleShadowPaint.setAlpha((int) (bubbleShadowAlpha * bubbleAlpha));
         shadowRect.set(bubbleLeft - shadowExpand, bubbleTop + shadowOffsetY, bubbleRight + shadowExpand, bubbleTop + bubbleHeight + shadowOffsetY + shadowExpand);
-        canvas.drawRoundRect(shadowRect, radius, radius, bubbleShadowPaint);
+        canvas.drawRoundRect(shadowRect, bubbleRadius, bubbleRadius, bubbleShadowPaint);
 
         bubblePaint.setAlpha((int) (bubbleFillAlpha * bubbleAlpha));
         bubbleRect.set(bubbleLeft, bubbleTop, bubbleRight, bubbleTop + bubbleHeight);
-        canvas.drawRoundRect(bubbleRect, radius, radius, bubblePaint);
+        canvas.drawRoundRect(bubbleRect, bubbleRadius, bubbleRadius, bubblePaint);
 
         bubbleBorderPaint.setAlpha((int) (bubbleBorderAlpha * bubbleAlpha));
-        canvas.drawRoundRect(bubbleRect, radius, radius, bubbleBorderPaint);
+        canvas.drawRoundRect(bubbleRect, bubbleRadius, bubbleRadius, bubbleBorderPaint);
 
         text.setAlpha((int) (255 * bubbleAlpha));
         int save = canvas.save();

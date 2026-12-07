@@ -137,6 +137,12 @@ public final class TagBrowser extends LinearLayout {
         adapter.onLongClick = this::onItemLongClick;
         CategoryView.TAGS.configure(grid);
         grid.setAdapter(adapter);
+        EdgeFastScroll.attach(grid, position -> {
+            if (position < 0 || position >= adapter.getCount()) return "";
+            Models.Tag t = adapter.getItem(position);
+            if (t == null) return "";
+            return t.id == 0 ? "无标签" : (t.name == null ? "" : t.name);
+        }, this::dispatchVisibleCovers);
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
