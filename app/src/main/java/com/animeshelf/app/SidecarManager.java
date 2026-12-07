@@ -170,6 +170,54 @@ public final class SidecarManager {
         }
     }
 
+    static String dualComparisonHash(String canonicalHash,String legacyHash){
+        return "dual:"+canonicalHash+"|"+legacyHash;
+    }
+
+    boolean acceptDualExternal(long id,boolean useLegacy,String expectedCanonicalHash,String expectedLegacyHash)throws Exception{
+        synchronized(LOCK){
+            refreshLocations();
+            Models.MediaItem media=db.getMedia(id);
+            if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
+                throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
+            Job previous=job(id);
+            StorageAccess.Ref dir=directory(media);
+            String canonicalName=baseName(media.name)+".xmp";
+            String fullName=media.name+".xmp";
+            if(access.hasPendingWrite(dir,canonicalName)||access.hasPendingWrite(dir,fullName))
+                throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
+            String token=dir.token();
+            listing.remove(token);
+            Map<String,StorageAccess.Ref> files=new IndexedSidecars(access.list(dir));
+            directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());
+            StorageAccess.Ref canonical=named(files,canonicalName);
+            StorageAccess.Ref fullRef=named(files,fullName);
+            if(canonical==null||fullRef==null)
+                throw new Conflict("双 XMP 共存状态已变化，请重新核对");
+            byte[] canonicalRaw=access.read(canonical,16*1024*1024);
+            byte[] fullRaw=access.read(fullRef,16*1024*1024);
+            String canonicalHash=StorageAccess.hash(canonicalRaw);
+            String fullHash=StorageAccess.hash(fullRaw);
+            if(!Objects.equals(canonicalHash,expectedCanonicalHash)||!Objects.equals(fullHash,expectedLegacyHash))
+                throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+            byte[] chosenRaw=useLegacy?fullRaw:canonicalRaw;
+            XmpCodec.Data chosenData=XmpCodec.read(chosenRaw);
+            StorageAccess.Ref written=canonical;
+            if(useLegacy&&!fullHash.equals(canonicalHash)){
+                written=access.saveChecked(dir,canonicalName,canonical,fullRaw,canonicalRaw);
+                files.put(canonicalName,written);
+                afterWrite.run();
+            }
+            access.delete(fullRef);
+            files.remove(fullName);
+            String finalHash=useLegacy?fullHash:canonicalHash;
+            applyExternal(id,previous,chosenData,finalHash,written,false);
+            Models.MediaItem updated=db.getMedia(id);
+            if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(chosenData.tags));
+            return true;
+        }
+    }
+
     boolean mergeConflict(long id)throws Exception{
         return mergeConflict(id,null,false);
     }
@@ -182,32 +230,83 @@ public final class SidecarManager {
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
             StorageAccess.Ref dir=directory(media);
-            if(access.hasPendingWrite(dir,baseName(media.name)+".xmp")||access.hasPendingWrite(dir,media.name+".xmp"))
+            String canonicalName=baseName(media.name)+".xmp";
+            String fullName=media.name+".xmp";
+            if(access.hasPendingWrite(dir,canonicalName)||access.hasPendingWrite(dir,fullName))
                 throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
             String token=dir.token();
             listing.remove(token);
-            StorageAccess.Ref ref=existing(dir,media);
-            StorageAccess.Ref fullRef=named(listing.get(token),media.name+".xmp");
-            String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?media.name+".xmp":baseName(media.name)+".xmp";
+            Map<String,StorageAccess.Ref> files=new IndexedSidecars(access.list(dir));
+            directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());
+            StorageAccess.Ref canonical=named(files,canonicalName);
+            StorageAccess.Ref fullRef=named(files,fullName);
+            List<String> localTags=new ArrayList<>();
+            for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
+            XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,media.rating,media.favorite);
+
+            if(canonical!=null&&fullRef!=null){
+                byte[] canonicalRaw=access.read(canonical,16*1024*1024);
+                byte[] fullRaw=access.read(fullRef,16*1024*1024);
+                String canonicalHash=StorageAccess.hash(canonicalRaw);
+                String fullHash=StorageAccess.hash(fullRaw);
+                if(verifyComparison){
+                    String expected=canonicalHash.equals(fullHash)?canonicalHash:dualComparisonHash(canonicalHash,fullHash);
+                    if(!Objects.equals(expected,comparedHash)&&!Objects.equals(dualComparisonHash(canonicalHash,fullHash),comparedHash))
+                        throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+                }
+                XmpCodec.Data canonicalData=null,fullData=null;
+                Exception firstParseError=null;
+                try{canonicalData=XmpCodec.read(canonicalRaw);}catch(Exception e){firstParseError=e;}
+                try{fullData=XmpCodec.read(fullRaw);}catch(Exception e){if(firstParseError==null)firstParseError=e;}
+                if(canonicalData==null&&fullData==null&&firstParseError!=null)throw firstParseError;
+                XmpMerger.MergedResult extMerged;
+                if(canonicalData!=null&&fullData!=null){
+                    extMerged=XmpMerger.merge(canonicalData,canonicalRaw,fullData,fullRaw);
+                }else if(canonicalData!=null){
+                    extMerged=XmpMerger.merge(canonicalData,canonicalRaw,null,null);
+                }else{
+                    extMerged=XmpMerger.merge(fullData,fullRaw,null,null);
+                }
+                XmpMerger.MergedResult combined=XmpMerger.merge(
+                        libData,null,
+                        XmpMerger.fromLibrary(extMerged.tags,extMerged.rating,extMerged.favorite),null);
+                XmpMerger.MergedResult merged=new XmpMerger.MergedResult(
+                        combined.tags,combined.rating,combined.favorite,
+                        extMerged.templateBytes,extMerged.templateParsed);
+                byte[] mergedBytes=merged.toBytes();
+                String mergedHash=StorageAccess.hash(mergedBytes);
+                StorageAccess.Ref written=canonical;
+                if(!mergedHash.equals(canonicalHash)){
+                    // Do not write sidecar_receipts before applyExternal: retry is idempotent and ensures DB imports merged tags.
+                    written=access.saveChecked(dir,canonicalName,canonical,mergedBytes,canonicalRaw);
+                    files.put(canonicalName,written);
+                    afterWrite.run();
+                }
+                access.delete(fullRef);
+                files.remove(fullName);
+                XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
+                applyExternal(id,previous,mergedData,mergedHash,written,false);
+                Models.MediaItem updated=db.getMedia(id);
+                if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(merged.tags));
+                return true;
+            }
+
+            StorageAccess.Ref ref=canonical!=null?canonical:fullRef;
+            String writeName=canonical==null&&fullRef!=null?fullName:canonicalName;
             byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
             String origHash=raw==null?null:StorageAccess.hash(raw);
             if(verifyComparison&&!Objects.equals(origHash,comparedHash))
                 throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
-            List<String> localTags=new ArrayList<>();
-            for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
-            XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,media.rating,media.favorite);
             XmpCodec.Data external=raw==null?null:XmpCodec.read(raw);
             XmpMerger.MergedResult merged=XmpMerger.merge(libData,null,external,raw);
             byte[] mergedBytes=merged.toBytes();
             String mergedHash=StorageAccess.hash(mergedBytes);
             StorageAccess.Ref written=ref;
             if(raw==null||!mergedHash.equals(origHash)){
-                String target=ref==null?dir.token()+"/"+baseName(media.name)+".xmp":ref.token();
-                db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",
-                        new Object[]{id,previous.revision,mergedHash,target});
+                // Intentionally omit sidecar_receipts: if crash happens before applyExternal, retry is idempotent
+                // and ensures merged external tags are imported into SQLite rather than silently marked SAVED.
                 written=access.saveChecked(dir,writeName,ref,mergedBytes,raw);
-                Map<String,StorageAccess.Ref> cached=listing.get(token);
-                if(cached!=null)cached.put(writeName,written);
+                files.put(writeName,written);
                 afterWrite.run();
             }
             XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
@@ -802,20 +901,56 @@ public final class SidecarManager {
             if(m.offline){state(id,"FAILED","文件暂不可访问，请授权并扫描后保存");return false;}
             try{
                 checkOwnership(m);StorageAccess.Ref dir=directory(m);
-                if(access.recoverFor(dir,baseName(m.name)+".xmp")+access.recoverFor(dir,m.name+".xmp")>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
-                StorageAccess.Ref ref=existing(dir,m);
-                StorageAccess.Ref fullRef=named(listing.get(dir.token()),m.name+".xmp");
-                String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?m.name+".xmp":baseName(m.name)+".xmp";
+                String canonicalName=baseName(m.name)+".xmp";
+                String fullName=m.name+".xmp";
+                if(access.recoverFor(dir,canonicalName)+access.recoverFor(dir,fullName)>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
+                StorageAccess.Ref ref;
+                StorageAccess.Ref redundantLegacy=null;
+                String writeName;
+                if(force){
+                    String token=dir.token();
+                    listing.remove(token);
+                    Map<String,StorageAccess.Ref> files=new IndexedSidecars(access.list(dir));
+                    directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());
+                    StorageAccess.Ref canonical=named(files,canonicalName);
+                    StorageAccess.Ref fullRef=named(files,fullName);
+                    if(canonical!=null&&fullRef!=null){
+                        ref=canonical;
+                        writeName=canonicalName;
+                        redundantLegacy=fullRef;
+                    }else if(canonical!=null){
+                        ref=canonical;
+                        writeName=canonicalName;
+                    }else if(fullRef!=null){
+                        ref=fullRef;
+                        writeName=fullName;
+                    }else{
+                        ref=null;
+                        writeName=canonicalName;
+                    }
+                }else{
+                    ref=existing(dir,m);
+                    StorageAccess.Ref fullRef=named(listing.get(dir.token()),fullName);
+                    writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?fullName:canonicalName;
+                }
 
                 byte[] original=ref==null?null:access.read(ref,16*1024*1024);
                 // The file can be verified just before process death, before the
                 // database commits SAVED. Recognize only our exact durable receipt.
-                boolean recovered=reconcileReceipt(id,ref,original);j=job(id);if(recovered&&"SAVED".equals(j.status))return true;
+                boolean recovered=reconcileReceipt(id,ref,original);j=job(id);if(recovered&&"SAVED".equals(j.status)){
+                    if(redundantLegacy!=null){
+                        access.delete(redundantLegacy);
+                        Map<String,StorageAccess.Ref> cached=listing.get(dir.token());
+                        if(cached!=null)cached.remove(fullName);
+                    }
+                    return true;
+                }
                 List<String> names=new ArrayList<>();
                 for(Models.Tag t:db.getTagsForMedia(id))names.add(t.name);
                 XmpCodec.Data external=null;
                 if(original!=null){
-                    external=XmpCodec.read(original);String hash=StorageAccess.hash(original);
+                    external=XmpCodec.read(original);
+                    String hash=StorageAccess.hash(original);
                     if(!force&&j.baseline==null){
                         Set<String> local=new LinkedHashSet<>(names);
                         if(local.equals(external.tags)&&(external.rating==null||external.rating==m.rating)&&(external.favorite==null||external.favorite==m.favorite))j.baseline=hash;
@@ -823,10 +958,14 @@ public final class SidecarManager {
                     if(!force&&(j.baseline==null||!j.baseline.equals(hash)))throw new Conflict("外部数据与本地版本不同，请先比较后选择");
                 }else if(j.baseline!=null&&!force)throw new Conflict("原有 XMP 已从外部删除，请确认是否重新创建");
                 byte[] data=XmpCodec.write(original,external,names,m.rating,m.favorite);
-                String hash=StorageAccess.hash(data),target=ref==null?dir.token()+"/"+baseName(m.name)+".xmp":ref.token();
+                String hash=StorageAccess.hash(data),target=ref==null?dir.token()+"/"+canonicalName:ref.token();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",new Object[]{id,j.revision,hash,target});
                 StorageAccess.Ref written=access.saveChecked(dir,writeName,ref,data,original);
                 Map<String,StorageAccess.Ref> cached=listing.get(dir.token());if(cached!=null)cached.put(writeName,written);
+                if(redundantLegacy!=null){
+                    access.delete(redundantLegacy);
+                    if(cached!=null)cached.remove(fullName);
+                }
                 afterWrite.run();
                 SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{
                     saved(id,j.revision,hash);

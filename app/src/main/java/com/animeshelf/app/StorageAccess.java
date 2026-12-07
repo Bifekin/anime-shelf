@@ -256,11 +256,15 @@ public final class StorageAccess {
         try{
             write(target,data);
             if(!hash(read(target,16*1024*1024)).equals(expectedHash))throw new IOException("写入校验失败");
-            // Keep previous bytes for recovery/history; only remove the intent after verification.
+            // Remove intent first, then clean up backup so sidecar-journal/ does not leak stale .bak files.
             if(!meta.delete())throw new IOException("无法提交保存记录");
+            if(backup.exists())backup.delete();
             return target;
         }catch(Exception failure){
-            try{if(old!=null)write(target,old);else delete(target);meta.delete();}catch(Exception restore){failure.addSuppressed(restore);}
+            try{
+                if(old!=null)write(target,old);else delete(target);
+                if(meta.delete()&&backup.exists())backup.delete();
+            }catch(Exception restore){failure.addSuppressed(restore);}
             throw failure;
         }
     }
@@ -274,20 +278,45 @@ public final class StorageAccess {
     }
     private int recoverOnly(String id){
         int unresolved=0;File[] files;
-        if(id==null)files=journalDir().listFiles((d,n)->n.endsWith(".json"));
-        else{File intent=new File(journalDir(),id+".json");files=intent.isFile()?new File[]{intent}:new File[0];}
-        if(files==null)return 0;
-        for(File f:files)try{
-            JSONObject j=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
-            Ref ref=fromToken(j.getString("target"));
-            boolean complete=false;
-            try{complete=hash(read(ref,16*1024*1024)).equals(j.getString("expected"));}catch(Exception ignored){}
-            if(!complete){
-                if(j.getBoolean("hadOriginal"))write(ref,Files.readAllBytes(new File(j.getString("backup")).toPath()));
-                else delete(ref);
+        File dir=journalDir();
+        if(id==null)files=dir.listFiles((d,n)->n.endsWith(".json"));
+        else{File intent=new File(dir,id+".json");files=intent.isFile()?new File[]{intent}:new File[0];}
+        if(files!=null){
+            for(File f:files)try{
+                JSONObject j=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+                Ref ref=fromToken(j.getString("target"));
+                boolean complete=false;
+                try{complete=hash(read(ref,16*1024*1024)).equals(j.getString("expected"));}catch(Exception ignored){}
+                String backupPath=j.optString("backup","");
+                if(!complete){
+                    if(j.getBoolean("hadOriginal"))write(ref,Files.readAllBytes(new File(backupPath).toPath()));
+                    else delete(ref);
+                }
+                if(!f.delete()){
+                    unresolved++;
+                }else{
+                    if(!backupPath.isEmpty()){
+                        File bak=new File(backupPath);
+                        if(bak.exists())bak.delete();
+                    }
+                    String name=f.getName();
+                    if(name.endsWith(".json")){
+                        File siblingBak=new File(dir,name.substring(0,name.length()-5)+".bak");
+                        if(siblingBak.exists())siblingBak.delete();
+                    }
+                }
+            }catch(Exception e){recoveryError=SidecarManager.message(e);unresolved++;}
+        }
+        if(id==null){
+            File[] baks=dir.listFiles((d,n)->n.endsWith(".bak"));
+            if(baks!=null){
+                for(File bak:baks){
+                    String name=bak.getName();
+                    File pair=new File(dir,name.substring(0,name.length()-4)+".json");
+                    if(!pair.exists())bak.delete();
+                }
             }
-            if(!f.delete())unresolved++;
-        }catch(Exception e){recoveryError=SidecarManager.message(e);unresolved++;}
+        }
         return unresolved;
     }
     public void delete(Ref r)throws Exception{

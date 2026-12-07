@@ -72,14 +72,31 @@ final class MetadataWriteBatch {
             for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
             XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,m.rating,m.favorite);
             try{
-                StorageAccess.Ref ref=manager.findSidecar(m);
-                if(ref==null){
+                StorageAccess.Ref dir=manager.access.directory(m);
+                Map<String,StorageAccess.Ref> files=new SidecarManager.IndexedSidecars(manager.access.list(dir));
+                StorageAccess.Ref canonical=SidecarManager.named(files,SidecarManager.baseName(m.name)+".xmp");
+                StorageAccess.Ref full=SidecarManager.named(files,m.name+".xmp");
+                if(canonical==null&&full==null){
                     preview.externalDeleted++;
                     preview.mergeable++;
                     continue;
                 }
-                byte[] raw=manager.access.read(ref,16*1024*1024);
-                XmpCodec.Data extData=XmpCodec.read(raw);
+                XmpCodec.Data extData;
+                if(canonical!=null&&full!=null){
+                    byte[] cRaw=manager.access.read(canonical,16*1024*1024);
+                    byte[] fRaw=manager.access.read(full,16*1024*1024);
+                    XmpCodec.Data cData=null,fData=null;
+                    Exception err=null;
+                    try{cData=XmpCodec.read(cRaw);}catch(Exception e){err=e;}
+                    try{fData=XmpCodec.read(fRaw);}catch(Exception e){if(err==null)err=e;}
+                    if(cData==null&&fData==null&&err!=null)throw err;
+                    XmpMerger.MergedResult extUnion=XmpMerger.merge(cData,cRaw,fData,fRaw);
+                    extData=XmpMerger.fromLibrary(extUnion.tags,extUnion.rating,extUnion.favorite);
+                }else{
+                    StorageAccess.Ref ref=canonical!=null?canonical:full;
+                    byte[] raw=manager.access.read(ref,16*1024*1024);
+                    extData=XmpCodec.read(raw);
+                }
                 XmpMerger.DiffSummary diff=XmpMerger.diff(libData,extData);
                 preview.mergeable++;
                 preview.tagsAdded+=diff.onlyInExternalTags.size()+diff.onlyInLibraryTags.size();
@@ -183,74 +200,132 @@ final class MetadataWriteBatch {
         for(int start=0;start<prepared.size();start+=COMMIT_CHUNK){
             if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){finish(runId,"PAUSED",null);return get(runId);}
             int end=Math.min(prepared.size(),start+COMMIT_CHUNK);
-            List<SidecarManager.StagedWrite> stagedList=new ArrayList<>(end-start);
-            List<SidecarManager.StagedWrite> receiptStaged=new ArrayList<>();
-            synchronized(SidecarManager.LOCK){
-                current=get(runId);if(current==null)return null;if(!current.active())return current;
-                if(current.epoch!=FileJobs.epoch(context)){finish(runId,"INVALIDATED","图库已还原，请重新开始保存");return get(runId);}
-                for(int i=start;i<end;i++){
-                    SidecarManager.BulkPrepared item=prepared.get(i);
-                    if("SAVED".equals(item.job.status)&&item.savedAt>item.savedBefore){
-                        SidecarManager.BulkOutcome ack=new SidecarManager.BulkOutcome(item.mediaId,true,true,item.job.revision,
-                                item.job.baseline,item.job.fileModified,item.job.fileSize,null,null,false,false,item.media,item.tagNames);
-                        stagedList.add(new SidecarManager.StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,ack));
-                    }else{
-                        SidecarManager.StagedWrite staged=writer.stageBulkExport(item,current.force);
-                        stagedList.add(staged);
-                        if(staged.immediateOutcome==null&&staged.needsReceipt)receiptStaged.add(staged);
-                    }
-                }
-                if(!receiptStaged.isEmpty()){
-                    insertReceiptsBatch(receiptStaged);
+            List<SidecarManager.BulkPrepared> exclusiveItems=new ArrayList<>(end-start);
+            List<SidecarManager.BulkPrepared> sharedItems=new ArrayList<>();
+            Set<String> seenKeys=new HashSet<>();
+            Set<String> dupKeys=new HashSet<>();
+            for(int i=start;i<end;i++){
+                SidecarManager.BulkPrepared item=prepared.get(i);
+                if(item.media!=null){
+                    String key=LibrarySchema.key(item.media.volume,item.media.relativePath,item.media.name);
+                    if(!seenKeys.add(key))dupKeys.add(key);
                 }
             }
-            List<SidecarManager.BulkOutcome> outcomes=new ArrayList<>(stagedList.size());
-            List<Long> unusedReceiptIds=new ArrayList<>();
-            for(int i=0;i<stagedList.size();i++){
-                if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){
-                    for(int j=i;j<stagedList.size();j++){
-                        SidecarManager.StagedWrite rem=stagedList.get(j);
-                        if(rem.immediateOutcome==null&&rem.needsReceipt)unusedReceiptIds.add(rem.item.mediaId);
-                    }
-                    synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,unusedReceiptIds);}
-                    finish(runId,"PAUSED",null);
-                    return get(runId);
+            for(int i=start;i<end;i++){
+                SidecarManager.BulkPrepared item=prepared.get(i);
+                String key=item.media==null?null:LibrarySchema.key(item.media.volume,item.media.relativePath,item.media.name);
+                if(item.hasSharedSiblings||(key!=null&&dupKeys.contains(key))){
+                    sharedItems.add(item);
+                }else{
+                    exclusiveItems.add(item);
                 }
-                SidecarManager.StagedWrite staged=stagedList.get(i);
-                boolean invalidated=false;
+            }
+
+            if(!exclusiveItems.isEmpty()){
+                List<SidecarManager.StagedWrite> stagedList=new ArrayList<>(exclusiveItems.size());
+                List<SidecarManager.StagedWrite> receiptStaged=new ArrayList<>();
                 synchronized(SidecarManager.LOCK){
-                    if(current.epoch!=FileJobs.epoch(context)){
+                    current=get(runId);if(current==null)return null;if(!current.active())return current;
+                    if(current.epoch!=FileJobs.epoch(context)){finish(runId,"INVALIDATED","图库已还原，请重新开始保存");return get(runId);}
+                    for(SidecarManager.BulkPrepared item:exclusiveItems){
+                        if("SAVED".equals(item.job.status)&&item.savedAt>item.savedBefore){
+                            SidecarManager.BulkOutcome ack=new SidecarManager.BulkOutcome(item.mediaId,true,true,item.job.revision,
+                                    item.job.baseline,item.job.fileModified,item.job.fileSize,null,null,false,false,item.media,item.tagNames);
+                            stagedList.add(new SidecarManager.StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,ack));
+                        }else{
+                            SidecarManager.StagedWrite staged=writer.stageBulkExport(item,current.force);
+                            stagedList.add(staged);
+                            if(staged.immediateOutcome==null&&staged.needsReceipt)receiptStaged.add(staged);
+                        }
+                    }
+                    if(!receiptStaged.isEmpty()){
+                        insertReceiptsBatch(receiptStaged);
+                    }
+                }
+                List<SidecarManager.BulkOutcome> outcomes=new ArrayList<>(stagedList.size());
+                List<Long> unusedReceiptIds=new ArrayList<>();
+                for(int i=0;i<stagedList.size();i++){
+                    if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){
                         for(int j=i;j<stagedList.size();j++){
                             SidecarManager.StagedWrite rem=stagedList.get(j);
                             if(rem.immediateOutcome==null&&rem.needsReceipt)unusedReceiptIds.add(rem.item.mediaId);
                         }
-                        commitBulkOutcomes(runId,outcomes,unusedReceiptIds);
-                        finish(runId,"INVALIDATED","图库已还原，请重新开始保存");
-                        invalidated=true;
-                    }else{
-                        SidecarManager.BulkOutcome outcome=writer.writeStagedBulk(staged);
-                        outcomes.add(outcome);
-                        if(outcome.success&&outcome.hasSharedSiblings){
-                            commitBulkOutcomes(runId,outcomes,Collections.emptyList());
-                            outcomes.clear();
-                            writer.refreshSharedSiblings(outcome.media,outcome.tagNames);
+                        synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,unusedReceiptIds);}
+                        finish(runId,"PAUSED",null);
+                        return get(runId);
+                    }
+                    SidecarManager.StagedWrite staged=stagedList.get(i);
+                    boolean invalidated=false;
+                    synchronized(SidecarManager.LOCK){
+                        if(current.epoch!=FileJobs.epoch(context)){
+                            for(int j=i;j<stagedList.size();j++){
+                                SidecarManager.StagedWrite rem=stagedList.get(j);
+                                if(rem.immediateOutcome==null&&rem.needsReceipt)unusedReceiptIds.add(rem.item.mediaId);
+                            }
+                            commitBulkOutcomes(runId,outcomes,unusedReceiptIds);
+                            finish(runId,"INVALIDATED","图库已还原，请重新开始保存");
+                            invalidated=true;
+                        }else{
+                            SidecarManager.BulkOutcome outcome=writer.writeStagedBulk(staged);
+                            outcomes.add(outcome);
                         }
                     }
-                }
-                if(invalidated)return get(runId);
-                afterItem.run();
-                long now=android.os.SystemClock.elapsedRealtime();
-                if(progress!=null&&now-lastUpdate[0]>=350){
-                    lastUpdate[0]=now;
-                    if(!outcomes.isEmpty()){
-                        synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
-                        outcomes.clear();
+                    if(invalidated)return get(runId);
+                    afterItem.run();
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(progress!=null&&now-lastUpdate[0]>=350){
+                        lastUpdate[0]=now;
+                        if(!outcomes.isEmpty()){
+                            synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
+                            outcomes.clear();
+                        }
+                        progress.update(get(runId));
                     }
-                    progress.update(get(runId));
+                }
+                if(!outcomes.isEmpty()){
+                    synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
                 }
             }
-            if(!outcomes.isEmpty()){
-                synchronized(SidecarManager.LOCK){commitBulkOutcomes(runId,outcomes,Collections.emptyList());}
+
+            // Shared same-stem items must execute serially so sibling #2 always sees sibling #1's
+            // updated sidecar_jobs status, disk mtime/size, and XMP bytes (prevents stale staged clobber).
+            for(SidecarManager.BulkPrepared item:sharedItems){
+                if(Thread.currentThread().isInterrupted()||progress!=null&&progress.stopped()){finish(runId,"PAUSED",null);return get(runId);}
+                synchronized(SidecarManager.LOCK){
+                    current=get(runId);if(current==null)return null;if(!current.active())return current;
+                    if(current.epoch!=FileJobs.epoch(context)){finish(runId,"INVALIDATED","图库已还原，请重新开始保存");return get(runId);}
+                    boolean already=false;
+                    try(Cursor q=sql.rawQuery("SELECT j.status,j.saved_at,i.saved_before FROM sidecar_jobs j "
+                            +"JOIN metadata_save_items i ON i.media_id=j.media_id WHERE i.run_id=? AND j.media_id=?",
+                            new String[]{""+runId,""+item.mediaId})){
+                        if(q.moveToFirst())already="SAVED".equals(q.getString(0))&&q.getLong(1)>q.getLong(2);
+                    }
+                    boolean success=already;
+                    String error=null;
+                    if(!already){
+                        try{
+                            success=writer.exportById(item.mediaId,current.force);
+                        }catch(Exception failed){
+                            error=SidecarManager.message(failed);
+                        }
+                    }
+                    if(!success&&error==null){
+                        error="图片已变化或已移入回收站";
+                        try(Cursor q=sql.rawQuery("SELECT error FROM sidecar_jobs WHERE media_id=?",new String[]{""+item.mediaId})){
+                            if(q.moveToFirst())error=q.isNull(0)?"处理期间发生新改动或文件任务尚未完成，请重试":q.getString(0);
+                        }
+                    }
+                    sql.beginTransaction();try{
+                        sql.execSQL("UPDATE metadata_save_items SET status=?,error=? WHERE run_id=? AND media_id=? AND status='PENDING'",
+                                new Object[]{success?"SAVED":"FAILED",error,runId,item.mediaId});
+                        sql.execSQL("UPDATE metadata_save_runs SET processed=processed+1,saved=saved+?,failed=failed+?,updated_at=? WHERE id=?",
+                                new Object[]{success?1:0,success?0:1,System.currentTimeMillis(),runId});
+                        sql.setTransactionSuccessful();
+                    }finally{sql.endTransaction();}
+                }
+                afterItem.run();
+                long now=android.os.SystemClock.elapsedRealtime();
+                if(progress!=null&&now-lastUpdate[0]>=350){lastUpdate[0]=now;progress.update(get(runId));}
             }
         }
         return null;

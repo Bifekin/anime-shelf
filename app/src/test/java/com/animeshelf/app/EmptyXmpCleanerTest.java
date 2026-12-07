@@ -34,7 +34,11 @@ public class EmptyXmpCleanerTest {
         Field instance = AppDatabase.class.getDeclaredField("INSTANCE");
         instance.setAccessible(true);
         instance.set(null, null);
+        Field jobsInstance = FileJobs.class.getDeclaredField("instance");
+        jobsInstance.setAccessible(true);
+        jobsInstance.set(null, null);
         context.deleteDatabase("anime_shelf.db");
+        context.deleteDatabase("file_tasks.db");
         db = AppDatabase.get(context);
         dir = new File(context.getFilesDir(), "empty-xmp-" + UUID.randomUUID());
         assertTrue(dir.mkdirs());

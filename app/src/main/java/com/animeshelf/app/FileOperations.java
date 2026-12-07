@@ -527,8 +527,10 @@ public class FileOperations {
                     JSONObject sourceProof=proof(xmp);
                     boolean sameFile=newXmp.token().equals(xmp.token());
                     JSONObject targetProof=sameFile?sourceProof:proof(newXmp);
-                    if(!sameFile&&!sourceProof.getString("sha256").equals(targetProof.getString("sha256"))){
-                        // Scenario A & C1: lossless auto-merge differing shared/orphan XMP in target directory.
+                    SidecarManager.Job srcJob=sameFile?null:new SidecarManager(context,db).job(m.id);
+                    boolean srcDirty=srcJob!=null&&!"SAVED".equals(srcJob.status);
+                    if(!sameFile&&(!sourceProof.getString("sha256").equals(targetProof.getString("sha256"))||srcDirty)){
+                        // Scenario A & C1: lossless auto-merge differing shared/orphan XMP (including unsaved source DB changes).
                         byte[] sourceBytes=storage.read(xmp,16*1024*1024);
                         byte[] targetBytes=storage.read(newXmp,16*1024*1024);
                         XmpCodec.Data srcData,dstData;
@@ -538,18 +540,35 @@ public class FileOperations {
                         }catch(Exception parseError){
                             throw new TargetConflict("目标共享 XMP 无法解析，请先核对");
                         }
-                        mergedXmpResult=XmpMerger.merge(srcData,sourceBytes,dstData,targetBytes);
+                        XmpMerger.MergedResult diskMerged=XmpMerger.merge(srcData,sourceBytes,dstData,targetBytes);
+                        if(srcDirty){
+                            List<String> srcDbTags=new ArrayList<>();
+                            for(Models.Tag t:db.getTagsForMedia(m.id))srcDbTags.add(t.name);
+                            XmpCodec.Data libData=XmpMerger.fromLibrary(srcDbTags,m.rating,m.favorite);
+                            XmpMerger.MergedResult combined=XmpMerger.merge(
+                                    XmpMerger.fromLibrary(diskMerged.tags,diskMerged.rating,diskMerged.favorite),
+                                    null,libData,null);
+                            mergedXmpResult=new XmpMerger.MergedResult(
+                                    combined.tags,combined.rating,combined.favorite,
+                                    diskMerged.templateBytes,diskMerged.templateParsed);
+                        }else{
+                            mergedXmpResult=diskMerged;
+                        }
                         byte[] mergedBytes=mergedXmpResult.toBytes();
-                        StorageAccess.Ref writtenXmp=storage.saveChecked(dest,targetXmp,newXmp,mergedBytes,targetBytes);
-                        overwrittenSharedXmp=writtenXmp;
-                        overwrittenSharedXmpName=targetXmp;
-                        previousSharedXmpBytes=targetBytes;
-                        mergedSharedXmpBytes=mergedBytes;
-                        directories.changed(dest,targetXmp,writtenXmp);
-                        newXmp=writtenXmp;
-                        targetProof=proof(writtenXmp);
+                        if(!Arrays.equals(mergedBytes,targetBytes)){
+                            StorageAccess.Ref writtenXmp=storage.saveChecked(dest,targetXmp,newXmp,mergedBytes,targetBytes);
+                            overwrittenSharedXmp=writtenXmp;
+                            overwrittenSharedXmpName=targetXmp;
+                            previousSharedXmpBytes=targetBytes;
+                            mergedSharedXmpBytes=mergedBytes;
+                            directories.changed(dest,targetXmp,writtenXmp);
+                            newXmp=writtenXmp;
+                            targetProof=proof(writtenXmp);
+                            mergedXmpSize=mergedBytes.length;
+                        }else{
+                            mergedXmpSize=targetBytes.length;
+                        }
                         mergedXmpHash=targetProof.getString("sha256");
-                        mergedXmpSize=mergedBytes.length;
                         syncMergedSiblings=true;
                     }
                     payload.put("sharedDestXmp",newXmp.token()).put("sharedDestXmpProof",targetProof)

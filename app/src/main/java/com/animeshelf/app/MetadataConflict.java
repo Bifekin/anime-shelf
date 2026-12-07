@@ -60,11 +60,26 @@ final class MetadataConflict {
         final boolean available;
         final boolean hasLegacyFile;
         final String unavailableReason;
+        final boolean dualNamingConflict;
+        final XmpCodec.Data legacyExternalData;
+        final String canonicalHash;
+        final String legacyHash;
 
         Inspection(long id, Models.MediaItem media, String name, String errorText, String badge,
                    XmpCodec.Data libraryData, XmpCodec.Data externalData, XmpMerger.DiffSummary diff,
                    String externalHash, boolean externalDeleted, boolean available,
                    boolean hasLegacyFile, String unavailableReason) {
+            this(id, media, name, errorText, badge, libraryData, externalData, diff,
+                    externalHash, externalDeleted, available, hasLegacyFile, unavailableReason,
+                    false, null, null, null);
+        }
+
+        Inspection(long id, Models.MediaItem media, String name, String errorText, String badge,
+                   XmpCodec.Data libraryData, XmpCodec.Data externalData, XmpMerger.DiffSummary diff,
+                   String externalHash, boolean externalDeleted, boolean available,
+                   boolean hasLegacyFile, String unavailableReason,
+                   boolean dualNamingConflict, XmpCodec.Data legacyExternalData,
+                   String canonicalHash, String legacyHash) {
             this.id = id;
             this.media = media;
             this.name = name;
@@ -78,6 +93,10 @@ final class MetadataConflict {
             this.available = available;
             this.hasLegacyFile = hasLegacyFile;
             this.unavailableReason = unavailableReason;
+            this.dualNamingConflict = dualNamingConflict;
+            this.legacyExternalData = legacyExternalData;
+            this.canonicalHash = canonicalHash;
+            this.legacyHash = legacyHash;
         }
     }
 
@@ -97,9 +116,39 @@ final class MetadataConflict {
         boolean hasLegacy = false;
         try {
             StorageAccess.Ref dir = manager.access.directory(media);
-            MapEntryCheck legacyCheck = checkLegacy(manager.access, dir, media);
-            hasLegacy = legacyCheck.hasLegacy;
-            StorageAccess.Ref ref = manager.findSidecar(media);
+            java.util.Map<String, StorageAccess.Ref> files = new SidecarManager.IndexedSidecars(manager.access.list(dir));
+            StorageAccess.Ref canonical = SidecarManager.named(files, SidecarManager.baseName(media.name) + ".xmp");
+            StorageAccess.Ref full = SidecarManager.named(files, media.name + ".xmp");
+            hasLegacy = full != null;
+
+            if (canonical != null && full != null) {
+                byte[] canonicalRaw = manager.access.read(canonical, 16 * 1024 * 1024);
+                byte[] fullRaw = manager.access.read(full, 16 * 1024 * 1024);
+                String cHash = StorageAccess.hash(canonicalRaw);
+                String fHash = StorageAccess.hash(fullRaw);
+                if (!cHash.equals(fHash)) {
+                    XmpCodec.Data cData = null;
+                    XmpCodec.Data fData = null;
+                    Exception parseErr = null;
+                    try { cData = XmpCodec.read(canonicalRaw); } catch (Exception e) { parseErr = e; }
+                    try { fData = XmpCodec.read(fullRaw); } catch (Exception e) { if (parseErr == null) parseErr = e; }
+                    if (cData == null && fData == null && parseErr != null) {
+                        throw parseErr;
+                    }
+                    XmpMerger.MergedResult extUnion = XmpMerger.merge(cData, canonicalRaw, fData, fullRaw);
+                    XmpCodec.Data extPreview = XmpMerger.fromLibrary(extUnion.tags, extUnion.rating, extUnion.favorite);
+                    XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extPreview);
+                    return new Inspection(id, media, media.name, jobError, "双 XMP 共存",
+                            libData, cData, diff, SidecarManager.dualComparisonHash(cHash, fHash),
+                            false, true, true, null, true, fData, cHash, fHash);
+                }
+                XmpCodec.Data extData = XmpCodec.read(canonicalRaw);
+                XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extData);
+                return new Inspection(id, media, media.name, jobError, badge,
+                        libData, extData, diff, cHash, false, true, true, null);
+            }
+
+            StorageAccess.Ref ref = canonical != null ? canonical : full;
             if (ref == null) {
                 return new Inspection(id, media, media.name, jobError, "外部 XMP 已删",
                         libData, null, null, null, true, true, hasLegacy, null);
@@ -112,20 +161,6 @@ final class MetadataConflict {
         } catch (Exception unavailable) {
             return new Inspection(id, media, media.name, jobError, badge,
                     libData, null, null, null, false, false, hasLegacy, SidecarManager.message(unavailable));
-        }
-    }
-
-    private static final class MapEntryCheck {
-        final boolean hasLegacy;
-        MapEntryCheck(boolean hasLegacy) { this.hasLegacy = hasLegacy; }
-    }
-
-    private static MapEntryCheck checkLegacy(StorageAccess access, StorageAccess.Ref dir, Models.MediaItem media) {
-        try {
-            java.util.Map<String, StorageAccess.Ref> files = access.list(dir);
-            return new MapEntryCheck(StorageAccess.named(files, media.name + ".xmp") != null);
-        } catch (Exception ignored) {
-            return new MapEntryCheck(false);
         }
     }
 
@@ -413,8 +448,25 @@ final class MetadataConflict {
                 });
             }
 
-            legacyBtn.setVisibility(info.hasLegacyFile ? View.VISIBLE : View.GONE);
+            legacyBtn.setVisibility(info.hasLegacyFile && !info.dualNamingConflict ? View.VISIBLE : View.GONE);
             diffContainer.removeAllViews();
+
+            if (info.dualNamingConflict) {
+                TextView callout = new TextView(activity);
+                callout.setTag("diff_dual_naming");
+                callout.setText("检测到同名 .xmp 与旧格式 .ext.xmp 同时存在且内容不同\n点「合并保留（推荐）」可将图库与两份 XMP 无损合并到 .xmp 并清理旧命名；点「用图库」将以图库覆盖 .xmp 并清理旧命名；点「用外部」可单独指定保留哪一份。");
+                callout.setTextSize(13);
+                callout.setTextColor(isDark() ? 0xFFFDE68A : 0xFF92400E);
+                callout.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 8), Ui.dp(activity, 10), Ui.dp(activity, 8));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(Ui.dp(activity, 8));
+                bg.setColor(isDark() ? 0x33F59E0B : 0x22F59E0B);
+                callout.setBackground(bg);
+                diffContainer.addView(callout);
+
+                addExternalSourceSummary(".xmp 内容", info.externalData);
+                addExternalSourceSummary(".ext.xmp 内容（旧命名）", info.legacyExternalData);
+            }
 
             if (info.externalDeleted) {
                 TextView callout = new TextView(activity);
@@ -550,9 +602,64 @@ final class MetadataConflict {
             }
         }
 
+        private void addExternalSourceSummary(String headingText, XmpCodec.Data data) {
+            TextView heading = new TextView(activity);
+            heading.setText(headingText);
+            heading.setTextSize(12);
+            heading.setTypeface(null, Typeface.BOLD);
+            heading.setTextColor(activity.getColor(R.color.muted));
+            heading.setPadding(0, Ui.dp(activity, 8), 0, Ui.dp(activity, 2));
+            diffContainer.addView(heading);
+
+            String summary;
+            if (data == null) {
+                summary = "无法解析此文件内容（合并时会自动跳过损坏文件）";
+            } else {
+                summary = "标签：" + (data.tags.isEmpty() ? "无" : String.join("、", data.tags))
+                        + " · 评分：" + (data.rating == null || data.rating == 0 ? "未评分" : data.rating + " 星")
+                        + " · 收藏：" + (Boolean.TRUE.equals(data.favorite) ? "是" : "否");
+            }
+            TextView body = new TextView(activity);
+            body.setText(summary);
+            body.setTextSize(12);
+            body.setTextColor(activity.getColor(R.color.text));
+            diffContainer.addView(body);
+        }
+
         private void runAction(String mode) {
             if (busy || current == null) return;
             Inspection snap = current;
+            if ("external".equals(mode) && snap.dualNamingConflict) {
+                showDualExternalChoice(snap);
+                return;
+            }
+            executeAction(snap, mode, false);
+        }
+
+        private void showDualExternalChoice(Inspection snap) {
+            List<String> labels = new ArrayList<>();
+            List<Boolean> useLegacyChoices = new ArrayList<>();
+            if (snap.externalData != null) {
+                labels.add("采用 .xmp 并删旧命名 (.ext.xmp)");
+                useLegacyChoices.add(false);
+            }
+            if (snap.legacyExternalData != null) {
+                labels.add("采用 .ext.xmp 并转为 .xmp");
+                useLegacyChoices.add(true);
+            }
+            if (labels.isEmpty()) {
+                Ui.toast(activity, "两份外部 XMP 均无法解析，请使用「用图库」重建");
+                return;
+            }
+            new AlertDialog.Builder(activity)
+                    .setTitle("选择要保留的外部 XMP")
+                    .setItems(labels.toArray(new String[0]), (d, which) ->
+                            executeAction(snap, "dual_external", useLegacyChoices.get(which)))
+                    .setNegativeButton("取消", null)
+                    .show();
+        }
+
+        private void executeAction(Inspection snap, String mode, boolean useLegacy) {
             busy = true;
             setActionsEnabled(false);
             updateNavState();
@@ -564,11 +671,19 @@ final class MetadataConflict {
                     SidecarManager manager = new SidecarManager(activity, db);
                     if ("merge".equals(mode)) {
                         boolean hadExternal = manager.mergeConflict(snap.id, snap.externalHash, true);
-                        message = hadExternal ? "已合并保留并写入 XMP" : "已保留图库数据并重建 XMP";
+                        message = snap.dualNamingConflict
+                                ? "已三方合并到 .xmp 并清理旧命名"
+                                : (hadExternal ? "已合并保留并写入 XMP" : "已保留图库数据并重建 XMP");
                         resolved = true;
                     } else if ("library".equals(mode)) {
                         resolved = manager.exportById(snap.id, true);
-                        message = resolved ? "已采用图库数据" : "未保存，请查看原因";
+                        message = resolved
+                                ? (snap.dualNamingConflict ? "已采用图库数据并清理旧命名" : "已采用图库数据")
+                                : "未保存，请查看原因";
+                    } else if ("dual_external".equals(mode)) {
+                        manager.acceptDualExternal(snap.id, useLegacy, snap.canonicalHash, snap.legacyHash);
+                        message = useLegacy ? "已采用 .ext.xmp 并转为 .xmp" : "已采用 .xmp 并清理旧命名";
+                        resolved = true;
                     } else if ("external".equals(mode)) {
                         boolean hadExternal = manager.acceptExternal(snap.id, snap.externalHash);
                         message = hadExternal ? "已采用外部 XMP" : "已接受外部 XMP 删除并清除图库标注";

@@ -80,24 +80,28 @@ final class EmptyXmpCleaner {
                 if (progress != null) progress.check();
                 Models.MediaItem rep = group.candidates.get(0);
 
-                // Gate 1 & 2: Load ALL live same-stem siblings and verify none have metadata,
-                // non-SAVED status, or in-flight file_journal tasks.
+                // Gate 1 & 2: Load ALL non-deleted same-stem siblings (including offline ones!) and verify none
+                // are offline, have metadata, non-SAVED status, in-flight file_journal tasks, or active FileJobs items.
                 List<Long> siblingIds = new ArrayList<>();
+                List<String> siblingNames = new ArrayList<>();
                 boolean siblingsClean = true;
                 SQLiteDatabase readable = db.getReadableDatabase();
                 try (Cursor c = readable.rawQuery(
-                        "SELECT m.id, m.tag_count, m.rating, m.favorite, COALESCE(j.status,'SAVED') "
+                        "SELECT m.id, m.tag_count, m.rating, m.favorite, m.offline, m.name, COALESCE(j.status,'SAVED') "
                                 + "FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id "
-                                + "WHERE m.sidecar_key=? AND m.deleted=0 AND m.offline=0",
+                                + "WHERE m.sidecar_key=? AND m.deleted=0",
                         new String[]{group.sidecarKey})) {
                     while (c.moveToNext()) {
                         long mid = c.getLong(0);
                         int tagCount = c.getInt(1);
                         int rating = c.getInt(2);
                         int fav = c.getInt(3);
-                        String status = c.getString(4);
+                        int offline = c.getInt(4);
+                        String sibName = c.getString(5);
+                        String status = c.getString(6);
                         siblingIds.add(mid);
-                        if (tagCount != 0 || rating != 0 || fav != 0 || !"SAVED".equals(status)) {
+                        if (sibName != null && !sibName.isEmpty()) siblingNames.add(sibName);
+                        if (offline != 0 || tagCount != 0 || rating != 0 || fav != 0 || !"SAVED".equals(status)) {
                             siblingsClean = false;
                         }
                     }
@@ -106,7 +110,7 @@ final class EmptyXmpCleaner {
                     summary.skippedPendingOrSibling++;
                     continue;
                 }
-                if (hasInFlightFileTask(readable, siblingIds)) {
+                if (hasInFlightFileTask(readable, siblingIds) || hasActiveFileJobItem(context, siblingIds)) {
                     summary.skippedPendingOrSibling++;
                     continue;
                 }
@@ -115,8 +119,17 @@ final class EmptyXmpCleaner {
                 StorageAccess.Ref sidecar;
                 try {
                     dir = access.directory(rep);
-                    if (access.hasPendingWrite(dir, SidecarManager.baseName(rep.name) + ".xmp")
-                            || access.hasPendingWrite(dir, rep.name + ".xmp")) {
+                    String canonicalName = SidecarManager.baseName(rep.name) + ".xmp";
+                    boolean pendingWrite = access.hasPendingWrite(dir, canonicalName);
+                    if (!pendingWrite) {
+                        for (String sibName : siblingNames) {
+                            if (access.hasPendingWrite(dir, sibName + ".xmp")) {
+                                pendingWrite = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (pendingWrite) {
                         summary.skippedPendingOrSibling++;
                         continue;
                     }
@@ -127,14 +140,25 @@ final class EmptyXmpCleaner {
                         if (dirCache.size() > 16) dirCache.clear();
                         dirCache.put(dirToken, files);
                     }
-                    StorageAccess.Ref canonical = SidecarManager.named(files, SidecarManager.baseName(rep.name) + ".xmp");
-                    StorageAccess.Ref full = SidecarManager.named(files, rep.name + ".xmp");
-                    if (canonical != null && full != null) {
-                        // Do not delete when both canonical and legacy files coexist.
+                    StorageAccess.Ref canonical = SidecarManager.named(files, canonicalName);
+                    StorageAccess.Ref legacyRef = null;
+                    boolean multipleLegacy = false;
+                    for (String sibName : siblingNames) {
+                        StorageAccess.Ref candidate = SidecarManager.named(files, sibName + ".xmp");
+                        if (candidate != null) {
+                            if (legacyRef != null && !legacyRef.token().equals(candidate.token())) {
+                                multipleLegacy = true;
+                                break;
+                            }
+                            legacyRef = candidate;
+                        }
+                    }
+                    if (multipleLegacy || (canonical != null && legacyRef != null)) {
+                        // Do not delete when canonical and legacy (or multiple legacy) files coexist.
                         summary.skippedPendingOrSibling++;
                         continue;
                     }
-                    sidecar = canonical != null ? canonical : full;
+                    sidecar = canonical != null ? canonical : legacyRef;
                 } catch (Exception unavailable) {
                     summary.skippedChangedOrFailed++;
                     continue;
@@ -164,7 +188,9 @@ final class EmptyXmpCleaner {
 
                 if (!deleteFiles) continue;
 
-                // Gate 4: Re-verify mtime & size before unlinking, then delete and reset DB atomically.
+                // Gate 4: Re-verify mtime & size before unlinking, then reset DB baseline FIRST (crash-safe)
+                // and unlink disk file. If crash occurs between DB reset and unlink, next scan smoothly
+                // re-imports the empty XMP with zero false conflicts.
                 try {
                     if (sidecar.file != null) {
                         long nowMod = sidecar.modified();
@@ -174,8 +200,8 @@ final class EmptyXmpCleaner {
                             continue;
                         }
                     }
-                    access.delete(sidecar);
                     resetSidecarJobs(db.getWritableDatabase(), siblingIds);
+                    access.delete(sidecar);
                     dirCache.remove(dir.token());
                     summary.cleanedFiles++;
                 } catch (Exception deleteError) {
@@ -210,6 +236,19 @@ final class EmptyXmpCleaner {
         try (Cursor c = readable.rawQuery(
                 "SELECT 1 FROM file_journal WHERE media_id IN(" + BulkMetadataEdit.marks(mediaIds.size())
                         + ") AND status IN('STAGING','COMMITTED','PURGING') LIMIT 1", args)) {
+            return c.moveToFirst();
+        }
+    }
+
+    private static boolean hasActiveFileJobItem(Context context, List<Long> mediaIds) {
+        if (mediaIds.isEmpty()) return false;
+        String[] args = new String[mediaIds.size()];
+        for (int i = 0; i < mediaIds.size(); i++) args[i] = Long.toString(mediaIds.get(i));
+        try (Cursor c = FileJobs.get(context).getReadableDatabase().rawQuery(
+                "SELECT 1 FROM items i JOIN tasks t ON t.id=i.task_id "
+                        + "WHERE i.media_id IN(" + BulkMetadataEdit.marks(mediaIds.size()) + ") "
+                        + "AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL') "
+                        + "AND i.status NOT IN('DONE','SKIPPED') LIMIT 1", args)) {
             return c.moveToFirst();
         }
     }
