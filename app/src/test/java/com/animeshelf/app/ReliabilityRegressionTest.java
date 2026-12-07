@@ -188,10 +188,18 @@ public class ReliabilityRegressionTest {
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         LibraryBackup.write(db.getReadableDatabase(),out,context,true);
         try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new ByteArrayInputStream(out.toByteArray()))){
-            assertEquals("library.json",zip.getNextEntry().getName());
-            String json=new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-            assertFalse(json.contains("backup-trash.png"));
-            assertFalse(json.contains(".animeshelf-trash"));
+            assertEquals("manifest.json",zip.getNextEntry().getName());
+            String manifest=new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            assertFalse(manifest.contains("backup-trash.png"));
+            assertFalse(manifest.contains(".animeshelf-trash"));
+            assertEquals("library.db",zip.getNextEntry().getName());
+            File extracted=new File(dir,"extracted-trash-check.db");
+            Files.write(extracted.toPath(),zip.readAllBytes());
+            try(android.database.sqlite.SQLiteDatabase snap=android.database.sqlite.SQLiteDatabase.openDatabase(
+                    extracted.getPath(),null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY)){
+                assertEquals(0,snap.compileStatement("SELECT COUNT(*) FROM media").simpleQueryForLong());
+                assertEquals(0,snap.compileStatement("SELECT COUNT(*) FROM file_journal").simpleQueryForLong());
+            }
             assertEquals("backup-complete",zip.getNextEntry().getName());
             assertNull(zip.getNextEntry());
         }

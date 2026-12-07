@@ -1,0 +1,364 @@
+package com.animeshelf.app;
+
+import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.attribute.FileTime;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34,shadows={Feedback38Test.FolderEnvironment.class,GalleryScanUiTest.MediaState.class})
+public class LibraryBackupV4Test {
+    private Migration58Test fixture;
+    private Feedback49Test f;
+
+    @Before public void setup() throws Exception {
+        fixture=new Migration58Test();
+        fixture.setup();
+        f=fixture.f;
+    }
+
+    @Test public void backupV4_roundTrip_preservesMediaTagsAlbumsModelsAndImageSearch() throws Exception {
+        Models.MediaItem live=fixture.item;
+        File trashedFile=new File(fixture.source,"trashed.jpg");
+        Files.write(trashedFile.toPath(),new byte[]{7,7,7,7});
+        Models.MediaItem trashed=register(trashedFile,"Pictures/Old");
+        f.db.addTagToMedia(live.id,"保留标签","MANUAL",1);
+        f.db.addTagToMedia(trashed.id,"回收站标签","MANUAL",1);
+        long album=f.db.createAlbum("测试相册",null,false,null);
+        f.db.addToAlbum(album,List.of(live.id,trashed.id));
+        f.db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{trashed.id});
+
+        byte[] thumbBytes={10,20,30,40,50};
+        String thumbName=ThumbnailLoader.cacheName(live.uri,live.uri+"@320@"+live.dateModified+":"+live.size);
+        Files.write(new File(ThumbnailLoader.get(f.c).disk,thumbName).toPath(),thumbBytes);
+
+        String digest=StorageAccess.hash(Files.readAllBytes(new File(live.path).toPath()));
+        ImageSearchIndex.Features features=null;
+        if (BuildConfig.IMAGE_SEARCH) {
+            VisualFingerprint fp=new VisualFingerprint(new VisualFingerprint.Frame(8,8,new int[64]));
+            features=new ImageSearchIndex.Features(digest,fp.summary(),fp.local(),
+                    new byte[6*ImageSearchIndex.DINO_DIMS],new byte[ImageSearchIndex.SSCD_DIMS]);
+            assertTrue(new ImageSearchIndex(f.db).save(live,features));
+        }
+        if (BuildConfig.AUTO_TAG) {
+            f.db.getWritableDatabase().execSQL("INSERT INTO "+AssistEngine.HARUKA.table+" VALUES(?,?,?,?,?,?,?,?,?)",
+                    new Object[]{live.id,AssistEngine.HARUKA.id,live.uri,live.size,live.dateModified,live.width,live.height,digest,
+                            AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
+        }
+
+        File archive=new File(f.dir,"v4-full.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(true,true,true),null);
+
+        try (ZipFile zip=new ZipFile(archive)) {
+            assertNotNull(zip.getEntry("manifest.json"));
+            assertNotNull(zip.getEntry("library.db"));
+            assertNull(zip.getEntry("library.json"));
+            assertNull(zip.getEntry("image-search.bin"));
+            ZipEntry thumbEntry=zip.getEntry("thumbnails/"+thumbName);
+            assertNotNull(thumbEntry);
+            assertEquals(ZipEntry.STORED,thumbEntry.getMethod());
+            ZipEntry sentinel=zip.getEntry("backup-complete");
+            assertNotNull(sentinel);
+            assertEquals(ZipEntry.STORED,sentinel.getMethod());
+            assertEquals(0L,sentinel.getSize());
+            JSONObject manifest=new JSONObject(new String(zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes(),StandardCharsets.UTF_8));
+            assertEquals("AnimeShelf",manifest.getString("format"));
+            assertEquals(4,manifest.getInt("version"));
+            assertTrue(manifest.getBoolean("hasThumbnails"));
+            assertEquals(1,manifest.getJSONObject("counts").getInt("media"));
+        }
+
+        JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(archive));
+        try {
+            assertEquals(4,stage.getInt("archiveVersion"));
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            Models.MediaItem restoredLive=f.db.getMedia(live.id);
+            assertNotNull(restoredLive);
+            assertNull(f.db.getMedia(trashed.id));
+            assertEquals("保留标签",f.db.getTagsForMedia(live.id).get(0).name);
+            assertEquals(1,f.db.getMediaByAlbum(album,10).size());
+            String restoredThumbName=ThumbnailLoader.cacheName(restoredLive.uri,
+                    restoredLive.uri+"@320@"+restoredLive.dateModified+":"+restoredLive.size);
+            assertArrayEquals(thumbBytes,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(restoredThumbName).toPath()));
+            if (BuildConfig.AUTO_TAG) {
+                assertEquals(1,stage.getInt("modelRecommendationCount"));
+                assertNotNull(new AssistStore(f.db).cachedScore(live.id));
+            }
+            if (BuildConfig.IMAGE_SEARCH) {
+                assertEquals(1,stage.getInt("imageSearchIndexCount"));
+                assertArrayEquals(features.sscd(),new ImageSearchIndex(f.db).cached(live.id).sscd());
+            }
+        } finally {
+            LibraryBackup.discardStage(f.c,stage);
+        }
+    }
+
+    @Test public void backupV4_rejectsCorruptOrTamperedDatabase() throws Exception {
+        File valid=new File(f.dir,"v4-base.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(valid));
+        byte[] manifestBytes, dbBytes;
+        try (ZipFile zip=new ZipFile(valid)) {
+            manifestBytes=zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes();
+            dbBytes=zip.getInputStream(zip.getEntry("library.db")).readAllBytes();
+        }
+
+        // 1. Corrupt library.db bytes
+        File corruptZip=new File(f.dir,"corrupt-db.zip");
+        writeV4Zip(corruptZip,manifestBytes,"not-a-sqlite-database-at-all-padding-012345678901234567890123456789012345678901234567890123456789".getBytes(StandardCharsets.UTF_8),true,null);
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(corruptZip)));
+
+        // 2. Tampered DB with unknown table
+        File evilTableDb=new File(f.dir,"evil-table.db");
+        Files.write(evilTableDb.toPath(),dbBytes);
+        try (SQLiteDatabase d=SQLiteDatabase.openDatabase(evilTableDb.getPath(),null,SQLiteDatabase.OPEN_READWRITE)) {
+            d.execSQL("CREATE TABLE evil_payload(x TEXT)");
+        }
+        File evilTableZip=new File(f.dir,"evil-table.zip");
+        writeV4Zip(evilTableZip,manifestBytes,Files.readAllBytes(evilTableDb.toPath()),true,null);
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(evilTableZip)));
+
+        // 3. Tampered DB with trigger
+        File evilTriggerDb=new File(f.dir,"evil-trigger.db");
+        Files.write(evilTriggerDb.toPath(),dbBytes);
+        try (SQLiteDatabase d=SQLiteDatabase.openDatabase(evilTriggerDb.getPath(),null,SQLiteDatabase.OPEN_READWRITE)) {
+            d.execSQL("CREATE TRIGGER evil_trig AFTER INSERT ON media BEGIN SELECT 1; END");
+        }
+        File evilTriggerZip=new File(f.dir,"evil-trigger.zip");
+        writeV4Zip(evilTriggerZip,manifestBytes,Files.readAllBytes(evilTriggerDb.toPath()),true,null);
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(evilTriggerZip)));
+
+        // 4. Tampered DB with view
+        File evilViewDb=new File(f.dir,"evil-view.db");
+        Files.write(evilViewDb.toPath(),dbBytes);
+        try (SQLiteDatabase d=SQLiteDatabase.openDatabase(evilViewDb.getPath(),null,SQLiteDatabase.OPEN_READWRITE)) {
+            d.execSQL("CREATE VIEW evil_view AS SELECT * FROM media");
+        }
+        File evilViewZip=new File(f.dir,"evil-view.zip");
+        writeV4Zip(evilViewZip,manifestBytes,Files.readAllBytes(evilViewDb.toPath()),true,null);
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(evilViewZip)));
+
+        // 5. Missing backup-complete sentinel
+        File missingSentinelZip=new File(f.dir,"missing-sentinel.zip");
+        writeV4Zip(missingSentinelZip,manifestBytes,dbBytes,false,null);
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(missingSentinelZip)));
+
+        // 6. Trailing entry after backup-complete
+        File trailingZip=new File(f.dir,"trailing.zip");
+        writeV4Zip(trailingZip,manifestBytes,dbBytes,true,"trailing.txt");
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(trailingZip)));
+
+        // Live database remained completely intact.
+        assertNotNull(f.db.getMedia(fixture.item.id));
+    }
+
+    @Test public void beforeUpgrade_skipsEmptyDb_andUsesVacuumIntoWithRetention() throws Exception {
+        File backupDir=new File(f.c.getFilesDir(),"migration-backups");
+        ThumbnailArchive.discard(backupDir);
+
+        // Empty DB must skip snapshot creation.
+        f.db.getWritableDatabase().delete("media",null,null);
+        LibraryBackup.beforeUpgrade(f.c,f.db.getWritableDatabase(),AppDatabase.DB_VERSION);
+        File[] afterEmpty=backupDir.listFiles();
+        assertTrue(afterEmpty==null||afterEmpty.length==0);
+
+        // Non-empty DB creates .db snapshots and retains at most 2 latest files.
+        Models.MediaItem live=register(new File(fixture.source,fixture.item.name),"Pictures/Old");
+        assertNotNull(live);
+        for (int i=0;i<4;i++) {
+            LibraryBackup.beforeUpgrade(f.c,f.db.getWritableDatabase(),AppDatabase.DB_VERSION);
+            Thread.sleep(15);
+        }
+        File[] kept=backupDir.listFiles((d,name)->name.startsWith("schema-")&&name.endsWith(".db"));
+        assertNotNull(kept);
+        assertEquals(2,kept.length);
+        for (File snap:kept) {
+            try (SQLiteDatabase check=SQLiteDatabase.openDatabase(snap.getPath(),null,SQLiteDatabase.OPEN_READONLY)) {
+                assertEquals(1,check.compileStatement("SELECT COUNT(*) FROM media").simpleQueryForLong());
+            }
+        }
+    }
+
+    @Test public void thumbnailArchive_storedEntry_andAtomicMoveInstall() throws Exception {
+        Models.MediaItem item=fixture.item;
+        byte[] thumb320={1,2,3,4,5,6};
+        byte[] thumb640={9,8,7,6,5,4};
+        String name320=ThumbnailLoader.cacheName(item.uri,ThumbnailLoader.key(item.uri,320,item.dateModified+":"+item.size,false));
+        String name640=ThumbnailLoader.cacheName(item.uri,ThumbnailLoader.key(item.uri,640,item.dateModified+":"+item.size,false));
+        File cacheDir=ThumbnailLoader.get(f.c).disk;
+        Files.write(new File(cacheDir,name320).toPath(),thumb320);
+        Files.write(new File(cacheDir,name640).toPath(),thumb640);
+
+        fixture.prepare();
+        File archive=new File(f.dir,"thumbs-stored.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(true,false,false),null);
+        try (ZipFile zip=new ZipFile(archive)) {
+            ZipEntry e320=zip.getEntry("thumbnails/"+name320);
+            ZipEntry e640=zip.getEntry("thumbnails/"+name640);
+            assertNotNull(e320);
+            assertNotNull(e640);
+            assertEquals(ZipEntry.STORED,e320.getMethod());
+            assertEquals(ZipEntry.STORED,e640.getMethod());
+        }
+
+        // Move image to trigger path-changed short-circuit size matching and atomic move install.
+        File movedDir=new File(fixture.root,"Download/MovedThumbs");
+        assertTrue(movedDir.mkdirs());
+        File movedFile=new File(movedDir,item.name);
+        Files.move(new File(item.path).toPath(),movedFile.toPath());
+        Files.move(new File(fixture.source,FolderMigration.MARKER).toPath(),new File(movedDir,FolderMigration.MARKER).toPath());
+
+        JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(archive));
+        File stageThumbsDir=new File(stage.getString("stage")+".thumbs");
+        assertTrue(stageThumbsDir.isDirectory());
+        assertEquals(2,stageThumbsDir.listFiles().length);
+        try {
+            FolderMigration.apply(f.c,stage,fixture.root);
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            assertEquals(2,stage.getInt("restoredThumbnailCount"));
+            assertFalse("Staged thumbnail dir must be cleaned up after atomic move",stageThumbsDir.exists());
+            Models.MediaItem restored=f.db.getMedia(item.id);
+            String new320=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,320,restored.dateModified+":"+restored.size,false));
+            String new640=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,640,restored.dateModified+":"+restored.size,false));
+            assertArrayEquals(thumb320,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(new320).toPath()));
+            assertArrayEquals(thumb640,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(new640).toPath()));
+        } finally {
+            LibraryBackup.discardStage(f.c,stage);
+        }
+    }
+
+    @Test public void backupMedia_sameDeviceFastPath_andCrossDeviceStrictHash() throws Exception {
+        File photoA=new File(fixture.source,"fast.jpg");
+        File photoB=new File(fixture.source,"mtime-changed.jpg");
+        File photoC=new File(fixture.source,"tampered.jpg");
+        Files.write(photoA.toPath(),new byte[]{11,22,33,44});
+        Files.write(photoB.toPath(),new byte[]{55,66,77,88});
+        Files.write(photoC.toPath(),new byte[]{12,23,34,45});
+        long historical=1_700_000_000_000L;
+        Files.setLastModifiedTime(photoA.toPath(),FileTime.fromMillis(historical));
+        Files.setLastModifiedTime(photoB.toPath(),FileTime.fromMillis(historical));
+        Files.setLastModifiedTime(photoC.toPath(),FileTime.fromMillis(historical));
+
+        Models.MediaItem a=register(photoA,"Pictures/Old");
+        Models.MediaItem b=register(photoB,"Pictures/Old");
+        Models.MediaItem c=register(photoC,"Pictures/Old");
+
+        File archive=new File(f.dir,"fast-path.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(archive));
+
+        // B has changed mtime (same bytes) -> strict hash fallback matches.
+        Files.setLastModifiedTime(photoB.toPath(),FileTime.fromMillis(1_720_000_000_000L));
+        // C has changed mtime AND tampered bytes -> strict hash fallback rejects.
+        Files.write(photoC.toPath(),new byte[]{99,99,99,99});
+        Files.setLastModifiedTime(photoC.toPath(),FileTime.fromMillis(1_720_000_000_000L));
+
+        JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(archive));
+        try {
+            BackupMedia.resolve(f.c,stage,null);
+            assertTrue("Expected same-device fast path hit for unchanged historical file",stage.getInt("fastPathMatched")>=1);
+            assertTrue("Expected strict SHA-256 checks for mtime-changed files",stage.getInt("strictHashChecked")>=2);
+            LibraryBackup.restore(f.c,stage);
+            assertFalse(f.db.getMedia(a.id).offline);
+            assertFalse(f.db.getMedia(b.id).offline);
+            assertTrue(f.db.getMedia(c.id).offline);
+        } finally {
+            LibraryBackup.discardStage(f.c,stage);
+        }
+    }
+
+    @Test public void modelRecommendationReconnect_parallelMatchesExpected() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.AUTO_TAG);
+        Set<Long> expectedKept=new HashSet<>();
+        Set<Long> expectedDropped=new HashSet<>();
+        for (int i=0;i<10;i++) {
+            File file=new File(fixture.source,"model-"+i+".jpg");
+            Files.write(file.toPath(),new byte[]{(byte)(i+1),(byte)(i+2),(byte)(i+3),42});
+            Models.MediaItem item=register(file,"Pictures/Old");
+            String digest=StorageAccess.hash(Files.readAllBytes(file.toPath()));
+            boolean tamper=i%3==0;
+            String storedDigest=tamper?"0".repeat(64):digest;
+            f.db.getWritableDatabase().execSQL("INSERT INTO "+AssistEngine.HARUKA.table+" VALUES(?,?,?,?,?,?,?,?,?)",
+                    new Object[]{item.id,AssistEngine.HARUKA.id,ModelRecommendationArchive.PENDING,0,0,0,0,storedDigest,
+                            AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
+            if (tamper) expectedDropped.add(item.id); else expectedKept.add(item.id);
+        }
+
+        ModelRecommendationArchive.reconnect(f.c,f.db,()->false);
+
+        AssistStore store=new AssistStore(f.db,AssistEngine.HARUKA);
+        for (long id:expectedKept) {
+            assertNotNull("Valid score should be reconnected for media "+id,store.cachedScore(id));
+        }
+        for (long id:expectedDropped) {
+            assertNull("Mismatched score should be dropped for media "+id,store.cachedScore(id));
+            assertEquals(0,f.db.getReadableDatabase().compileStatement(
+                    "SELECT COUNT(*) FROM "+AssistEngine.HARUKA.table+" WHERE media_id="+id).simpleQueryForLong());
+        }
+    }
+
+    private Models.MediaItem register(File image,String folder){
+        Models.MediaItem media=new Models.MediaItem();
+        media.uri=Uri.fromFile(image).toString();
+        media.name=image.getName();
+        media.path=image.getAbsolutePath();
+        media.volume="primary";
+        media.relativePath=folder+"/";
+        media.size=image.length();
+        media.dateModified=image.lastModified();
+        return f.db.getMedia(f.db.upsertMedia(media));
+    }
+
+    private static void writeV4Zip(File target,byte[] manifest,byte[] db,boolean complete,String trailingEntry) throws IOException {
+        try (ZipOutputStream out=new ZipOutputStream(Files.newOutputStream(target.toPath()))) {
+            out.putNextEntry(new ZipEntry("manifest.json"));
+            out.write(manifest);
+            out.closeEntry();
+            out.putNextEntry(new ZipEntry("library.db"));
+            out.write(db);
+            out.closeEntry();
+            if (complete) {
+                ZipEntry sentinel=new ZipEntry("backup-complete");
+                sentinel.setMethod(ZipEntry.STORED);
+                sentinel.setSize(0);
+                sentinel.setCompressedSize(0);
+                sentinel.setCrc(0);
+                out.putNextEntry(sentinel);
+                out.closeEntry();
+            }
+            if (trailingEntry!=null) {
+                CRC32 crc=new CRC32();
+                byte[] bytes="extra".getBytes(StandardCharsets.UTF_8);
+                crc.update(bytes);
+                ZipEntry extra=new ZipEntry(trailingEntry);
+                extra.setMethod(ZipEntry.STORED);
+                extra.setSize(bytes.length);
+                extra.setCompressedSize(bytes.length);
+                extra.setCrc(crc.getValue());
+                out.putNextEntry(extra);
+                out.write(bytes);
+                out.closeEntry();
+            }
+        }
+    }
+}

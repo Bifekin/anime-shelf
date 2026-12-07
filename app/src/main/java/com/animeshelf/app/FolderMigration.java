@@ -207,7 +207,42 @@ final class FolderMigration {
   if(c!=null&&supported){StorageAccess access=new StorageAccess(c);try(Cursor rows=db.rawQuery("SELECT MIN(id),volume,folder_key FROM media WHERE deleted=0 AND offline=0 GROUP BY volume,folder_key",null)){while(rows.moveToNext()){Record record=null;String relative=null;try(Cursor source=db.rawQuery("SELECT path,uri,relative_path,document_parent FROM media WHERE id=?",new String[]{rows.getString(0)})){if(source.moveToFirst()){Models.MediaItem m=new Models.MediaItem();m.path=source.getString(0);m.uri=source.getString(1);m.relativePath=source.getString(2);relative=m.relativePath;m.documentParent=source.getString(3);m.volume=rows.getString(1);StorageAccess.Ref ref=access.resolved(access.directory(m));if(ref.file!=null)record=read(ref.file);}}catch(Exception unavailable){continue;}if(record==null||record.id==null)continue;String folder=relative!=null&&relative.trim().isEmpty()?"":rows.getString(2);w.beginObject().name("folder").value(rows.getString(1)+"|"+folder).name("record").value(new String(encode(record),StandardCharsets.UTF_8)).endObject();}}}
   w.endArray();
  }
- static void readManifest(JsonReader reader,SQLiteDatabase db)throws Exception{db.execSQL("CREATE TABLE IF NOT EXISTS migration_snapshot(folder TEXT PRIMARY KEY,record TEXT NOT NULL)");reader.beginArray();try(SQLiteStatement insert=db.compileStatement("INSERT INTO migration_snapshot(folder,record) VALUES(?,?)")){while(reader.hasNext()){String folder=null,record=null;reader.beginObject();while(reader.hasNext()){String name=reader.nextName();if(name.equals("folder"))folder=reader.nextString();else if(name.equals("record"))record=reader.nextString();else reader.skipValue();}reader.endObject();if(folder==null||record==null||record.length()>MAX_MARKER)throw new IOException("备份迁移信息无效");Record checked=decode(record.getBytes(StandardCharsets.UTF_8));if(checked.id==null)throw new IOException("备份缺少目录标识");insert.bindString(1,folder);insert.bindString(2,record);insert.executeInsert();}}reader.endArray();}
+ static List<String[]> readManifestEntries(JsonReader reader)throws Exception{
+  List<String[]> entries=new ArrayList<>();
+  Set<String> seen=new HashSet<>();
+  reader.beginArray();
+  while(reader.hasNext()){
+   String folder=null,record=null;
+   reader.beginObject();
+   while(reader.hasNext()){
+    String name=reader.nextName();
+    if(name.equals("folder"))folder=reader.nextString();
+    else if(name.equals("record"))record=reader.nextString();
+    else reader.skipValue();
+   }
+   reader.endObject();
+   if(folder==null||record==null||record.length()>MAX_MARKER||!seen.add(folder))throw new IOException("备份迁移信息无效");
+   Record checked=decode(record.getBytes(StandardCharsets.UTF_8));
+   if(checked.id==null)throw new IOException("备份缺少目录标识");
+   entries.add(new String[]{folder,record});
+  }
+  reader.endArray();
+  return entries;
+ }
+ static void writeMigrationSnapshot(SQLiteDatabase db,List<String[]> entries){
+  db.execSQL("CREATE TABLE IF NOT EXISTS migration_snapshot(folder TEXT PRIMARY KEY,record TEXT NOT NULL)");
+  if(entries==null||entries.isEmpty())return;
+  try(SQLiteStatement insert=db.compileStatement("INSERT INTO migration_snapshot(folder,record) VALUES(?,?)")){
+   for(String[] entry:entries){
+    insert.bindString(1,entry[0]);
+    insert.bindString(2,entry[1]);
+    insert.executeInsert();
+   }
+  }
+ }
+ static void readManifest(JsonReader reader,SQLiteDatabase db)throws Exception{
+  writeMigrationSnapshot(db,readManifestEntries(reader));
+ }
  static String key(String path)throws Exception{
   String normalized=path.replace('\\','/').replaceAll("/+$","");
   if(normalized.matches("/storage/emulated/[0-9]+(/.*)?"))return "primary|"+normalized.replaceFirst("^/storage/emulated/[0-9]+/?","");

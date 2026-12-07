@@ -5,23 +5,39 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
 import android.net.Uri;
-import android.util.Base64;
 import android.util.JsonReader;
-import android.util.JsonWriter;
-import java.io.*;
-import java.util.*;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.StringJoiner;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Optional model scores. Imported scores need a verified media identity. */
+/** Optional model scores stored natively in v4 SQLite snapshots. Imported scores need a verified media identity. */
 final class ModelRecommendationArchive {
-    static final String FLAG="hasModelRecommendations", PAYLOAD="modelRecommendations";
+    static final String FLAG="hasModelRecommendations";
     static final String PENDING="restored-score:";
     private static final String COLUMNS="media_id,model,uri,bytes,modified,width,height,digest,scores";
+    private static final Set<String> EXPECTED_COLUMNS=new HashSet<>(Arrays.asList(COLUMNS.split(",")));
     private static final int PROGRESS_STEP=256;
-    private static final int RECONNECT_BATCH=48;
+    private static final int RECONNECT_BATCH=64;
+    private static final int RECONNECT_THREADS=4;
+    private static final int HASH_BUFFER_BYTES=128*1024;
 
     static boolean available(SQLiteDatabase db){
         if(!BuildConfig.AUTO_TAG)return false;
@@ -31,10 +47,11 @@ final class ModelRecommendationArchive {
             return cursor.moveToFirst()&&cursor.getInt(0)==tables.length;
         }
     }
+
     static boolean hasData(SQLiteDatabase db){
         if(!available(db))return false;
         for(AssistEngine engine:AssistEngine.values()){
-            try(Cursor row=db.rawQuery("SELECT 1"+portableRows(engine)+" LIMIT 1",null)){
+            try(Cursor row=db.rawQuery("SELECT 1"+portableRows(engine,"main")+" LIMIT 1",null)){
                 if(row.moveToFirst())return true;
             }
         }
@@ -66,31 +83,19 @@ final class ModelRecommendationArchive {
         return new long[]{bytes,count};
     }
 
-    private static String portableRows(AssistEngine engine){
-        return " FROM "+engine.table+" w JOIN media m ON m.id=w.media_id WHERE m.deleted=0 AND m.is_video=0"
+    static String portableRows(AssistEngine engine,String sourceSchema){
+        String prefix=sourceSchema==null||sourceSchema.isEmpty()?"":sourceSchema+".";
+        return " FROM "+prefix+engine.table+" w JOIN "+prefix+"media m ON m.id=w.media_id WHERE m.deleted=0 AND m.is_video=0"
                 +" AND w.model='"+engine.id+"' AND (("+AssistStore.revision(engine)+") OR w.uri='"+PENDING+"')"
-                +" AND length(w.digest)=64 AND w.digest NOT GLOB '*[^0-9a-f]*'";
+                +" AND length(w.digest)=64 AND w.digest NOT GLOB '*[^0-9a-f]*' AND w.scores IS NOT NULL";
     }
 
-    static void write(SQLiteDatabase db,JsonWriter writer,TaskUi.Progress progress)throws Exception{
-        int written=0;
-        writer.name(PAYLOAD).beginObject();
+    static void copyToPortable(SQLiteDatabase db,String alias){
         for(AssistEngine engine:AssistEngine.values()){
-            writer.name(engine.id).beginArray();
-            try(Cursor rows=db.rawQuery("SELECT w.media_id,w.digest,w.scores"+portableRows(engine),null)){
-                while(rows.moveToNext()){
-                    FolderMigration.check(progress);
-                    writer.beginArray().value(rows.getLong(0)).value(rows.getString(1))
-                            .value(Base64.encodeToString(rows.getBlob(2),Base64.NO_WRAP)).endArray();
-                    written++;
-                    if(progress!=null&&written%PROGRESS_STEP==0){
-                        progress.set("正在导出模型推荐数据："+written);
-                    }
-                }
-            }
-            writer.endArray();
+            db.execSQL("INSERT INTO "+alias+"."+engine.table+"("+COLUMNS+")"
+                    +" SELECT w.media_id,w.model,'"+PENDING+"',0,0,0,0,w.digest,w.scores"
+                    +portableRows(engine,"main"));
         }
-        writer.endObject();
     }
 
     static boolean advertised(Context context,Uri uri)throws IOException{
@@ -98,76 +103,71 @@ final class ModelRecommendationArchive {
             if(in==null)throw new IOException("无法打开备份");
             try(ZipInputStream zip=new ZipInputStream(in)){
                 for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
-                    if(!"library.json".equals(entry.getName()))continue;
-                    JsonReader reader=new JsonReader(new InputStreamReader(zip,java.nio.charset.StandardCharsets.UTF_8));
+                    if(!LibraryBackup.MANIFEST.equals(entry.getName()))continue;
+                    JsonReader reader=new JsonReader(new InputStreamReader(zip,StandardCharsets.UTF_8));
                     reader.beginObject();
                     while(reader.hasNext()){
                         String name=reader.nextName();
                         if(FLAG.equals(name))return reader.nextBoolean();
-                        if("tables".equals(name))return false;
                         reader.skipValue();
                     }
                     return false;
                 }
-                throw new IOException("备份缺少图库数据");
+                throw new IOException("备份缺少清单文件");
             }
         }
     }
 
-    static int read(SQLiteDatabase stage,JsonReader reader,TaskUi.Progress progress)throws Exception{
-        AssistStore.installScores(stage);
-        Set<String> seen=new HashSet<>();
+    /** Validates native assist_* score tables in a staged v4 DB. */
+    static int validateStaged(SQLiteDatabase stage,boolean expectPresent,boolean importScores,TaskUi.Progress progress)throws Exception{
+        AssistEngine[] engines=AssistEngine.values();
+        int presentCount=0;
+        for(AssistEngine engine:engines){
+            try(Cursor table=stage.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{engine.table})){
+                if(table.moveToFirst())presentCount++;
+            }
+        }
+        if(!expectPresent){
+            if(presentCount>0)throw new IOException("模型推荐标签备份不完整");
+            return 0;
+        }
+        if(presentCount!=engines.length)throw new IOException("模型推荐标签备份不完整");
+        if(!importScores)return 0;
+
         int count=0;
-        boolean manageTx=!stage.inTransaction();
-        if(manageTx)stage.beginTransaction();
         Inflater inflater=new Inflater();
         try{
-            reader.beginObject();
-            while(reader.hasNext()){
-                String name=reader.nextName();
-                if(!seen.add(name))throw new IOException("备份包含重复的模型数据");
-                AssistEngine engine=AssistEngine.byId(name);
-                if(engine==null){reader.skipValue();continue;}
-                int maxEncoded=4*((engine.outputs+3)/3);
+            for(AssistEngine engine:engines){
+                Set<String> cols=new HashSet<>();
+                try(Cursor info=stage.rawQuery("PRAGMA table_info("+engine.table+")",null)){
+                    while(info.moveToNext())cols.add(info.getString(1));
+                }
+                if(!cols.equals(EXPECTED_COLUMNS))throw new IOException("模型推荐标签表结构无效");
+                try(Cursor invalid=stage.rawQuery("SELECT 1 FROM "+engine.table
+                        +" WHERE media_id<=0 OR model<>? OR digest IS NULL OR length(digest)<>64 OR digest GLOB '*[^0-9a-f]*' OR scores IS NULL LIMIT 1",
+                        new String[]{engine.id})){
+                    if(invalid.moveToFirst())throw new IOException("模型推荐标签记录无效");
+                }
                 byte[] rawBuffer=new byte[engine.outputs];
-                reader.beginArray();
-                try(SQLiteStatement insert=stage.compileStatement(
-                        "INSERT INTO "+engine.table+"("+COLUMNS+") VALUES(?,?,?,0,0,0,0,?,?)")){
-                    while(reader.hasNext()){
+                try(Cursor rows=stage.rawQuery("SELECT scores FROM "+engine.table,null)){
+                    while(rows.moveToNext()){
                         FolderMigration.check(progress);
-                        reader.beginArray();
-                        long id=reader.nextLong();
-                        String digest=reader.nextString(),encoded=reader.nextString();
-                        reader.endArray();
-                        if(id<=0||!validDigest(digest)||encoded.length()>maxEncoded)
-                            throw new IOException("模型推荐标签记录无效");
-                        byte[] scores;
-                        try{scores=Base64.decode(encoded,Base64.NO_WRAP);}catch(IllegalArgumentException invalid){
-                            throw new IOException("模型推荐标签记录无法读取",invalid);
-                        }
-                        if(!AssistStore.unpackInto(scores,rawBuffer,inflater))
+                        byte[] scores=rows.getBlob(0);
+                        if(scores==null||!AssistStore.unpackInto(scores,rawBuffer,inflater))
                             throw new IOException("模型推荐标签分数无效");
-                        insert.bindLong(1,id);
-                        insert.bindString(2,engine.id);
-                        insert.bindString(3,PENDING);
-                        insert.bindString(4,digest);
-                        insert.bindBlob(5,scores);
-                        insert.executeInsert();
                         count++;
                         if(progress!=null&&count%PROGRESS_STEP==0){
-                            progress.set("正在导入模型推荐数据："+count);
+                            progress.set("正在校验模型推荐数据："+count);
                         }
                     }
                 }
-                reader.endArray();
+                stage.execSQL("UPDATE "+engine.table+" SET uri=?,bytes=0,modified=0,width=0,height=0 WHERE uri<>?",
+                        new Object[]{PENDING,PENDING});
             }
-            reader.endObject();
-            if(manageTx)stage.setTransactionSuccessful();
-            return count;
         }finally{
             inflater.end();
-            if(manageTx)stage.endTransaction();
         }
+        return count;
     }
 
     static void restore(SQLiteDatabase db){
@@ -188,7 +188,6 @@ final class ModelRecommendationArchive {
 
     static void reconnect(Context context,AppDatabase library,BooleanSupplier stopped,TaskUi.Progress progress)throws Exception{
         SQLiteDatabase db=library.getWritableDatabase();
-        byte[] buffer=new byte[128*1024];
         AssistEngine[] engines=AssistEngine.values();String pending="'"+PENDING+"'";
         // At most one read per image, even when several models have pending results.
         StringBuilder columns=new StringBuilder(),joins=new StringBuilder();StringJoiner waiting=new StringJoiner(" UNION ");
@@ -206,6 +205,13 @@ final class ModelRecommendationArchive {
                 +" AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=? AND "+AutoTagStore.LIVE+")";
         SQLiteStatement[] updates=new SQLiteStatement[engines.length];
         SQLiteStatement[] deletes=new SQLiteStatement[engines.length];
+        AtomicInteger seq=new AtomicInteger(1);
+        ExecutorService pool=Executors.newFixedThreadPool(RECONNECT_THREADS,runnable->{
+            Thread thread=new Thread(runnable,"model-reconnect-"+seq.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        });
+        ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[HASH_BUFFER_BYTES]);
         try{
             for(int i=0;i<engines.length;i++){
                 updates[i]=db.compileStatement("UPDATE "+engines[i].table
@@ -226,18 +232,12 @@ final class ModelRecommendationArchive {
                     }
                 }
                 if(page.isEmpty())break;
+                last=page.get(page.size()-1).id();
+                List<Pending> liveRows=new ArrayList<>(page.size());
+                for(Pending row:page)if(row.live())liveRows.add(row);
+                if(liveRows.isEmpty())continue;
                 resolved.clear();
-                boolean interrupted=false;
-                for(Pending row:page){
-                    last=row.id();
-                    if(isStopped(stopped,progress)){interrupted=true;break;}
-                    if(!row.live())continue;
-                    String actual;
-                    try{actual=StorageAccess.hash(context,Uri.parse(row.uri()),()->isStopped(stopped,progress),buffer);}
-                    catch(IOException|SecurityException unavailable){continue;}
-                    if(actual==null||isStopped(stopped,progress)){interrupted=true;break;}
-                    resolved.add(new ResolvedPending(row,actual));
-                }
+                boolean interrupted=hashReconnectBatch(context,liveRows,resolved,stopped,progress,pool,buffers);
                 if(!resolved.isEmpty()){
                     commitReconnectBatch(db,engines,updates,deletes,resolved);
                     processed+=resolved.size();
@@ -248,9 +248,69 @@ final class ModelRecommendationArchive {
                 if(interrupted)return;
             }
         }finally{
+            pool.shutdownNow();
+            buffers.remove();
             closeStatements(updates);
             closeStatements(deletes);
         }
+    }
+
+    private static boolean hashReconnectBatch(Context context,List<Pending> liveRows,List<ResolvedPending> out,
+            BooleanSupplier stopped,TaskUi.Progress progress,ExecutorService pool,ThreadLocal<byte[]> buffers)throws Exception{
+        if(liveRows.size()==1){
+            if(isStopped(stopped,progress))return true;
+            Pending row=liveRows.get(0);
+            try{
+                String actual=StorageAccess.hash(context,Uri.parse(row.uri()),()->isStopped(stopped,progress),buffers.get());
+                if(actual==null||isStopped(stopped,progress))return true;
+                out.add(new ResolvedPending(row,actual));
+            }catch(IOException|SecurityException unavailable){}
+            return false;
+        }
+        List<Future<String>> futures=new ArrayList<>(liveRows.size());
+        for(Pending row:liveRows){
+            Callable<String> task=()->{
+                if(isStopped(stopped,progress))return null;
+                try{
+                    return StorageAccess.hash(context,Uri.parse(row.uri()),()->isStopped(stopped,progress),buffers.get());
+                }catch(IOException|SecurityException unavailable){
+                    return "";
+                }
+            };
+            futures.add(pool.submit(task));
+        }
+        boolean interrupted=false;
+        try{
+            for(int i=0;i<liveRows.size();i++){
+                if(isStopped(stopped,progress)){
+                    interrupted=true;
+                    cancelAll(futures);
+                    break;
+                }
+                String actual=futures.get(i).get();
+                if(actual==null||isStopped(stopped,progress)){
+                    interrupted=true;
+                    cancelAll(futures);
+                    break;
+                }
+                if(!actual.isEmpty())out.add(new ResolvedPending(liveRows.get(i),actual));
+            }
+        }catch(InterruptedException e){
+            cancelAll(futures);
+            Thread.currentThread().interrupt();
+            interrupted=true;
+        }catch(ExecutionException e){
+            cancelAll(futures);
+            Throwable cause=e.getCause();
+            if(cause instanceof Exception ex)throw ex;
+            if(cause instanceof Error err)throw err;
+            throw new IOException(cause);
+        }
+        return interrupted;
+    }
+
+    private static void cancelAll(List<Future<String>> futures){
+        for(Future<String> future:futures)future.cancel(true);
     }
 
     private static boolean isStopped(BooleanSupplier stopped,TaskUi.Progress progress){
@@ -315,6 +375,4 @@ final class ModelRecommendationArchive {
 
     private record Pending(long id,String uri,long bytes,long modified,int width,int height,boolean live,String[] digests) {}
     private record ResolvedPending(Pending row,String actual) {}
-    private static boolean validDigest(String digest){return digest!=null&&digest.matches("[0-9a-f]{64}");}
-
 }
