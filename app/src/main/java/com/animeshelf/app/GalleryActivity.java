@@ -164,7 +164,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(adapter!=null&&adapter.removeSubmittedSelection(ids))updateSelection();
     }
     void completeFileSelection(){if(adapter!=null){adapter.setSelectionMode(false);updateSelection();}}
-    @Override protected void onFilesChanged(){refreshGallery();}
+    @Override protected void onFilesChanged(){
+        View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+        if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
+        refreshGallery();
+    }
     private void refreshGallery(){
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();

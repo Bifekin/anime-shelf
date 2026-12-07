@@ -24,6 +24,8 @@ public final class FileJobService extends Service {
         String task=intent==null?null:intent.getStringExtra("task");
         if(task==null){stopSelf(startId);return START_NOT_STICKY;}
         boolean numberConflicts=intent.getBooleanExtra("numberConflicts",false);
+        String[] selectedArray=intent.getStringArrayExtra("selectedItems");
+        Set<String> selectedItems=selectedArray==null||selectedArray.length==0?null:new HashSet<>(Arrays.asList(selectedArray));
         String feedback=intent.getStringExtra("feedback");
         boolean vault=VaultMoveJobs.session(task)!=null;
         FileJobs jobs=FileJobs.get(this);
@@ -68,7 +70,7 @@ public final class FileJobService extends Service {
                     if(now-lastNotification[0]<750)return;
                     lastNotification[0]=now;
                     progressNotice(task,action+" · "+text,vault);
-                },numberConflicts);
+                },numberConflicts,selectedItems);
                 MetadataQueue.changed(this);
             }catch(Exception error){
                 FileJobs.Summary failed=jobs.summary(task);

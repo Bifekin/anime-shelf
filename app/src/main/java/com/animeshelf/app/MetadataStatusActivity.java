@@ -1,7 +1,12 @@
 package com.animeshelf.app;
+
 import android.app.*;
 import android.content.*;
+import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
@@ -12,48 +17,118 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
     static final long POLL_INTERVAL_MS=900L;
 
     ScrollView scroll;
-    LinearLayout body,rowsContainer,pagerBar;
+    LinearLayout body,rowsContainer,pagerBar,filterRow,quickRow;
     TextView emptyNote,pageLabel;
     Button previousBtn,nextBtn;
     int page,progressGeneration,rowsGeneration;
     boolean loadingProgress,loadingRows,visible,rowsLoaded;
-    Button recovery,batchConflicts;TextView summary,runNote;ImageButton more;MetadataWriteBatch.Run run;long pending,conflicts;
+    boolean multiSelect;
+    String statusFilter="ALL";
+    final Set<Long> selectedConflictIds=new LinkedHashSet<>();
+
+    Button recovery,batchConflicts,multiSelectBtn,cleanEmptyBtn;
+    TextView summary,runNote;
+    ImageButton more;
+    MetadataWriteBatch.Run run;
+    long pending,conflicts,failedCount,pendingOnlyCount;
     String progressKey="";
     final List<RowSlot> rowSlots=new ArrayList<>();
     int progressQueries,rowQueries,rowViewsCreated,rowViewsUpdated;
     final Handler handler=new Handler(Looper.getMainLooper());
     final Runnable poll=()->loadProgress(false);
 
-    static final class ProgressData {long total,conflicts;MetadataWriteBatch.Run run;}
+    static final class ProgressData {long total,conflicts,failed,pendingOnly;MetadataWriteBatch.Run run;}
     static final class RowSlot {
-        long id;String name,status,error;
+        long id;String name,status,error;boolean selecting,checked;
         final LinearLayout itemView;
+        final CheckBox checkBox;
         final TextView titleView,detailView;
         final View dividerView;
-        RowSlot(LinearLayout itemView,TextView titleView,TextView detailView,View dividerView){
-            this.itemView=itemView;this.titleView=titleView;this.detailView=detailView;this.dividerView=dividerView;
+        RowSlot(LinearLayout itemView,CheckBox checkBox,TextView titleView,TextView detailView,View dividerView){
+            this.itemView=itemView;this.checkBox=checkBox;this.titleView=titleView;this.detailView=detailView;this.dividerView=dividerView;
         }
-        boolean matches(MetadataSave.Row row){
+        boolean matches(MetadataSave.Row row,boolean selecting,boolean checked){
             return id==row.id
                     &&Objects.equals(name,row.name)
                     &&Objects.equals(status,row.status)
-                    &&Objects.equals(error,row.error);
+                    &&Objects.equals(error,row.error)
+                    &&this.selecting==selecting
+                    &&this.checked==checked;
         }
     }
 
     @Override public void onCreate(Bundle saved){
-        Ui.prepare(this);super.onCreate(saved);page=saved==null?0:saved.getInt("page");
+        Ui.prepare(this);super.onCreate(saved);
+        page=saved==null?0:saved.getInt("page");
+        String initial=getIntent().getStringExtra("initialFilter");
+        if(initial!=null&&Arrays.asList("ALL","CONFLICT","FAILED","PENDING").contains(initial)){
+            statusFilter=initial;
+        }
+        if(saved!=null){
+            statusFilter=saved.getString("statusFilter","ALL");
+            multiSelect=saved.getBoolean("multiSelect",false);
+            long[] savedSel=saved.getLongArray("selectedConflictIds");
+            if(savedSel!=null)for(long id:savedSel)selectedConflictIds.add(id);
+        }
+
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
-        LinearLayout bar=SettingsUi.toolbar(this,"元数据任务");more=ToolbarIcons.button(this,"metadataUpdate","保存全部元数据",this::confirmSave);more.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",android.graphics.Color.WHITE));bar.addView(more);root.addView(bar);
-        LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);heading.setPadding(Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,16));
-        summary=Ui.title(this,"正在读取保存状态…",16);summary.setTypeface(summary.getTypeface(),android.graphics.Typeface.NORMAL);heading.addView(summary);
+        LinearLayout bar=SettingsUi.toolbar(this,"元数据任务");
+        more=ToolbarIcons.button(this,"metadataUpdate","保存全部元数据",this::confirmSave);
+        more.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",Color.WHITE));
+        bar.addView(more);
+        ImageButton overflow=ToolbarIcons.button(this,"more","更多操作",this::menu);
+        overflow.setImageDrawable(new ToolbarIcons.Icon("more",Color.WHITE));
+        bar.addView(overflow);
+        root.addView(bar);
+
+        LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);
+        heading.setPadding(Ui.dp(this,20),Ui.dp(this,16),Ui.dp(this,20),Ui.dp(this,12));
+        summary=Ui.title(this,"正在读取保存状态…",16);summary.setTypeface(summary.getTypeface(),Typeface.NORMAL);heading.addView(summary);
         runNote=Ui.muted(this,"");runNote.setTextSize(13);runNote.setPadding(0,Ui.dp(this,6),0,0);heading.addView(runNote);
-        TextView hint=Ui.muted(this,"点右上角保存全部未保存元数据，点图片名称可逐项核对冲突。");hint.setTextSize(13);hint.setPadding(0,Ui.dp(this,8),0,0);hint.setLineSpacing(Ui.dp(this,2),1);heading.addView(hint);
+        TextView hint=Ui.muted(this,"点冲突项进入连续差异核对，长按可多选批量处理；右上角可保存全部或清理空 XMP。");
+        hint.setTextSize(13);hint.setPadding(0,Ui.dp(this,6),0,0);hint.setLineSpacing(Ui.dp(this,2),1);heading.addView(hint);
+
+        // Quick action row (outside scroll body so empty body has zero extra controls)
+        quickRow=new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setPadding(0,Ui.dp(this,8),0,0);
+
         batchConflicts=Ui.button(this,"批量处理冲突");
         batchConflicts.setVisibility(View.GONE);
         batchConflicts.setOnClickListener(v->conflictMenu());
-        heading.addView(batchConflicts);
-        recovery=Ui.button(this,"任务操作");recovery.setOnClickListener(v->menu());heading.addView(recovery);root.addView(heading);SettingsUi.divider(root);
+        quickRow.addView(batchConflicts,new LinearLayout.LayoutParams(-2,-2));
+
+        multiSelectBtn=Ui.button(this,"多选");
+        multiSelectBtn.setVisibility(View.GONE);
+        multiSelectBtn.setOnClickListener(v->toggleMultiSelect());
+        LinearLayout.LayoutParams msLp=new LinearLayout.LayoutParams(-2,-2);
+        msLp.leftMargin=Ui.dp(this,6);
+        quickRow.addView(multiSelectBtn,msLp);
+
+        cleanEmptyBtn=Ui.button(this,"清理空 XMP");
+        cleanEmptyBtn.setTag("btn_clean_empty_xmp");
+        cleanEmptyBtn.setOnClickListener(v->startCleanEmptyXmp());
+        LinearLayout.LayoutParams ceLp=new LinearLayout.LayoutParams(-2,-2);
+        ceLp.leftMargin=Ui.dp(this,6);
+        quickRow.addView(cleanEmptyBtn,ceLp);
+
+        HorizontalScrollView quickScroller=new HorizontalScrollView(this);
+        quickScroller.setHorizontalScrollBarEnabled(false);
+        quickScroller.addView(quickRow);
+        heading.addView(quickScroller);
+
+        recovery=Ui.button(this,"任务操作");recovery.setOnClickListener(v->menu());heading.addView(recovery);
+
+        // Four filter chips: 冲突 / 失败 / 待保存 / 全部
+        HorizontalScrollView filterScroller=new HorizontalScrollView(this);
+        filterScroller.setHorizontalScrollBarEnabled(false);
+        filterRow=new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setPadding(0,Ui.dp(this,10),0,0);
+        filterScroller.addView(filterRow);
+        heading.addView(filterScroller);
+
+        root.addView(heading);SettingsUi.divider(root);
 
         scroll=new ScrollView(this);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));
@@ -72,60 +147,251 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         nextBtn.setOnClickListener(v->{page++;rowsLoaded=false;loadRows(true);});
         scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
+
+    private boolean isDarkTheme(){
+        return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private int dangerColor(){
+        return isDarkTheme()?0xFFF87171:0xFFDC2626;
+    }
+
     void confirmSave(){if(!loadingProgress)MetadataSave.confirm(this,run);}
 
+    private void toggleMultiSelect(){
+        multiSelect=!multiSelect;
+        if(!multiSelect)selectedConflictIds.clear();
+        renderRun();
+        loadRows(true);
+    }
+
     private void conflictMenu(){
-        ToolbarChoices.choose(this,batchConflicts,new String[]{"全部采用图库数据","全部采用外部 XMP"},-1,index->{
-            boolean external=index==1;
-            String title=external?"全部采用外部 XMP":"全部采用图库数据";
-            String details=external?"使用外部 XMP 中提供的字段。已删除的 XMP 会清除对应图库标注。"
-                    :"把图库标注写入 XMP。共享一个 XMP 且标注互不相同的项目会保留，供逐项处理。";
-            Ui.confirm(this,title,"处理整个图库目前标为冲突的 "+conflicts+" 项。 "+details,()->
-                    TaskUi.load(this,"准备冲突处理",()->new MetadataWriteBatch(this).createConflicts(external),batch->{
-                        MetadataWriteService.start(this,batch.id);reload();
-                    }));
+        List<Long> selection=multiSelect&&!selectedConflictIds.isEmpty()?new ArrayList<>(selectedConflictIds):null;
+        long targetCount=selection!=null?selection.size():conflicts;
+        if(targetCount<=0){
+            Ui.toast(this,"没有需要处理的冲突");
+            return;
+        }
+        ToolbarChoices.choose(this,batchConflicts,
+                new String[]{"批量无损合并（推荐）","批量采用图库数据","批量采用外部 XMP"},-1,index->{
+            if(index==0){
+                confirmBatchMerge(selection,targetCount);
+            }else if(index==1){
+                Ui.confirm(this,"批量采用图库数据",
+                        "将用图库数据覆盖处理 "+targetCount+" 项冲突。共享一个 XMP 且标注互不相同的项目会保留，供逐项处理。",
+                        ()->startConflictBatch(selection,MetadataWriteBatch.CONFLICT_LIBRARY));
+            }else if(index==2){
+                confirmBatchExternal(selection,targetCount);
+            }
+        });
+    }
+
+    private void confirmBatchMerge(List<Long> selection,long targetCount){
+        TaskUi.load(this,"生成合并摘要",()->MetadataWriteBatch.previewMerge(this,selection),preview->{
+            StringBuilder msg=new StringBuilder();
+            msg.append("将按无损规则合并 ").append(preview.total>0?preview.total:targetCount)
+                    .append(" 项冲突：\n• 标签取或集（并集互补不丢失）\n• 收藏逻辑或保留\n• 评分取较高值\n• 完整保留第三方 XMP 字段");
+            if(preview.externalDeleted>0){
+                msg.append("\n\n其中 ").append(preview.externalDeleted).append(" 项外部 XMP 已删，将保留图库标注并重建 XMP。");
+            }
+            if(preview.unreadable>0){
+                msg.append("\n另有 ").append(preview.unreadable).append(" 项外部 XMP 暂不可解析，会保留供单独核对。");
+            }
+            Ui.confirm(this,"批量无损合并（推荐）",msg.toString(),
+                    ()->startConflictBatch(selection,MetadataWriteBatch.CONFLICT_MERGE));
+        });
+    }
+
+    private void confirmBatchExternal(List<Long> selection,long targetCount){
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,4));
+
+        TextView desc=new TextView(this);
+        desc.setText("将对 "+targetCount+" 项冲突采用外部 XMP 数据。\n\n为防止误洗白，默认跳过“外部 XMP 已被删除”的项（保留其图库标注）。");
+        desc.setTextSize(14);
+        desc.setTextColor(getColor(R.color.text));
+        content.addView(desc);
+
+        CheckBox clearDeleted=new CheckBox(this);
+        clearDeleted.setTag("checkbox_clear_deleted_external");
+        clearDeleted.setText("同时清空外部已删除项的图库标注");
+        clearDeleted.setChecked(false);
+        LinearLayout.LayoutParams cbLp=new LinearLayout.LayoutParams(-1,-2);
+        cbLp.topMargin=Ui.dp(this,12);
+        content.addView(clearDeleted,cbLp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("批量采用外部 XMP")
+                .setView(content)
+                .setNegativeButton("取消",null)
+                .setPositiveButton("开始处理",(d,w)->{
+                    int policy=clearDeleted.isChecked()
+                            ?MetadataWriteBatch.CONFLICT_EXTERNAL
+                            :MetadataWriteBatch.CONFLICT_EXTERNAL_SKIP_DELETED;
+                    startConflictBatch(selection,policy);
+                }).show();
+    }
+
+    private void startConflictBatch(List<Long> selection,int policy){
+        TaskUi.load(this,"准备冲突处理",()->new MetadataWriteBatch(this).createConflicts(selection,policy),batch->{
+            multiSelect=false;
+            selectedConflictIds.clear();
+            MetadataWriteService.start(this,batch.id);
+            reload();
+        });
+    }
+
+    void startCleanEmptyXmp(){
+        if(MetadataWriteService.running){
+            Ui.toast(this,"元数据任务正在运行，请稍后清理");
+            return;
+        }
+        TaskUi.result(this,"预检空 XMP",progress->EmptyXmpCleaner.preview(this,progress),preview->{
+            if(preview==null||preview.cleanableFiles==0){
+                StringBuilder none=new StringBuilder("未发现可安全清理的空 XMP 文件。");
+                if(preview!=null&&(preview.skippedThirdParty>0||preview.skippedPendingOrSibling>0)){
+                    none.append("\n\n已自动跳过：");
+                    if(preview.skippedThirdParty>0)none.append(preview.skippedThirdParty).append(" 个含第三方字段的 XMP");
+                    if(preview.skippedThirdParty>0&&preview.skippedPendingOrSibling>0)none.append("、");
+                    if(preview.skippedPendingOrSibling>0)none.append(preview.skippedPendingOrSibling).append(" 个存在共享伙伴或待保存改动的 XMP");
+                    none.append("。");
+                }
+                new AlertDialog.Builder(this).setTitle("清理空 XMP").setMessage(none.toString())
+                        .setPositiveButton("知道了",null).show();
+                return;
+            }
+            StringBuilder msg=new StringBuilder();
+            msg.append("发现 ").append(preview.cleanableFiles)
+                    .append(" 个可安全清理的空 XMP 文件（无标签、未收藏、0 星且无第三方字段）。");
+            if(preview.skippedThirdParty>0||preview.skippedPendingOrSibling>0){
+                msg.append("\n\n已自动跳过 ");
+                if(preview.skippedThirdParty>0){
+                    msg.append(preview.skippedThirdParty).append(" 个含第三方字段的 XMP");
+                    if(preview.skippedPendingOrSibling>0)msg.append("、");
+                }
+                if(preview.skippedPendingOrSibling>0){
+                    msg.append(preview.skippedPendingOrSibling).append(" 个存在共享伙伴或待保存改动的 XMP");
+                }
+                msg.append("。");
+            }
+            msg.append("\n\n清理后会自动重置同步基线，下次扫描不会报假冲突，也不影响相册、封面或模型推荐。");
+            Ui.confirm(this,"清理空 XMP",msg.toString(),()->
+                    TaskUi.notice(this,"清理空 XMP",progress->{
+                        EmptyXmpCleaner.Summary cleaned=EmptyXmpCleaner.clean(this,progress);
+                        return "已清理 "+cleaned.cleanedFiles+" 个空 XMP 文件";
+                    },this::reload));
         });
     }
 
     PopupMenu menu(){
         PopupMenu menu=new PopupMenu(this,more);boolean active=run!=null&&run.active(),running=MetadataWriteService.running;
         menu.getMenu().add(0,0,0,"保存全部未保存改动").setEnabled(!loadingProgress&&!running&&!active);
-        if(active){if(running)menu.getMenu().add(0,2,1,"安全暂停");else{menu.getMenu().add(0,1,1,"继续保存");menu.getMenu().add(0,3,2,"结束当前批次");}}
+        if(active){
+            if(running)menu.getMenu().add(0,2,1,"安全暂停");
+            else{menu.getMenu().add(0,1,1,"继续保存");menu.getMenu().add(0,3,2,"结束当前批次");}
+        }
+        menu.getMenu().add(0,20,10,"清理空 XMP").setEnabled(!running);
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 0:MetadataSave.show(this,this::reload);break;
             case 1:if(run!=null){MetadataWriteService.start(this,run.id);reload();}break;
             case 2:MetadataWriteService.pause(this);reload();break;
             case 3:if(run!=null){long id=run.id;Ui.confirm(this,"结束当前批次","已处理的结果保留，其他项目可稍后重新处理。",()->TaskUi.load(this,"结束当前批次",()->{synchronized(SidecarManager.LOCK){new MetadataWriteBatch(this).finish(id,"CANCELLED",null);}return true;},ignored->reload()));}break;
+            case 20:startCleanEmptyXmp();break;
         }return true;});menu.show();return menu;
     }
+
+    private void renderFilterChips(){
+        filterRow.removeAllViews();
+        filterRow.addView(filterChip("CONFLICT","冲突 ("+conflicts+")",conflicts>0));
+        filterRow.addView(filterChip("FAILED","失败 ("+failedCount+")",false));
+        filterRow.addView(filterChip("PENDING","待保存 ("+pendingOnlyCount+")",false));
+        filterRow.addView(filterChip("ALL","全部 ("+pending+")",false));
+    }
+
+    private View filterChip(String key,String label,boolean danger){
+        boolean active=key.equals(statusFilter);
+        TextView chip=new TextView(this);
+        chip.setTag("meta_filter_"+key);
+        chip.setText(label);
+        chip.setTextSize(13);
+        chip.setTypeface(null,active||danger?Typeface.BOLD:Typeface.NORMAL);
+        int textColor=active
+                ?(danger?Color.WHITE:getColor(R.color.dialog_action))
+                :(danger?dangerColor():getColor(R.color.text));
+        chip.setTextColor(textColor);
+        chip.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));
+
+        GradientDrawable bg=new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this,16));
+        if(active){
+            bg.setColor(danger?dangerColor():getColor(R.color.surface2));
+            bg.setStroke(Ui.dp(this,1),danger?dangerColor():getColor(R.color.dialog_action));
+        }else{
+            bg.setColor(getColor(R.color.surface));
+            bg.setStroke(Ui.dp(this,1),danger?dangerColor():getColor(R.color.line));
+        }
+        chip.setBackground(bg);
+        chip.setOnClickListener(v->{
+            if(!key.equals(statusFilter)){
+                statusFilter=key;
+                page=0;
+                rowsLoaded=false;
+                renderFilterChips();
+                loadRows(true);
+            }
+        });
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
+        lp.rightMargin=Ui.dp(this,8);
+        chip.setLayoutParams(lp);
+        return chip;
+    }
+
     void renderRun(){
-        recovery.setVisibility(run!=null&&run.active()?View.VISIBLE:View.GONE);summary.setText(pending==0?"没有待保存的改动":"待保存 "+pending+" 张");
+        recovery.setVisibility(run!=null&&run.active()?View.VISIBLE:View.GONE);
+        summary.setText(pending==0?"没有待保存的改动":"待保存 "+pending+" 张");
+        boolean canConflictBatch=conflicts>0&&!MetadataWriteService.running&&(run==null||!run.active());
         batchConflicts.setVisibility(conflicts>0?View.VISIBLE:View.GONE);
-        batchConflicts.setEnabled(!MetadataWriteService.running&&(run==null||!run.active()));
-        batchConflicts.setText("批量处理冲突 · "+conflicts);
+        batchConflicts.setEnabled(canConflictBatch);
+        int selCount=selectedConflictIds.size();
+        batchConflicts.setText(multiSelect&&selCount>0?"批量处理已选冲突 · "+selCount:"批量处理冲突 · "+conflicts);
+        multiSelectBtn.setVisibility(conflicts>0?View.VISIBLE:View.GONE);
+        multiSelectBtn.setEnabled(canConflictBatch);
+        multiSelectBtn.setText(multiSelect?"取消多选":"多选");
+        if(conflicts==0){multiSelect=false;selectedConflictIds.clear();}
+        cleanEmptyBtn.setEnabled(!MetadataWriteService.running);
+
+        renderFilterChips();
+
         String text="";if(run!=null){
             String action=run.conflictsOnly()?"冲突处理":"保存";
-            if(run.active())text=(MetadataWriteService.running?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+(run.external()?" · 采用外部 XMP":run.force?" · 采用图库数据":"");
+            String modeLabel=run.merge()?" · 无损合并":run.external()?" · 采用外部 XMP":run.force?" · 采用图库数据":"";
+            if(run.active())text=(MetadataWriteService.running?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+modeLabel;
             else if("COMPLETED".equals(run.status))text="上次"+action+" · "+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成")+" · "+Ui.operationTime(run.updated);
             else if("INVALIDATED".equals(run.status))text="图库已还原，请重新开始保存";
             else text="上次批次已结束，未保存的改动仍保留";
             if(run.error!=null&&!run.error.isEmpty())text+="\n"+run.error;
-        }runNote.setText(text);runNote.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
+        }
+        runNote.setText(text);runNote.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
     }
+
     @Override protected void onResume(){super.onResume();visible=true;reload();}
     @Override protected void onPause(){visible=false;progressGeneration++;rowsGeneration++;loadingProgress=false;loadingRows=false;handler.removeCallbacks(poll);super.onPause();}
     @Override protected void onFilesChanged(){progressGeneration++;rowsGeneration++;loadingProgress=false;loadingRows=false;rowsLoaded=false;page=0;reload();}
-    @Override protected void onSaveInstanceState(Bundle out){out.putInt("page",page);super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putInt("page",page);
+        out.putString("statusFilter",statusFilter);
+        out.putBoolean("multiSelect",multiSelect);
+        long[] ids=new long[selectedConflictIds.size()];
+        int i=0;for(long id:selectedConflictIds)ids[i++]=id;
+        out.putLongArray("selectedConflictIds",ids);
+        super.onSaveInstanceState(out);
+    }
 
     void reload(){
         loadProgress(true);
     }
 
-    /**
-     * Lightweight progress &amp; count refresh: queries only the latest batch record and aggregate
-     * pending/conflict counts. Detail rows are refreshed separately only when forced or when
-     * counts/batch progress actually changed, and periodic polling stops immediately once paused.
-     */
     void loadProgress(boolean forceRows){
         if(body==null||!visible||loadingProgress)return;
         loadingProgress=true;
@@ -134,14 +400,21 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         TaskUi.worker.execute(()->{try{
             ProgressData data=new ProgressData();
             data.run=new MetadataWriteBatch(this).latest();
-            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0)"+MetadataSave.PENDING_FROM,null)){
-                q.moveToFirst();data.total=q.getLong(0);data.conflicts=q.getLong(1);
+            try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery(
+                    "SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0),COALESCE(SUM(j.status='FAILED'),0),COALESCE(SUM(j.status IN('PENDING','WAITING_FILE')),0)"
+                            +MetadataSave.PENDING_FROM,null)){
+                q.moveToFirst();
+                data.total=q.getLong(0);
+                data.conflicts=q.getLong(1);
+                data.failed=q.getLong(2);
+                data.pendingOnly=q.getLong(3);
             }
             runOnUiThread(()->{
                 if(!visible||token!=progressGeneration||isFinishing()||isDestroyed())return;
                 loadingProgress=false;
                 progressQueries++;
-                pending=data.total;conflicts=data.conflicts;run=data.run;
+                pending=data.total;conflicts=data.conflicts;failedCount=data.failed;pendingOnlyCount=data.pendingOnly;
+                run=data.run;
                 renderRun();
                 String nextKey=progressSignature(data);
                 boolean changed=!nextKey.equals(progressKey);
@@ -160,7 +433,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
 
     private static String progressSignature(ProgressData data){
         MetadataWriteBatch.Run r=data.run;
-        return data.total+"|"+data.conflicts+"|"+(r==null?"none":r.id+":"+r.status+":"+r.processed+":"+r.saved+":"+r.failed);
+        return data.total+"|"+data.conflicts+"|"+data.failed+"|"+data.pendingOnly+"|"+(r==null?"none":r.id+":"+r.status+":"+r.processed+":"+r.saved+":"+r.failed);
     }
 
     void loadRows(boolean force){
@@ -168,11 +441,13 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         if(loadingRows&&!force)return;
         loadingRows=true;
         int token=++rowsGeneration,requestedPage=page;
+        String requestedFilter=statusFilter;
         TaskUi.worker.execute(()->{try{
-            List<MetadataSave.Row> rows=MetadataSave.rows(this,requestedPage*PAGE_SIZE,PAGE_SIZE+1);
+            List<MetadataSave.Row> rows=MetadataSave.rows(this,requestedFilter,requestedPage*PAGE_SIZE,PAGE_SIZE+1);
             runOnUiThread(()->{
                 if(!visible||token!=rowsGeneration||isFinishing()||isDestroyed())return;
                 loadingRows=false;
+                if(!Objects.equals(requestedFilter,statusFilter)||requestedPage!=page){loadRows(true);return;}
                 rowsLoaded=true;
                 rowQueries++;
                 renderRows(rows);
@@ -194,24 +469,30 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         int visibleCount=Math.min(PAGE_SIZE,rows.size());
         boolean hasNext=rows.size()>PAGE_SIZE;
         if(visibleCount==0){
-            emptyNote.setText(page==0?"图库中的新改动会显示在这里。":"本页已处理完，可返回上一页。");
+            String msg=page>0?"本页已处理完，可返回上一页。"
+                    :"CONFLICT".equals(statusFilter)?"当前没有需要核对的冲突。"
+                    :"FAILED".equals(statusFilter)?"当前没有保存失败的项目。"
+                    :"PENDING".equals(statusFilter)?"当前没有待保存的项目。"
+                    :"图库中的新改动会显示在这里。";
+            emptyNote.setText(msg);
             emptyNote.setVisibility(View.VISIBLE);
         }else{
             emptyNote.setVisibility(View.GONE);
         }
 
-        // Update existing slots in-place when rows change; avoid body.removeAllViews() so scroll
-        // position stays stable while inspecting conflicts during large batches.
         for(int i=0;i<visibleCount;i++){
             MetadataSave.Row row=rows.get(i);
+            boolean isConflict="CONFLICT".equals(row.status);
+            boolean showCheck=multiSelect&&isConflict;
+            boolean checked=showCheck&&selectedConflictIds.contains(row.id);
             RowSlot slot;
             if(i<rowSlots.size()){
                 slot=rowSlots.get(i);
-                if(slot.matches(row))continue;
-                bindSlot(slot,row);
+                if(slot.matches(row,showCheck,checked))continue;
+                bindSlot(slot,row,showCheck,checked);
                 rowViewsUpdated++;
             }else{
-                slot=createSlot(row);
+                slot=createSlot(row,showCheck,checked);
                 rowSlots.add(slot);
                 rowsContainer.addView(slot.itemView);
                 rowsContainer.addView(slot.dividerView);
@@ -236,28 +517,104 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         }
     }
 
-    private RowSlot createSlot(MetadataSave.Row row){
-        String state=stateLabel(row.status);
-        String hint=state+" · "+row.error;
-        LinearLayout item=SettingsUi.row(this,row.name,hint,()->openRowDialog(row.id,row.name,row.status,row.error));
-        TextView titleView=(TextView)item.getChildAt(0);
-        TextView detailView=(TextView)item.getChildAt(1);
+    private String rowHint(MetadataSave.Row row){
+        if("CONFLICT".equals(row.status)){
+            return "["+MetadataSave.conflictBadge(row.error)+"] "+row.error;
+        }
+        return stateLabel(row.status)+" · "+row.error;
+    }
+
+    private RowSlot createSlot(MetadataSave.Row row,boolean showCheck,boolean checked){
+        LinearLayout container=new LinearLayout(this);
+        container.setOrientation(LinearLayout.HORIZONTAL);
+        container.setGravity(Gravity.CENTER_VERTICAL);
+
+        CheckBox checkBox=new CheckBox(this);
+        LinearLayout.LayoutParams cbLp=new LinearLayout.LayoutParams(-2,-2);
+        cbLp.leftMargin=Ui.dp(this,12);
+        container.addView(checkBox,cbLp);
+
+        LinearLayout inner=SettingsUi.row(this,row.name,rowHint(row),()->{});
+        inner.setClickable(false);
+        inner.setFocusable(false);
+        TextView titleView=(TextView)inner.getChildAt(0);
+        TextView detailView=(TextView)inner.getChildAt(1);
+        container.addView(inner,new LinearLayout.LayoutParams(0,-2,1));
+
         View divider=new View(this);
         divider.setBackgroundColor(getColor(R.color.line));
         divider.setLayoutParams(new LinearLayout.LayoutParams(-1,Ui.dp(this,1)));
-        RowSlot slot=new RowSlot(item,titleView,detailView,divider);
-        slot.id=row.id;slot.name=row.name;slot.status=row.status;slot.error=row.error;
+        RowSlot slot=new RowSlot(container,checkBox,titleView,detailView,divider);
+        bindSlot(slot,row,showCheck,checked);
         return slot;
     }
 
-    private void bindSlot(RowSlot slot,MetadataSave.Row row){
-        String state=stateLabel(row.status);
-        String hint=state+" · "+row.error;
+    private void bindSlot(RowSlot slot,MetadataSave.Row row,boolean showCheck,boolean checked){
+        boolean isConflict="CONFLICT".equals(row.status);
+        String hint=rowHint(row);
         slot.id=row.id;slot.name=row.name;slot.status=row.status;slot.error=row.error;
+        slot.selecting=showCheck;slot.checked=checked;
+
+        slot.checkBox.setOnCheckedChangeListener(null);
+        slot.checkBox.setVisibility(showCheck?View.VISIBLE:View.GONE);
+        slot.checkBox.setChecked(checked);
+        if(showCheck){
+            slot.checkBox.setOnCheckedChangeListener((b,isChecked)->{
+                if(isChecked)selectedConflictIds.add(row.id);
+                else selectedConflictIds.remove(row.id);
+                slot.checked=isChecked;
+                renderRun();
+            });
+        }
+
         slot.titleView.setText(row.name);
         slot.detailView.setText(hint);
+        if(isConflict){
+            slot.detailView.setTextColor(dangerColor());
+            slot.detailView.setTypeface(null,Typeface.BOLD);
+        }else{
+            slot.detailView.setTextColor(getColor(R.color.settings_secondary));
+            slot.detailView.setTypeface(null,Typeface.NORMAL);
+        }
         slot.itemView.setContentDescription(row.name+"，"+hint);
-        slot.itemView.setOnClickListener(v->openRowDialog(row.id,row.name,row.status,row.error));
+        slot.itemView.setClickable(true);
+        slot.itemView.setFocusable(true);
+        slot.itemView.setOnClickListener(v->{
+            if(multiSelect&&isConflict){
+                if(selectedConflictIds.contains(row.id))selectedConflictIds.remove(row.id);
+                else selectedConflictIds.add(row.id);
+                renderRun();
+                loadRows(true);
+            }else if(isConflict){
+                openConflictPipeline(row.id);
+            }else{
+                openRowDialog(row.id,row.name,row.status,row.error);
+            }
+        });
+        slot.itemView.setOnLongClickListener(v->{
+            if(!isConflict)return false;
+            multiSelect=true;
+            selectedConflictIds.add(row.id);
+            renderRun();
+            loadRows(true);
+            return true;
+        });
+    }
+
+    private void openConflictPipeline(long startId){
+        TaskUi.load(this,"读取冲突列表",()->MetadataSave.conflictIds(this),ids->{
+            if(ids.isEmpty()){
+                MetadataConflict.show(this,startId,"",this::reload);
+                return;
+            }
+            int idx=ids.indexOf(startId);
+            if(idx<0){
+                ids=new ArrayList<>(ids);
+                ids.add(0,startId);
+                idx=0;
+            }
+            MetadataConflict.showQueue(this,ids,idx,this::reload);
+        });
     }
 
     private void openRowDialog(long id,String name,String status,String error){

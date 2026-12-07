@@ -47,7 +47,13 @@ public final class FileWorkUi {
                     }
                     Activity activity=owner.get();
                     if(notice!=StartNotice.NONE)showStart.run();
-                    if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()&&accepted!=null)accepted.run();
+                    if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()){
+                        if(accepted!=null)accepted.run();
+                        if(activity instanceof MainActivity||activity instanceof GalleryActivity){
+                            android.view.View root=((android.view.ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
+                            if(root instanceof android.view.ViewGroup)FileTaskBanner.refresh(activity,(android.view.ViewGroup)root,1);
+                        }
+                    }
                 });
             }catch(Exception error){
                 main.post(()->{
@@ -59,8 +65,22 @@ public final class FileWorkUi {
     }
 
     static void restart(Activity a,String task,boolean numberConflicts){
+        restart(a,task,numberConflicts,null);
+    }
+
+    static void restart(Activity a,String task,boolean numberConflicts,java.util.Collection<String> selectedItemIds){
         String feedback=UUID.randomUUID().toString();
-        try{FileJobService.start(a,task,numberConflicts,feedback);TaskFeedback.started(a,feedback,"正在重试");}
+        try{
+            android.content.Intent intent=new android.content.Intent(a,FileJobService.class)
+                    .putExtra("task",task)
+                    .putExtra("numberConflicts",numberConflicts)
+                    .putExtra("feedback",feedback);
+            if(selectedItemIds!=null&&!selectedItemIds.isEmpty()){
+                intent.putExtra("selectedItems",selectedItemIds.toArray(new String[0]));
+            }
+            a.startForegroundService(intent);
+            TaskFeedback.started(a,feedback,"正在重试");
+        }
         catch(RuntimeException error){TaskUi.worker.execute(()->FileJobService.resultNotice(a,task,feedback,SidecarManager.message(error)));}
     }
 }

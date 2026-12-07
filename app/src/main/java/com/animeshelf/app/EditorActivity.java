@@ -104,7 +104,7 @@ public class EditorActivity extends BaseGalleryActivity {
             StorageAccess.Ref dir=storage.writableDirectory(current);
             Map<String,StorageAccess.Ref> members=storage.list(dir);
             String stem=SidecarManager.baseName(current.name);
-            StorageAccess.Ref existing=SidecarManager.paired(StorageAccess.named(members,stem+".xmp"),
+            StorageAccess.Ref existing=SidecarManager.paired(storage,StorageAccess.named(members,stem+".xmp"),
                     StorageAccess.named(members,current.name+".xmp"));
             byte[] previous=existing==null?null:storage.read(existing,16*1024*1024);
             List<String> tags=new ArrayList<>();

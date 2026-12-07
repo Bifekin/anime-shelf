@@ -42,6 +42,21 @@ public final class SidecarManager {
         if (canonical != null && fullName != null) throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
         return canonical == null ? fullName : canonical;
     }
+    static StorageAccess.Ref paired(StorageAccess access, StorageAccess.Ref canonical, StorageAccess.Ref fullName) throws Exception {
+        if (canonical != null && fullName != null) {
+            if (access != null) {
+                try {
+                    byte[] a = access.read(canonical, 16 * 1024 * 1024);
+                    byte[] b = access.read(fullName, 16 * 1024 * 1024);
+                    if (StorageAccess.hash(a).equals(StorageAccess.hash(b))) return canonical;
+                } catch (Exception ignored) {
+                    // Fall through to explicit conflict if either file cannot be read.
+                }
+            }
+            throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
+        }
+        return canonical == null ? fullName : canonical;
+    }
     StorageAccess.Ref tokenDirectory;String directoryToken;
     private String externalDirectoryToken;
     private java.nio.file.attribute.FileTime externalDirectoryModified;
@@ -97,18 +112,21 @@ public final class SidecarManager {
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
         if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){files=new IndexedSidecars(access.list(dir));directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());}
         StorageAccess.Ref a=named(files,baseName(m.name)+".xmp"),b=named(files,m.name+".xmp");
-        return paired(a,b);
+        return paired(access,a,b);
     }
     StorageAccess.Ref findSidecar(Models.MediaItem media)throws Exception{
         return existing(directory(media),media);
     }
     boolean acceptExternal(long id,String comparedHash)throws Exception{
-        return acceptExternal(id,comparedHash,true);
+        return acceptExternal(id,comparedHash,true,false);
     }
     void acceptCurrentExternal(long id)throws Exception{
-        acceptExternal(id,null,false);
+        acceptExternal(id,null,false,false);
     }
-    private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison)throws Exception{
+    boolean acceptCurrentExternal(long id,boolean skipIfDeleted)throws Exception{
+        return acceptExternal(id,null,false,skipIfDeleted);
+    }
+    private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison,boolean skipIfDeleted)throws Exception{
         synchronized(LOCK){
             refreshLocations();
             Models.MediaItem media=db.getMedia(id);
@@ -130,6 +148,7 @@ public final class SidecarManager {
             byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
             String hash=raw==null?null:StorageAccess.hash(raw);
             if(verifyComparison&&!Objects.equals(hash,comparedHash))throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+            if(raw==null&&skipIfDeleted)return false;
             XmpCodec.Data data;
             if(raw==null){
                 data=new XmpCodec.Data();
@@ -147,6 +166,54 @@ public final class SidecarManager {
             externalDirectoryToken=token;
             externalDirectoryModified=directoryModified;
             applyExternal(id,previous,data,hash,ref,false);
+            return raw!=null;
+        }
+    }
+
+    boolean mergeConflict(long id)throws Exception{
+        return mergeConflict(id,null,false);
+    }
+
+    boolean mergeConflict(long id,String comparedHash,boolean verifyComparison)throws Exception{
+        synchronized(LOCK){
+            refreshLocations();
+            Models.MediaItem media=db.getMedia(id);
+            if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
+                throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
+            Job previous=job(id);
+            StorageAccess.Ref dir=directory(media);
+            if(access.hasPendingWrite(dir,baseName(media.name)+".xmp")||access.hasPendingWrite(dir,media.name+".xmp"))
+                throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
+            String token=dir.token();
+            listing.remove(token);
+            StorageAccess.Ref ref=existing(dir,media);
+            StorageAccess.Ref fullRef=named(listing.get(token),media.name+".xmp");
+            String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?media.name+".xmp":baseName(media.name)+".xmp";
+            byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
+            String origHash=raw==null?null:StorageAccess.hash(raw);
+            if(verifyComparison&&!Objects.equals(origHash,comparedHash))
+                throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+            List<String> localTags=new ArrayList<>();
+            for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
+            XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,media.rating,media.favorite);
+            XmpCodec.Data external=raw==null?null:XmpCodec.read(raw);
+            XmpMerger.MergedResult merged=XmpMerger.merge(libData,null,external,raw);
+            byte[] mergedBytes=merged.toBytes();
+            String mergedHash=StorageAccess.hash(mergedBytes);
+            StorageAccess.Ref written=ref;
+            if(raw==null||!mergedHash.equals(origHash)){
+                String target=ref==null?dir.token()+"/"+baseName(media.name)+".xmp":ref.token();
+                db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",
+                        new Object[]{id,previous.revision,mergedHash,target});
+                written=access.saveChecked(dir,writeName,ref,mergedBytes,raw);
+                Map<String,StorageAccess.Ref> cached=listing.get(token);
+                if(cached!=null)cached.put(writeName,written);
+                afterWrite.run();
+            }
+            XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
+            applyExternal(id,previous,mergedData,mergedHash,written,false);
+            Models.MediaItem updated=db.getMedia(id);
+            if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(merged.tags));
             return raw!=null;
         }
     }
@@ -641,7 +708,8 @@ public final class SidecarManager {
             if(access.recoverFor(dir,baseName(m.name)+".xmp")+access.recoverFor(dir,m.name+".xmp")>0)
                 throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
             StorageAccess.Ref ref=existing(dir,m);
-            String writeName=ref!=null&&named(listing.get(dir.token()),m.name+".xmp")!=null?m.name+".xmp":baseName(m.name)+".xmp";
+            StorageAccess.Ref fullRef=named(listing.get(dir.token()),m.name+".xmp");
+            String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?m.name+".xmp":baseName(m.name)+".xmp";
             long origMod=ref!=null&&ref.file!=null?ref.modified():-1;
             byte[] original=ref==null?null:access.read(ref,16*1024*1024);
             long origSize=original==null?-1:original.length;
@@ -735,7 +803,9 @@ public final class SidecarManager {
             try{
                 checkOwnership(m);StorageAccess.Ref dir=directory(m);
                 if(access.recoverFor(dir,baseName(m.name)+".xmp")+access.recoverFor(dir,m.name+".xmp")>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
-                StorageAccess.Ref ref=existing(dir,m);String writeName=ref!=null&&named(listing.get(dir.token()),m.name+".xmp")!=null?m.name+".xmp":baseName(m.name)+".xmp";
+                StorageAccess.Ref ref=existing(dir,m);
+                StorageAccess.Ref fullRef=named(listing.get(dir.token()),m.name+".xmp");
+                String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?m.name+".xmp":baseName(m.name)+".xmp";
 
                 byte[] original=ref==null?null:access.read(ref,16*1024*1024);
                 // The file can be verified just before process death, before the

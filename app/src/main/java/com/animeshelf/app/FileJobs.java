@@ -50,7 +50,16 @@ public final class FileJobs extends SQLiteOpenHelper {
         };
     }
     static final class Item {String id,uri,name,sourcePath,sourceProof,dir,target,status,error;long media;int position;}
-    static final class Summary {String id,operation,status;int total,done,failed;long updated,epoch;}
+    static final class Summary {String id,operation,status;int total,done,failed,skipped;long updated,epoch;}
+    static final class BannerState {
+        int runningTaskCount;
+        int runningDone;
+        int runningTotal;
+        int fileConflictTaskCount;
+        int fileFailedItemCount;
+        String firstConflictTaskId;
+        int metaConflictCount;
+    }
     String create(String operation,List<Long> ids,StorageAccess.Ref destination)throws Exception{
         return create(operation,ids,destination,UUID.randomUUID().toString());
     }
@@ -117,7 +126,7 @@ public final class FileJobs extends SQLiteOpenHelper {
     private List<Item> readItems(String task,boolean incomplete,int offset,int limit,int after){
         List<Item> result=new ArrayList<>();
         String where="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?"
-                +(incomplete?" AND status<>'DONE'":"")+(after>=0?" AND position>?":"")+" ORDER BY position";
+                +(incomplete?" AND status NOT IN('DONE','SKIPPED')":"")+(after>=0?" AND position>?":"")+" ORDER BY position";
         String[] args=after>=0?new String[]{task,""+after,""+limit,"0"}:new String[]{task,""+limit,""+Math.max(0,offset)};
         try(Cursor c=getReadableDatabase().rawQuery(where+" LIMIT ? OFFSET ?",args)){
             while(c.moveToNext()){
@@ -133,6 +142,36 @@ public final class FileJobs extends SQLiteOpenHelper {
         return result;
     }
     List<Item> visibleItems(String task,boolean incomplete,int offset,int limit){return items(task,incomplete,offset,limit);}
+    List<Item> itemsByFilter(String task,String filter,int offset,int limit){
+        String clause;
+        String order;
+        if("failed".equals(filter)){
+            clause=" AND status NOT IN('DONE','SKIPPED')";
+            order=" ORDER BY CASE WHEN status='FAILED' THEN 0 WHEN status='RUNNING' THEN 1 ELSE 2 END, position";
+        }else if("skipped".equals(filter)){
+            clause=" AND status='SKIPPED'";
+            order=" ORDER BY position";
+        }else if("done".equals(filter)){
+            clause=" AND status='DONE'";
+            order=" ORDER BY position";
+        }else{
+            clause="";
+            order=" ORDER BY CASE WHEN status='FAILED' THEN 0 WHEN status='RUNNING' THEN 1 WHEN status='PENDING' THEN 2 WHEN status='SKIPPED' THEN 3 ELSE 4 END, position";
+        }
+        List<Item> result=new ArrayList<>();
+        String sql="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?"
+                +clause+order+" LIMIT ? OFFSET ?";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{task,""+limit,""+Math.max(0,offset)})){
+            while(c.moveToNext()){
+                Item item=new Item();
+                item.id=c.getString(0);item.media=c.getLong(1);item.uri=c.getString(2);item.name=c.getString(3);
+                item.dir=c.getString(4);item.target=c.getString(5);item.status=c.getString(6);item.error=c.getString(7);
+                item.sourcePath=c.getString(8);item.sourceProof=c.getString(9);item.position=c.getInt(10);
+                result.add(item);
+            }
+        }
+        return result;
+    }
     List<Summary> list(){return list(false,0,100);}
     synchronized int interruptedCount(){
         int count=0;
@@ -149,6 +188,37 @@ public final class FileJobs extends SQLiteOpenHelper {
             c.moveToFirst();return c.getInt(0);
         }
     }
+    BannerState queryBannerState(){
+        BannerState state=new BannerState();
+        String sql="SELECT t.id,t.status,COUNT(i.id),COALESCE(SUM(i.status IN('DONE','SKIPPED')),0),COALESCE(SUM(i.status='FAILED'),0) "
+                +"FROM tasks t LEFT JOIN items i ON i.task_id=t.id "
+                +"WHERE t.operation IN"+OPERATIONS+" AND t.status IN('PENDING','RUNNING','PARTIAL') "
+                +"GROUP BY t.id ORDER BY t.updated DESC,t.created DESC,t.id DESC";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
+            while(c.moveToNext()){
+                String id=c.getString(0);
+                String status=c.getString(1);
+                int total=c.getInt(2);
+                int finished=c.getInt(3);
+                int failed=c.getInt(4);
+                boolean liveRunning=running(id)||VaultMoveJobs.session(id)!=null;
+                if(liveRunning&&("PENDING".equals(status)||"RUNNING".equals(status))){
+                    state.runningTaskCount++;
+                    state.runningDone+=finished;
+                    state.runningTotal+=total;
+                }else if("PARTIAL".equals(status)&&!liveRunning&&failed>0){
+                    state.fileConflictTaskCount++;
+                    state.fileFailedItemCount+=failed;
+                    if(state.firstConflictTaskId==null)state.firstConflictTaskId=id;
+                }
+            }
+        }
+        try(Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND m.offline=0 AND j.status='CONFLICT'",null)){
+            if(c.moveToFirst())state.metaConflictCount=c.getInt(0);
+        }catch(Exception ignored){}
+        return state;
+    }
     List<Summary> list(boolean unfinished,int offset,int limit){
         return summaries("WHERE t.operation IN"+OPERATIONS+(unfinished?" AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),new String[]{""+limit,""+offset});
     }
@@ -160,13 +230,14 @@ public final class FileJobs extends SQLiteOpenHelper {
         List<Summary> result=new ArrayList<>();
         String order=" ORDER BY t.updated DESC,t.created DESC,t.id DESC";
         String sql="WITH visible_tasks AS (SELECT t.* FROM tasks t "+filter+order+" LIMIT ? OFFSET ?) "
-                +"SELECT t.id,t.operation,t.status,COUNT(i.id),COALESCE(SUM(i.status='DONE'),0),COALESCE(SUM(i.status='FAILED'),0),t.updated,t.epoch "
+                +"SELECT t.id,t.operation,t.status,COUNT(i.id),COALESCE(SUM(i.status='DONE'),0),COALESCE(SUM(i.status='FAILED'),0),COALESCE(SUM(i.status='SKIPPED'),0),t.updated,t.epoch "
                 +"FROM visible_tasks t LEFT JOIN items i ON i.task_id=t.id GROUP BY t.id"+order;
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
                 Summary summary=new Summary();
                 summary.id=c.getString(0);summary.operation=c.getString(1);summary.status=c.getString(2);
-                summary.total=c.getInt(3);summary.done=c.getInt(4);summary.failed=c.getInt(5);summary.updated=c.getLong(6);summary.epoch=c.getLong(7);
+                summary.total=c.getInt(3);summary.done=c.getInt(4);summary.failed=c.getInt(5);summary.skipped=c.getInt(6);
+                summary.updated=c.getLong(7);summary.epoch=c.getLong(8);
                 result.add(summary);
             }
         }
@@ -274,12 +345,21 @@ public final class FileJobs extends SQLiteOpenHelper {
             return c.moveToFirst();
         }
     }
+    private static boolean isTerminal(String status){
+        return "DONE".equals(status)||"SKIPPED".equals(status);
+    }
+    private boolean hasIncompleteItems(String task){
+        try(Cursor c=getReadableDatabase().rawQuery(
+                "SELECT 1 FROM items WHERE task_id=? AND status NOT IN('DONE','SKIPPED') LIMIT 1",new String[]{task})){
+            return c.moveToFirst();
+        }
+    }
     private void batchMarkRunning(List<Item> page){
         SQLiteDatabase sql=getWritableDatabase();
         sql.beginTransaction();
-        try(SQLiteStatement update=sql.compileStatement("UPDATE items SET status='RUNNING',error='' WHERE id=? AND status<>'DONE'")){
+        try(SQLiteStatement update=sql.compileStatement("UPDATE items SET status='RUNNING',error='' WHERE id=? AND status NOT IN('DONE','SKIPPED')")){
             for(Item item:page){
-                if("DONE".equals(item.status))continue;
+                if(isTerminal(item.status))continue;
                 update.clearBindings();
                 update.bindString(1,item.id);
                 update.executeUpdateDelete();
@@ -291,10 +371,16 @@ public final class FileJobs extends SQLiteOpenHelper {
         run(task,changed,false);
     }
     void run(String task,java.util.function.Consumer<String> changed,boolean numberConflicts)throws Exception{
+        run(task,changed,numberConflicts,null);
+    }
+    void run(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds)throws Exception{
         prepareStart(task);
-        runQueued(task,changed,numberConflicts);
+        runQueued(task,changed,numberConflicts,onlyItemIds);
     }
     void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts)throws Exception{
+        runQueued(task,changed,numberConflicts,null);
+    }
+    void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds)throws Exception{
         String operation,initialStatus;long taskEpoch;
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
@@ -314,6 +400,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         FileOperations files=new FileOperations(context);
         TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
         Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
+        boolean selective=onlyItemIds!=null&&!onlyItemIds.isEmpty();
         try{
             if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");throw new IOException("图库已从备份恢复，旧文件任务已停用，请重新选择图片");}
             boolean freshTaskRun="PENDING".equals(initialStatus)&&!hasActiveOrFailedItems(task);
@@ -333,7 +420,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     synchronized(SidecarManager.LOCK){
                         if(taskEpoch!=epoch(context))break;
                         Set<Long> media=new HashSet<>();
-                        for(Item item:page)if(!"DONE".equals(item.status))media.add(item.media);
+                        for(Item item:page)if(!isTerminal(item.status)&&(!selective||onlyItemIds.contains(item.id)))media.add(item.media);
                         boolean historyChecked=purger.validateBatchHistory(media);
                         prepared=purger.prepareBatch(page,historyChecked,p);
                     }
@@ -341,7 +428,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     for(int i=0;i<page.size();i++){
                         Item item=page.get(i);
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context)){stoppedAt=i;break;}
-                        if("DONE".equals(item.status))continue;
+                        if(isTerminal(item.status)||(selective&&!onlyItemIds.contains(item.id)))continue;
                         changed.accept((item.position+1)+" / "+total+" · "+item.name);
                         try{
                             TrashPurger.Prepared prep=prepared.get(item);
@@ -370,13 +457,17 @@ public final class FileJobs extends SQLiteOpenHelper {
                 }else{
                     for(Item item:page){
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
-                        if("DONE".equals(item.status))continue;
+                        if(isTerminal(item.status)||(selective&&!onlyItemIds.contains(item.id)))continue;
                         changed.accept((item.position+1)+" / "+total+" · "+item.name);
                         if(!bulk)itemState(item.id,"RUNNING","");
                         try{
                             runItem(item,operation,taskEpoch,files,purger,p,numberConflicts,freshTaskRun);
                             item.status="DONE";item.error="";
-                        }catch(Exception error){item.status="FAILED";item.error=SidecarManager.message(error);}
+                        }catch(FileOperations.SkipItemException skip){
+                            item.status="SKIPPED";item.error=skip.getMessage()==null?"已跳过":skip.getMessage();
+                        }catch(Exception error){
+                            item.status="FAILED";item.error=SidecarManager.message(error);
+                        }
                         if(bulk)outcomes.add(item);else itemState(item.id,item.status,item.error);
                         failed|="FAILED".equals(item.status);
                     }
@@ -397,7 +488,8 @@ public final class FileJobs extends SQLiteOpenHelper {
                 purger.flushViewPositions(pendingViewPositions);
                 pendingViewPositions.clear();
             }
-            state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":(p.cancelled||stopRequested(task))?"PAUSED":failed?"PARTIAL":"COMPLETE");
+            boolean anyRemaining=failed||hasIncompleteItems(task);
+            state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":(p.cancelled||stopRequested(task))?"PAUSED":anyRemaining?"PARTIAL":"COMPLETE");
             AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
         }finally{
             if(purger!=null&&pendingViewPositions!=null&&!pendingViewPositions.isEmpty()){
@@ -467,7 +559,8 @@ public final class FileJobs extends SQLiteOpenHelper {
                 case "TRASH":
                     files.requireSourceSnapshot(media,item.sourceProof);files.trash(media,progress);break;
                 case "RESTORE":
-                    files.requireSourceSnapshot(media,item.sourceProof);files.restore(media,progress);break;
+                    files.requireSourceSnapshot(media,item.sourceProof);
+                    restoreItem(files,media,item,numberConflicts,progress);break;
             }
         }
     }
@@ -506,6 +599,20 @@ public final class FileJobs extends SQLiteOpenHelper {
             String numbered=files.numberedName(directory,item.name);
             getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
             files.transferLocked(media,directory,numbered,move,0,operation,progress);
+        }
+    }
+    private void restoreItem(FileOperations files,Models.MediaItem media,Item item,
+                             boolean numberConflicts,TaskUi.Progress progress)throws Exception{
+        String override=item.target!=null&&!item.target.isEmpty()&&!item.target.equals(item.name)?item.target:null;
+        try{
+            files.restore(media,override,progress);
+        }catch(FileOperations.TargetConflict conflict){
+            if(!numberConflicts||conflict.getSuppressed().length!=0)throw conflict;
+            progress.check();
+            StorageAccess.Ref targetDir=files.resolveRestoreDirectory(media);
+            String numbered=files.numberedName(targetDir,item.name);
+            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
+            files.restore(media,numbered,progress);
         }
     }
 }

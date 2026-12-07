@@ -251,7 +251,11 @@ public class MainActivity extends BaseGalleryActivity {
         if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
-    @Override protected void onFilesChanged(){scheduleMetadataCount();if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);}
+    @Override protected void onFilesChanged(){
+        View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+        if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
+        scheduleMetadataCount();if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);
+    }
 
     @Override public void onBackPressed(){
         if(recoveringStartup){super.onBackPressed();return;}
