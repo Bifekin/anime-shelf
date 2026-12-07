@@ -597,8 +597,9 @@ public final class FileJobs extends SQLiteOpenHelper {
             if(!numberConflicts||"RENAME".equals(operation)||conflict.getSuppressed().length!=0)throw conflict;
             progress.check();
             String numbered=files.numberedName(directory,item.name);
-            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
             files.transferLocked(media,directory,numbered,move,0,operation,progress);
+            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
+            item.target=numbered;
         }
     }
     private void restoreItem(FileOperations files,Models.MediaItem media,Item item,
@@ -611,8 +612,9 @@ public final class FileJobs extends SQLiteOpenHelper {
             progress.check();
             StorageAccess.Ref targetDir=files.resolveRestoreDirectory(media);
             String numbered=files.numberedName(targetDir,item.name);
-            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
             files.restore(media,numbered,progress);
+            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
+            item.target=numbered;
         }
     }
 }

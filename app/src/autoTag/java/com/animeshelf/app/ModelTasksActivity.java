@@ -1,8 +1,12 @@
 package com.animeshelf.app;
 
 import android.content.*;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.*;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.util.*;
 import com.animeshelf.app.imagesearch.ImageSearchActivity;
@@ -15,6 +19,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private ModelTasks store;
     private LinearLayout body;
     private ScrollView scroll;
+    private ImageButton moreMenu;
     private boolean resumed,loading,unfinished;
     private int generation,page;
     private long selected,importTask;
@@ -26,8 +31,14 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         if(saved!=null){selected=saved.getLong("task");page=saved.getInt("page");unfinished=saved.getBoolean("unfinished");importTask=saved.getLong("import");}
         LinearLayout root=TagUi.column(this);root.setFitsSystemWindows(true);
         LinearLayout bar=SettingsUi.toolbar(this,"模型任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());
-        SettingsUi.taskHistoryMenu(this,bar,this::clearCompleted);root.addView(bar);
-        scroll=new ScrollView(this);body=TagUi.column(this);body.setPadding(0,0,0,Ui.dp(this,20));scroll.addView(body);
+        moreMenu=SettingsUi.taskMenu(this,bar,this::clearCompleted,this::showHelp);
+        moreMenu.setVisibility(selected==0?View.VISIBLE:View.GONE);
+        root.addView(bar);
+        scroll=new ScrollView(this);
+        scroll.setFillViewport(true);
+        body=TagUi.column(this);
+        body.setPadding(0,0,0,Ui.dp(this,12));
+        scroll.addView(body,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
     }
     @Override protected void onResume(){
@@ -45,6 +56,12 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
         },()->{generation++;loading=false;go(selected,0);});
     }
+    private void showHelp(){
+        SettingsUi.showHelp(this,"模型任务说明",
+                "• 记录本地 AI 视觉索引、自动标签识别与以图搜图等后台模型任务的进度与结果。\n\n"
+                        +"• 任务中断或暂停后，点进对应任务即可从上次位置继续，已完成的项目不会重复计算。\n\n"
+                        +"• 颜色含义：绿色表示已完成，黄色表示已暂停或跳过，红色表示异常或部分失败，蓝色表示运行中。");
+    }
     private void go(long id,int next){selected=id;page=next;stamp="";scroll.scrollTo(0,0);load();}
     private record Entry(AutoTagStore.Scan task,String title,String scope,String status,boolean live,boolean pausing,String indexProgress) {
         String progress(){
@@ -57,6 +74,15 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             return (recognition(task)?"已识别 "+task.done+" / "+task.total+" 张":"本次已新增索引 "+task.done+" 张 · 范围 "+task.total+" 张")
                     +(task.failed==0?"":" · 未能处理 "+task.failed+" 张");
         }
+    }
+    private int stateColor(Entry e){
+        if(e.live)return SettingsUi.runningColor(this);
+        if("DONE".equals(e.task.state))return SettingsUi.doneColor(this);
+        if("ERROR".equals(e.task.state)||"PARTIAL".equals(e.task.state))return SettingsUi.dangerColor(this);
+        return SettingsUi.skippedColor(this);
+    }
+    private boolean stateBold(Entry e){
+        return e.live||"ERROR".equals(e.task.state)||"PARTIAL".equals(e.task.state);
     }
     private void load(){
         if(!resumed||loading)return;loading=true;int token=++generation,requestedPage=page;long id=selected;boolean filter=unfinished;
@@ -114,22 +140,65 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private static String selection(AutoTagStore.Scan task){
         String payload=recognition(task)?AssistEngine.payload(task.scope):"";return payload.startsWith("selection:")?payload.substring(10):null;
     }
-    private void row(String title,String hint,Runnable click){body.addView(SettingsUi.row(this,title,hint,click));SettingsUi.divider(body);}
+    private void row(String title,String hint,Runnable click){body.addView(SettingsUi.compactRow(this,title,hint,0,false,click));SettingsUi.divider(body);}
     private void display(List<Entry> rows,Entry detail,int count){
+        if(moreMenu!=null)moreMenu.setVisibility(detail==null?View.VISIBLE:View.GONE);
         StringBuilder state=new StringBuilder().append(selected).append('/').append(page).append('/').append(unfinished).append('/').append(count);
         for(Entry e:detail==null?rows:List.of(detail))state.append(e.task.id).append(e.status).append(e.progress()).append(e.task.message).append(e.scope).append(e.task.updated);
         if(stamp.contentEquals(state))return;stamp=state.toString();int y=scroll.getScrollY();body.removeAllViews();
         if(detail==null){
             if(BuildConfig.MODEL_ACCEL)row("Haruka 加速设置","CPU／GPU／NPU · 测速记录与后端选择",()->TagInference.settings(this));
-            row(unfinished?"仅显示未完成":"显示全部任务",count+" 项未完成 · 点击切换范围",()->{unfinished=!unfinished;go(0,0);});
+            LinearLayout scopeRow=new LinearLayout(this);
+            scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+            scopeRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));
+            TextView allChip=SettingsUi.capsuleChip(this,"全部",!unfinished,0,false,()->{
+                if(unfinished){unfinished=false;go(0,0);}
+            });
+            allChip.setTag("model_scope_all");
+            TextView unfinishedChip=SettingsUi.capsuleChip(this,"未完成 ("+count+")",unfinished,SettingsUi.skippedColor(this),count>0&&unfinished,()->{
+                if(!unfinished){unfinished=true;go(0,0);}
+            });
+            unfinishedChip.setTag("model_scope_unfinished");
+            scopeRow.addView(allChip);
+            scopeRow.addView(unfinishedChip);
+            body.addView(scopeRow);
+            SettingsUi.divider(body);
+
             body.addView(SettingsUi.section(this,"最近任务 · 第 "+(page+1)+" 页"));
             if(rows.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的模型任务":"还没有模型任务"));
-            for(Entry e:rows.subList(0,Math.min(PAGE,rows.size())))row(e.title,e.status+" · "+e.scope+"\n"+e.progress(),()->go(e.task.id,page));
-            if(page>0)row("上一页",null,()->go(0,page-1));if(rows.size()>PAGE)row("下一页",null,()->go(0,page+1));
+            for(Entry e:rows.subList(0,Math.min(PAGE,rows.size()))){
+                String subtitle=e.status+" · "+e.scope+" · "+e.progress().replace('\n',' ');
+                body.addView(SettingsUi.compactRow(this,e.title,subtitle,stateColor(e),stateBold(e),()->go(e.task.id,page)));
+                SettingsUi.divider(body);
+            }
+            body.addView(SettingsUi.spacer(this));
+            boolean hasNext=rows.size()>PAGE;
+            if(page>0||hasNext){
+                LinearLayout pager=new LinearLayout(this);
+                pager.setTag("model_pager_bar");
+                pager.setGravity(Gravity.CENTER_VERTICAL);
+                pager.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,4));
+                Button prev=Ui.button(this,"上一页");
+                prev.setEnabled(page>0);
+                prev.setOnClickListener(v->go(0,page-1));
+                TextView pageText=Ui.muted(this,"第 "+(page+1)+" 页");
+                pageText.setGravity(Gravity.CENTER);
+                Button next=Ui.button(this,"下一页");
+                next.setEnabled(hasNext);
+                next.setOnClickListener(v->go(0,page+1));
+                pager.addView(prev,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+                pager.addView(pageText,new LinearLayout.LayoutParams(0,-2,1));
+                pager.addView(next,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+                body.addView(pager);
+            }
         }else{
             AutoTagStore.Scan t=detail.task;
-            body.addView(SettingsUi.section(this,detail.title));body.addView(SettingsUi.note(this,detail.scope+"\n"+detail.status+"\n"+detail.progress()
-                    +(t.message.isEmpty()?"":"\n"+t.message)+"\n更新于 "+Ui.operationTime(t.updated)));
+            body.addView(SettingsUi.section(this,detail.title));
+            TextView detailNote=SettingsUi.note(this,detail.scope+"\n"+detail.status+"\n"+detail.progress()
+                    +(t.message.isEmpty()?"":"\n"+t.message)+"\n更新于 "+Ui.operationTime(t.updated));
+            detailNote.setTextColor(stateColor(detail));
+            if(stateBold(detail))detailNote.setTypeface(null,Typeface.BOLD);
+            body.addView(detailNote);
             if(detail.live&&!detail.pausing)row("暂停任务","已完成的识别或索引会保留",()->{
                 if(t.token.equals(AssistScanService.liveToken))AssistScanService.requestPause(this);
                 else if(t.token.equals(AutoTagScanService.liveToken))AutoTagScanService.requestPause(this);

@@ -239,10 +239,255 @@ public class FileConflictUxTest {
         assertEquals(0, protectedOutcome.resolved);
         assertEquals(1, protectedOutcome.failed);
         assertArrayEquals("Uncataloged external file must not be deleted", BYTES_B, Files.readAllBytes(uncataloged.toPath()));
+        List<FileJobs.Item> protectedFailed = jobs.items(task2, true, 0, 10);
+        assertEquals(1, protectedFailed.size());
+        assertTrue("Protected conflict error must retain conflict marker keyword",
+                TransferConflictResolver.isConflictItem(protectedFailed.get(0)));
+
+        TransferConflictResolver.OverwritePreview previewProtected =
+                TransferConflictResolver.previewSafeOverwrite(context, task2, null);
+        assertEquals(0, previewProtected.overwriteable);
+        assertEquals(1, previewProtected.protectedCount);
 
         TransferConflictResolver.Outcome skipOutcome = TransferConflictResolver.skipConflicts(context, task2, null);
         assertEquals(1, skipOutcome.skipped);
         assertEquals("COMPLETE", jobs.summary(task2).status);
+    }
+
+    @Test
+    public void batchSafeOverwrite_multipleFiles_allSucceed() throws Exception {
+        Models.MediaItem src1 = insertMedia(sourceDir, "src/", "dup1.jpg", BYTES_A);
+        Models.MediaItem src2 = insertMedia(sourceDir, "src/", "dup2.jpg", BYTES_A);
+        Models.MediaItem src3 = insertMedia(sourceDir, "src/", "dup3.jpg", BYTES_A);
+        Models.MediaItem dst1 = insertMedia(targetDir, "dst/", "dup1.jpg", BYTES_B);
+        Models.MediaItem dst2 = insertMedia(targetDir, "dst/", "dup2.jpg", BYTES_B);
+        Models.MediaItem dst3 = insertMedia(targetDir, "dst/", "dup3.jpg", BYTES_B);
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+
+        String taskId = jobs.create("MOVE", Arrays.asList(src1.id, src2.id, src3.id), dstRef);
+        jobs.run(taskId, s -> {});
+        assertEquals("PARTIAL", jobs.summary(taskId).status);
+        assertEquals(3, jobs.summary(taskId).failed);
+
+        TransferConflictResolver.OverwritePreview preview =
+                TransferConflictResolver.previewSafeOverwrite(context, taskId, null);
+        assertEquals(3, preview.overwriteable);
+        assertEquals(0, preview.protectedCount);
+
+        TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
+                context, taskId, null, new TaskUi.Progress(null, null));
+        assertEquals(3, outcome.resolved);
+        assertEquals(0, outcome.failed);
+        assertEquals("COMPLETE", jobs.summary(taskId).status);
+
+        assertEquals(1, deletedFlag(dst1.id));
+        assertEquals(1, deletedFlag(dst2.id));
+        assertEquals(1, deletedFlag(dst3.id));
+        assertArrayEquals(BYTES_A, Files.readAllBytes(new File(targetDir, "dup1.jpg").toPath()));
+        assertArrayEquals(BYTES_A, Files.readAllBytes(new File(targetDir, "dup2.jpg").toPath()));
+        assertArrayEquals(BYTES_A, Files.readAllBytes(new File(targetDir, "dup3.jpg").toPath()));
+    }
+
+    @Test
+    public void safeOverwrite_commitFailure_restoresTrashedTarget() throws Exception {
+        Models.MediaItem incoming = insertMedia(sourceDir, "src/", "rollback.jpg", BYTES_A);
+        Models.MediaItem existing = insertMedia(targetDir, "dst/", "rollback.jpg", BYTES_B);
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+
+        String taskId = jobs.create("MOVE", Collections.singletonList(incoming.id), dstRef);
+        jobs.run(taskId, s -> {});
+        assertEquals("PARTIAL", jobs.summary(taskId).status);
+
+        FileOperations failingFiles = new FileOperations(context);
+        failingFiles.checkpoint = (point, jobId) -> {
+            if (!failingFiles.taskItem.isEmpty() && "PAIR_VERIFIED".equals(point)) {
+                throw new java.io.IOException("simulated step-2 commit failure");
+            }
+        };
+
+        TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
+                context, taskId, null, new TaskUi.Progress(null, null), failingFiles);
+        assertEquals(0, outcome.resolved);
+        assertEquals(1, outcome.failed);
+
+        // Old target must have been restored back to its original live location!
+        assertEquals("Restored old target must be live (deleted=0)", 0, deletedFlag(existing.id));
+        File restoredFile = new File(targetDir, "rollback.jpg");
+        assertTrue(restoredFile.isFile());
+        assertArrayEquals(BYTES_B, Files.readAllBytes(restoredFile.toPath()));
+        assertTrue("Source file must remain intact on failed move", new File(sourceDir, "rollback.jpg").isFile());
+    }
+
+    @Test
+    public void copyToSameDirectory_doesNotSilentlySkip() throws Exception {
+        Models.MediaItem item = insertMedia(sourceDir, "src/", "selfcopy.jpg", BYTES_A);
+        db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED' WHERE media_id=?", new Object[]{item.id});
+        StorageAccess.Ref srcRef = new StorageAccess.Ref(null, sourceDir);
+
+        String taskId = jobs.create("COPY", Collections.singletonList(item.id), srcRef);
+        jobs.run(taskId, s -> {});
+        FileJobs.Summary first = jobs.summary(taskId);
+        assertNotNull(first);
+        assertEquals("Same-directory copy must trigger conflict instead of silent skip", "PARTIAL", first.status);
+        assertEquals(1, first.failed);
+        assertEquals(0, first.skipped);
+
+        jobs.run(taskId, s -> {}, true);
+        FileJobs.Summary second = jobs.summary(taskId);
+        assertNotNull(second);
+        assertEquals("COMPLETE", second.status);
+        assertEquals(1, second.done);
+        assertEquals(0, second.failed);
+        assertTrue(new File(sourceDir, "selfcopy (1).jpg").isFile());
+        assertArrayEquals(BYTES_A, Files.readAllBytes(new File(sourceDir, "selfcopy (1).jpg").toPath()));
+    }
+
+    @Test
+    public void safeOverwrite_caseInsensitiveMatch_findsCatalogedTarget() throws Exception {
+        Models.MediaItem incoming = insertMedia(sourceDir, "src/", "CASEFILE.JPG", BYTES_A);
+        Models.MediaItem existing = insertMedia(targetDir, "dst/", "casefile.jpg", BYTES_B);
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+
+        String taskId = jobs.create("MOVE", Collections.singletonList(incoming.id), dstRef);
+        jobs.run(taskId, s -> {});
+        assertEquals("PARTIAL", jobs.summary(taskId).status);
+
+        TransferConflictResolver.OverwritePreview preview =
+                TransferConflictResolver.previewSafeOverwrite(context, taskId, null);
+        assertEquals(1, preview.overwriteable);
+        assertEquals(0, preview.protectedCount);
+
+        TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
+                context, taskId, null, new TaskUi.Progress(null, null));
+        assertEquals(1, outcome.resolved);
+        assertEquals(0, outcome.failed);
+        assertEquals("COMPLETE", jobs.summary(taskId).status);
+        assertEquals("Case-insensitively matched cataloged target must be trashed", 1, deletedFlag(existing.id));
+    }
+
+    @Test
+    public void numberedRetryFailure_doesNotCorruptTargetName() throws Exception {
+        Models.MediaItem incoming = insertMedia(sourceDir, "src/", "keepname.jpg", BYTES_A);
+        insertMedia(targetDir, "dst/", "keepname.jpg", BYTES_B);
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+
+        String taskId = jobs.create("COPY", Collections.singletonList(incoming.id), dstRef);
+        jobs.run(taskId, s -> {});
+        assertEquals("PARTIAL", jobs.summary(taskId).status);
+        FileJobs.Item failedItem = jobs.items(taskId, true, 0, 10).get(0);
+        assertEquals("keepname.jpg", failedItem.target);
+
+        FileOperations files = new FileOperations(context);
+        files.checkpoint = (point, jobId) -> {
+            if ("PAIR_VERIFIED".equals(point)) {
+                throw new java.io.IOException("simulated numbered write failure");
+            }
+        };
+        java.lang.reflect.Method transferItem = FileJobs.class.getDeclaredMethod(
+                "transferItem", FileOperations.class, Models.MediaItem.class, FileJobs.Item.class,
+                String.class, boolean.class, TaskUi.Progress.class);
+        transferItem.setAccessible(true);
+        try {
+            transferItem.invoke(jobs, files, db.getMedia(incoming.id), failedItem, "COPY", true, new TaskUi.Progress(null, null));
+            fail("Expected simulated failure during numbered retry");
+        } catch (java.lang.reflect.InvocationTargetException expected) {
+            assertTrue(expected.getCause() instanceof java.io.IOException);
+        }
+
+        FileJobs.Item afterFailure = jobs.items(taskId, true, 0, 10).get(0);
+        assertEquals("Failed numbered retry must NOT overwrite items.target_name", "keepname.jpg", afterFailure.target);
+    }
+
+    @Test
+    public void sharedXmpMerge_rollbackRestoresOriginalXmp() throws Exception {
+        Models.MediaItem incomingPng = insertMedia(sourceDir, "src/", "shared.png", BYTES_A);
+        db.addTagToMedia(incomingPng.id, "新标签", "MANUAL", 1);
+        db.setRating(incomingPng.id, 5);
+        assertTrue(new SidecarManager(context, db).exportById(incomingPng.id));
+
+        Models.MediaItem existingJpg = insertMedia(targetDir, "dst/", "shared.jpg", BYTES_B);
+        db.addTagToMedia(existingJpg.id, "旧标签", "MANUAL", 1);
+        db.setRating(existingJpg.id, 2);
+        assertTrue(new SidecarManager(context, db).exportById(existingJpg.id));
+
+        File dstXmp = new File(targetDir, "shared.xmp");
+        byte[] originalXmpBytes = Files.readAllBytes(dstXmp.toPath());
+
+        FileOperations files = new FileOperations(context);
+        files.checkpoint = (point, jobId) -> {
+            if ("PAIR_VERIFIED".equals(point)) {
+                throw new java.io.IOException("simulated failure after shared XMP merge");
+            }
+        };
+
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+        try {
+            files.transfer(db.getMedia(incomingPng.id), dstRef, "shared.png", true, false, new TaskUi.Progress(null, null));
+            fail("Expected simulated checkpoint failure");
+        } catch (java.io.IOException expected) {
+            assertEquals("simulated failure after shared XMP merge", expected.getMessage());
+        }
+
+        byte[] afterRollbackBytes = Files.readAllBytes(dstXmp.toPath());
+        assertArrayEquals("Rollback must restore target shared XMP bytes to pre-merge content",
+                originalXmpBytes, afterRollbackBytes);
+        assertFalse("Rolled-back destination image must be removed", new File(targetDir, "shared.png").exists());
+    }
+
+    @Test
+    public void fileJobsUiHidesOverflowMenuInDetailAndUsesCompactConflictPills() throws Exception {
+        Models.MediaItem incoming = insertMedia(sourceDir, "src/", "ui_conflict.jpg", BYTES_A);
+        insertMedia(targetDir, "dst/", "ui_conflict.jpg", BYTES_B);
+        StorageAccess.Ref dstRef = new StorageAccess.Ref(null, targetDir);
+
+        String taskId = jobs.create("MOVE", Collections.singletonList(incoming.id), dstRef);
+        jobs.run(taskId, s -> {});
+
+        try (var host = org.robolectric.Robolectric.buildActivity(FileJobsActivity.class).setup()) {
+            FileJobsActivity a = host.get();
+            SettingsLayoutTest.settle();
+            assertEquals(android.view.View.VISIBLE, a.moreMenu.getVisibility());
+            assertNotNull("Home must include bottom-pin spacer", a.body.findViewWithTag("bottom_pin_spacer"));
+            assertNotNull("Home must use scope capsule chips", a.body.findViewWithTag("file_scope_all"));
+
+            // Verify home overflow menu has both clear and help items.
+            assertTrue(a.moreMenu.performClick());
+            android.widget.PopupMenu menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertEquals("删除所有完成任务记录", menu.getMenu().getItem(0).getTitle());
+            assertEquals("说明", menu.getMenu().getItem(1).getTitle());
+            menu.dismiss();
+
+            // Open detail: overflow menu hidden, conflict pills present, blind "继续未完成项目" hidden!
+            a.selected = taskId;
+            a.render();
+            SettingsLayoutTest.settle();
+            assertEquals("Detail view must hide home overflow menu", android.view.View.GONE, a.moreMenu.getVisibility());
+            assertNotNull(a.body.findViewWithTag("btn_batch_number_retry"));
+            assertNotNull(a.body.findViewWithTag("btn_batch_skip_conflicts"));
+            assertNotNull(a.body.findViewWithTag("btn_batch_safe_overwrite"));
+            assertNull("Must hide blind retry row when all remaining items are conflicts",
+                    SettingsLayoutTest.text(a.body, "继续未完成项目"));
+            assertNull("Must not repeat verbose advice line on every row",
+                    SettingsLayoutTest.text(a.body, "查看文件位置和处理建议"));
+        }
+    }
+
+    @Test
+    public void metadataStatusRemovesDuplicateControlsAndIncludesHelpMenu() throws Exception {
+        try (var host = org.robolectric.Robolectric.buildActivity(MetadataStatusActivity.class).setup()) {
+            MetadataStatusActivity a = host.get();
+            SettingsLayoutTest.settle();
+            android.view.View decor = a.getWindow().getDecorView();
+            assertNull("Duplicate cleanEmptyBtn must be removed from body/heading", decor.findViewWithTag("btn_clean_empty_xmp"));
+            assertNull("Duplicate 任务操作 button must be removed", SettingsLayoutTest.text(decor, "任务操作"));
+            assertNotNull("Must include bottom-pin spacer", a.body.findViewWithTag("bottom_pin_spacer"));
+
+            android.widget.PopupMenu menu = a.menu();
+            assertNull("Duplicate 保存全部未保存改动 must be removed from overflow menu", menu.getMenu().findItem(0));
+            assertEquals("清理空 XMP", menu.getMenu().findItem(20).getTitle());
+            assertEquals("说明", menu.getMenu().findItem(30).getTitle());
+            menu.dismiss();
+        }
     }
 
     private int deletedFlag(long mediaId) {
