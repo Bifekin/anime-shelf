@@ -39,10 +39,7 @@ public class TagGroupShortcutsTest {
     @Test public void upgradingTenPreservesFixedMembersAndDefaultsDynamicCountsToZero()throws Exception{
         long group=groups.create("旧组");groups.add(group,a);SQLiteDatabase sql=db.getWritableDatabase();sql.execSQL("DROP TABLE tag_group_items");sql.execSQL("DROP TABLE tag_usage");sql.execSQL("CREATE TABLE tag_groups_legacy(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");sql.execSQL("INSERT INTO tag_groups_legacy(id,name) SELECT id,name FROM tag_groups");sql.execSQL("DROP TABLE tag_groups");sql.execSQL("ALTER TABLE tag_groups_legacy RENAME TO tag_groups");sql.execSQL("CREATE TABLE tag_group_items(group_id INTEGER REFERENCES tag_groups(id) ON DELETE CASCADE,tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE,PRIMARY KEY(group_id,tag_id))");groups.add(group,a);sql.setVersion(10);db.close();java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);field.set(null,null);db=AppDatabase.get(c);groups=new TagGroups(db);assertEquals(AppDatabase.DB_VERSION,db.getWritableDatabase().getVersion());assertEquals(0,groups.get(group).recentCount);assertEquals(0,groups.get(group).frequentCount);assertEquals(Collections.singletonList(a),groups.shortcuts(group));try(Cursor q=db.getReadableDatabase().rawQuery("PRAGMA foreign_key_check",null)){assertFalse(q.moveToFirst());}
         File[] oldBackups=new File(c.getFilesDir(),"migration-backups").listFiles((dir,name)->name.startsWith("schema-10-"));
-        assertNotNull(oldBackups);assertTrue(oldBackups.length>0);
-        Arrays.sort(oldBackups,Comparator.comparing(File::getName));
-        try{LibraryBackup.inspect(c,Uri.fromFile(oldBackups[oldBackups.length-1]));fail("Schema 10 is outside the supported archive range");}
-        catch(IOException incompatible){assertTrue(incompatible.getMessage().contains("版本不兼容"));}
+        assertTrue(oldBackups==null||oldBackups.length==0);
         assertEquals("旧组",groups.get(group).name);assertEquals(Collections.singletonList(a),groups.shortcuts(group));
         assertEquals(0,scalar("SELECT COUNT(*) FROM tag_usage"));
     }

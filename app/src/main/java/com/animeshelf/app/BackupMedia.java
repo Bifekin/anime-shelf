@@ -18,10 +18,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -37,7 +39,10 @@ final class BackupMedia {
     private static final int HASH_THREADS=4;
     private static final int HASH_BATCH=64;
     private static final int HASH_BUFFER_BYTES=128*1024;
+    private static final long RACY_MTIME_WINDOW_MS=2000L;
     static final int VERIFIED_TOKEN=-55;
+    private static final String BIND_SQL="UPDATE media SET volume=?,folder_key=?,relative_path=?,path=?,uri=?,"
+            +"date_modified=?,document_parent=NULL,sidecar_key=?,scan_token="+VERIFIED_TOKEN+" WHERE id=?";
 
     private record ExactCandidate(long id,String volume,String folder,String name,long size,String digest,File file) {}
     private record InventoryCandidate(String uri,File local,long size) {}
@@ -81,17 +86,26 @@ final class BackupMedia {
     }
 
     static void bind(SQLiteDatabase db,long id,String name,String volume,String folder,String uri,String path,long modified) {
-        ContentValues values=new ContentValues();
-        values.put("volume",volume);
-        values.put("folder_key",FolderUtils.normalize(folder));
-        values.put("relative_path",folder.isEmpty()?"":folder+"/");
-        values.put("path",path);
-        values.put("uri",uri);
-        values.put("date_modified",modified);
-        values.putNull("document_parent");
-        values.put("sidecar_key",LibrarySchema.key(volume,folder,name));
-        values.put("scan_token",VERIFIED_TOKEN);
-        db.update("media",values,"id=?",new String[]{Long.toString(id)});
+        try (SQLiteStatement stmt=compileBind(db)) {
+            bind(stmt,id,name,volume,folder,uri,path,modified);
+        }
+    }
+
+    private static SQLiteStatement compileBind(SQLiteDatabase db) {
+        return db.compileStatement(BIND_SQL);
+    }
+
+    private static void bind(SQLiteStatement stmt,long id,String name,String volume,String folder,String uri,String path,long modified) {
+        stmt.clearBindings();
+        stmt.bindString(1,volume);
+        stmt.bindString(2,FolderUtils.normalize(folder));
+        stmt.bindString(3,folder.isEmpty()?"":folder+"/");
+        if (path==null) stmt.bindNull(4); else stmt.bindString(4,path);
+        stmt.bindString(5,uri);
+        stmt.bindLong(6,modified);
+        stmt.bindString(7,LibrarySchema.key(volume,folder,name));
+        stmt.bindLong(8,id);
+        stmt.executeUpdateDelete();
     }
 
     static void resolve(Context context,JSONObject backup,TaskUi.Progress progress) throws Exception {
@@ -101,8 +115,8 @@ final class BackupMedia {
             db.beginTransaction();
             ExecutorService pool=newHashPool();
             ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[HASH_BUFFER_BYTES]);
-            try {
-                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,hash FROM media");
+            try (SQLiteStatement bindStmt=compileBind(db)) {
+                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,date_modified,path,hash FROM media");
                 db.execSQL("CREATE INDEX old_location_proof ON old_locations(name,size,hash)");
                 db.execSQL("CREATE INDEX old_location_slot ON old_locations(volume,folder_key,name,size,hash)");
                 db.execSQL("CREATE INDEX IF NOT EXISTS restore_media_slot ON media(volume,folder_key,name,scan_token)");
@@ -110,19 +124,23 @@ final class BackupMedia {
                         +VERIFIED_TOKEN+" AND uri NOT LIKE 'offline:migration-proof/%'"
                         +" AND (hash IS NOT NULL OR uri LIKE 'content://media/%')");
                 db.execSQL("UPDATE media SET uri='offline:migration-proof/'||id,document_parent=NULL WHERE hash IS NULL AND scan_token=0");
+                Set<String> occupiedUris=loadOccupiedUris(db);
+                long backupCreatedAt=backup.optLong("backupCreatedAt",0L);
                 MediaScanner scanner=new MediaScanner(context,AppDatabase.get(context));
-                exactPaths(context,db,scanner,progress,pool,buffers);
+                int[] fastAndHashed=exactPaths(context,db,bindStmt,occupiedUris,backupCreatedAt,scanner,progress,pool,buffers);
                 FolderMigration.check(progress);
                 if (scalar(db,"SELECT count(*) FROM media WHERE scan_token=0 AND hash IS NOT NULL AND uri NOT LIKE 'offline:migration-proof/%'")>0) {
                     inventory(context,db,scanner,progress);
-                    matchInventory(context,db,progress,pool,buffers);
+                    matchInventory(context,db,bindStmt,occupiedUris,progress,pool,buffers);
                 }
                 Map<String,String> folders=changedFolders(db);
                 FolderMigration.rewriteScopes(db,backup,folders);
                 FolderMigration.check(progress);
                 int count=scalar(db,"SELECT COUNT(*) FROM media WHERE scan_token="+VERIFIED_TOKEN);
                 backup.put("migrationMatched",count).put("migrationVerified",count)
-                        .put("migrationMissing",scalar(db,"SELECT COUNT(*) FROM media")-count);
+                        .put("migrationMissing",scalar(db,"SELECT COUNT(*) FROM media")-count)
+                        .put("fastPathMatched",fastAndHashed[0])
+                        .put("strictHashChecked",fastAndHashed[1]);
                 db.setTransactionSuccessful();
             } finally {
                 pool.shutdownNow();
@@ -130,6 +148,14 @@ final class BackupMedia {
                 db.endTransaction();
             }
         }
+    }
+
+    private static Set<String> loadOccupiedUris(SQLiteDatabase db) {
+        Set<String> uris=new HashSet<>();
+        try (Cursor rows=db.rawQuery("SELECT uri FROM media WHERE uri IS NOT NULL",null)) {
+            while (rows.moveToNext()) uris.add(rows.getString(0));
+        }
+        return uris;
     }
 
     private static ExecutorService newHashPool() {
@@ -178,41 +204,99 @@ final class BackupMedia {
         for (Future<String> future:futures) future.cancel(true);
     }
 
-    private static void exactPaths(Context context,SQLiteDatabase db,MediaScanner scanner,TaskUi.Progress progress,
+    private static int[] exactPaths(Context context,SQLiteDatabase db,SQLiteStatement bindStmt,Set<String> occupiedUris,
+            long backupCreatedAt,MediaScanner scanner,TaskUi.Progress progress,
             ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
         Map<String,File> roots=new HashMap<>();
+        Map<String,File> canonicalDirs=new HashMap<>();
+        Map<String,File> canonicalOldParents=new HashMap<>();
+        Set<String> rejectedDirs=new HashSet<>();
         List<ExactCandidate> batch=new ArrayList<>(HASH_BATCH);
-        try (Cursor rows=db.rawQuery("SELECT o.id,o.volume,o.folder_key,o.name,o.size,o.hash,m.relative_path FROM old_locations o JOIN media m ON m.id=o.id"
+        long now=System.currentTimeMillis();
+        int fastMatched=0, strictChecked=0;
+        try (Cursor rows=db.rawQuery("SELECT o.id,o.volume,o.folder_key,o.name,o.size,o.date_modified,o.path,o.hash,m.relative_path"
+                +" FROM old_locations o JOIN media m ON m.id=o.id"
                 +" WHERE o.hash IS NOT NULL AND m.scan_token=0 AND m.uri NOT LIKE 'offline:migration-proof/%'"
                 +" AND "+uniqueSlot("o")+" ORDER BY o.id",null)) {
             while (rows.moveToNext()) {
                 FolderMigration.check(progress);
-                String volume=rows.getString(1),folder=rows.getString(2),name=rows.getString(3),digest=rows.getString(5);
+                String volume=rows.getString(1),folder=rows.getString(2),name=rows.getString(3),digest=rows.getString(7);
                 if (volume==null || !volume.matches("(?i)primary|external_primary|[a-f0-9]{4}-[a-f0-9]{4}")
-                        || !validDigest(digest) || name.contains("/") || name.contains("\\")) continue;
-                if (rows.getString(6)!=null && rows.getString(6).isEmpty()) folder="";
-                File root=roots.get(volume);
-                if (root==null) {
-                    root=scanner.storageRoot(volume).getCanonicalFile();
-                    roots.put(volume,root);
+                        || !validDigest(digest) || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
+                if (rows.getString(8)!=null && rows.getString(8).isEmpty()) folder="";
+                String dirKey=volume+"|"+folder;
+                if (rejectedDirs.contains(dirKey)) continue;
+                File directory=canonicalDirs.get(dirKey);
+                if (directory==null) {
+                    if (ScanDirectories.hidden(context,folder)) {
+                        rejectedDirs.add(dirKey);
+                        continue;
+                    }
+                    File root=roots.get(volume);
+                    if (root==null) {
+                        root=scanner.storageRoot(volume).getCanonicalFile();
+                        roots.put(volume,root);
+                    }
+                    File candidateDir=new File(root,folder).getCanonicalFile();
+                    if (!candidateDir.equals(root) && !candidateDir.getPath().startsWith(root.getPath()+File.separator)) {
+                        rejectedDirs.add(dirKey);
+                        continue;
+                    }
+                    directory=candidateDir;
+                    canonicalDirs.put(dirKey,directory);
                 }
-                File directory=new File(root,folder).getCanonicalFile();
                 File file=new File(directory,name);
-                if ((!directory.equals(root) && !directory.getPath().startsWith(root.getPath()+File.separator))
-                        || ScanDirectories.hidden(context,folder)) continue;
-                if (!file.getCanonicalFile().getParentFile().equals(directory) || !file.isFile()) continue;
-                batch.add(new ExactCandidate(rows.getLong(0),volume,folder,name,rows.getLong(4),digest,file));
+                if (Files.isSymbolicLink(file.toPath()) || !file.isFile()) continue;
+                long id=rows.getLong(0);
+                long expectedSize=rows.getLong(4);
+                long expectedModified=rows.getLong(5);
+                String oldPath=rows.getString(6);
+                // Same-device fast path: exact original path + identical size & historical mtime outside race window.
+                if (canUseFastPath(file,directory,name,oldPath,expectedSize,expectedModified,backupCreatedAt,now,canonicalOldParents)) {
+                    String uri=Uri.fromFile(file).toString();
+                    if (occupiedUris.add(uri)) {
+                        bind(bindStmt,id,name,volume,folder,uri,file.getPath(),expectedModified);
+                        fastMatched++;
+                    }
+                    continue;
+                }
+                batch.add(new ExactCandidate(id,volume,folder,name,expectedSize,digest,file));
+                strictChecked++;
                 if (batch.size()>=HASH_BATCH) {
-                    flushExactBatch(db,batch,progress,pool,buffers);
+                    flushExactBatch(bindStmt,occupiedUris,batch,progress,pool,buffers);
                     batch.clear();
                 }
             }
         }
-        if (!batch.isEmpty()) flushExactBatch(db,batch,progress,pool,buffers);
+        if (!batch.isEmpty()) flushExactBatch(bindStmt,occupiedUris,batch,progress,pool,buffers);
+        return new int[]{fastMatched,strictChecked};
     }
 
-    private static void flushExactBatch(SQLiteDatabase db,List<ExactCandidate> batch,TaskUi.Progress progress,
-            ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
+    private static boolean canUseFastPath(File file,File canonicalDir,String name,String oldPath,
+            long expectedSize,long expectedModified,long backupCreatedAt,long now,Map<String,File> canonicalOldParents) {
+        if (expectedModified<=0 || file.length()!=expectedSize || file.lastModified()!=expectedModified) return false;
+        if (Math.abs(now-expectedModified)<RACY_MTIME_WINDOW_MS) return false;
+        if (backupCreatedAt>0 && Math.abs(backupCreatedAt-expectedModified)<RACY_MTIME_WINDOW_MS) return false;
+        if (oldPath==null || oldPath.isEmpty()) return false;
+        if (oldPath.equals(file.getPath())) return true;
+        File oldFile=new File(oldPath);
+        if (!name.equals(oldFile.getName())) return false;
+        String oldParentPath=oldFile.getParent();
+        if (oldParentPath==null) return false;
+        File canonicalOldParent=canonicalOldParents.get(oldParentPath);
+        if (canonicalOldParent==null) {
+            try {
+                canonicalOldParent=new File(oldParentPath).getCanonicalFile();
+                canonicalOldParents.put(oldParentPath,canonicalOldParent);
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return canonicalDir.equals(canonicalOldParent);
+    }
+
+    private static void flushExactBatch(SQLiteStatement bindStmt,Set<String> occupiedUris,List<ExactCandidate> batch,
+            TaskUi.Progress progress,ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
         List<Callable<String>> tasks=new ArrayList<>(batch.size());
         for (ExactCandidate item:batch) {
             tasks.add(()->{
@@ -231,13 +315,9 @@ final class BackupMedia {
             if (actual==null) continue;
             ExactCandidate item=batch.get(i);
             String uri=Uri.fromFile(item.file()).toString();
-            if (!item.digest().equals(actual) || occupied(db,uri)) continue;
-            bind(db,item.id(),item.name(),item.volume(),item.folder(),uri,item.file().getPath(),item.file().lastModified());
+            if (!item.digest().equals(actual) || !occupiedUris.add(uri)) continue;
+            bind(bindStmt,item.id(),item.name(),item.volume(),item.folder(),uri,item.file().getPath(),item.file().lastModified());
         }
-    }
-
-    private static boolean occupied(SQLiteDatabase db,String uri) {
-        try (Cursor row=db.rawQuery("SELECT 1 FROM media WHERE uri=?",new String[]{uri})) { return row.moveToFirst(); }
     }
 
     private static void inventory(Context context,SQLiteDatabase db,MediaScanner scanner,TaskUi.Progress progress) throws Exception {
@@ -280,8 +360,8 @@ final class BackupMedia {
         }
     }
 
-    private static void matchInventory(Context context,SQLiteDatabase db,TaskUi.Progress progress,
-            ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
+    private static void matchInventory(Context context,SQLiteDatabase db,SQLiteStatement bindStmt,Set<String> occupiedUris,
+            TaskUi.Progress progress,ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
         List<InventoryCandidate> batch=new ArrayList<>(HASH_BATCH);
         try (Cursor rows=db.rawQuery("SELECT uri,path,bytes FROM candidates",null);
              SQLiteStatement save=db.compileStatement("UPDATE candidates SET digest=? WHERE uri=?")) {
@@ -295,8 +375,8 @@ final class BackupMedia {
             }
             if (!batch.isEmpty()) flushInventoryBatch(context,save,batch,progress,pool,buffers);
         }
-        matchCandidates(db,progress,true);
-        matchCandidates(db,progress,false);
+        matchCandidates(db,bindStmt,occupiedUris,progress,true);
+        matchCandidates(db,bindStmt,occupiedUris,progress,false);
     }
 
     private static void flushInventoryBatch(Context context,SQLiteStatement save,List<InventoryCandidate> batch,
@@ -326,7 +406,8 @@ final class BackupMedia {
         }
     }
 
-    private static void matchCandidates(SQLiteDatabase db,TaskUi.Progress progress,boolean sameFolder) throws Exception {
+    private static void matchCandidates(SQLiteDatabase db,SQLiteStatement bindStmt,Set<String> occupiedUris,
+            TaskUi.Progress progress,boolean sameFolder) throws Exception {
         String proof="c.name=o.name AND c.bytes=o.size AND c.digest=o.hash";
         String identity=sameFolder?" AND c.volume=o.volume AND (CASE WHEN c.folder='' THEN '未分类' ELSE c.folder END)=o.folder_key AND "+uniqueSlot("o"):
                 " AND (SELECT COUNT(*) FROM old_locations other WHERE other.name=o.name AND other.size=o.size"
@@ -339,9 +420,9 @@ final class BackupMedia {
             while (rows.moveToNext()) {
                 FolderMigration.check(progress);
                 String uri=rows.getString(4),path=rows.getString(5);
-                if (occupied(db,uri)) continue;
+                if (!occupiedUris.add(uri)) continue;
                 File file=new File(path);
-                bind(db,rows.getLong(0),rows.getString(1),rows.getString(2),rows.getString(3),uri,path,
+                bind(bindStmt,rows.getLong(0),rows.getString(1),rows.getString(2),rows.getString(3),uri,path,
                         file.isFile()?file.lastModified():rows.getLong(6));
             }
         }

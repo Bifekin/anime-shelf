@@ -80,8 +80,8 @@ public class LibraryBackupV3Test {
             BackupMedia.resolve(f.c,stage,null);
             LibraryBackup.restore(f.c,stage);
             assertEquals(2,stage.getInt("migrationMatched"));
-            assertEquals(new File(newA,a.name).getPath(),f.db.getMedia(a.id).path);
-            assertEquals(new File(newB,b.name).getPath(),f.db.getMedia(b.id).path);
+            assertEquals(new File(newA,a.name).getCanonicalPath(),new File(f.db.getMedia(a.id).path).getCanonicalPath());
+            assertEquals(new File(newB,b.name).getCanonicalPath(),new File(f.db.getMedia(b.id).path).getCanonicalPath());
             assertEquals("first",f.db.getTagsForMedia(a.id).get(0).name);
             assertEquals("second",f.db.getTagsForMedia(b.id).get(0).name);
             assertEquals(b.id,f.db.getAlbum(album).coverMediaId);
@@ -141,20 +141,22 @@ public class LibraryBackupV3Test {
         } finally { LibraryBackup.discardStage(f.c,stage); }
     }
 
-    @Test public void missingCompletionIsRejectedAndLegacyV2StillLoads() throws Exception {
+    @Test public void missingCompletionAndLegacyV2V3ArchivesAreRejected() throws Exception {
         File current=archive("valid",false,false,false);
         File incomplete=new File(f.dir,"incomplete.zip"),legacy=new File(f.dir,"legacy.zip");
-        String json;
-        try(ZipFile zip=new ZipFile(current);var in=zip.getInputStream(zip.getEntry("library.json"))){
-            json=new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        byte[] manifestBytes, dbBytes;
+        try(ZipFile zip=new ZipFile(current)){
+            manifestBytes=zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes();
+            dbBytes=zip.getInputStream(zip.getEntry("library.db")).readAllBytes();
         }
-        writeJson(incomplete,json);
+        try(ZipOutputStream out=new ZipOutputStream(Files.newOutputStream(incomplete.toPath()))){
+            out.putNextEntry(new ZipEntry("manifest.json"));out.write(manifestBytes);out.closeEntry();
+            out.putNextEntry(new ZipEntry("library.db"));out.write(dbBytes);out.closeEntry();
+        }
         assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(incomplete)));
         assertNotNull(f.db.getMedia(fixture.item.id));
-        writeJson(legacy,json.replace("\"version\":3","\"version\":2"));
-        JSONObject staged=LibraryBackup.inspect(f.c,Uri.fromFile(legacy));
-        try { assertEquals(2,staged.getInt("archiveVersion")); }
-        finally { LibraryBackup.discardStage(f.c,staged); }
+        writeJson(legacy,"{\"format\":\"AnimeShelf\",\"version\":2,\"schema\":24,\"tables\":{\"media\":[]}}");
+        assertThrows(IOException.class,()->LibraryBackup.inspect(f.c,Uri.fromFile(legacy)));
     }
 
     @Test public void aLaterScanReattachesTheArchivedIndexAfterCheckingFileContents() throws Exception {
