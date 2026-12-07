@@ -115,23 +115,40 @@ public class TagOptimizationTest {
         db.addTagToMedia(m2, tagA, "MANUAL", 1.0);
         db.addTagToMedia(m1, tagB, "MANUAL", 1.0);
 
-        // Cold load + resolve covers -> warms tag_stats_cache
+        // Cold load resolves MAX(media_id) covers immediately on first frame and warms tag_stats_cache
         List<Models.Tag> initial = TagCatalog.readCatalog(db, TagGroups.ALL, false);
         assertEquals(2, initial.size());
-        Map<Long, String> covers = TagCatalog.resolveCoversBatch(db, Arrays.asList(tagA, tagB));
-        assertEquals("content://tag-opt/a2.png", covers.get(tagA));
-        assertEquals("content://tag-opt/a1.png", covers.get(tagB));
+        Map<Long, Models.Tag> byId = new HashMap<>();
+        for (Models.Tag t : initial) byId.put(t.id, t);
+        assertEquals("content://tag-opt/a2.png", byId.get(tagA).coverUri);
+        assertEquals("content://tag-opt/a1.png", byId.get(tagB).coverUri);
+        TagCatalog.flushPendingCacheWrites();
 
-        // Warm read returns cached covers without recomputing
+        // Warm read returns cached covers without recomputing even after sort change
+        ctx.getSharedPreferences("display", 0).edit()
+                .putString("sort", "name")
+                .putBoolean("sortAscending", true)
+                .commit();
         TagCatalog.CatalogResult warm = TagCatalog.readCatalogFast(
                 db, TagGroups.ALL, false, TagCatalogCache.snapshot(db), false);
         assertFalse(warm.stale);
-        Map<Long, Models.Tag> byId = new HashMap<>();
+        byId.clear();
         for (Models.Tag t : warm.rows) byId.put(t.id, t);
         assertEquals(2, byId.get(tagA).count);
         assertEquals("content://tag-opt/a2.png", byId.get(tagA).coverUri);
 
-        // 1. Soft-delete m2 -> count drops to 1 and cover updates to a1.png
+        // Adding a newer media to tagA preserves the sticky default cover (a2.png)
+        long m3 = seedMedia("a3.png", 3000L);
+        db.addTagToMedia(m3, tagA, "MANUAL", 1.0);
+        List<Models.Tag> afterInsert = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        byId.clear();
+        for (Models.Tag t : afterInsert) byId.put(t.id, t);
+        assertEquals(3, byId.get(tagA).count);
+        assertEquals("Sticky default cover must survive new media addition",
+                "content://tag-opt/a2.png", byId.get(tagA).coverUri);
+        TagCatalog.flushPendingCacheWrites();
+
+        // 1. Soft-delete m2 -> SWR detects stale library_rev and readCatalog falls back to surviving MAX(id) (a3.png)
         db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{m2});
         TagCatalog.CatalogResult swr = TagCatalog.readCatalogFast(
                 db, TagGroups.ALL, false, TagCatalogCache.snapshot(db), true);
@@ -139,28 +156,28 @@ public class TagOptimizationTest {
         List<Models.Tag> afterDelete = TagCatalog.readCatalog(db, TagGroups.ALL, false);
         byId.clear();
         for (Models.Tag t : afterDelete) byId.put(t.id, t);
-        assertEquals(1, byId.get(tagA).count);
-        assertNull("Stale cover must be cleared when library_rev changes", byId.get(tagA).coverUri);
-        assertEquals("content://tag-opt/a1.png",
-                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+        assertEquals(2, byId.get(tagA).count);
+        assertEquals("Deleting sticky cover must fall back immediately to surviving MAX(id)",
+                "content://tag-opt/a3.png", byId.get(tagA).coverUri);
+        TagCatalog.flushPendingCacheWrites();
 
-        // 2. Restore m2 -> count returns to 2 and cover returns to a2.png
+        // 2. Restore m2 -> count returns to 3 while current sticky cover (a3.png) stays stable
         db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?", new Object[]{m2});
         List<Models.Tag> afterRestore = TagCatalog.readCatalog(db, TagGroups.ALL, false);
         byId.clear();
         for (Models.Tag t : afterRestore) byId.put(t.id, t);
-        assertEquals(2, byId.get(tagA).count);
-        assertEquals("content://tag-opt/a2.png",
-                TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
+        assertEquals(3, byId.get(tagA).count);
+        assertEquals("content://tag-opt/a3.png", byId.get(tagA).coverUri);
+        TagCatalog.flushPendingCacheWrites();
 
-        // 3. Manual cover override -> cache invalidates and returns manual cover a1.png
+        // 3. Manual cover override -> overrides sticky cover and returns manual cover a1.png
         TagCatalog.cover(db, tagA, m1);
         assertEquals("content://tag-opt/a1.png",
                 TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
 
-        // 4. resetCovers -> reverts to default a2.png
+        // 4. resetCovers -> clears sticky cache and reverts to MAX(id) (a3.png)
         TagCatalog.resetCovers(db, Collections.singletonList(tagA));
-        assertEquals("content://tag-opt/a2.png",
+        assertEquals("content://tag-opt/a3.png",
                 TagCatalog.resolveCoversBatch(db, Collections.singletonList(tagA)).get(tagA));
 
         // 5. Remove tagB from m1 -> tagB drops from catalog (count = 0)
@@ -198,18 +215,15 @@ public class TagOptimizationTest {
         assertEquals(t3, ungrouped.get(0).id);
         assertNull(ungrouped.get(0).groupNames);
 
-        // CategoryOrderEditor.load loads tags without running synchronous cover subqueries
+        // CategoryOrderEditor.load picks up covers already persisted in tag_stats_cache during readCatalog
+        TagCatalog.flushPendingCacheWrites();
         Map<Long, Models.MediaItem> covers = new HashMap<>();
         Map<Long, String> keys = new HashMap<>();
         List<Long> defaults = new ArrayList<>();
         List<Long> order = CategoryOrderEditor.load(db, "tag", g1, covers, keys, defaults);
         assertEquals(2, order.size());
-        assertEquals("", covers.get(t1).uri);
-        // Once cover is cached, CategoryOrderEditor picks it up from tag_stats_cache
-        TagCatalog.resolveCoversBatch(db, Collections.singletonList(t1));
-        covers.clear(); keys.clear(); defaults.clear();
-        CategoryOrderEditor.load(db, "tag", g1, covers, keys, defaults);
         assertEquals("content://tag-opt/g1.png", covers.get(t1).uri);
+        assertEquals("content://tag-opt/g1.png", covers.get(t2).uri);
     }
 
     @Test

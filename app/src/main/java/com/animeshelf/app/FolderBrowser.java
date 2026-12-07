@@ -39,6 +39,8 @@ public final class FolderBrowser extends LinearLayout {
     private boolean hasSavedScroll;
     private int savedScrollPosition;
     private int savedScrollOffset;
+    private int lastPrefetchStart = -1;
+    private int lastPrefetchEnd = -1;
 
     private final Consumer<Models.FolderNode> folderPicked;
     private List<Models.FolderNode> catalog = Collections.emptyList();
@@ -94,6 +96,12 @@ public final class FolderBrowser extends LinearLayout {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisibleCovers();
                 }
+            }
+
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (dy == 0 || disposed || catalogGeneration != generation) return;
+                prefetchAhead(dy > 0);
             }
         });
 
@@ -166,6 +174,7 @@ public final class FolderBrowser extends LinearLayout {
     public void reload() {
         if (disposed) return;
         int token = ++generation;
+        resetPrefetchWindow();
         updatePresentation();
         adapter.onLongClick = folderPicked != null ? null : this::onItemLongClick;
 
@@ -236,6 +245,7 @@ public final class FolderBrowser extends LinearLayout {
     private void filterRows(boolean resetScroll, boolean restoreSavedScroll) {
         int request = ++filterGeneration;
         pendingScrollReset |= resetScroll;
+        resetPrefetchWindow();
         String query = text == null ? "" : text.trim().toLowerCase(Locale.ROOT);
         List<Models.FolderNode> snapshot = catalog;
         if (query.isEmpty()) {
@@ -253,6 +263,7 @@ public final class FolderBrowser extends LinearLayout {
     }
 
     private void showRows(List<Models.FolderNode> rows, String query, boolean restoreSavedScroll) {
+        resetPrefetchWindow();
         adapter.setItems(rows);
         if (selection != null) selection.rows(rows);
         empty.setText(query.isEmpty() && folderPicked != null
@@ -268,6 +279,39 @@ public final class FolderBrowser extends LinearLayout {
         pendingScrollReset = false;
         if (!searchDebouncePending && !rows.isEmpty()) {
             post(this::dispatchVisibleCovers);
+        }
+    }
+
+    private void resetPrefetchWindow() {
+        lastPrefetchStart = -1;
+        lastPrefetchEnd = -1;
+    }
+
+    void prefetchAhead(boolean downward) {
+        int total = adapter.getCount();
+        if (total <= 0) return;
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        if (!(lm instanceof GridLayoutManager)) return;
+        GridLayoutManager glm = (GridLayoutManager) lm;
+        int first = glm.findFirstVisibleItemPosition();
+        int last = glm.findLastVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || last < first) return;
+        int cols = Math.max(1, columnCount());
+        int ahead = cols * 3;
+        int start = downward ? (last + 1) : Math.max(0, first - ahead);
+        int end = downward ? Math.min(total, last + 1 + ahead) : first;
+        if (start >= end) return;
+        if (start == lastPrefetchStart && end == lastPrefetchEnd) return;
+        lastPrefetchStart = start;
+        lastPrefetchEnd = end;
+        int coverSize = CoverCards.coverSizeBucket(
+                CoverCards.cardHeight(activity, grid, adapter.mode, cols));
+        ThumbnailLoader loader = ThumbnailLoader.get(activity);
+        for (int i = start; i < end; i++) {
+            Models.FolderNode f = adapter.getItem(i);
+            if (f != null && f.coverUri != null) {
+                loader.prefetchUri(f.coverUri, coverSize);
+            }
         }
     }
 

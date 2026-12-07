@@ -55,7 +55,7 @@ public class CommercialPerformanceGateTest {
         AppDatabase db = openCleanDatabase();
         try {
             SQLiteDatabase sql = db.getWritableDatabase();
-            assertEquals(23, AppDatabase.DB_VERSION);
+            assertEquals(24, AppDatabase.DB_VERSION);
             try (Cursor q = sql.rawQuery(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_stats_cache'", null)) {
                 assertTrue("Missing tag_stats_cache table", q.moveToFirst());

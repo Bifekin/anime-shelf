@@ -118,6 +118,19 @@ public class CoverLoadingReliabilityTest {
         m.invoke(rv, state);
     }
 
+    private static void dispatchScrolled(RecyclerView rv, int dx, int dy) throws Exception {
+        Method m = RecyclerView.class.getDeclaredMethod("dispatchOnScrolled", int.class, int.class);
+        m.setAccessible(true);
+        m.invoke(rv, dx, dy);
+    }
+
+    private static CategoryCovers.RatingStat findRatingStat(List<CategoryCovers.RatingStat> stats, int bucket) {
+        for (CategoryCovers.RatingStat s : stats) {
+            if (s.rating == bucket) return s;
+        }
+        return null;
+    }
+
     private static void layoutRecyclerView(RecyclerView rv) {
         rv.measure(
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
@@ -130,12 +143,13 @@ public class CoverLoadingReliabilityTest {
         seedMedia("Pictures/DirectAlpha/", "alpha.png", 1_000L);
         seedMedia("Pictures/Container/Leaf/", "leaf.png", 2_000L);
 
-        // Fresh cold tree definitions have null coverUri until resolved
+        // Cold tree definitions now carry MAX(media_id) covers on first frame
         List<Models.FolderNode> roots = db.getFolderTreeDefinitions();
         List<Models.FolderNode> flat = FolderBrowser.flat(roots);
         assertFalse(flat.isEmpty());
         for (Models.FolderNode n : flat) {
-            assertNull("Expected uncached initial coverUri for " + n.path, n.coverUri);
+            assertNotNull("Expected first-frame coverUri for " + n.path, n.coverUri);
+            n.coverUri = null;
         }
 
         String sortKey = CategoryCovers.folderSortKey(ctx, db);
@@ -683,6 +697,353 @@ public class CoverLoadingReliabilityTest {
         } finally {
             releaseGate.countDown();
             cachedBitmap.recycle();
+        }
+    }
+
+    @Test
+    public void albums_ordinaryFirstFrameCoverAndSmartStickyAcrossSortChanges() {
+        long m1 = seedMedia("Pictures/AlbumCov/", "a1.png", 1_000L);
+        long m2 = seedMedia("Pictures/AlbumCov/", "a2.png", 2_000L);
+        long m3 = seedMedia("Pictures/AlbumCov/", "a3.png", 3_000L);
+
+        long rootAlbum = db.createAlbum("普通根相册", null, false, null);
+        long childAlbum = db.createAlbum("普通子相册", rootAlbum, false, null);
+        db.addToAlbum(rootAlbum, java.util.Arrays.asList(m1, m2));
+        db.addToAlbum(childAlbum, Collections.singletonList(m1));
+
+        // First-frame ordinary root and child album definitions return covers immediately
+        List<Models.Album> defs = db.getAlbumDefinitions(true);
+        Models.Album foundRoot = null;
+        for (Models.Album a : defs) {
+            if (a.id == rootAlbum) foundRoot = a;
+        }
+        assertNotNull(foundRoot);
+        assertEquals("content://cover-reliability/Pictures/AlbumCov/a2.png", foundRoot.coverUri);
+        AlbumRepository.flushPendingCacheWrites();
+
+        List<Models.Album> childDefs = db.getChildAlbumDefinitions(rootAlbum);
+        assertEquals(1, childDefs.size());
+        assertEquals("content://cover-reliability/Pictures/AlbumCov/a1.png", childDefs.get(0).coverUri);
+        AlbumRepository.flushPendingCacheWrites();
+
+        // Adding a newer item to ordinary album keeps sticky default cover stable
+        db.addToAlbum(rootAlbum, Collections.singletonList(m3));
+        List<Models.Album> afterAdd = db.getAlbumDefinitions(true);
+        for (Models.Album a : afterAdd) {
+            if (a.id == rootAlbum) foundRoot = a;
+        }
+        assertEquals("Sticky ordinary album cover must remain stable after adding newer media",
+                "content://cover-reliability/Pictures/AlbumCov/a2.png", foundRoot.coverUri);
+
+        // Smart album cover survives media sort order changes without invalidating
+        SmartRule rule = new SmartRule();
+        rule.conditions.add(new SmartRule.Condition("nestedFolder", "in",
+                SmartValues.folders(Collections.singletonList("primary|Pictures/AlbumCov"), true)));
+        long smartId = db.createAlbum("粘性智能相册", null, true, rule.toJson());
+        ctx.getSharedPreferences("display", 0).edit()
+                .putString("sort", "modified")
+                .putBoolean("sortAscending", false)
+                .commit();
+        Models.Album smart = db.getAlbum(smartId);
+        AlbumRepository.RefreshResult r1 = AlbumRepository.refreshSmartAlbum(db, smart, null);
+        assertEquals("content://cover-reliability/Pictures/AlbumCov/a3.png", r1.coverUri);
+
+        ctx.getSharedPreferences("display", 0).edit()
+                .putString("sort", "name")
+                .putBoolean("sortAscending", true)
+                .commit();
+        List<Models.Album> afterSort = db.getAlbumDefinitions(true);
+        Models.Album foundSmart = null;
+        for (Models.Album a : afterSort) {
+            if (a.id == smartId) foundSmart = a;
+        }
+        assertNotNull(foundSmart);
+        assertEquals("Smart album cover must stay cached across sort changes",
+                "content://cover-reliability/Pictures/AlbumCov/a3.png", foundSmart.coverUri);
+        assertEquals("content://cover-reliability/Pictures/AlbumCov/a3.png",
+                AlbumRepository.refreshSmartAlbum(db, foundSmart, null).coverUri);
+    }
+
+    @Test
+    public void ratingStats_singleAggregationStickyCoverAndFallbackOnDelete() {
+        long m1 = seedMedia("Pictures/Rating/", "r1.png", 1_000L);
+        long m2 = seedMedia("Pictures/Rating/", "r2.png", 2_000L);
+        long m3 = seedMedia("Pictures/Rating/", "r3.png", 3_000L);
+        db.setRating(m1, 5);
+        db.setRating(m2, 5);
+        db.setRating(m3, 3);
+
+        // Single-pass aggregation picks MAX(id) cover per bucket and persists sticky default
+        List<CategoryCovers.RatingStat> stats = CategoryCovers.loadRatingStats(db);
+        CategoryCovers.RatingStat s5 = findRatingStat(stats, 5);
+        CategoryCovers.RatingStat s3 = findRatingStat(stats, 3);
+        assertNotNull(s5);
+        assertNotNull(s3);
+        assertEquals(2, s5.count);
+        assertEquals("content://cover-reliability/Pictures/Rating/r2.png", s5.coverUri);
+        assertEquals(1, s3.count);
+        assertEquals("content://cover-reliability/Pictures/Rating/r3.png", s3.coverUri);
+
+        // Adding another 5-star photo keeps r2.png as sticky default cover
+        long m4 = seedMedia("Pictures/Rating/", "r4.png", 4_000L);
+        db.setRating(m4, 5);
+        CategoryCovers.RatingStat afterInsert5 = findRatingStat(CategoryCovers.loadRatingStats(db), 5);
+        assertNotNull(afterInsert5);
+        assertEquals(3, afterInsert5.count);
+        assertEquals("Sticky rating cover must survive new media addition",
+                "content://cover-reliability/Pictures/Rating/r2.png", afterInsert5.coverUri);
+
+        // Deleting sticky media r2 automatically switches to surviving MAX(id) (r4.png)
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{m2});
+        CategoryCovers.RatingStat afterDelete5 = findRatingStat(CategoryCovers.loadRatingStats(db), 5);
+        assertNotNull(afterDelete5);
+        assertEquals(2, afterDelete5.count);
+        assertEquals("Deleting sticky rating cover must switch to surviving MAX(id)",
+                "content://cover-reliability/Pictures/Rating/r4.png", afterDelete5.coverUri);
+
+        // Manual rating cover overrides sticky, and reset (0) clears both manual & sticky default
+        CategoryCovers.rating(db, 5, m1);
+        CategoryCovers.RatingStat manual5 = findRatingStat(CategoryCovers.loadRatingStats(db), 5);
+        assertNotNull(manual5);
+        assertEquals("content://cover-reliability/Pictures/Rating/r1.png", manual5.coverUri);
+        CategoryCovers.rating(db, 5, 0L);
+        CategoryCovers.RatingStat reset5 = findRatingStat(CategoryCovers.loadRatingStats(db), 5);
+        assertNotNull(reset5);
+        assertEquals("content://cover-reliability/Pictures/Rating/r4.png", reset5.coverUri);
+    }
+
+    @Test
+    public void modelRecommendationBrowser_doesNotBlockOnTaskUiWorker() throws Exception {
+        CountDownLatch workerBlocked = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        TaskUi.worker.execute(() -> {
+            workerBlocked.countDown();
+            try {
+                if (!releaseWorker.await(5, TimeUnit.SECONDS)) {
+                    Thread.currentThread().interrupt();
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(workerBlocked.await(5, TimeUnit.SECONDS));
+
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = host.get();
+            ModelRecommendationBrowser browser = new ModelRecommendationBrowser(activity);
+            // Wait for interactionWorker to finish reload() while TaskUi.worker is completely blocked
+            CountDownLatch interactionDrained = new CountDownLatch(1);
+            TaskUi.interactionWorker.execute(interactionDrained::countDown);
+            assertTrue("ModelRecommendationBrowser.reload() must execute on interactionWorker, not TaskUi.worker",
+                    interactionDrained.await(5, TimeUnit.SECONDS));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Expected all AssistEngine cards loaded even while TaskUi.worker is blocked",
+                    AssistEngine.values().length, browser.getAdapter().getCount());
+        } finally {
+            releaseWorker.countDown();
+        }
+    }
+
+    @Test
+    public void thumbnailLoader_prefixReuseAndSystemThumbnailRejectLowResBitmaps() throws Exception {
+        // 1. Pixel lower-bound gates directly
+        Bitmap lowResPrefix = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888);
+        Bitmap okPrefix = Bitmap.createBitmap(384, 384, Bitmap.Config.ARGB_8888);
+        Bitmap lowResSys = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888);
+        Bitmap okSys = Bitmap.createBitmap(360, 240, Bitmap.Config.ARGB_8888);
+        try {
+            assertFalse("160x160 prefix cache must be rejected for 480px cover",
+                    ThumbnailLoader.isAcceptablePrefixBitmap(lowResPrefix, 480));
+            assertTrue("384x384 prefix cache must be accepted for 480px cover",
+                    ThumbnailLoader.isAcceptablePrefixBitmap(okPrefix, 480));
+            assertFalse("160x120 system thumbnail must be rejected for 480px cover",
+                    ThumbnailLoader.isAcceptableSystemThumbnail(lowResSys, 480));
+            assertTrue("360x240 system thumbnail must be accepted for 480px cover",
+                    ThumbnailLoader.isAcceptableSystemThumbnail(okSys, 480));
+
+            // 2. DiskProbe end-to-end: 160x160 disk cache entry must NOT be reused for a 480px versionless request
+            ThumbnailLoader loader = ThumbnailLoader.get(ctx);
+            String uri = "content://prefix-gate-test/photo.jpg";
+            String lowKey = ThumbnailLoader.key(uri, 160, "", false);
+            String lowCacheName = ThumbnailLoader.cacheName(uri, lowKey);
+            File lowFile = loader.cacheFile(lowCacheName);
+            File parent = lowFile.getParentFile();
+            if (parent != null) parent.mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(lowFile)) {
+                lowResPrefix.compress(Bitmap.CompressFormat.JPEG, 90, out);
+            }
+            assertTrue(lowFile.isFile());
+
+            // Block decode workers so we can verify DiskProbe rejected the 160px file and forwarded to workers
+            int workerCount = loader.workers.getCorePoolSize();
+            CountDownLatch workersBusy = new CountDownLatch(workerCount);
+            CountDownLatch releaseWorkers = new CountDownLatch(1);
+            for (int i = 0; i < workerCount; i++) {
+                loader.workers.execute(() -> {
+                    workersBusy.countDown();
+                    try {
+                        if (!releaseWorkers.await(5, TimeUnit.SECONDS)) {
+                            Thread.currentThread().interrupt();
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertTrue(workersBusy.await(5, TimeUnit.SECONDS));
+            try {
+                String highKey = ThumbnailLoader.key(uri, 480, "", false);
+                ThumbnailLoader.Request req = loader.new Request(highKey, uri, 480, false, false, true);
+                synchronized (loader.requests) {
+                    loader.requests.put(highKey, req);
+                }
+                loader.new DiskProbe(req).run();
+                assertNull("DiskProbe must NOT populate 480px memory cache with rejected 160px prefix bitmap",
+                        loader.memory.get(highKey));
+            } finally {
+                releaseWorkers.countDown();
+            }
+        } finally {
+            lowResPrefix.recycle();
+            okPrefix.recycle();
+            lowResSys.recycle();
+            okSys.recycle();
+        }
+    }
+
+    @Test
+    public void onScrolled_downwardTriggersThreeRowPrefetchAcrossBrowsers() throws Exception {
+        for (int i = 0; i < 20; i++) {
+            String folder = String.format(java.util.Locale.ROOT, "Pictures/Prefetch%02d/", i);
+            long mid = seedMedia(folder, "img" + i + ".png", 1_000L + i);
+            long tid = db.createTag(String.format(java.util.Locale.ROOT, "PrefTag%02d", i));
+            db.addTagToMedia(mid, tid, "MANUAL", 1.0);
+            long aid = db.createAlbum(String.format(java.util.Locale.ROOT, "PrefAlbum%02d", i), null, false, null);
+            db.addToAlbum(aid, Collections.singletonList(mid));
+        }
+
+        ThumbnailLoader loader = ThumbnailLoader.get(ctx);
+        int coreCount = loader.diskWorkers.getCorePoolSize();
+        CountDownLatch allStarted = new CountDownLatch(coreCount);
+        CountDownLatch releaseGate = new CountDownLatch(1);
+        for (int i = 0; i < coreCount; i++) {
+            loader.diskWorkers.execute(() -> {
+                allStarted.countDown();
+                try {
+                    if (!releaseGate.await(5, TimeUnit.SECONDS)) {
+                        Thread.currentThread().interrupt();
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+        assertTrue(allStarted.await(5, TimeUnit.SECONDS));
+
+        try {
+            // 1. TagBrowser downward scroll triggers 3-row prefetch ahead
+            try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                    MainActivity.class, new Intent(ctx, MainActivity.class).putExtra("section", 2)).setup()) {
+                TagBrowser browser = (TagBrowser) getField(host.get(), "tagBrowser");
+                drainUiAndWorkers();
+                layoutRecyclerView(browser.grid);
+                drainUiAndWorkers();
+                synchronized (loader.requests) {
+                    loader.requests.clear();
+                }
+                dispatchScrolled(browser.grid, 0, 120);
+                androidx.recyclerview.widget.GridLayoutManager glm =
+                        (androidx.recyclerview.widget.GridLayoutManager) browser.grid.getLayoutManager();
+                assertNotNull(glm);
+                int cols = Math.max(1, glm.getSpanCount());
+                int last = glm.findLastVisibleItemPosition();
+                int expectedEnd = Math.min(browser.adapter.getCount(), last + 1 + cols * 3);
+                assertTrue("Expected additional rows below visible viewport for prefetch", expectedEnd > last + 1);
+                int enqueued = 0;
+                synchronized (loader.requests) {
+                    for (int i = last + 1; i < expectedEnd; i++) {
+                        String uri = browser.adapter.getItem(i).coverUri;
+                        for (ThumbnailLoader.Request req : loader.requests.values()) {
+                            if (req.prefetch && uri.equals(req.uri)) {
+                                enqueued++;
+                                break;
+                            }
+                        }
+                    }
+                }
+                assertEquals("TagBrowser onScrolled(dy>0) must prefetch cols*3 covers ahead",
+                        expectedEnd - (last + 1), enqueued);
+            }
+
+            // 2. FolderBrowser downward scroll triggers 3-row prefetch ahead
+            try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                    MainActivity.class, new Intent(ctx, MainActivity.class).putExtra("section", 3)).setup()) {
+                FolderBrowser browser = (FolderBrowser) getField(host.get(), "folderBrowser");
+                drainUiAndWorkers();
+                layoutRecyclerView(browser.grid);
+                drainUiAndWorkers();
+                synchronized (loader.requests) {
+                    loader.requests.clear();
+                }
+                dispatchScrolled(browser.grid, 0, 120);
+                androidx.recyclerview.widget.GridLayoutManager glm =
+                        (androidx.recyclerview.widget.GridLayoutManager) browser.grid.getLayoutManager();
+                assertNotNull(glm);
+                int cols = Math.max(1, glm.getSpanCount());
+                int last = glm.findLastVisibleItemPosition();
+                int expectedEnd = Math.min(browser.adapter.getCount(), last + 1 + cols * 3);
+                assertTrue(expectedEnd > last + 1);
+                int enqueued = 0;
+                synchronized (loader.requests) {
+                    for (int i = last + 1; i < expectedEnd; i++) {
+                        String uri = browser.adapter.getItem(i).coverUri;
+                        for (ThumbnailLoader.Request req : loader.requests.values()) {
+                            if (req.prefetch && uri.equals(req.uri)) {
+                                enqueued++;
+                                break;
+                            }
+                        }
+                    }
+                }
+                assertEquals("FolderBrowser onScrolled(dy>0) must prefetch cols*3 covers ahead",
+                        expectedEnd - (last + 1), enqueued);
+            }
+
+            // 3. AlbumBrowser downward scroll triggers 3-row prefetch ahead
+            try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                    MainActivity.class, new Intent(ctx, MainActivity.class).putExtra("section", 1)).setup()) {
+                AlbumBrowser browser = (AlbumBrowser) getField(host.get(), "albumBrowser");
+                drainUiAndWorkers();
+                layoutRecyclerView(browser.grid);
+                drainUiAndWorkers();
+                synchronized (loader.requests) {
+                    loader.requests.clear();
+                }
+                dispatchScrolled(browser.grid, 0, 120);
+                androidx.recyclerview.widget.GridLayoutManager glm =
+                        (androidx.recyclerview.widget.GridLayoutManager) browser.grid.getLayoutManager();
+                assertNotNull(glm);
+                int cols = Math.max(1, glm.getSpanCount());
+                int last = glm.findLastVisibleItemPosition();
+                int expectedEnd = Math.min(browser.adapter.getCount(), last + 1 + cols * 3);
+                assertTrue(expectedEnd > last + 1);
+                int enqueued = 0;
+                synchronized (loader.requests) {
+                    for (int i = last + 1; i < expectedEnd; i++) {
+                        String uri = browser.adapter.getItem(i).coverUri;
+                        for (ThumbnailLoader.Request req : loader.requests.values()) {
+                            if (req.prefetch && uri.equals(req.uri)) {
+                                enqueued++;
+                                break;
+                            }
+                        }
+                    }
+                }
+                assertEquals("AlbumBrowser onScrolled(dy>0) must prefetch cols*3 covers ahead",
+                        expectedEnd - (last + 1), enqueued);
+            }
+        } finally {
+            releaseGate.countDown();
         }
     }
 }

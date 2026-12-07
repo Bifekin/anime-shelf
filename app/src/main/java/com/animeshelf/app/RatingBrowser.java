@@ -57,15 +57,16 @@ final class RatingBrowser extends GridView {
      int token=++generation;
      mode=CategoryView.RATINGS.configure(this);
      TaskUi.interactionWorker.execute(()->{
-         List<Models.Album> found=new ArrayList<>();
+         List<Models.Album> found=new ArrayList<>(6);
          AppDatabase db=AppDatabase.get(a);
-         for(int n=0;n<6;n++){
-             LibraryQuery q=query(n);
+         List<CategoryCovers.RatingStat> stats=CategoryCovers.loadRatingStats(db);
+         for(int i=0,n=stats.size();i<n;i++){
+             CategoryCovers.RatingStat st=stats.get(i);
              Models.Album r=new Models.Album();
-             r.id=n;
-             r.name=label(n);
-             r.count=q.count(db);
-             r.coverUri=CategoryCovers.ratingCover(db,n);
+             r.id=st.rating;
+             r.name=label(st.rating);
+             r.count=st.count;
+             r.coverUri=st.coverUri;
              found.add(r);
          }
          boolean asc=a.getSharedPreferences("display",0).getBoolean("ratingAscending",false);

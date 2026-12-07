@@ -14,12 +14,13 @@ import java.util.List;
 /** One collection per model; a photo can appear in multiple collections. */
 final class ModelRecommendationBrowser extends GridView {
     private static final String SORT_KEY="modelRecommendations";
+    static final String MODEL_DEFAULT_COVER_PREFIX="modelDefaultCover:";
     private final Activity activity;
     final CollectionBookmarkSelection selection;
     private final List<Card> cards=new ArrayList<>();
     private int generation,mode;
 
-    private record Card(AssistEngine engine,int count,String cover) {}
+    record Card(AssistEngine engine,int count,String cover) {}
 
     ModelRecommendationBrowser(Activity activity){
         super(activity);
@@ -67,19 +68,76 @@ final class ModelRecommendationBrowser extends GridView {
         return query;
     }
 
+    static Card resolveEngineCard(AppDatabase db,AssistEngine engine){
+        if(!BuildConfig.AUTO_TAG||engine==null)return new Card(engine,0,null);
+        android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
+        String where=AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
+        int count=0;
+        long latestId=0L;
+        try(android.database.Cursor c=sql.rawQuery(
+                "SELECT COUNT(*),COALESCE(MAX(m.id),0) FROM media m WHERE "+where,null)){
+            if(c.moveToFirst()){
+                count=c.getInt(0);
+                latestId=c.getLong(1);
+            }
+        }
+        if(count<=0)return new Card(engine,0,null);
+        String key=MODEL_DEFAULT_COVER_PREFIX+engine.id;
+        try(android.database.Cursor sticky=sql.rawQuery(
+                "SELECT m.uri FROM library_settings s JOIN media m ON CAST(s.value AS INTEGER)=m.id"
+                        +" WHERE s.key=? AND "+where+" LIMIT 1",
+                new String[]{key})){
+            if(sticky.moveToFirst()){
+                String uri=sticky.getString(0);
+                if(uri!=null&&!uri.isEmpty())return new Card(engine,count,uri);
+            }
+        }
+        long coverId=0L;
+        String coverUri=null;
+        if(latestId>0L){
+            try(android.database.Cursor c=sql.rawQuery("SELECT uri FROM media WHERE id=?",
+                    new String[]{Long.toString(latestId)})){
+                if(c.moveToFirst()){
+                    String uri=c.getString(0);
+                    if(uri!=null&&!uri.isEmpty()){
+                        coverId=latestId;
+                        coverUri=uri;
+                    }
+                }
+            }
+        }
+        if(coverUri==null){
+            try(android.database.Cursor c=sql.rawQuery(
+                    "SELECT m.id,m.uri FROM media m WHERE "+where+" ORDER BY m.id DESC LIMIT 1",null)){
+                if(c.moveToFirst()){
+                    coverId=c.getLong(0);
+                    coverUri=c.getString(1);
+                }
+            }
+        }
+        if(coverId>0L&&coverUri!=null&&!coverUri.isEmpty()){
+            try{
+                android.database.sqlite.SQLiteDatabase wdb=db.getWritableDatabase();
+                if(!wdb.isReadOnly()){
+                    wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                            new Object[]{key,Long.toString(coverId)});
+                }
+            }catch(Exception ignored){}
+        }
+        return new Card(engine,count,coverUri);
+    }
+
     void reload(){
         int token=++generation;
         mode=CategoryView.MODEL_RECOMMENDATIONS.configure(this);
         SharedPreferences prefs=activity.getSharedPreferences("display",0);
         boolean byCount="count".equals(prefs.getString(SORT_KEY+"Sort","name"));
         boolean ascending=prefs.getBoolean(SORT_KEY+"Ascending",true);
-        TaskUi.worker.execute(()->{
+        TaskUi.interactionWorker.execute(()->{
             AppDatabase db=AppDatabase.get(activity);
             List<Card> rows=new ArrayList<>();
             for(AssistEngine engine:AssistEngine.values()){
-                LibraryQuery query=query(engine);
-                int count=query.count(db);
-                rows.add(new Card(engine,count,count==0?null:db.firstCover(query)));
+                rows.add(resolveEngineCard(db,engine));
             }
             Comparator<Card> name=Comparator.comparing(card->card.engine().shortTitle(),String.CASE_INSENSITIVE_ORDER);
             Comparator<Card> order=byCount?Comparator.comparingInt(Card::count):name;

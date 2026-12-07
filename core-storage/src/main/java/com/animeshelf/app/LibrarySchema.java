@@ -59,6 +59,7 @@ final class LibrarySchema {
                 +"album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,"
                 +"media_count INTEGER NOT NULL DEFAULT 0,"
                 +"latest_modified INTEGER NOT NULL DEFAULT 0,"
+                +"cover_media_id INTEGER NOT NULL DEFAULT 0,"
                 +"cover_uri TEXT,"
                 +"cover_order TEXT NOT NULL DEFAULT '',"
                 +"library_rev INTEGER NOT NULL DEFAULT 0,"
@@ -69,6 +70,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_stats_cache("
                 +"tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,"
                 +"media_count INTEGER NOT NULL DEFAULT 0,"
+                +"cover_media_id INTEGER NOT NULL DEFAULT 0,"
                 +"cover_uri TEXT,"
                 +"library_rev INTEGER NOT NULL DEFAULT 0,"
                 +"sort_key TEXT NOT NULL DEFAULT '')");
@@ -77,9 +79,11 @@ final class LibrarySchema {
                 +"volume TEXT NOT NULL,"
                 +"direct_count INTEGER NOT NULL DEFAULT 0,"
                 +"direct_modified INTEGER NOT NULL DEFAULT 0,"
+                +"cover_media_id INTEGER NOT NULL DEFAULT 0,"
                 +"cover_uri TEXT,"
                 +"library_rev INTEGER NOT NULL DEFAULT 0,"
                 +"sort_key TEXT NOT NULL DEFAULT '')");
+        ensureCacheCoverColumns(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_jobs(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'SAVED',baseline_hash TEXT,file_modified INTEGER DEFAULT 0,file_size INTEGER DEFAULT 0,error TEXT,saved_at INTEGER DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sidecar_status ON sidecar_jobs(status)");
         db.execSQL("CREATE TABLE IF NOT EXISTS sidecar_receipts(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,revision INTEGER NOT NULL,expected_hash TEXT NOT NULL,target TEXT NOT NULL)");
@@ -134,6 +138,17 @@ final class LibrarySchema {
         for(Object[] r:pending){
             String volume=volumeForPath((String)r[3]);
             db.execSQL("UPDATE media SET volume=?,folder_key=?,sidecar_key=?,sort_name=?,extension=? WHERE id=?",new Object[]{volume,FolderUtils.normalize((String)r[2]),key(volume,(String)r[2],(String)r[1]),NaturalNames.key((String)r[1]),NaturalNames.extension((String)r[1]),r[0]});
+        }
+    }
+    static void ensureCacheCoverColumns(SQLiteDatabase db){
+        for(String table:new String[]{"tag_stats_cache","folder_stats_cache","album_stats_cache"}){
+            Set<String> cols=new HashSet<>();
+            try(Cursor q=db.rawQuery("PRAGMA table_info("+table+")",null)){
+                while(q.moveToNext())cols.add(q.getString(1));
+            }
+            if(!cols.isEmpty()&&!cols.contains("cover_media_id")){
+                db.execSQL("ALTER TABLE "+table+" ADD COLUMN cover_media_id INTEGER NOT NULL DEFAULT 0");
+            }
         }
     }
     static void reconcileTagCounts(SQLiteDatabase db){

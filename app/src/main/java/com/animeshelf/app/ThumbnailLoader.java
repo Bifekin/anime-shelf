@@ -623,14 +623,21 @@ public final class ThumbnailLoader {
             try{
                 String name=cacheName(request.uri,request.key);
                 String hitName=name;
+                boolean reusedPrefix=false;
                 File file=existingCacheFile(name);
                 if(file==null&&request.versionless){
                     String[] reused=new String[1];
                     file=findBestPrefixCacheFile(request.uri,reused);
-                    if(file!=null&&reused[0]!=null)hitName=reused[0];
+                    if(file!=null&&reused[0]!=null){
+                        hitName=reused[0];
+                        reusedPrefix=true;
+                    }
                 }
                 if(file!=null){
                     bitmap=decodeCachedFile(file);
+                    if(bitmap!=null&&reusedPrefix&&!isAcceptablePrefixBitmap(bitmap,request.size)){
+                        bitmap=null;
+                    }
                     if(bitmap!=null)touchDisk(hitName,file.length());
                 }
             }catch(Exception|OutOfMemoryError ignored){}
@@ -805,12 +812,20 @@ public final class ThumbnailLoader {
         }
     }
 
+    static boolean isAcceptablePrefixBitmap(Bitmap bitmap,int requestedSize){
+        return bitmap!=null&&Math.max(bitmap.getWidth(),bitmap.getHeight())>=Math.round(requestedSize*0.75f);
+    }
+
+    static boolean isAcceptableSystemThumbnail(Bitmap bitmap,int requestedSize){
+        return bitmap!=null&&Math.max(bitmap.getWidth(),bitmap.getHeight())>=Math.round(requestedSize*0.65f);
+    }
+
     Bitmap decode(String value,int size,CancellationSignal cancel,boolean video)throws Exception{
         Uri uri=Uri.parse(value);
         if(video)return firstVideoFrame(uri,size,cancel);
         try{
             Bitmap bitmap=context.getContentResolver().loadThumbnail(uri,new Size(size,size),cancel);
-            if(bitmap!=null)return bitmap;
+            if(isAcceptableSystemThumbnail(bitmap,size))return bitmap;
         }catch(Exception ignored){}
         cancel.throwIfCanceled();
         try{

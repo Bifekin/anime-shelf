@@ -52,6 +52,8 @@ public final class TagBrowser extends LinearLayout {
     private boolean hasSavedScroll;
     private int savedScrollPosition;
     private int savedScrollOffset;
+    private int lastPrefetchStart = -1;
+    private int lastPrefetchEnd = -1;
 
     String groupLabel;
     List<Models.Tag> catalog = Collections.emptyList();
@@ -142,6 +144,12 @@ public final class TagBrowser extends LinearLayout {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisibleCovers();
                 }
+            }
+
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (dy == 0 || disposed || catalogGeneration != generation) return;
+                prefetchAhead(dy > 0);
             }
         });
 
@@ -343,6 +351,7 @@ public final class TagBrowser extends LinearLayout {
     public void reload() {
         if (disposed) return;
         int token = ++generation;
+        resetPrefetchWindow();
         long requested = group;
         boolean untagged = prefs.getBoolean("showUntaggedTag", true);
         long[] selected = selectedIds();
@@ -534,6 +543,7 @@ public final class TagBrowser extends LinearLayout {
         int request = ++filterGeneration;
         pendingScrollReset |= resetScroll;
         filtering = false;
+        resetPrefetchWindow();
         if (catalogOrder == null || catalogGroup != group) {
             visibleIds = Collections.emptySet();
             adapter.setItems(Collections.emptyList());
@@ -655,6 +665,7 @@ public final class TagBrowser extends LinearLayout {
     }
 
     private void showRows(List<Models.Tag> rows, Set<Long> ids, String query, boolean restoreSavedScroll) {
+        resetPrefetchWindow();
         visibleIds = ids;
         adapter.setItems(rows);
         grid.setVisibility(rows.isEmpty() ? GONE : VISIBLE);
@@ -671,6 +682,39 @@ public final class TagBrowser extends LinearLayout {
         selectionChanged.run();
         if (!searchDebouncePending && !rows.isEmpty()) {
             post(this::dispatchVisibleCovers);
+        }
+    }
+
+    private void resetPrefetchWindow() {
+        lastPrefetchStart = -1;
+        lastPrefetchEnd = -1;
+    }
+
+    void prefetchAhead(boolean downward) {
+        int total = adapter.getCount();
+        if (total <= 0) return;
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        if (!(lm instanceof GridLayoutManager)) return;
+        GridLayoutManager glm = (GridLayoutManager) lm;
+        int first = glm.findFirstVisibleItemPosition();
+        int last = glm.findLastVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || last < first) return;
+        int cols = Math.max(1, columnCount());
+        int ahead = cols * 3;
+        int start = downward ? (last + 1) : Math.max(0, first - ahead);
+        int end = downward ? Math.min(total, last + 1 + ahead) : first;
+        if (start >= end) return;
+        if (start == lastPrefetchStart && end == lastPrefetchEnd) return;
+        lastPrefetchStart = start;
+        lastPrefetchEnd = end;
+        int coverSize = CoverCards.coverSizeBucket(
+                CoverCards.cardHeight(activity, grid, adapter.mode, cols));
+        ThumbnailLoader loader = ThumbnailLoader.get(activity);
+        for (int i = start; i < end; i++) {
+            Models.Tag tag = adapter.getItem(i);
+            if (tag != null && tag.coverUri != null) {
+                loader.prefetchUri(tag.coverUri, coverSize);
+            }
         }
     }
 

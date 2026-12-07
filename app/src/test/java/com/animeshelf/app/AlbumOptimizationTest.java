@@ -208,26 +208,34 @@ public class AlbumOptimizationTest {
         assertEquals("content://cov/3", resDefault.coverUri);
         assertEquals(db.getAlbumCoverUri(album), resDefault.coverUri);
 
-        // 2. Non-default sort: name ASC
+        // 2. Non-default sort: name ASC -> sticky default cover stays stable across sort changes
         ctx.getSharedPreferences("display", 0).edit()
                 .putString("sort", "name")
                 .putBoolean("sortAscending", true)
                 .commit();
         AlbumRepository.RefreshResult resNameAsc = AlbumRepository.refreshSmartAlbum(db, album, null);
         assertEquals(3, resNameAsc.count);
-        assertEquals("content://cov/2", resNameAsc.coverUri);
+        assertEquals("content://cov/3", resNameAsc.coverUri);
         assertEquals(db.getAlbumCoverUri(album), resNameAsc.coverUri);
 
-        // 3. Non-default sort: rating DESC
+        // 3. Non-default sort: rating DESC -> sticky default cover still stays stable
         ctx.getSharedPreferences("display", 0).edit()
                 .putString("sort", "rating")
                 .putBoolean("sortAscending", false)
                 .commit();
         AlbumRepository.RefreshResult resRating = AlbumRepository.refreshSmartAlbum(db, album, null);
-        assertEquals("content://cov/1", resRating.coverUri);
+        assertEquals("content://cov/3", resRating.coverUri);
         assertEquals(db.getAlbumCoverUri(album), resRating.coverUri);
 
-        // 4. Pinned cover overrides sort order
+        // 4. Deleting sticky media m3 automatically falls back to surviving MAX(id) (cov/2)
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{m3});
+        AlbumRepository.RefreshResult resAfterDelete = AlbumRepository.refreshSmartAlbum(db, album, null);
+        assertEquals(2, resAfterDelete.count);
+        assertEquals("content://cov/2", resAfterDelete.coverUri);
+        assertEquals(db.getAlbumCoverUri(album), resAfterDelete.coverUri);
+        db.getWritableDatabase().execSQL("UPDATE media SET deleted=0 WHERE id=?", new Object[]{m3});
+
+        // 5. Pinned cover overrides sticky cover and survives sort order change
         CategoryCovers.album(db, smartId, m1);
         ctx.getSharedPreferences("display", 0).edit()
                 .putString("sort", "modified")
@@ -236,6 +244,11 @@ public class AlbumOptimizationTest {
         Models.Album pinned = db.getAlbum(smartId);
         assertEquals("content://cov/1", pinned.coverUri);
         assertEquals(db.getAlbumCoverUri(pinned), pinned.coverUri);
+
+        // 6. Resetting manual cover clears sticky cache and falls back to MAX(id) (cov/3)
+        CategoryCovers.album(db, smartId, 0L);
+        Models.Album reset = db.getAlbum(smartId);
+        assertEquals("content://cov/3", db.getAlbumCoverUri(reset));
         assertEquals(m3, db.getMedia(m3).id);
     }
 

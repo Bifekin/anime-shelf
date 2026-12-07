@@ -36,6 +36,8 @@ final class AlbumBrowser extends LinearLayout {
     private final Set<Long> requestedStats = new HashSet<>();
     private boolean settling;
     private boolean resortScheduled;
+    private int lastPrefetchStart = -1;
+    private int lastPrefetchEnd = -1;
     private final Runnable resortVisible = this::performDeferredResort;
 
     AlbumBrowser(Activity a, String text, Consumer<Models.Album> open, Runnable create, Runnable smart) {
@@ -76,6 +78,12 @@ final class AlbumBrowser extends LinearLayout {
                     dispatchVisiblePending();
                 }
             }
+
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (dy == 0 || disposed || catalogGeneration != generation) return;
+                prefetchAhead(dy > 0);
+            }
         });
 
         area.addView(grid, new FrameLayout.LayoutParams(-1, -1));
@@ -111,6 +119,7 @@ final class AlbumBrowser extends LinearLayout {
 
     void reload() {
         int token = ++generation;
+        resetPrefetchWindow();
         removeCallbacks(resortVisible);
         resortScheduled = false;
         requestedCovers.clear();
@@ -273,6 +282,7 @@ final class AlbumBrowser extends LinearLayout {
     }
 
     private void filterRows() {
+        resetPrefetchWindow();
         String query = text.trim().toLowerCase(Locale.ROOT);
         List<Models.Album> rows = new ArrayList<>();
         for (Models.Album album : catalog) {
@@ -287,6 +297,39 @@ final class AlbumBrowser extends LinearLayout {
         grid.setVisibility(rows.isEmpty() ? GONE : VISIBLE);
         if (!rows.isEmpty()) {
             post(this::dispatchVisiblePending);
+        }
+    }
+
+    private void resetPrefetchWindow() {
+        lastPrefetchStart = -1;
+        lastPrefetchEnd = -1;
+    }
+
+    void prefetchAhead(boolean downward) {
+        int total = adapter.getCount();
+        if (total <= 0) return;
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        if (!(lm instanceof GridLayoutManager)) return;
+        GridLayoutManager glm = (GridLayoutManager) lm;
+        int first = glm.findFirstVisibleItemPosition();
+        int last = glm.findLastVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || last < first) return;
+        int cols = Math.max(1, columnCount());
+        int ahead = cols * 3;
+        int start = downward ? (last + 1) : Math.max(0, first - ahead);
+        int end = downward ? Math.min(total, last + 1 + ahead) : first;
+        if (start >= end) return;
+        if (start == lastPrefetchStart && end == lastPrefetchEnd) return;
+        lastPrefetchStart = start;
+        lastPrefetchEnd = end;
+        int coverSize = CoverCards.coverSizeBucket(
+                CoverCards.cardHeight(activity, grid, adapter.mode, cols));
+        ThumbnailLoader loader = ThumbnailLoader.get(activity);
+        for (int i = start; i < end; i++) {
+            Models.Album album = adapter.getItem(i);
+            if (album != null && album.coverUri != null) {
+                loader.prefetchUri(album.coverUri, coverSize);
+            }
         }
     }
 
