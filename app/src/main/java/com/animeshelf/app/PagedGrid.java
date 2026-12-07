@@ -311,14 +311,19 @@ public final class PagedGrid implements AutoCloseable {
                 int first=grid.firstVisibleAdapterPosition();
                 int last=grid.lastVisibleAdapterPosition();
                 int visible=first>=0&&last>=first?(last-first+1):0;
-                onMediaScroll(first,visible,grid.recyclerAdapter().getItemCount());
+                onMediaScroll(first,visible,grid.recyclerAdapter().getItemCount(),dy!=0);
             }
         };
         grid.addOnScrollListener(scrollListener);
     }
 
     void onMediaScroll(int first,int visible,int count){
-        fastScroll.scrolled();
+        onMediaScroll(first,visible,count,true);
+    }
+
+    void onMediaScroll(int first,int visible,int count,boolean userScrolled){
+        if(userScrolled)fastScroll.scrolled();
+        else fastScroll.syncPosition();
         int direction=lastScrollFirst<0?1:Integer.compare(first,lastScrollFirst);
         lastScrollFirst=first;
         if(visible==0||closed||!initialized||fastScroll.dragging())return;

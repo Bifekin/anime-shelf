@@ -56,6 +56,7 @@ public class GalleryInteractionTest {
                 MotionEvent blank=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,359,650,0);
                 assertFalse(pager.fastScroll.touch(blank));blank.recycle();
                 assertEquals(0,pager.firstVisibleIndex());
+                pager.fastScroll.scrolled();
                 MotionEvent tap=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,322,24,0);
                 assertTrue(grid.dispatchTouchEvent(tap));tap.recycle();
                 MotionEvent release=MotionEvent.obtain(now,now,MotionEvent.ACTION_UP,322,24,0);

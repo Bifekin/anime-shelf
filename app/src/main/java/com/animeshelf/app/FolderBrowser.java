@@ -89,6 +89,11 @@ public final class FolderBrowser extends LinearLayout {
         adapter.onLongClick = folderPicked != null ? null : this::onItemLongClick;
         CategoryView.FOLDERS.configure(grid);
         grid.setAdapter(adapter);
+        EdgeFastScroll.attach(grid, position -> {
+            if (position < 0 || position >= adapter.getCount()) return "";
+            Models.FolderNode f = adapter.getItem(position);
+            return f == null || f.name == null ? "" : f.name;
+        }, this::dispatchVisibleCovers);
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {

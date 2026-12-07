@@ -70,6 +70,11 @@ final class AlbumBrowser extends LinearLayout {
         };
         CategoryView.ALBUMS.configure(grid);
         grid.setAdapter(adapter);
+        EdgeFastScroll.attach(grid, position -> {
+            if (position < 0 || position >= adapter.getCount()) return "";
+            Models.Album item = adapter.getItem(position);
+            return item == null || item.name == null ? "" : item.name;
+        }, this::dispatchVisiblePending);
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {

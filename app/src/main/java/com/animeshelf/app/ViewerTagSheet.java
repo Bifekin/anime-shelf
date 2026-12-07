@@ -16,6 +16,7 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -441,7 +442,7 @@ final class ViewerTagSheet {
         chipStyle = new ChipStyleCache(activity);
         int hPad = chipStyle.listPadH;
 
-        overlay = new FrameLayout(activity);
+        overlay = new SwipeOverlayLayout(activity, this);
         overlay.setId(R.id.tagSheetOverlay);
         overlay.setClickable(true);
 
@@ -450,6 +451,7 @@ final class ViewerTagSheet {
         scrim.setBackgroundColor(0x4D000000);
         scrim.setContentDescription(activity.getString(R.string.viewer_tag_sheet_scrim_desc));
         scrim.setOnClickListener(v -> dismiss(true));
+        attachScrimTouchDismiss(scrim);
         overlay.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -654,6 +656,235 @@ final class ViewerTagSheet {
             if (onNavigate != null) onNavigate.accept(delta);
         });
         return btn;
+    }
+
+    private void handleHorizontalSwipeNavigate(int delta) {
+        cancelPendingAdvance();
+        boolean canNavigate = (delta < 0 && currentIndex > 0)
+                || (delta > 0 && currentIndex + 1 < currentTotal);
+        if (!canNavigate || onNavigate == null) return;
+        try {
+            Haptics.perform(card, HapticFeedbackConstants.CLOCK_TICK);
+        } catch (RuntimeException ignored) {}
+        onNavigate.accept(delta);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void attachScrimTouchDismiss(View targetScrim) {
+        final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        final int dismissDistance = Ui.dp(activity, 64);
+        final int dismissVelocity = Ui.dp(activity, 600);
+        targetScrim.setOnTouchListener(new View.OnTouchListener() {
+            float downX;
+            float downY;
+            float downRawY;
+            boolean draggingDown;
+            boolean movedBeyondSlop;
+            VelocityTracker velocity;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getX();
+                        downY = event.getY();
+                        downRawY = event.getRawY();
+                        draggingDown = false;
+                        movedBeyondSlop = false;
+                        if (velocity != null) velocity.recycle();
+                        velocity = VelocityTracker.obtain();
+                        velocity.addMovement(event);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (velocity != null) velocity.addMovement(event);
+                        float dx = event.getX() - downX;
+                        float dyLocal = event.getY() - downY;
+                        float dyRaw = event.getRawY() - downRawY;
+                        float dy = Math.abs(dyRaw) >= Math.abs(dyLocal) ? dyRaw : dyLocal;
+                        if (Math.hypot(dx, dy) > touchSlop) {
+                            movedBeyondSlop = true;
+                        }
+                        if (!draggingDown && dy > touchSlop && dy >= Math.abs(dx)) {
+                            draggingDown = true;
+                            card.animate().cancel();
+                        }
+                        if (draggingDown) {
+                            card.setTranslationY(Math.max(0f, dy));
+                            float ratio = Math.min(1f, Math.max(0f, dy) / Math.max(1f, card.getHeight()));
+                            scrim.setAlpha(1f - ratio * 0.8f);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        float velY = 0f;
+                        if (velocity != null) {
+                            velocity.addMovement(event);
+                            velocity.computeCurrentVelocity(1000);
+                            velY = velocity.getYVelocity();
+                            velocity.recycle();
+                            velocity = null;
+                        }
+                        if (draggingDown) {
+                            draggingDown = false;
+                            if (card.getTranslationY() >= dismissDistance || velY > dismissVelocity) {
+                                dismiss(true);
+                            } else {
+                                card.animate().translationY(0f).setDuration(140)
+                                        .setInterpolator(new DecelerateInterpolator()).start();
+                                scrim.animate().alpha(1f).setDuration(140).start();
+                            }
+                        } else if (!movedBeyondSlop) {
+                            v.performClick();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (velocity != null) {
+                            velocity.recycle();
+                            velocity = null;
+                        }
+                        if (draggingDown) {
+                            draggingDown = false;
+                            card.setTranslationY(0f);
+                            scrim.setAlpha(1f);
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    private static final class SwipeOverlayLayout extends FrameLayout {
+        private final ViewerTagSheet owner;
+        private final int touchSlop;
+        private final int edgeGuardPx;
+        private final int swipeDistancePx;
+        private final int swipeMinDistWithVelPx;
+        private final int swipeVelocityPxPerSec;
+        private final int[] childLoc = new int[2];
+        private final int[] overlayLoc = new int[2];
+
+        private float downX;
+        private float downY;
+        private boolean ignoreHorizontal;
+        private boolean axisLocked;
+        private boolean horizontalSwiping;
+        private VelocityTracker velocityTracker;
+
+        SwipeOverlayLayout(Context context, ViewerTagSheet owner) {
+            super(context);
+            this.owner = owner;
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+            edgeGuardPx = Ui.dp(context, 24);
+            swipeDistancePx = Ui.dp(context, 56);
+            swipeMinDistWithVelPx = Ui.dp(context, 24);
+            swipeVelocityPxPerSec = Ui.dp(context, 450);
+        }
+
+        private boolean isPointInsideChild(View child, float localX, float localY) {
+            if (child == null || child.getVisibility() != View.VISIBLE) return false;
+            child.getLocationInWindow(childLoc);
+            getLocationInWindow(overlayLoc);
+            float left = childLoc[0] - overlayLoc[0];
+            float top = childLoc[1] - overlayLoc[1];
+            return localX >= left && localX <= left + child.getWidth()
+                    && localY >= top && localY <= top + child.getHeight();
+        }
+
+        private void resetTracking() {
+            ignoreHorizontal = false;
+            axisLocked = false;
+            horizontalSwiping = false;
+            if (velocityTracker != null) {
+                velocityTracker.recycle();
+                velocityTracker = null;
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (owner.dismissing) {
+                resetTracking();
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = ev.getX();
+                downY = ev.getY();
+                axisLocked = false;
+                horizontalSwiping = false;
+                int w = getWidth();
+                boolean nearEdge = w > 0 && (downX < edgeGuardPx || downX > w - edgeGuardPx);
+                boolean onSwitch = isPointInsideChild(owner.autoAdvanceSwitch, downX, downY);
+                ignoreHorizontal = nearEdge || onSwitch;
+                if (velocityTracker != null) velocityTracker.recycle();
+                velocityTracker = VelocityTracker.obtain();
+                velocityTracker.addMovement(ev);
+                return false;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (velocityTracker != null) velocityTracker.addMovement(ev);
+                if (horizontalSwiping) return true;
+                if (ignoreHorizontal || axisLocked) return false;
+                float dx = ev.getX() - downX;
+                float dy = ev.getY() - downY;
+                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    axisLocked = true;
+                    horizontalSwiping = true;
+                    return true;
+                }
+                if (Math.abs(dy) > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                    axisLocked = true;
+                    horizontalSwiping = false;
+                    return false;
+                }
+                return false;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                resetTracking();
+            }
+            return false;
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!horizontalSwiping) {
+                return super.onTouchEvent(ev);
+            }
+            if (velocityTracker != null) velocityTracker.addMovement(ev);
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_MOVE) {
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - downX;
+                float velX = 0f;
+                if (velocityTracker != null) {
+                    velocityTracker.computeCurrentVelocity(1000);
+                    velX = velocityTracker.getXVelocity();
+                }
+                resetTracking();
+                boolean trigger = Math.abs(dx) >= swipeDistancePx
+                        || (Math.abs(velX) >= swipeVelocityPxPerSec && Math.abs(dx) >= swipeMinDistWithVelPx);
+                if (trigger && !owner.dismissing) {
+                    int delta = dx < 0f ? 1 : -1;
+                    owner.handleHorizontalSwipeNavigate(delta);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                resetTracking();
+                return true;
+            }
+            return true;
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            resetTracking();
+            super.onDetachedFromWindow();
+        }
     }
 
     private void attachSheetDragDismiss(View dragZone) {
