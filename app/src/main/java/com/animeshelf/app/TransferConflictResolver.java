@@ -82,19 +82,60 @@ final class TransferConflictResolver {
         return new Outcome(0, targetIds.size(), 0, new ArrayList<>());
     }
 
-    static int countSafeOverwriteTargets(Context context, String taskId, Collection<String> selectedItemIds) {
+    static final class OverwritePreview {
+        final int overwriteable;
+        final int protectedCount;
+
+        OverwritePreview(int overwriteable, int protectedCount) {
+            this.overwriteable = overwriteable;
+            this.protectedCount = protectedCount;
+        }
+    }
+
+    static OverwritePreview previewSafeOverwrite(Context context, String taskId, Collection<String> selectedItemIds) {
         FileJobs jobs = FileJobs.get(context);
         FileJobs.Summary summary = jobs.summary(taskId);
-        if (summary == null || !supportsConflictBatch(summary.operation)) return 0;
+        if (summary == null || !supportsConflictBatch(summary.operation)) return new OverwritePreview(0, 0);
         Set<String> filter = selectedItemIds == null || selectedItemIds.isEmpty() ? null : new HashSet<>(selectedItemIds);
         List<FileJobs.Item> items = jobs.items(taskId, true, 0, Integer.MAX_VALUE);
-        int count = 0;
+        FileOperations files = new FileOperations(context);
+        AppDatabase db = AppDatabase.get(context);
+        int overwriteable = 0;
+        int protectedCount = 0;
         for (FileJobs.Item item : items) {
             if (!"FAILED".equals(item.status)) continue;
             if (filter != null && !filter.contains(item.id)) continue;
-            if (isConflictItem(item)) count++;
+            if (!isConflictItem(item)) continue;
+            try {
+                Models.MediaItem sourceMedia = db.getMedia(item.media);
+                if (sourceMedia == null) {
+                    protectedCount++;
+                    continue;
+                }
+                StorageAccess.Ref destDir = "RESTORE".equals(summary.operation)
+                        ? files.resolveRestoreDirectory(sourceMedia)
+                        : files.storage.resolved(files.storage.fromToken(item.dir));
+                if (destDir == null || destDir.file == null) {
+                    protectedCount++;
+                    continue;
+                }
+                String targetName = item.target != null && !item.target.isEmpty() ? item.target : item.name;
+                File targetFile = resolveExistingTargetFile(files, destDir, targetName);
+                Models.MediaItem existingTarget = findCatalogedLiveMedia(db, targetFile);
+                if (existingTarget == null || existingTarget.id == sourceMedia.id) {
+                    protectedCount++;
+                } else {
+                    overwriteable++;
+                }
+            } catch (Exception ignored) {
+                protectedCount++;
+            }
         }
-        return count;
+        return new OverwritePreview(overwriteable, protectedCount);
+    }
+
+    static int countSafeOverwriteTargets(Context context, String taskId, Collection<String> selectedItemIds) {
+        return previewSafeOverwrite(context, taskId, selectedItemIds).overwriteable;
     }
 
     static boolean supportsConflictBatch(String operation) {
@@ -103,6 +144,11 @@ final class TransferConflictResolver {
 
     static Outcome safeOverwrite(Context context, String taskId, Collection<String> selectedItemIds,
                                  TaskUi.Progress progress) throws Exception {
+        return safeOverwrite(context, taskId, selectedItemIds, progress, new FileOperations(context));
+    }
+
+    static Outcome safeOverwrite(Context context, String taskId, Collection<String> selectedItemIds,
+                                 TaskUi.Progress progress, FileOperations files) throws Exception {
         FileJobs jobs = FileJobs.get(context);
         if (jobs.running(taskId)) throw new IOException("任务正在处理中，请先停止");
         FileJobs.Summary summary = jobs.summary(taskId);
@@ -117,7 +163,6 @@ final class TransferConflictResolver {
 
         Set<String> filter = selectedItemIds == null || selectedItemIds.isEmpty() ? null : new HashSet<>(selectedItemIds);
         List<FileJobs.Item> items = jobs.items(taskId, true, 0, Integer.MAX_VALUE);
-        FileOperations files = new FileOperations(context);
         AppDatabase db = AppDatabase.get(context);
 
         int resolved = 0, skipped = 0, failed = 0;
@@ -147,7 +192,7 @@ final class TransferConflictResolver {
                                 ? files.resolveRestoreDirectory(sourceMedia)
                                 : files.storage.resolved(files.storage.fromToken(item.dir));
                         if (destDir == null || destDir.file == null) {
-                            String msg = "目标目录为 SAF 或非本机路径，安全覆盖不支持，请改用编号或跳过";
+                            String msg = "重名冲突：目标为 SAF 目录，不支持安全覆盖，请改用编号或跳过";
                             jobs.itemState(item.id, "FAILED", msg);
                             failed++;
                             notes.add(item.name + "：" + msg);
@@ -155,10 +200,10 @@ final class TransferConflictResolver {
                         }
 
                         String targetName = item.target != null && !item.target.isEmpty() ? item.target : item.name;
-                        File targetFile = new File(destDir.file, targetName);
+                        File targetFile = resolveExistingTargetFile(files, destDir, targetName);
                         Models.MediaItem existingTarget = findCatalogedLiveMedia(db, targetFile);
                         if (existingTarget == null) {
-                            String msg = "目标为未入库外部文件，已保护不直接删除，请改用编号或跳过";
+                            String msg = "重名冲突：目标为未入库外部文件，已保护不覆盖，请改用编号或跳过";
                             jobs.itemState(item.id, "FAILED", msg);
                             failed++;
                             notes.add(item.name + "：" + msg);
@@ -171,6 +216,8 @@ final class TransferConflictResolver {
                         }
 
                         // Step 1: Move cataloged target safely into private trash (with its exclusive XMP).
+                        files.taskItem = "";
+                        files.expectedSource = null;
                         files.trash(existingTarget, progress);
                         files.directories.clear();
 
@@ -188,6 +235,8 @@ final class TransferConflictResolver {
                             jobs.itemState(item.id, "DONE", "");
                             resolved++;
                         } catch (Exception commitError) {
+                            files.taskItem = "";
+                            files.expectedSource = null;
                             try {
                                 files.directories.clear();
                                 files.restore(db.getMedia(existingTarget.id), progress);
@@ -195,6 +244,9 @@ final class TransferConflictResolver {
                                 commitError.addSuppressed(restoreError);
                             }
                             throw commitError;
+                        } finally {
+                            files.taskItem = "";
+                            files.expectedSource = null;
                         }
                     }
                 } catch (FileOperations.SkipItemException skipEx) {
@@ -208,6 +260,8 @@ final class TransferConflictResolver {
                 }
             }
         } finally {
+            files.taskItem = "";
+            files.expectedSource = null;
             files.flushMediaChanges();
         }
 
@@ -222,6 +276,16 @@ final class TransferConflictResolver {
         return new Outcome(resolved, skipped, failed, notes);
     }
 
+    private static File resolveExistingTargetFile(FileOperations files, StorageAccess.Ref destDir, String targetName) {
+        try {
+            StorageAccess.Ref existingRef = files.directories.get(destDir).named(targetName);
+            if (existingRef != null && existingRef.file != null) {
+                return existingRef.file;
+            }
+        } catch (Exception ignored) {}
+        return new File(destDir.file, targetName);
+    }
+
     private static Models.MediaItem findCatalogedLiveMedia(AppDatabase db, File targetFile) {
         if (targetFile == null) return null;
         String path = targetFile.getAbsolutePath();
@@ -229,8 +293,9 @@ final class TransferConflictResolver {
                 "SELECT * FROM media WHERE path=? AND deleted=0 LIMIT 1",
                 new String[]{path}, false);
         if (!matches.isEmpty()) return matches.get(0);
+        String canonical = null;
         try {
-            String canonical = targetFile.getCanonicalPath();
+            canonical = targetFile.getCanonicalPath();
             if (!canonical.equals(path)) {
                 matches = db.rawMedia(
                         "SELECT * FROM media WHERE path=? AND deleted=0 LIMIT 1",
@@ -238,7 +303,29 @@ final class TransferConflictResolver {
                 if (!matches.isEmpty()) return matches.get(0);
             }
         } catch (IOException ignored) {}
+
+        String queryPath = canonical != null ? canonical : path;
+        matches = db.rawMedia(
+                "SELECT * FROM media WHERE path=? COLLATE NOCASE AND deleted=0",
+                new String[]{queryPath}, false);
+        File targetParent = targetFile.getParentFile();
+        for (Models.MediaItem candidate : matches) {
+            if (candidate.path == null || candidate.path.isEmpty()) continue;
+            File candFile = new File(candidate.path);
+            if (sameDirectory(targetParent, candFile.getParentFile()) && candFile.isFile()) {
+                return candidate;
+            }
+        }
         return null;
+    }
+
+    private static boolean sameDirectory(File a, File b) {
+        if (a == null || b == null) return false;
+        try {
+            return a.getCanonicalPath().equalsIgnoreCase(b.getCanonicalPath());
+        } catch (IOException ignored) {
+            return a.getAbsolutePath().equalsIgnoreCase(b.getAbsolutePath());
+        }
     }
 
     private static void broadcastChanged(Context context, String taskId) {

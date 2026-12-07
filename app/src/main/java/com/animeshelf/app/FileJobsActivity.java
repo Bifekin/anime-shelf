@@ -2,20 +2,22 @@ package com.animeshelf.app;
 
 import android.app.*;
 import android.content.*;
-import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.util.*;
 
 public final class FileJobsActivity extends BaseGalleryActivity {
     private static final String RECOVERY_TITLE="核对中断的文件操作";
+    private static final int DETAIL_PAGE_SIZE=200;
     final Handler handler=new Handler(Looper.getMainLooper());
     LinearLayout body;
     TextView title;
+    ImageButton moreMenu;
     String selected,rendered="",renderedSelection;
     String itemFilter="all";
     boolean unfinished,loading,resumed;
@@ -44,8 +46,18 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         }
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);
         LinearLayout bar=SettingsUi.toolbar(this,"文件任务");bar.getChildAt(0).setOnClickListener(v->onBackPressed());title=(TextView)bar.getChildAt(1);
-        SettingsUi.taskHistoryMenu(this,bar,this::clearCompleted);root.addView(bar);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,20));scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
+        moreMenu=SettingsUi.taskMenu(this,bar,this::clearCompleted,this::showHelp);
+        moreMenu.setVisibility(selected==null?View.VISIBLE:View.GONE);
+        root.addView(bar);
+
+        ScrollView scroll=new ScrollView(this);
+        scroll.setFillViewport(true);
+        body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0,0,0,Ui.dp(this,12));
+        scroll.addView(body,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        setContentView(root);SettingsUi.chrome(this,root);
     }
 
     @Override protected void onResume(){super.onResume();resumed=true;handler.post(poll);}
@@ -55,6 +67,14 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             int count=FileJobs.get(this).deleteCompleted();
             return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
         },()->{generation++;loading=false;listPage=0;render();});
+    }
+
+    private void showHelp(){
+        SettingsUi.showHelp(this,"文件任务说明",
+                "• 主界面执行复制、移动时不会弹窗打断；遇到同名文件冲突时，冲突项会安全保留在此处供集中处理。\n\n"
+                        +"• 同名不同后缀图片（如 a.jpg 与 a.png）共享同一份 a.xmp，移动/复制时会自动无损合并标签（并集）、收藏（任一保留）与评分（取高分）。\n\n"
+                        +"• 进入失败任务详情后，点击任意失败项可查看来源/目标完整路径与处理建议；顶部胶囊支持批量「编号重试」「跳过并结束」「安全覆盖（旧目标先入私有回收站）」。\n\n"
+                        +"• 颜色含义：绿色表示已完成，黄色表示已跳过或已暂停，红色表示重名冲突或失败，蓝色表示处理中。");
     }
 
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}
@@ -81,23 +101,14 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         }
     }
 
-    private boolean isDarkTheme(){
-        return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+    private int summaryColor(FileJobs.Summary task,boolean running){
+        if(running||"RUNNING".equals(task.status))return SettingsUi.runningColor(this);
+        if(task.failed>0||"LIBRARY_CHANGED".equals(task.status))return SettingsUi.dangerColor(this);
+        if("COMPLETE".equals(task.status)&&task.skipped==0)return SettingsUi.doneColor(this);
+        return SettingsUi.skippedColor(this);
     }
 
-    private int dangerColor(){
-        return isDarkTheme()?0xFFF87171:0xFFDC2626;
-    }
-
-    private int skippedColor(){
-        return isDarkTheme()?0xFF94A3B8:0xFF475569;
-    }
-
-    private int doneColor(){
-        return isDarkTheme()?0xFF6EE7B7:0xFF15803D;
-    }
-
-    void row(String name,String hint,Runnable action){body.addView(SettingsUi.row(this,name,hint,action));SettingsUi.divider(body);}
+    void row(String name,String hint,Runnable action){body.addView(SettingsUi.compactRow(this,name,hint,0,false,action));SettingsUi.divider(body);}
 
     void render(){
         if(loading)return;loading=true;int token=++generation;
@@ -114,10 +125,19 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
             List<FileJobs.Item> details=task==null||VaultMoveJobs.OPERATION.equals(task.operation)
                     ?Collections.emptyList()
-                    :store.itemsByFilter(requested,requestedFilter,requestedPage*200,201);
-            Map<Long,Models.MediaItem> liveMedia=resolveLiveMedia(details.subList(0,Math.min(200,details.size())));
+                    :store.itemsByFilter(requested,requestedFilter,requestedPage*DETAIL_PAGE_SIZE,DETAIL_PAGE_SIZE+1);
+            boolean allRemainingConflicts=false;
+            if(task!=null&&!VaultMoveJobs.OPERATION.equals(task.operation)&&task.failed>0){
+                List<FileJobs.Item> incomplete=store.items(requested,true,0,Integer.MAX_VALUE);
+                allRemainingConflicts=!incomplete.isEmpty();
+                for(FileJobs.Item inc:incomplete){
+                    if(!TransferConflictResolver.isConflictItem(inc)){allRemainingConflicts=false;break;}
+                }
+            }
+            Map<Long,Models.MediaItem> liveMedia=resolveLiveMedia(details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size())));
             boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
+            boolean finalAllRemainingConflicts=allRemainingConflicts;
             runOnUiThread(()->{
                 if(token!=generation||isFinishing()||isDestroyed())return;
                 loading=false;
@@ -128,7 +148,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                 boolean updated=newest!=null&&!newest.equals(latestKey);
                 newest=latestKey;
                 if(selected==null&&listPage>0&&(updated||tasks.isEmpty())){listPage=0;render();return;}
-                display(tasks,task,details,liveMedia,running,totalPages,recoverable);
+                display(tasks,task,details,liveMedia,running,totalPages,recoverable,finalAllRemainingConflicts);
             });
         }catch(Exception e){
             runOnUiThread(()->{if(token==generation){loading=false;Ui.toast(this,"无法读取文件任务："+SidecarManager.message(e));}});
@@ -179,12 +199,14 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
 
     void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,
-                 Map<Long,Models.MediaItem> liveMedia,boolean running,int totalPages,int recoverable){
+                 Map<Long,Models.MediaItem> liveMedia,boolean running,int totalPages,int recoverable,
+                 boolean allRemainingConflicts){
+        if(moreMenu!=null)moreMenu.setVisibility(selected==null?View.VISIBLE:View.GONE);
         boolean stopPending=task!=null&&FileJobs.get(this).stopRequested(task.id);
         StringBuilder stamp=new StringBuilder(String.valueOf(selected)).append('/').append(page)
                 .append(itemFilter).append(running).append(stopPending).append(listPage).append(pageSize)
                 .append(unfinished).append(totalPages).append('/').append(recoverable)
-                .append(':').append(selectedItemIds.size());
+                .append(':').append(selectedItemIds.size()).append(':').append(allRemainingConflicts);
         if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append('/').append(task.skipped).append('/').append(task.failed).append(task.updated);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.skipped).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target).append(liveMedia.containsKey(i.media)?'1':'0').append(selectedItemIds.contains(i.id)?'s':'n');
@@ -202,10 +224,13 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         title.setText(FileJobs.label(task.operation));
         body.addView(SettingsUi.section(this,"任务状态"));
-        String summaryLine=status(task.status)+"\n完成 "+task.done+" / "+task.total
+        String summaryLine=status(task.status)+" · 完成 "+task.done+" / "+task.total
                 +(task.skipped>0?" · 已跳过 "+task.skipped:"")
                 +(task.failed>0?" · 冲突/失败 "+task.failed:"");
-        body.addView(SettingsUi.note(this,summaryLine));
+        TextView statusNote=SettingsUi.note(this,summaryLine);
+        statusNote.setTextColor(summaryColor(task,running));
+        if(task.failed>0||running)statusNote.setTypeface(null,Typeface.BOLD);
+        body.addView(statusNote);
 
         String id=task.id;
         boolean vaultMove=VaultMoveJobs.OPERATION.equals(task.operation);
@@ -235,7 +260,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                 });
                 render();
             });
-        }else if(unfinishedTask){
+        }else if(unfinishedTask&&!(supportsBatchConflict&&allRemainingConflicts)){
             row("继续未完成项目",vaultMove?"解锁原保险箱后继续移入":"保留已完成的结果，按任务中的名称重试其余文件",()->{
                 if(vaultMove)startActivity(new Intent(this,VaultActivity.class).putExtra(VaultMoveJobs.EXTRA,id));
                 else FileWorkUi.restart(this,id,false);
@@ -259,7 +284,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             body.addView(SettingsUi.note(this,emptyHint));
         }
 
-        List<FileJobs.Item> pageItems=details.subList(0,Math.min(200,details.size()));
+        List<FileJobs.Item> pageItems=details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size()));
         List<Long> viewableIds=new ArrayList<>();
         Set<Long> seenViewable=new HashSet<>();
         for(FileJobs.Item item:pageItems){
@@ -268,22 +293,30 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         for(FileJobs.Item item:pageItems){
             addItemRow(task,item,liveMedia.get(item.media),viewableIds,running,supportsBatchConflict);
         }
-        if(page>0)row("上一页","每页最多 200 个项目",()->{page--;render();});
-        if(details.size()>200)row("下一页","查看后续文件项目",()->{page++;render();});
+
         body.addView(SettingsUi.note(this,"任务编号："+task.id));
+        body.addView(SettingsUi.spacer(this));
+        int filteredCount="failed".equals(itemFilter)?Math.max(task.failed,task.total-task.done-task.skipped)
+                :"skipped".equals(itemFilter)?task.skipped
+                :"done".equals(itemFilter)?task.done
+                :task.total;
+        int detailTotalPages=Math.max(1,(filteredCount+DETAIL_PAGE_SIZE-1)/DETAIL_PAGE_SIZE);
+        if(page>0||details.size()>DETAIL_PAGE_SIZE||detailTotalPages>1){
+            detailPagination(Math.max(detailTotalPages,page+(details.size()>DETAIL_PAGE_SIZE?2:1)));
+        }
     }
 
     private void addBatchConflictBar(FileJobs.Summary task,List<FileJobs.Item> visibleDetails){
         body.addView(SettingsUi.section(this,"批量冲突处理"));
         int checkedCount=selectedItemIds.size();
         String scopeText=checkedCount>0
-                ?"已勾选 "+checkedCount+" 项（仅作用于已勾选项目）"
-                :"将作用于全部 "+task.failed+" 个冲突/失败项目（可在下方勾选单项）";
+                ?"已勾选 "+checkedCount+" 项"
+                :"作用于全部 "+task.failed+" 个冲突/失败项";
 
         LinearLayout header=new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this,16),Ui.dp(this,4),Ui.dp(this,16),Ui.dp(this,6));
+        header.setPadding(Ui.dp(this,16),Ui.dp(this,2),Ui.dp(this,16),Ui.dp(this,6));
         TextView scope=Ui.muted(this,scopeText);
         scope.setTextSize(12);
         header.addView(scope,new LinearLayout.LayoutParams(0,-2,1));
@@ -311,9 +344,14 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         Collection<String> scopeIds=checkedCount>0?new ArrayList<>(selectedItemIds):null;
         String id=task.id;
 
-        row("批量重名编号并重试",
-                "遇到目标重名时从 (1) 起自动编号，媒体与 XMP 同步编号并保留目标原文件",
-                ()->Ui.confirm(this,"批量重名编号并重试",
+        HorizontalScrollView actionsScroll=new HorizontalScrollView(this);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actionsRow=new LinearLayout(this);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setPadding(Ui.dp(this,16),Ui.dp(this,2),Ui.dp(this,16),Ui.dp(this,10));
+
+        TextView btnNumber=SettingsUi.actionPill(this,"编号重试",getColor(R.color.dialog_action),true,()->
+                Ui.confirm(this,"批量重名编号并重试",
                         (checkedCount>0?"将对已勾选的 "+checkedCount+" 项":"将对全部未完成项")
                                 +"执行重名自动编号重试（支持复制、移动与回收站恢复）。媒体与 XMP 同步编号，目标已有文件保留。",
                         ()->{
@@ -322,11 +360,12 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                             rendered="";
                             render();
                         }));
+        btnNumber.setTag("btn_batch_number_retry");
+        actionsRow.addView(btnNumber);
 
-        row("批量跳过冲突并结束",
-                "将"+(checkedCount>0?"已勾选的 "+checkedCount+" 项":"全部冲突/失败项")+"标记为已跳过；无剩余失败项时任务直接完成",
-                ()->Ui.confirm(this,"批量跳过冲突并结束",
-                        "确定跳过"+(checkedCount>0?"已勾选的 "+checkedCount+" 个失败项":"全部冲突/失败项")+"？源文件和目标文件均不改动。",
+        TextView btnSkip=SettingsUi.actionPill(this,"跳过并结束",SettingsUi.skippedColor(this),false,()->
+                Ui.confirm(this,"批量跳过冲突并结束",
+                        "确定跳过"+(checkedCount>0?"已勾选的 "+checkedCount+" 个失败项":"全部冲突/失败项")+"？源文件和目标文件均不改动，无剩余失败项时任务直接完成。",
                         ()->TaskUi.notice(this,"跳过冲突",p->{
                             TransferConflictResolver.Outcome out=TransferConflictResolver.skipConflicts(this,id,scopeIds);
                             return "已跳过 "+out.skipped+" 项";
@@ -335,30 +374,47 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                             rendered="";
                             render();
                         })));
+        btnSkip.setTag("btn_batch_skip_conflicts");
+        actionsRow.addView(btnSkip);
 
-        row("批量安全覆盖（旧文件入回收站）",
-                "仅对已入库本机目标执行：先把旧目标移入私有回收站，再提交新文件",
-                ()->TaskUi.load(this,"检查可覆盖目标",
-                        ()->TransferConflictResolver.countSafeOverwriteTargets(this,id,scopeIds),
-                        targetCount->{
-                            if(targetCount<=0){
-                                Ui.toast(this,"当前没有可安全覆盖的重名冲突项");
+        TextView btnOverwrite=SettingsUi.actionPill(this,"安全覆盖",SettingsUi.dangerColor(this),false,()->
+                TaskUi.load(this,"检查可覆盖目标",
+                        ()->TransferConflictResolver.previewSafeOverwrite(this,id,scopeIds),
+                        preview->{
+                            if(preview.overwriteable<=0){
+                                String reason=preview.protectedCount>0
+                                        ?"当前范围内 "+preview.protectedCount+" 个冲突项均为未入库外部文件或不支持安全覆盖的 SAF 目录，已自动保护。\n\n请改用「编号重试」或「跳过并结束」。"
+                                        :"当前没有可安全覆盖的重名冲突项。";
+                                new AlertDialog.Builder(this).setTitle("无法执行安全覆盖").setMessage(reason)
+                                        .setPositiveButton("知道了",null).show();
                                 return;
                             }
-                            Ui.confirm(this,"批量安全覆盖（旧文件入回收站）",
-                                    "预计将 "+targetCount+" 个目标位置的旧文件（及独享旧 XMP）先安全移入私有回收站，再提交新文件。\n\n未入库的外部文件或不支持的 SAF 路径会被自动保护并跳过，绝不直接裸删。",
+                            StringBuilder msg=new StringBuilder();
+                            msg.append("将把 ").append(preview.overwriteable)
+                                    .append(" 个已入库的旧目标文件（及独享旧 XMP）先安全移入私有回收站，再提交新文件。");
+                            if(preview.protectedCount>0){
+                                msg.append("\n\n另有 ").append(preview.protectedCount)
+                                        .append(" 个未入库外部文件或 SAF 目标将被自动保护并跳过，绝不直接裸删。");
+                            }
+                            Ui.confirm(this,"批量安全覆盖（旧文件入回收站）",msg.toString(),
                                     ()->TaskUi.notice(this,"安全覆盖",p->{
                                         TransferConflictResolver.Outcome out=TransferConflictResolver.safeOverwrite(this,id,scopeIds,p);
-                                        StringBuilder msg=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
-                                        if(out.skipped>0)msg.append("，跳过 ").append(out.skipped).append(" 项");
-                                        if(out.failed>0)msg.append("，保留失败 ").append(out.failed).append(" 项");
-                                        return msg.toString();
+                                        StringBuilder res=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
+                                        if(out.skipped>0)res.append("，跳过 ").append(out.skipped).append(" 项");
+                                        if(out.failed>0)res.append("，保留失败 ").append(out.failed).append(" 项");
+                                        return res.toString();
                                     },()->{
                                         selectedItemIds.clear();
                                         rendered="";
                                         render();
                                     }));
                         }));
+        btnOverwrite.setTag("btn_batch_safe_overwrite");
+        actionsRow.addView(btnOverwrite);
+
+        actionsScroll.addView(actionsRow);
+        body.addView(actionsScroll);
+        SettingsUi.divider(body);
     }
 
     private void addFilterChips(FileJobs.Summary task){
@@ -367,48 +423,24 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         LinearLayout row=new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,8));
-        row.addView(filterChip("all","全部 ("+task.total+")",false));
-        row.addView(filterChip("failed","冲突与失败 ("+task.failed+")",task.failed>0));
-        row.addView(filterChip("skipped","已跳过 ("+task.skipped+")",false));
-        row.addView(filterChip("done","已完成 ("+task.done+")",false));
+        row.addView(filterChip("all","全部 ("+task.total+")",0,false));
+        row.addView(filterChip("failed","冲突与失败 ("+task.failed+")",SettingsUi.dangerColor(this),task.failed>0));
+        row.addView(filterChip("skipped","已跳过 ("+task.skipped+")",SettingsUi.skippedColor(this),task.skipped>0));
+        row.addView(filterChip("done","已完成 ("+task.done+")",SettingsUi.doneColor(this),false));
         scroller.addView(row);
         body.addView(scroller);
         SettingsUi.divider(body);
     }
 
-    private View filterChip(String key,String label,boolean highlightDanger){
-        boolean active=key.equals(itemFilter);
-        TextView chip=new TextView(this);
-        chip.setTag("filter_chip_"+key);
-        chip.setText(label);
-        chip.setTextSize(13);
-        chip.setTypeface(null,active||highlightDanger?Typeface.BOLD:Typeface.NORMAL);
-        int textColor=active
-                ?(highlightDanger?android.graphics.Color.WHITE:getColor(R.color.dialog_action))
-                :(highlightDanger?dangerColor():getColor(R.color.text));
-        chip.setTextColor(textColor);
-        chip.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));
-
-        GradientDrawable bg=new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(this,16));
-        if(active){
-            bg.setColor(highlightDanger?dangerColor():getColor(R.color.surface2));
-            bg.setStroke(Ui.dp(this,1),highlightDanger?dangerColor():getColor(R.color.dialog_action));
-        }else{
-            bg.setColor(getColor(R.color.surface));
-            bg.setStroke(Ui.dp(this,1),highlightDanger?dangerColor():getColor(R.color.line));
-        }
-        chip.setBackground(bg);
-        chip.setOnClickListener(v->{
+    private View filterChip(String key,String label,int accentColor,boolean emphasize){
+        TextView chip=SettingsUi.capsuleChip(this,label,key.equals(itemFilter),accentColor,emphasize,()->{
             if(!key.equals(itemFilter)){
                 itemFilter=key;
                 page=0;
                 render();
             }
         });
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
-        lp.rightMargin=Ui.dp(this,8);
-        chip.setLayoutParams(lp);
+        chip.setTag("filter_chip_"+key);
         return chip;
     }
 
@@ -418,6 +450,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean skipped="SKIPPED".equals(item.status);
         boolean done="DONE".equals(item.status);
         boolean interrupted="RUNNING".equals(item.status)&&!running;
+        boolean inProgress="RUNNING".equals(item.status)&&running;
         boolean hasDetails=failed||interrupted;
         boolean isConflict=TransferConflictResolver.isConflictItem(item);
 
@@ -428,7 +461,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(failed){
             View strip=new View(this);
             strip.setTag("failed_strip");
-            strip.setBackgroundColor(dangerColor());
+            strip.setBackgroundColor(SettingsUi.dangerColor(this));
             line.addView(strip,new LinearLayout.LayoutParams(Ui.dp(this,4),LinearLayout.LayoutParams.MATCH_PARENT));
         }
 
@@ -451,10 +484,10 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         thumb.setBackgroundColor(android.graphics.Color.BLACK);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
         thumb.setContentDescription(item.name);
-        LinearLayout.LayoutParams thumbLp=new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48));
+        LinearLayout.LayoutParams thumbLp=new LinearLayout.LayoutParams(Ui.dp(this,44),Ui.dp(this,44));
         thumbLp.leftMargin=Ui.dp(this,selectable&&failed?4:(failed?12:16));
-        thumbLp.topMargin=Ui.dp(this,8);
-        thumbLp.bottomMargin=Ui.dp(this,8);
+        thumbLp.topMargin=Ui.dp(this,6);
+        thumbLp.bottomMargin=Ui.dp(this,6);
         line.addView(thumb,thumbLp);
 
         Runnable openViewer=media==null?null:()->openTaskMedia(viewableIds,media.id);
@@ -466,29 +499,31 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         }
 
         String stateText;
-        if(done)stateText="已完成";
-        else if(skipped)stateText="已跳过"+(item.error==null||item.error.isEmpty()?"":"："+item.error);
-        else if(failed)stateText=(isConflict?"● 重名冲突：":"● 未完成：")+item.error;
-        else if("RUNNING".equals(item.status))stateText=interrupted?"上次处理已中断":"正在处理";
-        else stateText="等待处理";
-
-        String renamed=item.target!=null&&!item.target.equals(item.name)?"新名称："+item.target+"\n":"";
-        String detailText=renamed+stateText+(hasDetails?"\n查看文件位置和处理建议":"");
-
-        Runnable rowClick=hasDetails?()->showItem(task,item):openViewer;
-        LinearLayout itemRow=SettingsUi.row(this,item.name,detailText,rowClick!=null?rowClick:()->{});
-        itemRow.setClickable(rowClick!=null);
-        itemRow.setFocusable(rowClick!=null);
-        if(itemRow.getChildCount()>=2&&itemRow.getChildAt(1) instanceof TextView detailView){
-            if(failed){
-                detailView.setTextColor(dangerColor());
-                detailView.setTypeface(null,Typeface.BOLD);
-            }else if(skipped){
-                detailView.setTextColor(skippedColor());
-            }else if(done){
-                detailView.setTextColor(doneColor());
-            }
+        int stateColor;
+        if(done){
+            stateText="已完成";
+            stateColor=SettingsUi.doneColor(this);
+        }else if(skipped){
+            stateText="已跳过"+(item.error==null||item.error.isEmpty()?"":"："+item.error);
+            stateColor=SettingsUi.skippedColor(this);
+        }else if(failed){
+            stateText=(isConflict?"● 重名冲突：":"● 未完成：")+item.error;
+            stateColor=SettingsUi.dangerColor(this);
+        }else if(inProgress){
+            stateText="正在处理";
+            stateColor=SettingsUi.runningColor(this);
+        }else if(interrupted){
+            stateText="上次处理已中断";
+            stateColor=SettingsUi.skippedColor(this);
+        }else{
+            stateText="等待处理";
+            stateColor=SettingsUi.skippedColor(this);
         }
+
+        String displayTitle=item.target!=null&&!item.target.isEmpty()&&!item.target.equals(item.name)
+                ?item.name+" → "+item.target:item.name;
+        Runnable rowClick=hasDetails?()->showItem(task,item):openViewer;
+        LinearLayout itemRow=SettingsUi.compactRow(this,displayTitle,stateText,stateColor,failed||inProgress,rowClick);
         line.addView(itemRow,new LinearLayout.LayoutParams(0,-2,1));
         body.addView(line);
         SettingsUi.divider(body);
@@ -498,7 +533,23 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         title.setText("文件任务");
         if(recoverable>0)row(RECOVERY_TITLE+"（"+recoverable+" 项）",
                 "核验残留记录并处理可安全恢复的文件",this::confirmRecovery);
-        row(unfinished?"仅显示未完成":"显示全部任务","点击切换任务范围",()->{unfinished=!unfinished;listPage=0;render();});
+
+        LinearLayout scopeRow=new LinearLayout(this);
+        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        scopeRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));
+        TextView allChip=SettingsUi.capsuleChip(this,"全部",!unfinished,0,false,()->{
+            if(unfinished){unfinished=false;listPage=0;render();}
+        });
+        allChip.setTag("file_scope_all");
+        TextView unfinishedChip=SettingsUi.capsuleChip(this,"未完成",unfinished,SettingsUi.skippedColor(this),unfinished,()->{
+            if(!unfinished){unfinished=true;listPage=0;render();}
+        });
+        unfinishedChip.setTag("file_scope_unfinished");
+        scopeRow.addView(allChip);
+        scopeRow.addView(unfinishedChip);
+        body.addView(scopeRow);
+        SettingsUi.divider(body);
+
         body.addView(SettingsUi.section(this,"最近任务 · 第 "+(listPage+1)+" 页"));
         if(tasks.isEmpty())body.addView(SettingsUi.note(this,unfinished?"没有未完成的任务":"还没有文件任务"));
         for(FileJobs.Summary task:tasks.subList(0,Math.min(pageSize,tasks.size()))){
@@ -507,16 +558,15 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             String hint=status(task.status)+" · 完成 "+task.done+" / "+task.total
                     +(task.skipped>0?" · 跳过 "+task.skipped:"")
                     +(task.failed>0?" · 冲突/失败 "+task.failed:"");
-            LinearLayout itemRow=SettingsUi.row(this,FileJobs.label(task.operation),hint,open);
-            if(task.failed>0&&itemRow.getChildCount()>=2&&itemRow.getChildAt(1) instanceof TextView sub){
-                sub.setTextColor(dangerColor());
-                sub.setTypeface(null,Typeface.BOLD);
-            }
+            int subColor=summaryColor(task,"RUNNING".equals(task.status));
+            boolean boldSub=task.failed>0||"RUNNING".equals(task.status);
+            LinearLayout itemRow=SettingsUi.compactRow(this,FileJobs.label(task.operation),hint,subColor,boldSub,open);
             line.addView(itemRow,new LinearLayout.LayoutParams(0,-2,1));
             TextView time=Ui.muted(this,Ui.operationTime(task.updated));time.setTextSize(11);time.setGravity(Gravity.END);
             time.setPadding(0,0,Ui.dp(this,16),0);time.setOnClickListener(v->open.run());line.addView(time);
             body.addView(line);SettingsUi.divider(body);
         }
+        body.addView(SettingsUi.spacer(this));
         pagination(totalPages);
     }
 
@@ -551,8 +601,52 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         },result->render());
     }
 
+    private void detailPagination(int total){
+        LinearLayout footer=new LinearLayout(this);
+        footer.setTag("detail_pager_bar");
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(Ui.dp(this,8),Ui.dp(this,8),Ui.dp(this,8),0);
+        body.addView(footer);
+        pageButton(footer,"‹","上一页",page>0,false,()->{page--;render();});
+        LinearLayout pages=new LinearLayout(this);
+        HorizontalScrollView scroller=new HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.addView(pages);footer.addView(scroller,new LinearLayout.LayoutParams(0,-2,1));
+
+        int first=Math.max(0,Math.min(page-1,total-4)),last=Math.min(total-1,first+3);
+        if(first>0){
+            pageButton(pages,"1","第 1 页",true,false,()->{page=0;render();});
+            if(first>1)pageButton(pages,"…","跳转页码",true,false,()->jumpDetail(total));
+        }
+        for(int i=first;i<=last;i++){
+            int destination=i;
+            pageButton(pages,""+(i+1),"第 "+(i+1)+" 页",true,i==page,()->{page=destination;render();});
+        }
+        if(last<total-1){
+            if(last<total-2)pageButton(pages,"…","跳转页码",true,false,()->jumpDetail(total));
+            pageButton(pages,""+total,"第 "+total+" 页",true,false,()->{page=total-1;render();});
+        }
+        pageButton(footer,"›","下一页",page+1<total,false,()->{page++;render();});
+    }
+
+    private void jumpDetail(int total){
+        EditText input=new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setHint("1–"+total);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("跳转页码").setView(input)
+                .setPositiveButton("跳转",null).setNegativeButton("取消",null).show();
+        dialog.getButton(-1).setOnClickListener(v->{
+            try{
+                int dest=Integer.parseInt(input.getText().toString());
+                if(dest>=1&&dest<=total){dialog.dismiss();page=dest-1;render();return;}
+            }catch(NumberFormatException ignored){}
+            input.setError("请输入 1 到 "+total+" 之间的页码");
+        });
+    }
+
     private void pagination(int total){
         LinearLayout footer=new LinearLayout(this);
+        footer.setTag("home_pager_bar");
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(Ui.dp(this,8),Ui.dp(this,8),Ui.dp(this,8),0);
         body.addView(footer);
@@ -647,8 +741,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     private static String itemAdvice(FileJobs.Summary task,FileJobs.Item item){
         String reason=item.error;
         if("LIBRARY_CHANGED".equals(task.status))return "核对当前图库后，重新选择媒体创建任务。";
-        if(reason.contains("目标已有")||reason.contains("目标共享")||reason.contains("目标位置已有")){
-            String advice="可在顶部使用「批量重名编号并重试」「批量跳过冲突并结束」或「批量安全覆盖（旧文件入回收站）」处理。";
+        if(reason.contains("目标已有")||reason.contains("目标共享")||reason.contains("目标位置已有")||reason.contains("重名")){
+            String advice="可在顶部使用「编号重试」「跳过并结束」或「安全覆盖」处理。";
             if(!TransferConflictResolver.supportsConflictBatch(task.operation))
                 advice="先核对目标位置的媒体与 XMP，再选择重试。";
             return advice;

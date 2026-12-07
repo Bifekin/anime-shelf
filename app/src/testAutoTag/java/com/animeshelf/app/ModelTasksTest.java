@@ -101,7 +101,12 @@ public class ModelTasksTest {
         }
         try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){
             ModelTasksActivity a=host.get();View root=a.findViewById(android.R.id.content);settle();
+            ArrayList<View> moreButtons=new ArrayList<>();
+            root.findViewsWithText(moreButtons,"更多选项",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertEquals(1,moreButtons.size());
+            assertEquals(View.VISIBLE,moreButtons.get(0).getVisibility());
             click(root,AssistEngine.PIXAI.title);settle();
+            assertEquals("Detail view must hide home overflow menu",View.GONE,moreButtons.get(0).getVisibility());
             click(root,"暂停任务");assertTrue(AssistScanService.pausing);
             click(root,"打开结果");Intent result=Shadows.shadowOf(a).getNextStartedActivity();
             assertEquals(AssistActivity.class.getName(),result.getComponent().getClassName());assertEquals(key,result.getStringExtra("selection"));

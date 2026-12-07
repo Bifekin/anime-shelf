@@ -459,6 +459,7 @@ public class FileOperations {
         StorageAccess.Ref existingDestImage=to.named(name);
         if(existingDestImage!=null){
             if(!move&&targetState==0&&"COPY".equals(operation)
+                    &&!source.token().equals(dest.token())
                     &&isIdenticalExistingCopy(m,from,to,existingDestImage,sourceCanonical,sourceFull,canonicalName,fullName)){
                 throw new SkipItemException("目标已有相同文件");
             }
@@ -502,6 +503,10 @@ public class FileOperations {
         }
         long job=journal(m.id,operation,source,dest,payload);
         StorageAccess.Ref newImage=null,newXmp=null;boolean committed=false;
+        StorageAccess.Ref overwrittenSharedXmp=null;
+        String overwrittenSharedXmpName=null;
+        byte[] previousSharedXmpBytes=null;
+        byte[] mergedSharedXmpBytes=null;
         XmpMerger.MergedResult mergedXmpResult=null;
         String mergedXmpHash=null;
         long mergedXmpSize=0;
@@ -536,6 +541,10 @@ public class FileOperations {
                         mergedXmpResult=XmpMerger.merge(srcData,sourceBytes,dstData,targetBytes);
                         byte[] mergedBytes=mergedXmpResult.toBytes();
                         StorageAccess.Ref writtenXmp=storage.saveChecked(dest,targetXmp,newXmp,mergedBytes,targetBytes);
+                        overwrittenSharedXmp=writtenXmp;
+                        overwrittenSharedXmpName=targetXmp;
+                        previousSharedXmpBytes=targetBytes;
+                        mergedSharedXmpBytes=mergedBytes;
                         directories.changed(dest,targetXmp,writtenXmp);
                         newXmp=writtenXmp;
                         targetProof=proof(writtenXmp);
@@ -587,6 +596,10 @@ public class FileOperations {
                         if(dstData==null||!mergedXmpResult.matchesData(dstData)){
                             finalBytes=mergedXmpResult.toBytes();
                             writtenXmp=storage.saveChecked(dest,targetXmp,existingDestXmp,finalBytes,targetBytes);
+                            overwrittenSharedXmp=writtenXmp;
+                            overwrittenSharedXmpName=targetXmp;
+                            previousSharedXmpBytes=targetBytes;
+                            mergedSharedXmpBytes=finalBytes;
                             directories.changed(dest,targetXmp,writtenXmp);
                         }
                         JSONObject targetProof=proof(writtenXmp);
@@ -698,6 +711,14 @@ public class FileOperations {
             state(job,"COMPLETE");recordMediaChanges(payload,move);return next.id;
         }catch(Exception e){
             if(!committed){
+                if(overwrittenSharedXmp!=null&&previousSharedXmpBytes!=null){
+                    try{
+                        StorageAccess.Ref restored=storage.saveChecked(dest,overwrittenSharedXmpName,overwrittenSharedXmp,previousSharedXmpBytes,mergedSharedXmpBytes);
+                        directories.changed(dest,overwrittenSharedXmpName,restored);
+                    }catch(Exception restoreXmpError){
+                        e.addSuppressed(restoreXmpError);
+                    }
+                }
                 try{rollback(payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
             }
             throw e;

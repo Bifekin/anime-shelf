@@ -131,17 +131,18 @@ public class SettingsLayoutTest {
             menu.dismiss();
         }
     }
-    @Test public void savingFromOverflowStillCoversAllPendingRecordsAndUsesBackgroundBatch()throws Exception{
+    @Test public void savingFromToolbarCoversAllPendingRecordsAndOverflowHasNoDuplicateSave()throws Exception{
         for(int n=0;n<205;n++){Models.MediaItem m=new Models.MediaItem();m.uri="content://settings-test/"+n;m.name="pending-"+n+".jpg";m.relativePath="Test/";long id=f.db.upsertMedia(m);f.db.setRating(id,3);}
         try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
             MetadataStatusActivity a=host.get();settle();View root=a.getWindow().getDecorView();assertNull(text(root,"查看失败原因"));assertNull(text(root,"授权文件写入"));assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"继续保存"));assertEquals(0,images(a.body));assertEquals(205,a.pending);
-            PopupMenu menu=a.menu();assertEquals("保存全部未保存改动",menu.getMenu().findItem(0).getTitle());assertEquals(2,menu.getMenu().size());assertEquals("清理空 XMP",menu.getMenu().findItem(20).getTitle());assertTrue(menu.getMenu().performIdentifierAction(0,0));settle();MetadataWriteBatch.Run run=new MetadataWriteBatch(f.context).latest();assertNotNull(run);assertEquals(205,run.total);assertEquals(205,f.scalar("SELECT COUNT(*) FROM metadata_save_items"));Intent service=Shadows.shadowOf(a).getNextStartedService();assertEquals(MetadataWriteService.class.getName(),service.getComponent().getClassName());assertEquals(run.id,service.getLongExtra("run",0));
+            PopupMenu menu=a.menu();assertNull(menu.getMenu().findItem(0));assertEquals(2,menu.getMenu().size());assertEquals("清理空 XMP",menu.getMenu().findItem(20).getTitle());assertEquals("说明",menu.getMenu().findItem(30).getTitle());menu.dismiss();
+            a.more.performClick();AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(confirm);confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();MetadataWriteBatch.Run run=new MetadataWriteBatch(f.context).latest();assertNotNull(run);assertEquals(205,run.total);assertEquals(205,f.scalar("SELECT COUNT(*) FROM metadata_save_items"));Intent service=Shadows.shadowOf(a).getNextStartedService();assertEquals(MetadataWriteService.class.getName(),service.getComponent().getClassName());assertEquals(run.id,service.getLongExtra("run",0));
         }
     }
     @Test public void pausedBatchMenuResumesSameRunAndEndingItPreservesPendingChanges()throws Exception{
         Models.MediaItem m=f.media("paused.jpg");f.db.setRating(m.id,4);MetadataWriteBatch batch=new MetadataWriteBatch(f.context);long id=batch.create(null,false).id;batch.finish(id,"PAUSED",null);
         try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
-            MetadataStatusActivity a=host.get();settle();PopupMenu menu=a.menu();assertFalse(menu.getMenu().findItem(0).isEnabled());assertNotNull(menu.getMenu().findItem(1));menu.getMenu().performIdentifierAction(1,0);settle();assertEquals(id,Shadows.shadowOf(a).getNextStartedService().getLongExtra("run",0));
+            MetadataStatusActivity a=host.get();settle();PopupMenu menu=a.menu();assertNull(menu.getMenu().findItem(0));assertNotNull(menu.getMenu().findItem(1));menu.getMenu().performIdentifierAction(1,0);settle();assertEquals(id,Shadows.shadowOf(a).getNextStartedService().getLongExtra("run",0));
             menu=a.menu();menu.getMenu().performIdentifierAction(3,0);AlertDialog confirmation=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();confirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();assertEquals("CANCELLED",batch.get(id).status);assertEquals("PENDING",f.state(m.id));assertNotNull(f.db.getMedia(m.id));
         }
     }
