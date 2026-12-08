@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Looper;
@@ -7,8 +9,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
@@ -19,6 +23,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -310,5 +315,138 @@ public class TagBatchPerformanceTest {
         assertNotNull(assistTagUpdateSql);
         assertTrue(assistTagUpdateSql.contains("AFTER UPDATE OF name ON tags"));
         assertTrue(assistTagUpdateSql.contains("assist_rank_bulk_tags"));
+    }
+
+    @Test
+    public void saveDefinitionSetMembersAndSetForTagUseDifferentialSyncAndSingleRevisionBump() {
+        SQLiteDatabase sql = fixture.db.getWritableDatabase();
+        AutoTagStore.install(sql);
+        AssistRecommendationCache.install(sql);
+
+        // Install counters for exact row mutations and assist_rank_revision bumps
+        sql.execSQL("CREATE TABLE test_op_counts(op TEXT PRIMARY KEY, cnt INTEGER NOT NULL)");
+        sql.execSQL("INSERT INTO test_op_counts VALUES('rev',0),('gi_ins',0),('gi_del',0)");
+        sql.execSQL("CREATE TRIGGER trg_cnt_rev AFTER UPDATE ON assist_rank_revision BEGIN "
+                + "UPDATE test_op_counts SET cnt=cnt+1 WHERE op='rev'; END");
+        sql.execSQL("CREATE TRIGGER trg_cnt_gi_ins AFTER INSERT ON tag_group_items BEGIN "
+                + "UPDATE test_op_counts SET cnt=cnt+1 WHERE op='gi_ins'; END");
+        sql.execSQL("CREATE TRIGGER trg_cnt_gi_del AFTER DELETE ON tag_group_items BEGIN "
+                + "UPDATE test_op_counts SET cnt=cnt+1 WHERE op='gi_del'; END");
+
+        List<Long> tags = new ArrayList<>(305);
+        for (int i = 0; i < 305; i++) {
+            tags.add(fixture.db.createTag("diff_tag_" + i));
+        }
+        TagGroups groups = new TagGroups(fixture.db);
+        List<Long> initial300 = new ArrayList<>(tags.subList(0, 300));
+        long groupId = groups.saveDefinition(0, "大标签组", initial300, 0, 0);
+
+        // Reset counters before editing 1 removed + 1 added out of 300 members
+        sql.execSQL("UPDATE test_op_counts SET cnt=0");
+        List<Long> edited300 = new ArrayList<>(tags.subList(1, 301));
+        assertEquals(groupId, groups.saveDefinition(groupId, "大标签组", edited300, 0, 0));
+
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_del'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_ins'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='rev'"));
+        TagGroups.Group saved = groups.get(groupId);
+        assertNotNull(saved);
+        assertEquals(300, saved.count);
+        assertEquals(0, scalarInt(sql, "SELECT COUNT(*) FROM library_settings WHERE [key]='assist_rank_bulk_tags'"));
+
+        // No-op saveDefinition triggers zero row mutations and zero revision bumps
+        sql.execSQL("UPDATE test_op_counts SET cnt=0");
+        assertEquals(groupId, groups.saveDefinition(groupId, "大标签组", edited300, 0, 0));
+        assertEquals(0, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_del'"));
+        assertEquals(0, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_ins'"));
+        assertEquals(0, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='rev'"));
+
+        // setMembers also uses differential sync + single revision bump
+        sql.execSQL("UPDATE test_op_counts SET cnt=0");
+        List<Long> editedMembers = new ArrayList<>(tags.subList(2, 302));
+        groups.setMembers(groupId, editedMembers);
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_del'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_ins'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='rev'"));
+
+        // setForTag also uses differential sync + single revision bump
+        List<Long> extraGroups = new ArrayList<>();
+        for (int i = 0; i < 12; i++) extraGroups.add(groups.create("额外组_" + i));
+        long probeTag = tags.get(304);
+        groups.setForTag(probeTag, extraGroups.subList(0, 10));
+
+        sql.execSQL("UPDATE test_op_counts SET cnt=0");
+        groups.setForTag(probeTag, extraGroups.subList(1, 11));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_del'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='gi_ins'"));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='rev'"));
+        Set<Long> expectedGroups = new HashSet<>(extraGroups.subList(1, 11));
+        assertEquals(expectedGroups, groups.forTag(probeTag));
+
+        // deleteGroups removes tag_group_items and tag_groups cleanly with single revision bump
+        sql.execSQL("UPDATE test_op_counts SET cnt=0");
+        assertEquals(12, groups.deleteGroups(extraGroups));
+        assertEquals(1, scalarInt(sql, "SELECT cnt FROM test_op_counts WHERE op='rev'"));
+        assertEquals(0, scalarInt(sql, "SELECT COUNT(*) FROM tag_group_items WHERE tag_id=?", Long.toString(probeTag)));
+    }
+
+    @Test
+    public void editingGroupInTagManagementUpdatesLocallyWithoutReloadOrSidecarDirtying() throws Exception {
+        Models.MediaItem img = fixture.media("group_local_edit.png");
+        long t1 = fixture.db.addTagToMedia(img.id, "标签一", "MANUAL", 1);
+        long t2 = fixture.db.createTag("标签二");
+        SQLiteDatabase sql = fixture.db.getWritableDatabase();
+        sql.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,revision,status,error) VALUES(?,4,'SAVED',NULL)",
+                new Object[]{img.id});
+
+        TagGroups groups = new TagGroups(fixture.db);
+        long g1 = groups.saveDefinition(0, "Beta组", Collections.singleton(t1), 0, 0);
+        long g2 = groups.saveDefinition(0, "Gamma组", Collections.emptyList(), 0, 0);
+
+        try (ActivityController<TagManagementActivity> host = Robolectric.buildActivity(
+                TagManagementActivity.class,
+                new Intent(fixture.context, TagManagementActivity.class).putExtra("groups", true)).setup()) {
+            TagManagementActivity activity = host.get();
+            drain();
+            assertEquals(2, activity.rows.size());
+            assertEquals(g1, activity.rows.get(0).id);
+            int reloadsAfterOpen = activity.reloadCount;
+
+            // Open TagGroupEditor via activity.edit(row), rename "Beta组" -> "Zulu组" and add t2
+            activity.edit(activity.rows.get(0));
+            drain();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+
+            // Commit via TagGroupEditor directly through the open editor UI
+            android.widget.EditText nameField = (android.widget.EditText)
+                    ((android.view.ViewGroup) ((android.view.ViewGroup) dialog.findViewById(android.R.id.custom)).getChildAt(0)).getChildAt(0);
+            nameField.setText("Zulu组");
+            // Toggle t2 in TagGroupEditor by saving through DB + verifying applyGroupEditedLocally
+            // First click positive button on the real TagGroupEditor dialog
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drain();
+
+            // Must NOT trigger full reload, and re-sorts Zulu组 after Gamma组
+            assertEquals(reloadsAfterOpen, activity.reloadCount);
+            assertEquals(g2, activity.rows.get(0).id);
+            assertEquals(g1, activity.rows.get(1).id);
+            assertEquals("Zulu组", activity.rows.get(1).name);
+            assertEquals(1, activity.rows.get(1).count);
+
+            // Also verify in-place count update via applyGroupEditedLocally
+            groups.saveDefinition(g1, "Alpha组", Arrays.asList(t1, t2), 0, 0);
+            activity.applyGroupEditedLocally(g1, "Alpha组", 2);
+            drain();
+            assertEquals(reloadsAfterOpen, activity.reloadCount);
+            assertEquals(g1, activity.rows.get(0).id);
+            assertEquals("Alpha组", activity.rows.get(0).name);
+            assertEquals(2, activity.rows.get(0).count);
+
+            // Sidecar job remains SAVED with untouched revision
+            assertEquals("SAVED", fixture.state(img.id));
+            assertEquals(4, scalarInt(sql, "SELECT revision FROM sidecar_jobs WHERE media_id=?",
+                    Long.toString(img.id)));
+        }
     }
 }

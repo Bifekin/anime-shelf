@@ -149,6 +149,11 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     }
 
     static float autoScrollVelocityDpPerSec(float touchY, int heightPx, int edgePx) {
+        return autoScrollVelocityDpPerSec(touchY, heightPx, edgePx, MIN_SPEED_DP_PER_SEC, MAX_SPEED_DP_PER_SEC);
+    }
+
+    static float autoScrollVelocityDpPerSec(float touchY, int heightPx, int edgePx,
+                                            float minSpeedDpPerSec, float maxSpeedDpPerSec) {
         if (heightPx <= 0 || edgePx <= 0) return 0f;
         float depth;
         float sign;
@@ -162,7 +167,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
             return 0f;
         }
         float normalized = Math.max(0f, Math.min(1f, depth / (edgePx * OVER_EDGE_SCALE)));
-        float speed = MIN_SPEED_DP_PER_SEC + (MAX_SPEED_DP_PER_SEC - MIN_SPEED_DP_PER_SEC) * (normalized * normalized);
+        float speed = minSpeedDpPerSec + (maxSpeedDpPerSec - minSpeedDpPerSec) * (normalized * normalized);
         return sign * speed;
     }
 

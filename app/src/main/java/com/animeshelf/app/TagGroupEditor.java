@@ -17,10 +17,15 @@ import java.util.function.LongConsumer;
 final class TagGroupEditor {
     private static final long SEARCH_DEBOUNCE_MS = 60L;
 
+    @FunctionalInterface
+    interface SavedListener {
+        void onSaved(long id, String name, int memberCount);
+    }
+
     final Activity activity;
     final TagGroups store;
     final long id;
-    final LongConsumer saved;
+    final SavedListener saved;
     final Set<Long> selected = new LinkedHashSet<>();
     final List<Models.Tag> tags;
     final TagSearchIndex.Snapshot searchSnapshot;
@@ -50,6 +55,10 @@ final class TagGroupEditor {
     }
 
     static void open(Activity a, long group, LongConsumer saved) {
+        open(a, group, (id, name, memberCount) -> saved.accept(id));
+    }
+
+    static void open(Activity a, long group, SavedListener saved) {
         TaskUi.loadRead(a, "读取标签组", () -> new Data(AppDatabase.get(a), group),
                 data -> new TagGroupEditor(a, group, data, saved).show());
     }
@@ -81,6 +90,10 @@ final class TagGroupEditor {
     }
 
     TagGroupEditor(Activity a, long id, Data data, LongConsumer saved) {
+        this(a, id, data, (groupId, groupName, memberCount) -> saved.accept(groupId));
+    }
+
+    TagGroupEditor(Activity a, long id, Data data, SavedListener saved) {
         activity = a;
         store = new TagGroups(AppDatabase.get(a));
         this.id = id;
@@ -318,10 +331,11 @@ final class TagGroupEditor {
         TaskUi.worker.execute(() -> {
             try {
                 long result = store.saveDefinition(id, value, fixed, r, f);
+                int memberCount = fixed.size();
                 activity.runOnUiThread(() -> {
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
                         dialog.dismiss();
-                        saved.accept(result);
+                        saved.onSaved(result, value, memberCount);
                     }
                 });
             } catch (Exception error) {
