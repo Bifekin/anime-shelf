@@ -67,6 +67,27 @@ final class TagColors {
         return updated;
     }
 
+    static int saveBatch(AppDatabase db, java.util.Collection<Long> ids, int color) {
+        if (ids == null || ids.isEmpty()) return 0;
+        String hexValue = hex(color == 0 ? randomColor() : color);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        sql.beginTransaction();
+        int updated = 0;
+        try (SQLiteStatement stmt = sql.compileStatement("UPDATE tags SET color=? WHERE id=?")) {
+            for (Long id : new java.util.LinkedHashSet<>(ids)) {
+                if (id == null || id <= 0) continue;
+                stmt.bindString(1, hexValue);
+                stmt.bindLong(2, id);
+                updated += stmt.executeUpdateDelete();
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+        if (updated > 0) TagCatalogCache.invalidate();
+        return updated;
+    }
+
     static void migrateGroups(SQLiteDatabase db) {
         db.beginTransaction();
         try {

@@ -104,6 +104,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         progress = findViewById(R.id.progress);
         title = findViewById(R.id.title);
+        MarqueeTitleUi.enable(title);
         counter = findViewById(R.id.counter);
         reviewSelection=savedInstanceState==null?getIntent().getStringExtra(REVIEW_SELECTION)
                 :savedInstanceState.getString(REVIEW_SELECTION,getIntent().getStringExtra(REVIEW_SELECTION));
@@ -284,6 +285,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             return;
         }
         title.setText(media.name);
+        MarqueeTitleUi.reset(title);
         findViewById(R.id.btnDelete).setContentDescription(media.video?"删除视频":"删除图片");
         findViewById(R.id.btnInfo).setContentDescription(media.video?"视频详情":"图片详情");
         findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":"上一张");

@@ -36,6 +36,7 @@ final class TagChipAdapter extends BaseAdapter {
     static final class Row {String header,menuKey;boolean groupSelector,markDraftChanges;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
     final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
     LongConsumer editColor;
+    LongConsumer onLongClick;
     boolean compactFlow;
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
     TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){this(c,action,group,null);}
@@ -69,7 +70,7 @@ final class TagChipAdapter extends BaseAdapter {
             holder.label.setText(row.header);holder.root.setOnClickListener(selectable?v->chooseGroup.accept(v):null);holder.root.setClickable(selectable);holder.root.setContentDescription(selectable?"选择"+row.header:row.header);boolean hasMenu=row.menuKey!=null&&menu!=null;holder.more.setVisibility(hasMenu?View.VISIBLE:View.GONE);holder.more.setContentDescription("group".equals(row.menuKey)?"标签组操作":"current".equals(row.menuKey)?"当前标签视图":"全部标签视图");holder.more.setOnClickListener(hasMenu?v->menu.accept(row.menuKey,v):null);return holder.root;
         }
         Holder holder=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():new Holder();
-        if(holder.root==null){holder.root=new LinearLayout(context);holder.root.setGravity(Gravity.CENTER_VERTICAL);holder.root.setPadding(Ui.dp(context,12),Ui.dp(context,2),Ui.dp(context,6),Ui.dp(context,2));holder.root.setTag(holder);holder.root.setLayoutParams(new AbsListView.LayoutParams(-1,-2));}
+        if(holder.root==null){holder.root=new LinearLayout(context);holder.root.setGravity(Gravity.CENTER_VERTICAL);holder.root.setPadding(Ui.dp(context,10),Ui.dp(context,2),Ui.dp(context,6),Ui.dp(context,2));holder.root.setTag(holder);holder.root.setLayoutParams(new AbsListView.LayoutParams(-1,-2));}
         while(holder.chips.size()<row.chips.size()){
             TextView chip=new TextView(context);chip.setGravity(Gravity.CENTER);chip.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);chip.setClickable(true);chip.setFocusable(true);chip.setOnClickListener(v->clicked.accept((Long)v.getTag()));holder.chips.add(chip);holder.root.addView(chip);
         }
@@ -78,7 +79,9 @@ final class TagChipAdapter extends BaseAdapter {
         // In a complete fixed row, LinearLayout remeasures MATCH_PARENT children to the tallest chip.
         int chipHeight=row.columns>1&&row.chips.size()==row.columns
                 ?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
-        int horizontal=Ui.dp(context,compact?8:10),vertical=Ui.dp(context,compact?4:6);
+        int horizontal=Ui.dp(context,compact?7:10),vertical=Ui.dp(context,compact?4:6);
+        int gapPx=Ui.dp(context,compact?4:6);
+        LongConsumer longAction=onLongClick!=null?onLongClick:editColor;
         for(int i=0;i<holder.chips.size();i++){
             TextView view=holder.chips.get(i);if(i>=row.chips.size()){view.setVisibility(View.GONE);continue;}Chip chip=row.chips.get(i);view.setVisibility(View.VISIBLE);view.setTag(chip.id);view.setTextSize(compact?COMPACT_TEXT_SIZE:14);
             view.setTypeface(TagChipStyle.TYPEFACE);
@@ -86,9 +89,9 @@ final class TagChipAdapter extends BaseAdapter {
             if(view.getPaint().measureText(chip.label)>available)view.setTextSize(compact?12:13);
             view.setPadding(horizontal,vertical,horizontal,vertical);view.setMinHeight(Ui.dp(context,compact?32:36));view.setText(chip.label);view.setGravity(row.columns>0?Gravity.CENTER_VERTICAL|Gravity.START:Gravity.CENTER);view.setContentDescription(chip.description);view.setSelected(chip.state==TagDraft.ALL);
             TagChipStyle.apply(view,chip.state,row.markDraftChanges&&chip.draftOutline);
-            view.setOnLongClickListener(editColor!=null&&chip.id>0?v->{editColor.accept(chip.id);return true;}:null);
-            view.setLongClickable(editColor!=null&&chip.id>0);
-            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(row.widths.get(i),chipHeight);params.rightMargin=Ui.dp(context,6);view.setLayoutParams(params);
+            view.setOnLongClickListener(longAction!=null&&chip.id>0?v->{longAction.accept(chip.id);return true;}:null);
+            view.setLongClickable(longAction!=null&&chip.id>0);
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(row.widths.get(i),chipHeight);params.rightMargin=i<row.chips.size()-1?gapPx:0;view.setLayoutParams(params);
         }return holder.root;
     }
 }

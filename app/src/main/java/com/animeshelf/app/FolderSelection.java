@@ -10,7 +10,7 @@ import java.util.*;
 /** Directory selection is independent of media selection. */
 final class FolderSelection {
  final Activity a;final boolean nested;final View original;final Runnable repaint,refresh;final Set<String> selected=new LinkedHashSet<>();List<Models.FolderNode> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;
- FolderSelection(Activity a,TextView title,Runnable repaint,Runnable refresh,boolean nested){this.a=a;this.nested=nested;original=(View)title.getParent();this.repaint=repaint;this.refresh=refresh;}
+ FolderSelection(Activity a,TextView title,Runnable repaint,Runnable refresh,boolean nested){this.a=a;this.nested=nested;original=TitleCountLayout.toolbarOf(title);this.repaint=repaint;this.refresh=refresh;}
  boolean active(){return bar!=null;}
  void rows(List<Models.FolderNode> list){rows=new ArrayList<>(list);Set<String> known=new HashSet<>();for(Models.FolderNode f:rows)known.add(f.path);selected.retainAll(known);if(!selected.isEmpty()&&!active())show();if(active()){if(selected.isEmpty())cancel();else render();}}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}

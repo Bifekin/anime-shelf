@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 /** Shared controls for actual media results, independent of their category. */
 public final class MediaBrowseUi {
     final TextView title;
+    final View titleSlot;
     final ImageButton button;
     final EditText input;
     private final String subject;
@@ -25,9 +26,9 @@ public final class MediaBrowseUi {
 
     public MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,String subject,
                   String description,Consumer<String> changed) {
-        this.title=title;this.button=button;this.expanded=expanded;
+        this.title=title;this.titleSlot=TitleCountLayout.slotOf(title);this.button=button;this.expanded=expanded;
         this.subject=subject;input=searchInput(a,subject,description,value);
-        LinearLayout row=(LinearLayout)title.getParent();row.addView(input,row.indexOfChild(title)+1,new LinearLayout.LayoutParams(0,Ui.dp(a,40),1));
+        LinearLayout row=(LinearLayout)titleSlot.getParent();row.addView(input,row.indexOfChild(titleSlot)+1,new LinearLayout.LayoutParams(0,Ui.dp(a,40),1));
         input.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}
@@ -75,12 +76,12 @@ public final class MediaBrowseUi {
 
     private void hideKeyboard(){hideSearchKeyboard(input);}
     private void render(){
-        title.setVisibility(expanded&&!selecting?View.GONE:View.VISIBLE);
+        titleSlot.setVisibility(expanded&&!selecting?View.GONE:View.VISIBLE);
         input.setVisibility(expanded&&!selecting?View.VISIBLE:View.GONE);
         button.setVisibility(selecting?View.GONE:View.VISIBLE);
         ToolbarIcons.searchToggle(button,expanded,subject);
     }
-    public void close(){hideKeyboard();title.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
+    public void close(){hideKeyboard();titleSlot.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
 
     static void saveAction(Activity a,boolean visible){
         ImageButton save=a.findViewById(R.id.btnSaveMetadata);

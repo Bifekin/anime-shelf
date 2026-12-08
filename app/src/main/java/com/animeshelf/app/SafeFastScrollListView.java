@@ -7,12 +7,12 @@ import android.view.MotionEvent;
 import android.widget.ListView;
 
 /**
- * ListView that narrows native FastScroller touch interception to the outermost 24dp gutter,
+ * ListView that narrows native FastScroller touch interception to the outermost 8dp gutter,
  * preventing Android's 48dp FastScroller minimum touch target from stealing taps on trailing
  * row buttons or tag chips while keeping native fast-scroll rendering flicker-free.
  */
 public class SafeFastScrollListView extends ListView {
-    public static final int FAST_SCROLL_GUTTER_DP = 24;
+    public static final int FAST_SCROLL_GUTTER_DP = 8;
     static final int NATIVE_FAST_SCROLL_ZONE_DP = 64;
 
     private final int gutterPx;

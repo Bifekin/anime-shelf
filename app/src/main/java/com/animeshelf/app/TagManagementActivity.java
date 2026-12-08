@@ -1,53 +1,774 @@
 package com.animeshelf.app;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.view.*;
-import android.widget.*;
-import java.util.*;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.PopupMenu;
+import android.widget.TextView;
+import java.text.CollationKey;
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /** Shared, recycled management rows for tags and organizational groups. */
 public final class TagManagementActivity extends BaseGalleryActivity {
-    boolean groups;AppDatabase db;ListView list;TextView empty;final List<Row> rows=new ArrayList<>();int generation;
-    static final class Row {long id;String name;int count,color;}
-    public static void open(android.app.Activity a,boolean groups){a.startActivity(new Intent(a,TagManagementActivity.class).putExtra("groups",groups));}
-    @Override protected void onCreate(Bundle state){
-        Ui.prepare(this);super.onCreate(state);groups=getIntent().getBooleanExtra("groups",false);db=AppDatabase.get(this);
-        LinearLayout root=TagUi.column(this);root.setBackgroundColor(getColor(R.color.ink));root.setFitsSystemWindows(true);setContentView(root);Ui.blueChrome(this,root);
-        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setBackgroundColor(getColor(R.color.toolbar));root.addView(top,new LinearLayout.LayoutParams(-1,Ui.dp(this,56)));
-        TextView back=new TextView(this);back.setText("←");back.setTextColor(android.graphics.Color.WHITE);back.setTextSize(24);back.setGravity(Gravity.CENTER);back.setContentDescription("返回");top.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-1));back.setOnClickListener(v->finish());
-        TextView title=new TextView(this);title.setId(R.id.title);title.setText(groups?"标签组管理":"标签管理");title.setTextColor(android.graphics.Color.WHITE);title.setTextSize(18);top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        ImageButton add=ToolbarIcons.button(this,"more","更多操作",()->{PopupMenu menu=new PopupMenu(this,top.getChildAt(2));menu.getMenu().add(groups?"新建标签组":"新建标签").setOnMenuItemClickListener(item->{if(groups)TagGroupUi.newGroup(this,id->changed());else TagUi.input(this,"新建标签","标签名","",name->TaskUi.notice(this,"新建标签",p->{String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("标签名称不能为空");try(android.database.Cursor existing=db.getReadableDatabase().rawQuery("SELECT 1 FROM tags WHERE name=? UNION SELECT 1 FROM tag_aliases WHERE alias=? LIMIT 1",new String[]{clean,clean})){if(existing.moveToFirst())throw new IllegalArgumentException("名称已被标签或别名使用");}if(db.createTag(clean)<=0)throw new IllegalArgumentException("无法创建标签");return "已新建标签";},this::changed));return true;});menu.show();});top.addView(add);
-        FrameLayout area=new FrameLayout(this);root.addView(area,new LinearLayout.LayoutParams(-1,0,1));list=new SafeFastScrollListView(this);list.setId(android.R.id.list);list.setDivider(new android.graphics.drawable.ColorDrawable(getColor(R.color.line)));list.setDividerHeight(Ui.dp(this,1));list.setFastScrollEnabled(true);list.setAdapter(adapter);area.addView(list);
-        empty=Ui.muted(this,groups?"还没有标签组，点右上角菜单新建":"还没有标签，点右上角菜单新建");empty.setGravity(Gravity.CENTER);area.addView(empty,new FrameLayout.LayoutParams(-1,-1));list.setEmptyView(empty);
+    private static final long SEARCH_DEBOUNCE_MS = 60L;
+    private static final String[] SORT_KEYS = {"name", "count", "created"};
+    private static final String[] SORT_LABELS = {"名称", "关联数量", "创建时间"};
+
+    boolean groups;
+    AppDatabase db;
+    ListView list;
+    TextView empty;
+    TextView backBtn;
+    TextView titleView;
+    LinearLayout searchContainer;
+    EditText searchInput;
+    ImageButton clearSearchBtn;
+    ImageButton searchBtn;
+    ImageButton sortBtn;
+    ImageButton moreBtn;
+
+    final List<Row> allRows = new ArrayList<>();
+    final List<Row> rows = new ArrayList<>();
+    final Set<Long> selected = new LinkedHashSet<>();
+    boolean selectionMode;
+    boolean searchExpanded;
+    boolean emptyOnly;
+    String currentQuery = "";
+    int generation;
+    int filterGeneration;
+
+    private TagSearchIndex.Snapshot searchSnapshot;
+    private TagSearchIndex.SearchResult lastSearch;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable debouncedSearch = this::applyFilterAndSort;
+
+    static final class Row {
+        long id;
+        String name;
+        int count;
+        int color;
+        long createdAt;
+        CollationKey sortKey;
     }
-    @Override protected void onResume(){super.onResume();reload();}
-    @Override protected void onFilesChanged(){reload();}
-    void reload(){int token=++generation;TaskUi.interactionWorker.execute(()->{List<Row> data=new ArrayList<>();
-        if(groups){for(TagGroups.Group g:new TagGroups(db).groups()){Row row=new Row();row.id=g.id;row.name=g.name;row.count=g.count;data.add(row);}}
-        else for(Models.Tag t:new TagGroups(db).tags(TagGroups.ALL,"",0)){Row row=new Row();row.id=t.id;row.name=t.name;row.count=t.count;row.color=t.color;data.add(row);}
-        runOnUiThread(()->{if(token!=generation||isFinishing()||isDestroyed())return;rows.clear();rows.addAll(data);adapter.notifyDataSetChanged();});
-    });}
-    void changed(){sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));MetadataQueue.changed(this);reload();}
-    void edit(Row row){
-        if(groups){TagGroupEditor.open(this,row.id,id->changed());return;}
-        TagUi.input(this,"重命名标签","新名称",row.name,name->TaskUi.notice(this,"重命名标签",p->{if(!db.renameTag(row.id,name))throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");return "已重命名标签";},this::changed));
+
+    public static void open(android.app.Activity a, boolean groups) {
+        a.startActivity(new Intent(a, TagManagementActivity.class).putExtra("groups", groups));
     }
-    void remove(Row row){TagUi.confirm(this,groups?"删除标签组":"删除标签",groups?"删除“"+row.name+"”的分组关系，保留标签和图片标注。":"从所有图片和标签组移除“"+row.name+"”，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",()->TaskUi.notice(this,groups?"删除标签组":"删除标签",p->{if(groups)new TagGroups(db).delete(row.id);else db.deleteTag(row.id);return groups?"已删除标签组":"已删除标签";},this::changed));}
-    final BaseAdapter adapter=new BaseAdapter(){
-        public int getCount(){return rows.size();}public Row getItem(int n){return rows.get(n);}public long getItemId(int n){return getItem(n).id;}
-        public View getView(int n,View recycled,ViewGroup parent){Holder h=recycled!=null?(Holder)recycled.getTag():null;
-            if(h==null){h=new Holder();h.row=new LinearLayout(TagManagementActivity.this);h.row.setGravity(Gravity.CENTER_VERTICAL);h.row.setPadding(Ui.dp(TagManagementActivity.this,12),0,Ui.dp(TagManagementActivity.this,SafeFastScrollListView.FAST_SCROLL_GUTTER_DP),0);h.row.setMinimumHeight(Ui.dp(TagManagementActivity.this,64));LinearLayout words=TagUi.column(TagManagementActivity.this);h.row.addView(words,new LinearLayout.LayoutParams(0,-2,1));h.name=Ui.muted(TagManagementActivity.this,"");h.name.setTextSize(16);h.name.setMaxLines(2);h.name.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(h.name);h.count=Ui.muted(TagManagementActivity.this,"");h.count.setPadding(0,Ui.dp(TagManagementActivity.this,3),0,0);words.addView(h.count);h.edit=ToolbarIcons.button(TagManagementActivity.this,"edit","重命名",()->{});h.edit.setImageDrawable(new ToolbarIcons.Icon("edit",getColor(R.color.text)));h.row.addView(h.edit);h.delete=ToolbarIcons.button(TagManagementActivity.this,"close","删除",()->{});h.delete.setImageDrawable(new ToolbarIcons.Icon("close",getColor(R.color.text)));h.row.addView(h.delete);h.row.setTag(h);}
-            if(!groups&&h.color==null){h.color=ToolbarIcons.button(TagManagementActivity.this,"tag","标签颜色",()->{});h.row.addView(h.color,1);}
-            Row row=getItem(n);h.name.setText(row.name);h.name.setTextColor(row.count>0?getColor(R.color.text):getColor(R.color.muted));h.name.setAlpha(row.count>0?1f:.55f);h.count.setText(groups?"组内标签："+row.count:"带标签："+row.count);h.count.setTextColor(getColor(R.color.accent));h.count.setAlpha(row.count>0?1f:.4f);h.edit.setContentDescription((groups?"编辑标签组：":"重命名：")+row.name);h.delete.setContentDescription("删除："+row.name);h.edit.setOnClickListener(v->edit(row));h.delete.setOnClickListener(v->remove(row));h.row.setOnClickListener(v->{if(groups)edit(row);});
-            if(h.color!=null){h.color.setImageDrawable(new ToolbarIcons.Icon("tag",row.color==0?getColor(R.color.text):row.color));h.color.setContentDescription("标签颜色："+row.name);h.color.setOnClickListener(v->TagColors.edit(TagManagementActivity.this,row.id,value->reload()));}
-            if(!groups)h.row.setOnClickListener(v->{
-                LibraryQuery query=new LibraryQuery();query.mode="tag";query.id=row.id;
-                startActivity(new Intent(TagManagementActivity.this,GalleryActivity.class).putExtra("query",query.json()).putExtra("title","# "+row.name));
+
+    @Override
+    protected void onCreate(Bundle state) {
+        Ui.prepare(this);
+        super.onCreate(state);
+        groups = getIntent().getBooleanExtra("groups", false);
+        db = AppDatabase.get(this);
+
+        LinearLayout root = TagUi.column(this);
+        root.setBackgroundColor(getColor(R.color.ink));
+        root.setFitsSystemWindows(true);
+        setContentView(root);
+        Ui.blueChrome(this, root);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(getColor(R.color.toolbar));
+        root.addView(top, new LinearLayout.LayoutParams(-1, Ui.dp(this, 56)));
+
+        backBtn = new TextView(this);
+        backBtn.setId(R.id.btnBack);
+        backBtn.setText("←");
+        backBtn.setTextColor(Color.WHITE);
+        backBtn.setTextSize(24);
+        backBtn.setGravity(Gravity.CENTER);
+        backBtn.setContentDescription("返回");
+        top.addView(backBtn, new LinearLayout.LayoutParams(Ui.dp(this, 48), -1));
+        backBtn.setOnClickListener(v -> onBackPressed());
+
+        titleView = new TextView(this);
+        titleView.setId(R.id.title);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(18);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setOnClickListener(v -> {
+            if (selectionMode) toggleSelectAll();
+        });
+        top.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
+
+        searchContainer = new LinearLayout(this);
+        searchContainer.setOrientation(LinearLayout.HORIZONTAL);
+        searchContainer.setGravity(Gravity.CENTER_VERTICAL);
+        searchContainer.setVisibility(View.GONE);
+        searchInput = MediaBrowseUi.searchInput(this,
+                groups ? "标签组" : "标签或别名",
+                groups ? "搜索标签组名称" : "搜索标签或别名",
+                "");
+        searchInput.setId(R.id.tagEditorSearch);
+        searchContainer.addView(searchInput, new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1));
+        clearSearchBtn = ToolbarIcons.button(this, "close", "清空搜索", () -> searchInput.setText(""));
+        clearSearchBtn.setId(R.id.btnClearTagSearch);
+        clearSearchBtn.setImageDrawable(new ToolbarIcons.Icon("close", Color.WHITE));
+        clearSearchBtn.setVisibility(View.GONE);
+        searchContainer.addView(clearSearchBtn, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48)));
+        top.addView(searchContainer, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String q = s == null ? "" : s.toString().trim();
+                clearSearchBtn.setVisibility(s != null && s.length() > 0 ? View.VISIBLE : View.GONE);
+                uiHandler.removeCallbacks(debouncedSearch);
+                if (q.equals(currentQuery)) return;
+                currentQuery = q;
+                if (q.isEmpty()) {
+                    lastSearch = null;
+                    applyFilterAndSort();
+                } else {
+                    uiHandler.postDelayed(debouncedSearch, SEARCH_DEBOUNCE_MS);
+                }
+            }
+        });
+        searchInput.setOnEditorActionListener((v, action, event) -> {
+            MediaBrowseUi.hideSearchKeyboard(searchInput);
+            searchInput.clearFocus();
+            return true;
+        });
+
+        searchBtn = ToolbarIcons.button(this, "search", groups ? "搜索标签组" : "搜索标签", this::toggleSearch);
+        searchBtn.setId(R.id.btnSearch);
+        top.addView(searchBtn);
+
+        sortBtn = ToolbarIcons.button(this, "sort", "排序", this::showSortMenu);
+        sortBtn.setId(R.id.btnSort);
+        sortBtn.setImageDrawable(new ToolbarIcons.Icon("sort", Color.WHITE));
+        top.addView(sortBtn);
+
+        moreBtn = ToolbarIcons.button(this, "more", "更多操作", this::showMoreMenu);
+        moreBtn.setImageDrawable(new ToolbarIcons.Icon("more", Color.WHITE));
+        top.addView(moreBtn);
+
+        FrameLayout area = new FrameLayout(this);
+        root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+        list = new SafeFastScrollListView(this);
+        list.setId(android.R.id.list);
+        list.setDivider(new ColorDrawable(getColor(R.color.line)));
+        list.setDividerHeight(Ui.dp(this, 1));
+        list.setFastScrollEnabled(true);
+        list.setAdapter(adapter);
+        area.addView(list);
+
+        empty = Ui.muted(this, "");
+        empty.setGravity(Gravity.CENTER);
+        area.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        list.setEmptyView(empty);
+
+        updateToolbarUi();
+        updateEmptyText();
+    }
+
+    String sortCategory() {
+        return groups ? "tagGroupManage" : "tagManage";
+    }
+
+    private String sortField() {
+        SharedPreferences prefs = getSharedPreferences("display", 0);
+        return prefs.getString(sortCategory() + "Sort", "name");
+    }
+
+    private boolean sortAscending() {
+        SharedPreferences prefs = getSharedPreferences("display", 0);
+        return prefs.getBoolean(sortCategory() + "Ascending", true);
+    }
+
+    void toggleSearch() {
+        if (selectionMode) return;
+        searchExpanded = !searchExpanded;
+        if (!searchExpanded) {
+            MediaBrowseUi.hideSearchKeyboard(searchInput);
+            searchInput.clearFocus();
+            if (searchInput.length() > 0) {
+                searchInput.setText("");
+            } else if (!currentQuery.isEmpty()) {
+                currentQuery = "";
+                lastSearch = null;
+                applyFilterAndSort();
+            }
+        }
+        updateToolbarUi();
+        if (searchExpanded) MediaBrowseUi.focusSearch(searchInput);
+    }
+
+    void showSortMenu() {
+        if (selectionMode) return;
+        ToolbarChoices.sort(this, sortBtn, sortCategory(), SORT_KEYS, SORT_LABELS, true, this::applyFilterAndSort);
+    }
+
+    PopupMenu showMoreMenu() {
+        PopupMenu menu = new PopupMenu(this, moreBtn);
+        if (selectionMode) {
+            if (groups) {
+                menu.getMenu().add(0, 20, 0, "批量删除")
+                        .setOnMenuItemClickListener(item -> { batchDeleteGroups(); return true; });
+            } else {
+                menu.getMenu().add(0, 10, 0, "批量删除")
+                        .setOnMenuItemClickListener(item -> { batchDeleteTags(); return true; });
+                menu.getMenu().add(0, 11, 1, "批量加入标签组")
+                        .setOnMenuItemClickListener(item -> { batchAddToGroup(); return true; });
+                menu.getMenu().add(0, 12, 2, "批量改色")
+                        .setOnMenuItemClickListener(item -> { batchEditColor(); return true; });
+                menu.getMenu().add(0, 13, 3, "批量重命名")
+                        .setOnMenuItemClickListener(item -> { batchRenameTags(); return true; });
+            }
+        } else {
+            menu.getMenu().add(0, 1, 0, groups ? "新建标签组" : "新建标签")
+                    .setOnMenuItemClickListener(item -> { createItem(); return true; });
+            if (!groups) {
+                menu.getMenu().add(0, 2, 1, emptyOnly ? "取消筛选为空标签" : "筛选为空的标签")
+                        .setOnMenuItemClickListener(item -> {
+                            emptyOnly = !emptyOnly;
+                            updateToolbarUi();
+                            applyFilterAndSort();
+                            return true;
+                        });
+            }
+        }
+        menu.show();
+        return menu;
+    }
+
+    private void createItem() {
+        if (groups) {
+            TagGroupUi.newGroup(this, id -> changed());
+        } else {
+            TagUi.input(this, "新建标签", "标签名", "", name -> TaskUi.notice(this, "新建标签", p -> {
+                String clean = name == null ? "" : name.trim();
+                if (clean.isEmpty()) throw new IllegalArgumentException("标签名称不能为空");
+                try (android.database.Cursor existing = db.getReadableDatabase().rawQuery(
+                        "SELECT 1 FROM tags WHERE name=? UNION SELECT 1 FROM tag_aliases WHERE alias=? LIMIT 1",
+                        new String[]{clean, clean})) {
+                    if (existing.moveToFirst()) throw new IllegalArgumentException("名称已被标签或别名使用");
+                }
+                if (db.createTag(clean) <= 0) throw new IllegalArgumentException("无法创建标签");
+                return "已新建标签";
+            }, this::changed));
+        }
+    }
+
+    void enterSelectionMode(long firstId) {
+        if (!selectionMode) {
+            selectionMode = true;
+            if (searchExpanded) {
+                MediaBrowseUi.hideSearchKeyboard(searchInput);
+                searchInput.clearFocus();
+            }
+        }
+        selected.add(firstId);
+        updateToolbarUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    void toggleSelection(long id) {
+        if (!selected.remove(id)) {
+            selected.add(id);
+        }
+        if (selected.isEmpty()) {
+            exitSelectionMode();
+            return;
+        }
+        updateToolbarUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    void toggleSelectAll() {
+        if (!selectionMode) return;
+        if (rows.isEmpty() || selected.size() >= rows.size()) {
+            exitSelectionMode();
+            return;
+        }
+        for (int i = 0, n = rows.size(); i < n; i++) {
+            selected.add(rows.get(i).id);
+        }
+        updateToolbarUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    void exitSelectionMode() {
+        if (!selectionMode && selected.isEmpty()) return;
+        selectionMode = false;
+        selected.clear();
+        updateToolbarUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void updateToolbarUi() {
+        if (selectionMode) {
+            backBtn.setText("✕");
+            backBtn.setContentDescription("取消选择");
+            titleView.setText(selected.size() + " / " + rows.size() + " ▾");
+            titleView.setContentDescription("已选 " + selected.size() + " 项，共 " + rows.size() + " 项；点击全选或取消全选");
+            titleView.setVisibility(View.VISIBLE);
+            searchContainer.setVisibility(View.GONE);
+            searchBtn.setVisibility(View.GONE);
+            sortBtn.setVisibility(View.GONE);
+        } else {
+            backBtn.setText("←");
+            backBtn.setContentDescription("返回");
+            String label = groups ? "标签组管理" : (emptyOnly ? "标签管理 · 空标签" : "标签管理");
+            titleView.setText(label);
+            titleView.setContentDescription(null);
+            titleView.setVisibility(searchExpanded ? View.GONE : View.VISIBLE);
+            searchContainer.setVisibility(searchExpanded ? View.VISIBLE : View.GONE);
+            searchBtn.setVisibility(View.VISIBLE);
+            ToolbarIcons.searchToggle(searchBtn, searchExpanded, groups ? "标签组" : "标签");
+            sortBtn.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void updateEmptyText() {
+        if (!currentQuery.isEmpty()) {
+            empty.setText(groups ? "没有匹配的标签组" : "没有匹配的标签");
+        } else if (!groups && emptyOnly) {
+            empty.setText("没有为空的标签");
+        } else {
+            empty.setText(groups ? "还没有标签组，点右上角菜单新建" : "还没有标签，点右上角菜单新建");
+        }
+    }
+
+    private List<Row> selectedRowsInVisibleOrder() {
+        List<Row> out = new ArrayList<>(selected.size());
+        for (int i = 0, n = rows.size(); i < n; i++) {
+            Row r = rows.get(i);
+            if (selected.contains(r.id)) out.add(r);
+        }
+        return out;
+    }
+
+    private void batchDeleteTags() {
+        List<Long> ids = new ArrayList<>(selected);
+        if (ids.isEmpty()) return;
+        TagUi.confirm(this, "批量删除标签",
+                "删除选中的 " + ids.size() + " 个标签？会从所有图片和标签组移除，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",
+                () -> TaskUi.notice(this, "批量删除标签", p -> {
+                    int count = new TagGroups(db).deleteTags(ids);
+                    return "已删除 " + count + " 个标签";
+                }, () -> {
+                    exitSelectionMode();
+                    changed();
+                }));
+    }
+
+    private void batchDeleteGroups() {
+        List<Long> ids = new ArrayList<>(selected);
+        if (ids.isEmpty()) return;
+        TagUi.confirm(this, "批量删除标签组",
+                "删除选中的 " + ids.size() + " 个标签组？仅删除分组关系，保留标签和图片标注。",
+                () -> TaskUi.notice(this, "批量删除标签组", p -> {
+                    int count = new TagGroups(db).deleteGroups(ids);
+                    return "已删除 " + count + " 个标签组";
+                }, () -> {
+                    exitSelectionMode();
+                    changed();
+                }));
+    }
+
+    private void batchAddToGroup() {
+        List<Long> ids = new ArrayList<>(selected);
+        if (ids.isEmpty()) return;
+        TagGroupUi.batchMembership(this, ids, true, () -> {
+            exitSelectionMode();
+            changed();
+        });
+    }
+
+    private void batchEditColor() {
+        List<Long> ids = new ArrayList<>(selected);
+        if (ids.isEmpty()) return;
+        int initial = 0;
+        for (Row r : selectedRowsInVisibleOrder()) {
+            if (r.color != 0) {
+                initial = r.color;
+                break;
+            }
+        }
+        TagColors.choose(this, "已选 " + ids.size() + " 个标签", initial,
+                value -> TaskUi.notice(this, "批量修改标签颜色", p -> {
+                    int count = TagColors.saveBatch(db, ids, value);
+                    return "已更新 " + count + " 个标签颜色";
+                }, () -> {
+                    exitSelectionMode();
+                    changed();
+                }));
+    }
+
+    private void batchRenameTags() {
+        List<Row> chosen = selectedRowsInVisibleOrder();
+        if (chosen.isEmpty()) return;
+        List<TagBatchRenameDialog.Target> targets = new ArrayList<>(chosen.size());
+        for (Row r : chosen) targets.add(new TagBatchRenameDialog.Target(r.id, r.name));
+        TagBatchRenameDialog.open(this, db, targets, () -> {
+            exitSelectionMode();
+            changed();
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        reload();
+    }
+
+    @Override
+    protected void onFilesChanged() {
+        reload();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (selectionMode) {
+            exitSelectionMode();
+            return;
+        }
+        if (searchExpanded) {
+            toggleSearch();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    void reload() {
+        int token = ++generation;
+        TaskUi.interactionWorker.execute(() -> {
+            List<Row> data = new ArrayList<>();
+            Collator collator = Collator.getInstance(Locale.CHINA);
+            TagSearchIndex.Snapshot snap = null;
+            if (groups) {
+                for (TagGroups.Group g : new TagGroups(db).groups()) {
+                    Row row = new Row();
+                    row.id = g.id;
+                    row.name = g.name;
+                    row.count = g.count;
+                    row.createdAt = g.id;
+                    row.sortKey = collator.getCollationKey(g.name == null ? "" : g.name);
+                    data.add(row);
+                }
+            } else {
+                snap = TagSearchIndex.snapshot(db.getReadableDatabase());
+                for (Models.Tag t : new TagGroups(db).tags(TagGroups.ALL, "", 0)) {
+                    Row row = new Row();
+                    row.id = t.id;
+                    row.name = t.name;
+                    row.count = t.count;
+                    row.color = t.color;
+                    row.createdAt = t.createdAt;
+                    row.sortKey = collator.getCollationKey(t.name == null ? "" : t.name);
+                    data.add(row);
+                }
+            }
+            final TagSearchIndex.Snapshot loadedSnap = snap;
+            runOnUiThread(() -> {
+                if (token != generation || isFinishing() || isDestroyed()) return;
+                allRows.clear();
+                allRows.addAll(data);
+                searchSnapshot = loadedSnap;
+                lastSearch = null;
+                applyFilterAndSort();
+            });
+        });
+    }
+
+    void applyFilterAndSort() {
+        uiHandler.removeCallbacks(debouncedSearch);
+        final int token = ++filterGeneration;
+        final String query = currentQuery;
+        final boolean onlyEmpty = !groups && emptyOnly;
+        final String sort = sortField();
+        final boolean ascending = sortAscending();
+        final List<Row> source = new ArrayList<>(allRows);
+        final TagSearchIndex.Snapshot snap = searchSnapshot;
+        final TagSearchIndex.SearchResult prev = lastSearch;
+
+        if (!groups && !query.isEmpty() && snap != null) {
+            TaskUi.interactionWorker.execute(() -> {
+                if (token != filterGeneration) return;
+                TagSearchIndex.SearchResult res = TagSearchIndex.search(snap, query, prev);
+                List<Row> exact = new ArrayList<>();
+                List<Row> prefix = new ArrayList<>();
+                List<Row> contains = new ArrayList<>();
+                for (int i = 0, n = source.size(); i < n; i++) {
+                    Row r = source.get(i);
+                    if (onlyEmpty && r.count != 0) continue;
+                    int rank = res.rankOf(r.id);
+                    if (rank < 0) continue;
+                    if (rank == TagSearchIndex.RANK_EXACT) exact.add(r);
+                    else if (rank == TagSearchIndex.RANK_PREFIX) prefix.add(r);
+                    else contains.add(r);
+                }
+                Comparator<Row> cmp = rowComparator(sort, ascending);
+                exact.sort(cmp);
+                prefix.sort(cmp);
+                contains.sort(cmp);
+                List<Row> out = new ArrayList<>(exact.size() + prefix.size() + contains.size());
+                out.addAll(exact);
+                out.addAll(prefix);
+                out.addAll(contains);
+                runOnUiThread(() -> {
+                    if (token != filterGeneration || isFinishing() || isDestroyed()) return;
+                    lastSearch = res;
+                    commitVisibleRows(out);
+                });
+            });
+            return;
+        }
+
+        List<Row> out = new ArrayList<>(source.size());
+        String needle = query.toLowerCase(Locale.ROOT);
+        for (int i = 0, n = source.size(); i < n; i++) {
+            Row r = source.get(i);
+            if (onlyEmpty && r.count != 0) continue;
+            if (!needle.isEmpty() && (r.name == null || !r.name.toLowerCase(Locale.ROOT).contains(needle))) continue;
+            out.add(r);
+        }
+        out.sort(rowComparator(sort, ascending));
+        commitVisibleRows(out);
+    }
+
+    private void commitVisibleRows(List<Row> next) {
+        rows.clear();
+        rows.addAll(next);
+        if (selectionMode) {
+            Set<Long> visibleIds = new HashSet<>(rows.size() * 2);
+            for (int i = 0, n = rows.size(); i < n; i++) visibleIds.add(rows.get(i).id);
+            selected.retainAll(visibleIds);
+            if (selected.isEmpty()) {
+                selectionMode = false;
+            }
+        }
+        updateToolbarUi();
+        updateEmptyText();
+        adapter.notifyDataSetChanged();
+    }
+
+    static Comparator<Row> rowComparator(String sort, boolean ascending) {
+        return (a, b) -> {
+            int cmp = 0;
+            if ("count".equals(sort)) {
+                cmp = Integer.compare(a.count, b.count);
+            } else if ("created".equals(sort)) {
+                cmp = Long.compare(a.createdAt, b.createdAt);
+                if (cmp == 0) cmp = Long.compare(a.id, b.id);
+            }
+            if (cmp == 0) {
+                if (a.sortKey != null && b.sortKey != null) {
+                    cmp = a.sortKey.compareTo(b.sortKey);
+                } else {
+                    String an = a.name == null ? "" : a.name;
+                    String bn = b.name == null ? "" : b.name;
+                    cmp = an.compareToIgnoreCase(bn);
+                }
+            }
+            if (cmp == 0) cmp = Long.compare(a.id, b.id);
+            return ascending ? cmp : -cmp;
+        };
+    }
+
+    void changed() {
+        sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
+        MetadataQueue.changed(this);
+        reload();
+    }
+
+    void edit(Row row) {
+        if (groups) {
+            TagGroupEditor.open(this, row.id, id -> changed());
+            return;
+        }
+        TagUi.input(this, "重命名标签", "新名称", row.name, name -> TaskUi.notice(this, "重命名标签", p -> {
+            if (!db.renameTag(row.id, name)) throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");
+            return "已重命名标签";
+        }, this::changed));
+    }
+
+    void remove(Row row) {
+        TagUi.confirm(this, groups ? "删除标签组" : "删除标签",
+                groups ? "删除“" + row.name + "”的分组关系，保留标签和图片标注。"
+                        : "从所有图片和标签组移除“" + row.name + "”，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",
+                () -> TaskUi.notice(this, groups ? "删除标签组" : "删除标签", p -> {
+                    if (groups) new TagGroups(db).delete(row.id);
+                    else db.deleteTag(row.id);
+                    return groups ? "已删除标签组" : "已删除标签";
+                }, this::changed));
+    }
+
+    final BaseAdapter adapter = new BaseAdapter() {
+        @Override public int getCount() { return rows.size(); }
+        @Override public Row getItem(int n) { return rows.get(n); }
+        @Override public long getItemId(int n) { return getItem(n).id; }
+
+        @Override
+        public View getView(int n, View recycled, ViewGroup parent) {
+            Holder h = recycled != null ? (Holder) recycled.getTag() : null;
+            if (h == null) {
+                h = new Holder();
+                h.row = new LinearLayout(TagManagementActivity.this);
+                h.row.setGravity(Gravity.CENTER_VERTICAL);
+                h.row.setPadding(Ui.dp(TagManagementActivity.this, 12), 0, Ui.dp(TagManagementActivity.this, 4), 0);
+                h.row.setMinimumHeight(Ui.dp(TagManagementActivity.this, 64));
+                LinearLayout words = TagUi.column(TagManagementActivity.this);
+                h.row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+                h.name = Ui.muted(TagManagementActivity.this, "");
+                h.name.setTextSize(16);
+                h.name.setMaxLines(2);
+                h.name.setEllipsize(TextUtils.TruncateAt.END);
+                words.addView(h.name);
+                h.count = Ui.muted(TagManagementActivity.this, "");
+                h.count.setPadding(0, Ui.dp(TagManagementActivity.this, 3), 0, 0);
+                words.addView(h.count);
+                h.edit = ToolbarIcons.button(TagManagementActivity.this, "edit", "重命名", () -> {});
+                h.edit.setImageDrawable(new ToolbarIcons.Icon("edit", getColor(R.color.text)));
+                h.row.addView(h.edit);
+                h.delete = ToolbarIcons.button(TagManagementActivity.this, "close", "删除", () -> {});
+                h.delete.setImageDrawable(new ToolbarIcons.Icon("close", getColor(R.color.text)));
+                h.row.addView(h.delete);
+                h.row.setTag(h);
+            }
+            if (!groups && h.color == null) {
+                h.color = ToolbarIcons.button(TagManagementActivity.this, "tag", "标签颜色", () -> {});
+                h.row.addView(h.color, 1);
+            }
+            Row row = getItem(n);
+            boolean isSelected = selectionMode && selected.contains(row.id);
+
+            h.name.setText(row.name);
+            h.count.setText(groups ? "组内标签：" + row.count : "带标签：" + row.count);
+            h.count.setTextColor(getColor(R.color.accent));
+
+            if (isSelected) {
+                int accent = getColor(R.color.accent);
+                h.row.setBackground(new SelectedRowDrawable(accent, Ui.dp(TagManagementActivity.this, 4)));
+                h.row.setActivated(true);
+                h.name.setTextColor(getColor(R.color.text));
+                h.name.setAlpha(1f);
+                h.name.setTypeface(null, Typeface.BOLD);
+                h.count.setAlpha(1f);
+            } else {
+                h.row.setBackground(null);
+                h.row.setActivated(false);
+                h.name.setTextColor(row.count > 0 ? getColor(R.color.text) : getColor(R.color.muted));
+                h.name.setAlpha(row.count > 0 ? 1f : .55f);
+                h.name.setTypeface(null, Typeface.NORMAL);
+                h.count.setAlpha(row.count > 0 ? 1f : .4f);
+            }
+
+            int trailingVis = selectionMode ? View.GONE : View.VISIBLE;
+            h.edit.setVisibility(trailingVis);
+            h.delete.setVisibility(trailingVis);
+            if (h.color != null) h.color.setVisibility(trailingVis);
+
+            h.edit.setContentDescription((groups ? "编辑标签组：" : "重命名：") + row.name);
+            h.delete.setContentDescription("删除：" + row.name);
+            h.edit.setOnClickListener(v -> edit(row));
+            h.delete.setOnClickListener(v -> remove(row));
+            if (h.color != null) {
+                h.color.setImageDrawable(new ToolbarIcons.Icon("tag", row.color == 0 ? getColor(R.color.text) : row.color));
+                h.color.setContentDescription("标签颜色：" + row.name);
+                h.color.setOnClickListener(v -> TagColors.edit(TagManagementActivity.this, row.id, value -> reload()));
+            }
+
+            h.row.setOnLongClickListener(v -> {
+                Haptics.perform(v, HapticFeedbackConstants.LONG_PRESS);
+                if (selectionMode) toggleSelection(row.id);
+                else enterSelectionMode(row.id);
+                return true;
+            });
+            h.row.setOnClickListener(v -> {
+                if (selectionMode) {
+                    toggleSelection(row.id);
+                    return;
+                }
+                if (groups) {
+                    edit(row);
+                } else {
+                    LibraryQuery query = new LibraryQuery();
+                    query.mode = "tag";
+                    query.id = row.id;
+                    startActivity(new Intent(TagManagementActivity.this, GalleryActivity.class)
+                            .putExtra("query", query.json())
+                            .putExtra("title", "# " + row.name));
+                }
             });
             return h.row;
         }
     };
-    static final class Holder {LinearLayout row;TextView name,count;ImageButton edit,delete,color;}
-    @Override protected void onDestroy(){generation++;super.onDestroy();}
+
+    static final class SelectedRowDrawable extends Drawable {
+        final int accentColor;
+        final int fillColor;
+        final int barWidthPx;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        SelectedRowDrawable(int accentColor, int barWidthPx) {
+            this.accentColor = accentColor;
+            this.fillColor = Color.argb(51, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor));
+            this.barWidthPx = barWidthPx;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(fillColor);
+            canvas.drawRect(b, paint);
+            paint.setColor(accentColor);
+            canvas.drawRect(b.left, b.top, b.left + barWidthPx, b.bottom, paint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    static final class Holder {
+        LinearLayout row;
+        TextView name, count;
+        ImageButton edit, delete, color;
+    }
+
+    @Override
+    protected void onDestroy() {
+        generation++;
+        filterGeneration++;
+        uiHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
 }

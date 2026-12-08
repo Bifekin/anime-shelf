@@ -11,7 +11,7 @@ import java.util.*;
 /** Album selection is separate from photo selection and never changes media files. */
 final class AlbumSelection {
  final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;
- AlbumSelection(Activity a,View title,Runnable repaint,Runnable refresh){this.a=a;original=(View)title.getParent();this.repaint=repaint;this.refresh=refresh;}
+ AlbumSelection(Activity a,View title,Runnable repaint,Runnable refresh){this.a=a;original=TitleCountLayout.toolbarOf(title);this.repaint=repaint;this.refresh=refresh;}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}
  boolean active(){return bar!=null;}
  long[] ids(){long[] ids=new long[selected.size()];int n=0;for(long id:selected)ids[n++]=id;return ids;}

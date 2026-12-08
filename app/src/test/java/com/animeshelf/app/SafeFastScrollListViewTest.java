@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.content.Context;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -38,7 +37,8 @@ public class SafeFastScrollListViewTest {
     }
 
     @Test
-    public void trailingButtonLeftOf24dpGutterReceivesClicksWhileGutterAllowsFastScroll() {
+    public void trailingButtonLeftOf8dpGutterReceivesClicksWhile8dpGutterAllowsFastScroll() {
+        assertEquals(8, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP);
         try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = host.get();
             AtomicInteger deleteClicks = new AtomicInteger(0);
@@ -62,8 +62,7 @@ public class SafeFastScrollListViewTest {
                 @Override public View getView(int position, View convertView, ViewGroup parent) {
                     LinearLayout row = new LinearLayout(activity);
                     row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(Ui.dp(activity, 12), 0,
-                            Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), 0);
+                    row.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 4), 0);
                     row.setMinimumHeight(Ui.dp(activity, 64));
                     View spacer = new View(activity);
                     row.addView(spacer, new LinearLayout.LayoutParams(0, Ui.dp(activity, 64), 1));
@@ -86,12 +85,12 @@ public class SafeFastScrollListViewTest {
 
             View deleteBtn = list.findViewWithTag("delete_btn");
             assertNotNull(deleteBtn);
-            // At mdpi (1dp == 1px), row has 24px right padding and delete button is 48px wide -> [288, 336]
-            assertEquals(360 - 24, deleteBtn.getRight());
-            assertEquals(360 - 24 - 48, deleteBtn.getLeft());
+            // At mdpi (1dp == 1px), row has 4px right padding and delete button is 48px wide -> [308, 356]
+            assertEquals(360 - 4, deleteBtn.getRight());
+            assertEquals(360 - 4 - 48, deleteBtn.getLeft());
 
-            // 1. Tap at x = 332px (within Android's 48dp [312, 360] zone, but left of 24dp [336, 360] gutter)
-            float buttonRightInside = deleteBtn.getRight() - 4f; // 332px
+            // 1. Tap at x = 350px (inside Android's 48dp zone AND inside old 24dp zone, but left of 8dp [352, 360] gutter)
+            float buttonRightInside = 350f;
             float buttonCenterY = (deleteBtn.getTop() + deleteBtn.getBottom()) / 2f;
             assertFalse(list.isInFastScrollGutter(buttonRightInside));
             assertTrue(buttonRightInside >= 360 - 48);
@@ -112,8 +111,8 @@ public class SafeFastScrollListViewTest {
             assertEquals(1, deleteClicks.get());
             assertFalse(fastScrollIntercepted.get());
 
-            // 2. Touch inside the rightmost 24dp gutter [336, 360] hands off to native FastScroller
-            float gutterX = 360 - 8f; // 352px
+            // 2. Touch inside the rightmost 8dp gutter [352, 360] hands off to native FastScroller
+            float gutterX = 356f;
             assertTrue(list.isInFastScrollGutter(gutterX));
             MotionEvent downGutter = MotionEvent.obtain(now + 100, now + 100, MotionEvent.ACTION_DOWN, gutterX, buttonCenterY, 0);
             MotionEvent upGutter = MotionEvent.obtain(now + 100, now + 140, MotionEvent.ACTION_UP, gutterX, buttonCenterY, 0);
@@ -134,7 +133,7 @@ public class SafeFastScrollListViewTest {
     }
 
     @Test
-    public void tagScreensAdoptSafeFastScrollListViewWith24dpRightGutter() throws Exception {
+    public void tagScreensRelease24dpBlankGutterAndKeepSafeFastScroll() throws Exception {
         fixture.db.createTag("测试标签");
         Models.MediaItem item = fixture.media("sample.jpg");
 
@@ -146,7 +145,7 @@ public class SafeFastScrollListViewTest {
             assertTrue(activity.list instanceof SafeFastScrollListView);
             assertTrue(((SafeFastScrollListView) activity.list).isFastScrollActive());
             View row = activity.adapter.getView(0, null, activity.list);
-            assertEquals(Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), row.getPaddingRight());
+            assertEquals(Ui.dp(activity, 4), row.getPaddingRight());
         }
 
         String token = SelectionStore.save(fixture.context, Collections.singletonList(item.id));
@@ -157,7 +156,7 @@ public class SafeFastScrollListViewTest {
             TaskUi.interactionWorker.submit(() -> {}).get(10, TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(activity.list instanceof SafeFastScrollListView);
-            assertEquals(Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), activity.list.getPaddingRight());
+            assertEquals(0, activity.list.getPaddingRight());
         }
 
         try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
@@ -165,7 +164,7 @@ public class SafeFastScrollListViewTest {
             TagGroupEditor.Data data = new TagGroupEditor.Data(fixture.db, 0);
             TagGroupEditor editor = new TagGroupEditor(activity, 0, data, id -> {});
             assertTrue(editor.list instanceof SafeFastScrollListView);
-            assertEquals(Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), editor.list.getPaddingRight());
+            assertEquals(0, editor.list.getPaddingRight());
             Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
