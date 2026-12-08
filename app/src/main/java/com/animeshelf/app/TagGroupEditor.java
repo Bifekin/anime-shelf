@@ -121,7 +121,7 @@ final class TagGroupEditor {
         count.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 4));
         body.addView(count);
 
-        list = new ListView(a) {
+        list = new SafeFastScrollListView(a) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
                 int heightDp = getResources().getConfiguration().screenHeightDp;
@@ -133,6 +133,9 @@ final class TagGroupEditor {
             }
         };
         list.setDivider(null);
+        list.setPadding(0, 0, Ui.dp(a, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), 0);
+        list.setClipToPadding(false);
+        list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
         list.setFastScrollEnabled(true);
         adapter = new TagChipAdapter(a, this::toggleChip);
         list.setAdapter(adapter);
@@ -250,11 +253,12 @@ final class TagGroupEditor {
         p.setTypeface(TagChipStyle.TYPEFACE);
         p.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE * activity.getResources().getDisplayMetrics().scaledDensity);
         lastMeasuredWidth = list.getWidth();
+        int gutter = Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP);
         int width = Math.max(Ui.dp(activity, 100),
                 lastMeasuredWidth > 0
-                        ? lastMeasuredWidth - Ui.dp(activity, 18)
-                        : Math.min(activity.getResources().getDisplayMetrics().widthPixels - Ui.dp(activity, 96),
-                                Ui.dp(activity, 456)));
+                        ? lastMeasuredWidth - gutter - Ui.dp(activity, 18)
+                        : Math.min(activity.getResources().getDisplayMetrics().widthPixels - Ui.dp(activity, 96) - gutter,
+                                Ui.dp(activity, 456) - gutter));
         String headerTitle = currentQuery.isEmpty() ? "全部标签" : "匹配标签（" + visible.size() + "）";
         TagChipAdapter.section(rows, headerTitle, chips, width, p, Ui.dp(activity, 16), Ui.dp(activity, 6));
 

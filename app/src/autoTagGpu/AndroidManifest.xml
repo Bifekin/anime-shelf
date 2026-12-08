@@ -4,6 +4,7 @@
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity android:name=".ModelTasksActivity" android:exported="false" />
+        <activity android:name=".ModelManagementActivity" android:exported="false" />
         <activity android:name=".AutoTagActivity" android:exported="false" />
         <activity android:name=".AssistActivity" android:exported="false" />
         <activity android:name=".AssistMappingActivity" android:exported="false" />

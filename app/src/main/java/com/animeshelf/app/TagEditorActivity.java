@@ -64,7 +64,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                     .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
         });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
-        list=new ListView(this);list.setDivider(null);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.editColor=this::editColor;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
+        list=new SafeFastScrollListView(this);list.setDivider(null);list.setPadding(0,0,Ui.dp(this,SafeFastScrollListView.FAST_SCROLL_GUTTER_DP),0);list.setClipToPadding(false);list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.editColor=this::editColor;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSearchUi();if(draft==null||saving||!alive())return;if(draft.tags.size()<=ASYNC_SEARCH_THRESHOLD){rebuild();list.setSelection(0);}else scheduleSearchRebuild();}});
         list.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{if(r-l!=oldR-oldL)rebuild();});load();
     }
@@ -76,7 +76,10 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         return paint;
     }
     private int currentListWidth(){
-        return Math.max(1,(list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels)-Ui.dp(this,18));
+        int base=list.getWidth()>0?list.getWidth():getResources().getDisplayMetrics().widthPixels;
+        int gutter=list.getPaddingLeft()+list.getPaddingRight();
+        if(gutter<=0)gutter=Ui.dp(this,SafeFastScrollListView.FAST_SCROLL_GUTTER_DP);
+        return Math.max(1,base-gutter-Ui.dp(this,18));
     }
     private ExecutorService searchExecutor(){
         if(searchWorker==null){

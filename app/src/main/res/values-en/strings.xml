@@ -98,6 +98,9 @@
     <string name="settings_title">Settings</string>
     <string name="settings_section_library">Library &amp; Files</string>
     <string name="settings_section_organize">Organization</string>
+    <string name="settings_section_ai">AI &amp; Models</string>
+    <string name="settings_model_management">Model Management</string>
+    <string name="settings_model_management_hint">Download, import, switch default, and remove local AI models</string>
     <string name="settings_section_backup">Library Backup</string>
     <string name="settings_section_display">Display &amp; Storage</string>
     <string name="settings_section_help">Help &amp; Diagnostics</string>

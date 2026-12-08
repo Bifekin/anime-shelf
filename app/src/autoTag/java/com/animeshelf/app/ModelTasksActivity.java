@@ -52,7 +52,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private void clearCompleted(){
         TaskUi.notice(this,"清理任务记录",p->{
             int count=store.deleteCompleted(this);
-            if(count>0)AutoTagScanService.changed(this);
+            if(count>0)AutoTagScanService.changed(this,"tasks");
             return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
         },()->{generation++;loading=false;go(selected,0);});
     }
@@ -267,7 +267,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             try{
                 boolean deleted=store.delete(task,liveToken(task));
                 if(deleted)SelectionStore.releaseUnusedModelTask(this,store::usesSelection,selection(task));
-                if(deleted)AutoTagScanService.changed(this);
+                if(deleted)AutoTagScanService.changed(this,"tasks");
                 runOnUiThread(()->{if(!resumed)return;if(deleted)go(0,0);else Ui.toast(this,"任务状态已变化，请刷新后重试");});
             }catch(Exception e){runOnUiThread(()->{if(resumed)Ui.toast(this,SidecarManager.message(e));});}
         }));
