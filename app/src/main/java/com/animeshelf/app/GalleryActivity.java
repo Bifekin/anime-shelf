@@ -77,6 +77,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         backBtn.setOnClickListener(v -> onBackPressed());
         TextView title = findViewById(R.id.title);
         if (titleText != null) title.setText(titleText);
+        MarqueeTitleUi.enable(title);
 
         grid = findViewById(R.id.grid);
         originalMediaId = getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0);
@@ -125,8 +126,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         });
 
         selectionBar.removeAllViews();selectionBar.setPadding(0,0,0,0);selectionBar.setBackground(null);selectionBar.addView(SelectionUi.bar(this,()->adapter.getSelectedList(),()->pager.query,this::load),new LinearLayout.LayoutParams(-2,-2));
-        selectionTop=SelectionUi.top(this,()->adapter.getSelectedList(),()->pager.query,"trash".equals(filter));((ViewGroup)title.getParent()).addView(selectionTop);
-        title.setOnClickListener(v->{if(adapter.isSelectionMode()&&pager!=null)pager.toggleAll();});
+        selectionTop=SelectionUi.top(this,()->adapter.getSelectedList(),()->pager.query,"trash".equals(filter));((ViewGroup)TitleCountLayout.toolbarOf(title)).addView(selectionTop);
+        View.OnClickListener toggleAll=v->{if(adapter.isSelectionMode()&&pager!=null)pager.toggleAll();};
+        title.setOnClickListener(toggleAll);
+        View titleContainer=findViewById(R.id.titleContainer);
+        if(titleContainer!=null)titleContainer.setOnClickListener(toggleAll);
         nestedFolder="folder".equals(mode)&&getIntent().getBooleanExtra(NESTED_FOLDER,
                 getIntent().getBooleanExtra("disableCategoryCover",false));
         if(nestedFolder){breadcrumb=new FolderBreadcrumb(this,this::navigateFolder);if(savedInstanceState!=null){java.util.ArrayList<String> trail=savedInstanceState.getStringArrayList("folderTrail");if(trail!=null)breadcrumb.trail.addAll(trail);}LinearLayout root=(LinearLayout)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);root.addView(breadcrumb,root.getChildCount());breadcrumb.show(folderPath);}
@@ -545,7 +549,24 @@ public class GalleryActivity extends BaseGalleryActivity {
         }
         selectBtn.setContentDescription(mode?"取消选择":"更多操作");
         SlideChrome.vertical(selectionBar,mode&&!"trash".equals(filter),1);
-        TextView heading=findViewById(R.id.title);if(mode)SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);else{heading.setText((titleText==null?"照片":titleText)+" ("+(pager==null?0:pager.total)+")");heading.setContentDescription(null);}
+        TextView heading=findViewById(R.id.title);
+        TextView titleCount=findViewById(R.id.titleCount);
+        if(mode){
+            if(titleCount!=null)titleCount.setVisibility(View.GONE);
+            MarqueeTitleUi.disable(heading);
+            SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);
+        }else{
+            String name=titleText==null?"照片":titleText;
+            boolean changed=!name.contentEquals(heading.getText());
+            if(changed)heading.setText(name);
+            if(changed||heading.getEllipsize()!=android.text.TextUtils.TruncateAt.MARQUEE)MarqueeTitleUi.reset(heading);
+            else MarqueeTitleUi.enable(heading);
+            heading.setContentDescription(null);
+            if(titleCount!=null){
+                titleCount.setText(" ("+(pager==null?0:pager.total)+")");
+                titleCount.setVisibility(View.VISIBLE);
+            }
+        }
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.enabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);

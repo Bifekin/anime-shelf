@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.app.*;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Paint;
 import android.os.Handler;
@@ -89,7 +90,7 @@ final class TagGroupEditor {
         selected.addAll(data.selected);
 
         LinearLayout body = TagUi.column(a);
-        body.setPadding(Ui.dp(a, 16), Ui.dp(a, 4), Ui.dp(a, 16), Ui.dp(a, 4));
+        body.setPadding(Ui.dp(a, 12), Ui.dp(a, 4), Ui.dp(a, 12), Ui.dp(a, 4));
         name = TagUi.field(a, "组名称");
         name.setText(data.group == null ? "" : data.group.name);
         body.addView(name);
@@ -133,11 +134,12 @@ final class TagGroupEditor {
             }
         };
         list.setDivider(null);
-        list.setPadding(0, 0, Ui.dp(a, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP), 0);
+        list.setPadding(0, 0, 0, 0);
         list.setClipToPadding(false);
         list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
         list.setFastScrollEnabled(true);
         adapter = new TagChipAdapter(a, this::toggleChip);
+        adapter.onLongClick = this::openTagGallery;
         list.setAdapter(adapter);
         adapter.compactFlow = true;
         body.addView(list, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -253,14 +255,13 @@ final class TagGroupEditor {
         p.setTypeface(TagChipStyle.TYPEFACE);
         p.setTextSize(TagChipAdapter.COMPACT_TEXT_SIZE * activity.getResources().getDisplayMetrics().scaledDensity);
         lastMeasuredWidth = list.getWidth();
-        int gutter = Ui.dp(activity, SafeFastScrollListView.FAST_SCROLL_GUTTER_DP);
         int width = Math.max(Ui.dp(activity, 100),
                 lastMeasuredWidth > 0
-                        ? lastMeasuredWidth - gutter - Ui.dp(activity, 18)
-                        : Math.min(activity.getResources().getDisplayMetrics().widthPixels - Ui.dp(activity, 96) - gutter,
-                                Ui.dp(activity, 456) - gutter));
+                        ? lastMeasuredWidth - Ui.dp(activity, 16)
+                        : Math.min(activity.getResources().getDisplayMetrics().widthPixels - Ui.dp(activity, 88),
+                                Ui.dp(activity, 456)));
         String headerTitle = currentQuery.isEmpty() ? "全部标签" : "匹配标签（" + visible.size() + "）";
-        TagChipAdapter.section(rows, headerTitle, chips, width, p, Ui.dp(activity, 16), Ui.dp(activity, 6));
+        TagChipAdapter.section(rows, headerTitle, chips, width, p, Ui.dp(activity, 14), Ui.dp(activity, 4));
 
         cachedRows = rows;
         tagPosition.clear();
@@ -273,6 +274,26 @@ final class TagGroupEditor {
         }
         adapter.items(rows);
         count.setText("固定标签：" + selected.size());
+    }
+
+    private Models.Tag findTag(long tagId) {
+        for (int i = 0, n = tags.size(); i < n; i++) {
+            Models.Tag t = tags.get(i);
+            if (t.id == tagId) return t;
+        }
+        return null;
+    }
+
+    void openTagGallery(long tagId) {
+        if (saving || activity.isFinishing() || activity.isDestroyed()) return;
+        Models.Tag found = findTag(tagId);
+        if (found == null) return;
+        LibraryQuery query = new LibraryQuery();
+        query.mode = "tag";
+        query.id = found.id;
+        activity.startActivity(new Intent(activity, GalleryActivity.class)
+                .putExtra("query", query.json())
+                .putExtra("title", "# " + found.name));
     }
 
     void show() {

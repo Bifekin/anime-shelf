@@ -26,7 +26,7 @@ public class TagSectionUiTest {
             for(int i=0;i<group.adapter.getCount();i++)if(group.adapter.getItem(i).header==null){
                 TagChipAdapter.Row row=group.adapter.getItem(i);if(row.chips.size()>2)packed=true;
                 View rendered=group.adapter.getView(i,null,group.list);TextView chip=((TagChipAdapter.Holder)rendered.getTag()).chips.get(0);
-                assertEquals(Ui.dp(host.get(),8),chip.getPaddingLeft());assertEquals(Ui.dp(host.get(),4),chip.getPaddingTop());
+                assertEquals(Ui.dp(host.get(),7),chip.getPaddingLeft());assertEquals(Ui.dp(host.get(),4),chip.getPaddingTop());
             }
             assertTrue(packed);
         }
