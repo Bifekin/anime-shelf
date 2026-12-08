@@ -98,11 +98,11 @@ public class TitleCountLayoutTest {
             View container = activity.findViewById(R.id.titleContainer);
             assertNotNull(container);
             assertTrue(container instanceof TitleCountLayout);
+            assertTrue(title instanceof MarqueeTitleView);
             assertEquals("# 超长测试标签名称用于验证跑马灯与固定数量", title.getText().toString());
             assertEquals(" (2)", titleCount.getText().toString());
             assertEquals(View.VISIBLE, titleCount.getVisibility());
-            assertEquals(TextUtils.TruncateAt.MARQUEE, title.getEllipsize());
-            assertTrue(title.isSelected());
+            assertTrue(MarqueeTitleUi.isEnabled(title));
 
             // Expanding filename search hides the whole TitleCountLayout container
             activity.findViewById(R.id.btnSearch).performClick();
@@ -115,15 +115,14 @@ public class TitleCountLayoutTest {
             dragField.setAccessible(true);
             ((SelectionDrag) dragField.get(activity)).begin(0);
             assertEquals(View.GONE, titleCount.getVisibility());
-            assertEquals(TextUtils.TruncateAt.END, title.getEllipsize());
+            assertFalse(MarqueeTitleUi.isEnabled(title));
             assertEquals("1/2", title.getText().toString());
 
             // Exiting selection mode restores titleCount and marquee
             activity.onBackPressed();
             assertEquals(View.VISIBLE, titleCount.getVisibility());
             assertEquals(" (2)", titleCount.getText().toString());
-            assertEquals(TextUtils.TruncateAt.MARQUEE, title.getEllipsize());
-            assertTrue(title.isSelected());
+            assertTrue(MarqueeTitleUi.isEnabled(title));
         }
     }
 
@@ -137,10 +136,9 @@ public class TitleCountLayoutTest {
             ViewerActivity activity = host.get();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             TextView title = activity.findViewById(R.id.title);
+            assertTrue(title instanceof MarqueeTitleView);
             assertEquals(item.name, title.getText().toString());
-            assertEquals(TextUtils.TruncateAt.MARQUEE, title.getEllipsize());
-            assertEquals(-1, title.getMarqueeRepeatLimit());
-            assertTrue(title.isSelected());
+            assertTrue(MarqueeTitleUi.isEnabled(title));
             assertTrue(title.isHorizontalFadingEdgeEnabled());
         }
     }

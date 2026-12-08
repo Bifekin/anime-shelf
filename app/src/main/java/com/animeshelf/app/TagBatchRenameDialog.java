@@ -2,10 +2,12 @@ package com.animeshelf.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -26,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -36,6 +39,9 @@ import java.util.regex.Pattern;
  */
 final class TagBatchRenameDialog {
     private static final String TEMP_PREFIX = "\u0000tbr_";
+    static final long PREVIEW_DEBOUNCE_MS = 70L;
+    static final int ASYNC_PREVIEW_THRESHOLD = 300;
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
 
     static final class Target {
         final long id;
@@ -56,6 +62,7 @@ final class TagBatchRenameDialog {
         final String replace;
         final boolean ignoreCase;
         final boolean cleanSpaces;
+        private final Pattern findPattern;
 
         Spec(String addPrefix, String addSuffix, String removePrefix, String removeSuffix,
              String find, String replace, boolean ignoreCase, boolean cleanSpaces) {
@@ -67,6 +74,9 @@ final class TagBatchRenameDialog {
             this.replace = nonNull(replace);
             this.ignoreCase = ignoreCase;
             this.cleanSpaces = cleanSpaces;
+            this.findPattern = (!this.find.isEmpty() && ignoreCase)
+                    ? Pattern.compile(Pattern.quote(this.find), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+                    : null;
         }
 
         private static String nonNull(String s) {
@@ -92,10 +102,8 @@ final class TagBatchRenameDialog {
                 }
             }
             if (!find.isEmpty()) {
-                if (ignoreCase) {
-                    Pattern p = Pattern.compile(Pattern.quote(find),
-                            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-                    s = p.matcher(s).replaceAll(Matcher.quoteReplacement(replace));
+                if (findPattern != null) {
+                    s = findPattern.matcher(s).replaceAll(Matcher.quoteReplacement(replace));
                 } else {
                     s = s.replace(find, replace);
                 }
@@ -107,7 +115,7 @@ final class TagBatchRenameDialog {
                 s = s + addSuffix;
             }
             if (cleanSpaces) {
-                s = s.trim().replaceAll("\\s+", " ");
+                s = MULTI_SPACE.matcher(s.trim()).replaceAll(" ");
             }
             return s;
         }
@@ -179,7 +187,8 @@ final class TagBatchRenameDialog {
             String next = spec.apply(t.name);
             proposed[i] = next;
             if (!next.trim().isEmpty()) {
-                proposedCounts.put(next, proposedCounts.getOrDefault(next, 0) + 1);
+                Integer current = proposedCounts.get(next);
+                proposedCounts.put(next, current == null ? 1 : current + 1);
             }
         }
 
@@ -191,9 +200,10 @@ final class TagBatchRenameDialog {
             String next = proposed[i];
             boolean changed = !next.equals(t.name);
             String error = null;
+            Integer dupCount = proposedCounts.get(next);
             if (next.trim().isEmpty()) {
                 error = "新名称不能为空";
-            } else if (Integer.valueOf(1).compareTo(proposedCounts.getOrDefault(next, 0)) < 0) {
+            } else if (dupCount != null && dupCount > 1) {
                 error = "批次内重名";
             } else if (changed) {
                 Long existingTagId = existingTags != null ? existingTags.get(next) : null;
@@ -213,7 +223,7 @@ final class TagBatchRenameDialog {
         return new Plan(items, changedCount, errorCount);
     }
 
-    /** Atomically commits validated tag renames in a single SQLite transaction. */
+    /** Atomically commits validated tag renames in a single non-exclusive SQLite transaction. */
     static int commit(AppDatabase db, List<PreviewItem> items) {
         List<PreviewItem> changed = new ArrayList<>();
         List<Target> targets = new ArrayList<>(items.size());
@@ -229,18 +239,19 @@ final class TagBatchRenameDialog {
         if (changed.isEmpty()) return 0;
 
         SQLiteDatabase sql = db.getWritableDatabase();
-        sql.beginTransaction();
+        sql.beginTransactionNonExclusive();
         try {
             Snapshot live = Snapshot.read(sql);
-            Set<Long> batchIds = new HashSet<>();
+            Set<Long> batchIds = new HashSet<>(targets.size() * 2);
             for (Target t : targets) batchIds.add(t.id);
-            Map<Long, String> liveNames = new HashMap<>();
+            Map<Long, String> liveNames = new HashMap<>(live.existingTags.size() * 2);
             for (Map.Entry<String, Long> e : live.existingTags.entrySet()) {
                 liveNames.put(e.getValue(), e.getKey());
             }
 
-            Set<String> seenNew = new HashSet<>();
-            Set<String> vacatedOldNames = new HashSet<>();
+            Set<String> seenNew = new HashSet<>(changed.size() * 2);
+            Set<String> vacatedOldNames = new HashSet<>(changed.size() * 2);
+            Map<Long, String> currentNamesById = new HashMap<>(changed.size() * 2);
             for (PreviewItem item : changed) {
                 String currentDbName = liveNames.get(item.id);
                 if (currentDbName == null) {
@@ -261,52 +272,91 @@ final class TagBatchRenameDialog {
                     throw new IllegalArgumentException("与已有别名重名：" + item.newName);
                 }
                 vacatedOldNames.add(currentDbName);
+                currentNamesById.put(item.id, currentDbName);
             }
+
+            String previousSync = "0";
+            try (Cursor q = sql.rawQuery("SELECT value FROM library_settings WHERE [key]='sync_import'", null)) {
+                if (q.moveToFirst() && q.getString(0) != null) previousSync = q.getString(0);
+            }
+            sql.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('sync_import','0')");
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE [key]='sync_import'");
+            boolean bulkAssist = BuildConfig.AUTO_TAG || AssistRecommendationCache.isInstalled(sql);
+            if (bulkAssist) AssistRecommendationCache.beginBulkTags(sql);
 
             // Two-phase update when any target newName currently occupies another changed row's oldName.
-            List<PreviewItem> needTemp = new ArrayList<>();
+            boolean needTemp = false;
             for (PreviewItem item : changed) {
                 if (vacatedOldNames.contains(item.newName)) {
-                    needTemp.add(item);
-                }
-            }
-            long stamp = System.nanoTime();
-            int step = 0;
-            for (PreviewItem item : changed) {
-                if (!needTemp.isEmpty() && vacatedOldNames.contains(item.oldName)) {
-                    ContentValues tmp = new ContentValues();
-                    tmp.put("name", TEMP_PREFIX + item.id + "_" + stamp + "_" + (++step));
-                    sql.update("tags", tmp, "id=?", new String[]{Long.toString(item.id)});
+                    needTemp = true;
+                    break;
                 }
             }
 
-            for (PreviewItem item : changed) {
-                ContentValues v = new ContentValues();
-                v.put("name", item.newName);
-                int updated = sql.update("tags", v, "id=?", new String[]{Long.toString(item.id)});
-                if (updated != 1) {
-                    throw new IllegalArgumentException("标签已不存在，请刷新后重试");
+            try (SQLiteStatement updateTag = sql.compileStatement("UPDATE tags SET name=? WHERE id=?")) {
+                if (needTemp) {
+                    long stamp = System.nanoTime();
+                    int step = 0;
+                    for (PreviewItem item : changed) {
+                        String currentDbName = currentNamesById.get(item.id);
+                        if (currentDbName != null && vacatedOldNames.contains(currentDbName)) {
+                            updateTag.bindString(1, TEMP_PREFIX + item.id + "_" + stamp + "_" + (++step));
+                            updateTag.bindLong(2, item.id);
+                            updateTag.executeUpdateDelete();
+                        }
+                    }
                 }
-                sql.execSQL("UPDATE sidecar_jobs SET error=NULL "
-                                + "WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) "
-                                + "AND status='PENDING'",
-                        new Object[]{item.id});
-            }
-
-            if (!needTemp.isEmpty()) {
-                sql.delete("tag_aliases", "alias LIKE ?", new String[]{TEMP_PREFIX + "%"});
                 for (PreviewItem item : changed) {
-                    sql.delete("tag_aliases", "alias=? AND tag_id<>?",
-                            new String[]{item.newName, Long.toString(item.id)});
-                    if (!vacatedOldNames.contains(item.oldName) || !seenNew.contains(item.oldName)) {
-                        ContentValues alias = new ContentValues();
-                        alias.put("alias", item.oldName);
-                        alias.put("tag_id", item.id);
-                        sql.insertWithOnConflict("tag_aliases", null, alias, SQLiteDatabase.CONFLICT_IGNORE);
+                    updateTag.bindString(1, item.newName);
+                    updateTag.bindLong(2, item.id);
+                    int updated = updateTag.executeUpdateDelete();
+                    if (updated != 1) {
+                        throw new IllegalArgumentException("标签已不存在，请刷新后重试");
                     }
                 }
             }
 
+            // Maintain tag_aliases directly once while dirty_tag_name is suspended.
+            try (SQLiteStatement deleteAlias = sql.compileStatement("DELETE FROM tag_aliases WHERE alias=?");
+                 SQLiteStatement insertAlias = sql.compileStatement(
+                         "INSERT OR IGNORE INTO tag_aliases(alias,tag_id) VALUES(?,?)")) {
+                for (PreviewItem item : changed) {
+                    deleteAlias.bindString(1, item.newName);
+                    deleteAlias.executeUpdateDelete();
+                }
+                for (PreviewItem item : changed) {
+                    String currentDbName = currentNamesById.get(item.id);
+                    if (currentDbName != null && !currentDbName.isEmpty() && !seenNew.contains(currentDbName)) {
+                        insertAlias.bindString(1, currentDbName);
+                        insertAlias.bindLong(2, item.id);
+                        insertAlias.executeInsert();
+                    }
+                }
+            }
+
+            // Single deduplicated dirty marking for all media affected by renamed tags.
+            sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS tmp_batch_tags(id INTEGER PRIMARY KEY)");
+            sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS bulk_metadata_changed(id INTEGER PRIMARY KEY)");
+            sql.execSQL("DELETE FROM tmp_batch_tags");
+            sql.execSQL("DELETE FROM bulk_metadata_changed");
+            try (SQLiteStatement insertTmp = sql.compileStatement("INSERT OR IGNORE INTO tmp_batch_tags(id) VALUES(?)")) {
+                for (PreviewItem item : changed) {
+                    insertTmp.bindLong(1, item.id);
+                    insertTmp.executeInsert();
+                }
+            }
+            sql.execSQL("INSERT OR IGNORE INTO bulk_metadata_changed(id) "
+                    + "SELECT DISTINCT media_id FROM media_tags WHERE tag_id IN (SELECT id FROM tmp_batch_tags)");
+            sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT id FROM bulk_metadata_changed");
+            sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1, status='PENDING', error=NULL "
+                    + "WHERE media_id IN (SELECT id FROM bulk_metadata_changed)");
+            sql.execSQL("DELETE FROM tmp_batch_tags");
+            sql.execSQL("DELETE FROM bulk_metadata_changed");
+
+            sql.execSQL("UPDATE library_settings SET value=? WHERE [key]='sync_import'", new Object[]{previousSync});
+            LibrarySchema.bumpLibraryRevision(sql);
+            TagSearchIndex.bumpRevision(sql);
+            if (bulkAssist) AssistRecommendationCache.endBulkTags(sql, true);
             sql.setTransactionSuccessful();
         } finally {
             sql.endTransaction();
@@ -317,6 +367,13 @@ final class TagBatchRenameDialog {
     }
 
     static void open(Activity activity, AppDatabase db, List<Target> targets, Runnable onApplied) {
+        open(activity, db, targets, applied -> {
+            if (onApplied != null) onApplied.run();
+        });
+    }
+
+    static void open(Activity activity, AppDatabase db, List<Target> targets,
+                     Consumer<List<PreviewItem>> onApplied) {
         if (targets == null || targets.isEmpty()) return;
         TaskUi.loadRead(activity, "读取标签信息",
                 () -> Snapshot.read(db.getReadableDatabase()),
@@ -331,9 +388,12 @@ final class TagBatchRenameDialog {
     final PreviewAdapter previewAdapter;
     Plan currentPlan;
 
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private int previewGeneration;
+
     private TagBatchRenameDialog(Activity activity, AppDatabase db, List<Target> targets,
                                  Map<String, Long> existingTags, Map<String, Long> existingAliases,
-                                 Runnable onApplied) {
+                                 Consumer<List<PreviewItem>> onApplied) {
         LinearLayout body = TagUi.column(activity);
         body.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 6), Ui.dp(activity, 14), Ui.dp(activity, 4));
 
@@ -386,7 +446,7 @@ final class TagBatchRenameDialog {
                 .setPositiveButton("应用", null)
                 .create();
 
-        Runnable refresh = () -> {
+        Runnable runPreview = () -> {
             Spec spec = new Spec(
                     addPrefix.getText().toString(),
                     addSuffix.getText().toString(),
@@ -396,35 +456,46 @@ final class TagBatchRenameDialog {
                     replace.getText().toString(),
                     ignoreCase.isChecked(),
                     cleanSpaces.isChecked());
-            currentPlan = preview(targets, spec, existingTags, existingAliases);
-            previewAdapter.setItems(currentPlan.items);
-            if (currentPlan.errorCount > 0) {
-                summary.setText("存在 " + currentPlan.errorCount + " 项冲突或无效名称，请先修正");
-                summary.setTextColor(activity.getColor(R.color.semantic_danger));
-            } else if (currentPlan.changedCount == 0) {
-                summary.setText("共 " + targets.size() + " 个标签，当前规则无变化");
-                summary.setTextColor(activity.getColor(R.color.muted));
+            final int token = ++previewGeneration;
+            if (targets.size() > ASYNC_PREVIEW_THRESHOLD) {
+                Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (apply != null) apply.setEnabled(false);
+                TaskUi.interactionWorker.execute(() -> {
+                    if (token != previewGeneration) return;
+                    Plan plan = preview(targets, spec, existingTags, existingAliases);
+                    activity.runOnUiThread(() -> {
+                        if (token != previewGeneration || activity.isFinishing() || activity.isDestroyed()) return;
+                        bindPlan(activity, targets.size(), plan);
+                    });
+                });
             } else {
-                summary.setText("将修改 " + currentPlan.changedCount + " / " + targets.size() + " 个标签");
-                summary.setTextColor(activity.getColor(R.color.accent));
+                bindPlan(activity, targets.size(), preview(targets, spec, existingTags, existingAliases));
             }
-            Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            if (apply != null) apply.setEnabled(currentPlan.canApply());
         };
 
         TextWatcher watcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { refresh.run(); }
+            @Override public void afterTextChanged(Editable s) {
+                uiHandler.removeCallbacks(runPreview);
+                uiHandler.postDelayed(runPreview, PREVIEW_DEBOUNCE_MS);
+            }
         };
         for (EditText field : new EditText[]{addPrefix, addSuffix, removePrefix, removeSuffix, find, replace}) {
             field.addTextChangedListener(watcher);
         }
-        ignoreCase.setOnCheckedChangeListener((b, c) -> refresh.run());
-        cleanSpaces.setOnCheckedChangeListener((b, c) -> refresh.run());
+        ignoreCase.setOnCheckedChangeListener((b, c) -> {
+            uiHandler.removeCallbacks(runPreview);
+            runPreview.run();
+        });
+        cleanSpaces.setOnCheckedChangeListener((b, c) -> {
+            uiHandler.removeCallbacks(runPreview);
+            runPreview.run();
+        });
 
         dialog.setOnShowListener(d -> {
-            refresh.run();
+            uiHandler.removeCallbacks(runPreview);
+            runPreview.run();
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 if (currentPlan == null || !currentPlan.canApply()) return;
                 List<PreviewItem> planItems = new ArrayList<>(currentPlan.items);
@@ -432,15 +503,46 @@ final class TagBatchRenameDialog {
                 TaskUi.notice(activity, "批量重命名标签", progress -> {
                     int updated = commit(db, planItems);
                     return "已重命名 " + updated + " 个标签";
-                }, onApplied);
+                }, () -> {
+                    if (onApplied != null) onApplied.accept(planItems);
+                });
             });
         });
-        refresh.run();
+        dialog.setOnDismissListener(d -> {
+            previewGeneration++;
+            uiHandler.removeCallbacksAndMessages(null);
+        });
+        runPreview.run();
+    }
+
+    private void bindPlan(Activity activity, int total, Plan plan) {
+        currentPlan = plan;
+        previewAdapter.setItems(plan.items);
+        if (plan.errorCount > 0) {
+            summary.setText("存在 " + plan.errorCount + " 项冲突或无效名称，请先修正");
+            summary.setTextColor(activity.getColor(R.color.semantic_danger));
+        } else if (plan.changedCount == 0) {
+            summary.setText("共 " + total + " 个标签，当前规则无变化");
+            summary.setTextColor(activity.getColor(R.color.muted));
+        } else {
+            summary.setText("将修改 " + plan.changedCount + " / " + total + " 个标签");
+            summary.setTextColor(activity.getColor(R.color.accent));
+        }
+        Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (apply != null) apply.setEnabled(plan.canApply());
     }
 
     static TagBatchRenameDialog show(Activity activity, AppDatabase db, List<Target> targets,
                                      Map<String, Long> existingTags, Map<String, Long> existingAliases,
                                      Runnable onApplied) {
+        return show(activity, db, targets, existingTags, existingAliases, applied -> {
+            if (onApplied != null) onApplied.run();
+        });
+    }
+
+    static TagBatchRenameDialog show(Activity activity, AppDatabase db, List<Target> targets,
+                                     Map<String, Long> existingTags, Map<String, Long> existingAliases,
+                                     Consumer<List<PreviewItem>> onApplied) {
         TagBatchRenameDialog instance = new TagBatchRenameDialog(
                 activity, db, targets, existingTags, existingAliases, onApplied);
         instance.dialog.show();

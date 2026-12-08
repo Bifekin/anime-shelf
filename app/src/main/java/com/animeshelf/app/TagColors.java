@@ -69,16 +69,30 @@ final class TagColors {
 
     static int saveBatch(AppDatabase db, java.util.Collection<Long> ids, int color) {
         if (ids == null || ids.isEmpty()) return 0;
+        java.util.List<Long> unique = new java.util.ArrayList<>(ids.size());
+        java.util.Set<Long> seen = new java.util.HashSet<>(ids.size() * 2);
+        for (Long id : ids) {
+            if (id != null && id > 0 && seen.add(id)) unique.add(id);
+        }
+        if (unique.isEmpty()) return 0;
         String hexValue = hex(color == 0 ? randomColor() : color);
         SQLiteDatabase sql = db.getWritableDatabase();
-        sql.beginTransaction();
+        sql.beginTransactionNonExclusive();
         int updated = 0;
-        try (SQLiteStatement stmt = sql.compileStatement("UPDATE tags SET color=? WHERE id=?")) {
-            for (Long id : new java.util.LinkedHashSet<>(ids)) {
-                if (id == null || id <= 0) continue;
-                stmt.bindString(1, hexValue);
-                stmt.bindLong(2, id);
-                updated += stmt.executeUpdateDelete();
+        try {
+            final int chunk = 500;
+            for (int start = 0; start < unique.size(); start += chunk) {
+                int end = Math.min(start + chunk, unique.size());
+                int size = end - start;
+                Object[] args = new Object[size + 2];
+                args[0] = hexValue;
+                for (int i = 0; i < size; i++) args[i + 1] = unique.get(start + i);
+                args[size + 1] = hexValue;
+                sql.execSQL("UPDATE tags SET color=? WHERE id IN(" + BulkMetadataEdit.marks(size)
+                        + ") AND COALESCE(color,'')<>?", args);
+                try (Cursor c = sql.rawQuery("SELECT changes()", null)) {
+                    if (c.moveToFirst()) updated += c.getInt(0);
+                }
             }
             sql.setTransactionSuccessful();
         } finally {

@@ -122,46 +122,135 @@ public final class TagGroups {
         db.getWritableDatabase().execSQL("INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)",new Object[]{group,tag});
         TagCatalogCache.invalidate();
     }
+    private static final int CHUNK=500;
     /** Add/remove only the chosen relationships; unrelated memberships remain intact. */
     public int changeMemberships(Collection<Long> tags,Collection<Long> groups,boolean add){
         Set<Long> tagIds=new LinkedHashSet<>(tags),groupIds=new LinkedHashSet<>(groups);
-        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        int changes=0;
         try{
-            validate(sql,"tags",tagIds);validate(sql,"tag_groups",groupIds);int changes=0;
+            validate(sql,"tags",tagIds);
+            validate(sql,"tag_groups",groupIds);
+            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
+            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
             try(android.database.sqlite.SQLiteStatement statement=sql.compileStatement(add?
                     "INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)":
                     "DELETE FROM tag_group_items WHERE group_id=? AND tag_id=?")){
-                for(long group:groupIds)for(long tag:tagIds){statement.bindLong(1,group);statement.bindLong(2,tag);if(add){if(statement.executeInsert()!=-1)changes++;}else changes+=statement.executeUpdateDelete();}
+                for(long group:groupIds)for(long tag:tagIds){
+                    statement.bindLong(1,group);
+                    statement.bindLong(2,tag);
+                    if(add){if(statement.executeInsert()!=-1)changes++;}
+                    else changes+=statement.executeUpdateDelete();
+                }
             }
+            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,changes>0);
             sql.setTransactionSuccessful();
-            if(changes>0)TagCatalogCache.invalidate();
-            return changes;
         }finally{sql.endTransaction();}
+        if(changes>0)TagCatalogCache.invalidate();
+        return changes;
     }
     public int addTagsToGroup(long groupId,Collection<Long> tagIds){
         if(tagIds==null||tagIds.isEmpty())return 0;
         return changeMemberships(tagIds,Collections.singleton(groupId),true);
     }
     public int deleteGroups(Collection<Long> groupIds){
-        Set<Long> ids=new LinkedHashSet<>(groupIds);
-        if(ids.isEmpty())return 0;
-        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
+        if(groupIds==null||groupIds.isEmpty())return 0;
+        List<Long> ids=new ArrayList<>(new LinkedHashSet<>(groupIds));
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        int count=0;
         try{
             validate(sql,"tag_groups",ids);
-            int count=0;
-            for(long id:ids)count+=sql.delete("tag_groups","id=?",new String[]{Long.toString(id)});
+            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
+            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            for(int start=0;start<ids.size();start+=CHUNK){
+                int end=Math.min(start+CHUNK,ids.size());
+                int size=end-start;
+                String[] args=new String[size];
+                for(int i=0;i<size;i++)args[i]=Long.toString(ids.get(start+i));
+                count+=sql.delete("tag_groups","id IN("+BulkMetadataEdit.marks(size)+")",args);
+            }
+            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,count>0);
             sql.setTransactionSuccessful();
-            if(count>0)TagCatalogCache.invalidate();
-            return count;
         }finally{sql.endTransaction();}
+        if(count>0)TagCatalogCache.invalidate();
+        return count;
     }
     public int deleteTags(Collection<Long> tags){
-        Set<Long> ids=new LinkedHashSet<>(tags);SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-        try{validate(sql,"tags",ids);int count=0;for(long id:ids)count+=sql.delete("tags","id=?",new String[]{""+id});sql.setTransactionSuccessful();if(count>0){TagSearchIndex.invalidate();TagCatalogCache.invalidate();}return count;}finally{sql.endTransaction();}
+        if(tags==null||tags.isEmpty())return 0;
+        Set<Long> ids=new LinkedHashSet<>(tags);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        int deleted=0;
+        try{
+            validate(sql,"tags",ids);
+            String previousSync="0";
+            try(Cursor q=sql.rawQuery("SELECT value FROM library_settings WHERE [key]='sync_import'",null)){
+                if(q.moveToFirst()&&q.getString(0)!=null)previousSync=q.getString(0);
+            }
+            sql.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('sync_import','0')");
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE [key]='sync_import'");
+            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
+            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+
+            sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS tmp_batch_tags(id INTEGER PRIMARY KEY)");
+            sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS bulk_metadata_changed(id INTEGER PRIMARY KEY)");
+            sql.execSQL("DELETE FROM tmp_batch_tags");
+            sql.execSQL("DELETE FROM bulk_metadata_changed");
+            try(android.database.sqlite.SQLiteStatement insertTmp=
+                        sql.compileStatement("INSERT OR IGNORE INTO tmp_batch_tags(id) VALUES(?)")){
+                for(long id:ids){
+                    insertTmp.bindLong(1,id);
+                    insertTmp.executeInsert();
+                }
+            }
+
+            sql.execSQL("INSERT OR IGNORE INTO bulk_metadata_changed(id) "
+                    +"SELECT DISTINCT media_id FROM media_tags WHERE tag_id IN (SELECT id FROM tmp_batch_tags)");
+            sql.execSQL("DELETE FROM media_tags WHERE tag_id IN (SELECT id FROM tmp_batch_tags)");
+            sql.execSQL("DELETE FROM tags WHERE id IN (SELECT id FROM tmp_batch_tags)");
+            try(Cursor c=sql.rawQuery("SELECT changes()",null)){
+                if(c.moveToFirst())deleted=c.getInt(0);
+            }
+            sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT id FROM bulk_metadata_changed");
+            sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1, status='PENDING', error=NULL "
+                    +"WHERE media_id IN (SELECT id FROM bulk_metadata_changed)");
+
+            sql.execSQL("DELETE FROM tmp_batch_tags");
+            sql.execSQL("DELETE FROM bulk_metadata_changed");
+            sql.execSQL("UPDATE library_settings SET value=? WHERE [key]='sync_import'",new Object[]{previousSync});
+            if(deleted>0){
+                LibrarySchema.bumpLibraryRevision(sql);
+                TagSearchIndex.bumpRevision(sql);
+            }
+            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,deleted>0);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        if(deleted>0){
+            TagSearchIndex.invalidate();
+            TagCatalogCache.invalidate();
+        }
+        return deleted;
     }
     static void validate(SQLiteDatabase sql,String table,Collection<Long> ids){
-        for(Long id:ids){if(id==null||id<=0)throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");
-            try(Cursor q=sql.rawQuery("SELECT 1 FROM "+table+" WHERE id=?",new String[]{""+id})){if(!q.moveToFirst())throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");}}
+        if(ids==null||ids.isEmpty())return;
+        List<Long> unique=new ArrayList<>(ids.size());
+        Set<Long> seen=new HashSet<>(ids.size()*2);
+        for(Long id:ids){
+            if(id==null||id<=0)throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");
+            if(seen.add(id))unique.add(id);
+        }
+        for(int start=0;start<unique.size();start+=CHUNK){
+            int end=Math.min(start+CHUNK,unique.size());
+            int size=end-start;
+            String[] args=new String[size];
+            for(int i=0;i<size;i++)args[i]=Long.toString(unique.get(start+i));
+            try(Cursor q=sql.rawQuery("SELECT COUNT(*) FROM "+table+" WHERE id IN("+BulkMetadataEdit.marks(size)+")",args)){
+                if(!q.moveToFirst()||q.getInt(0)!=size)
+                    throw new IllegalArgumentException("所选标签或标签组已变化，请刷新后重试");
+            }
+        }
     }
     public void setForTag(long tag,Collection<Long> groups){
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
