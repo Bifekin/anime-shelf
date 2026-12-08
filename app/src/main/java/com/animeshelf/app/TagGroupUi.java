@@ -52,9 +52,11 @@ public final class TagGroupUi {
     }
     public static void batchMembership(Activity a,Collection<Long> tags,boolean add,Runnable changed){
         List<Long> ids=new ArrayList<>(tags);if(ids.isEmpty()){Ui.toast(a,"请先选择标签");return;}
-        List<TagGroups.Group> groups=store(a).groups();if(groups.isEmpty()){if(add)newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed));else Ui.toast(a,"还没有标签组");return;}
-        List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
-        new TagUi.Chooser(a,add?"加入标签组":"移出标签组","处理所选标签，其他组关系保持不变",rows,Collections.emptySet(),true,"应用",selected->{if(selected.isEmpty())throw new IllegalArgumentException("请选择标签组");applyMembership(a,ids,selected,add,changed);},add?"新建标签组":null,selected->newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed))).show();
+        TaskUi.loadRead(a,"读取标签组",()->store(a).groups(),groups->{
+            if(groups.isEmpty()){if(add)newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed));else Ui.toast(a,"还没有标签组");return;}
+            List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
+            new TagUi.Chooser(a,add?"加入标签组":"移出标签组","处理所选标签，其他组关系保持不变",rows,Collections.emptySet(),true,"应用",selected->{if(selected.isEmpty())throw new IllegalArgumentException("请选择标签组");applyMembership(a,ids,selected,add,changed);},add?"新建标签组":null,selected->newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed))).show();
+        });
     }
     static void applyMembership(Activity a,List<Long> tags,Collection<Long> groups,boolean add,Runnable changed){
         TaskUi.notice(a,add?"加入标签组":"移出标签组",p->{int count=store(a).changeMemberships(tags,groups,add);return "已"+(add?"添加":"移除")+count+" 条分组关系";},changed);

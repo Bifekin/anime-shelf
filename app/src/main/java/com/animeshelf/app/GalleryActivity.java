@@ -559,7 +559,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             String name=titleText==null?"照片":titleText;
             boolean changed=!name.contentEquals(heading.getText());
             if(changed)heading.setText(name);
-            if(changed||heading.getEllipsize()!=android.text.TextUtils.TruncateAt.MARQUEE)MarqueeTitleUi.reset(heading);
+            if(changed||!MarqueeTitleUi.isEnabled(heading))MarqueeTitleUi.reset(heading);
             else MarqueeTitleUi.enable(heading);
             heading.setContentDescription(null);
             if(titleCount!=null){

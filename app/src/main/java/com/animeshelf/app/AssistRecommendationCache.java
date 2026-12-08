@@ -16,10 +16,13 @@ final class AssistRecommendationCache {
     // Up to 18 general, 3 character, 1 artist, 2 rating and 4 personal results per image.
     private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+10;
 
+    private static final String BULK_TAG_GUARD="NOT EXISTS(SELECT 1 FROM library_settings WHERE [key]='assist_rank_bulk_tags')";
+
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");
         db.execSQL("INSERT OR IGNORE INTO assist_rank_revision(id,stamp) VALUES(1,lower(hex(randomblob(16))))");
-        for(String table:List.of("tags","tag_aliases","tag_groups","tag_group_items","autotag_excluded",
+        reinstallTagWatches(db);
+        for(String table:List.of("autotag_excluded",
                 "assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features")){
             watch(db,table,"INSERT","");
             watch(db,table,"UPDATE","");
@@ -38,6 +41,28 @@ final class AssistRecommendationCache {
         String changed=String.join(" OR ",columns.stream().map(c->"OLD."+c+" IS NOT NEW."+c).toArray(String[]::new));
         db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_media_update AFTER UPDATE OF "
                 +String.join(",",columns)+" ON media WHEN "+changed+" BEGIN "+touchMedia("NEW.id","")+" END");
+    }
+
+    static boolean isInstalled(SQLiteDatabase db){
+        if(db==null)return false;
+        try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assist_rank_revision'",null)){
+            return c.moveToFirst();
+        }
+    }
+
+    static void reinstallTagWatches(SQLiteDatabase db){
+        removeOldWatch(db,"tags","INSERT");
+        removeOldWatch(db,"tags","UPDATE");
+        removeOldWatch(db,"tags","DELETE");
+        watch(db,"tags","INSERT",""," WHEN "+BULK_TAG_GUARD);
+        watch(db,"tags","UPDATE"," OF name"," WHEN OLD.name<>NEW.name AND "+BULK_TAG_GUARD);
+        watch(db,"tags","DELETE",""," WHEN "+BULK_TAG_GUARD);
+        for(String table:List.of("tag_aliases","tag_groups","tag_group_items")){
+            for(String op:List.of("INSERT","UPDATE","DELETE")){
+                removeOldWatch(db,table,op);
+                watch(db,table,op,""," WHEN "+BULK_TAG_GUARD);
+            }
+        }
     }
 
     private static void removeOldWatch(SQLiteDatabase db,String table,String op){
@@ -70,20 +95,25 @@ final class AssistRecommendationCache {
         try{
             for(String operation:List.of("INSERT","UPDATE","DELETE")){
                 removeOldWatch(db,"media_tags",operation);
-                watch(db,"media_tags",operation,"",
-                        " WHEN NOT EXISTS(SELECT 1 FROM library_settings WHERE [key]='assist_rank_bulk_tags')");
+                watch(db,"media_tags",operation,""," WHEN "+BULK_TAG_GUARD);
             }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
 
     static void beginBulkTags(SQLiteDatabase db){
-        db.execSQL("INSERT INTO library_settings([key],value) VALUES('assist_rank_bulk_tags','1')");
+        db.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('assist_rank_bulk_tags','1')");
     }
 
     static void endBulkTags(SQLiteDatabase db){
+        endBulkTags(db,true);
+    }
+
+    static void endBulkTags(SQLiteDatabase db,boolean bumpRevision){
         db.execSQL("DELETE FROM library_settings WHERE [key]='assist_rank_bulk_tags'");
-        db.execSQL("UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1");
+        if(bumpRevision&&isInstalled(db)){
+            db.execSQL("UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1");
+        }
     }
 
     private static void watch(SQLiteDatabase db,String table,String operation,String columns,String condition){

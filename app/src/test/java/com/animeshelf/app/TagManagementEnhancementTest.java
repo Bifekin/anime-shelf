@@ -179,7 +179,7 @@ public class TagManagementEnhancementTest {
             // Direct verification of batch helpers: addTagsToGroup & TagColors.saveBatch
             assertEquals(2, new TagGroups(fixture.db).addTagsToGroup(groupId, Arrays.asList(usedId, emptyId)));
             assertEquals(2, new TagGroups(fixture.db).get(groupId).count);
-            int targetColor = 0xff22c1dd;
+            int targetColor = 0xff123456;
             assertEquals(2, TagColors.saveBatch(fixture.db, Arrays.asList(usedId, emptyId), targetColor));
             assertEquals(targetColor, fixture.db.getTag(usedId).color);
             assertEquals(targetColor, fixture.db.getTag(emptyId).color);

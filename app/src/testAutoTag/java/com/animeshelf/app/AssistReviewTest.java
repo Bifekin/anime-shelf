@@ -361,7 +361,7 @@ public class AssistReviewTest {
         db=AppDatabase.get(context);
         sql=db.getWritableDatabase();
         store=new AssistStore(db);
-        assertEquals(20,sql.getVersion());
+        assertEquals(AppDatabase.DB_VERSION,sql.getVersion());
         assertArrayEquals(dense,store.rankBatch(media,false).scores().get(item.id));
         List<AssistRank.Feature> features=AssistRank.load(context);
         AssistRank.Result converted=AssistRank.recommend(store,features,media,()->false);

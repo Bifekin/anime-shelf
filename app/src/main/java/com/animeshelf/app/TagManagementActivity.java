@@ -32,11 +32,15 @@ import android.widget.TextView;
 import java.text.CollationKey;
 import java.text.Collator;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** Shared, recycled management rows for tags and organizational groups. */
@@ -67,6 +71,9 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     String currentQuery = "";
     int generation;
     int filterGeneration;
+    int snapshotGeneration;
+    int reloadCount;
+    private int selfBroadcasts;
 
     private TagSearchIndex.Snapshot searchSnapshot;
     private TagSearchIndex.SearchResult lastSearch;
@@ -382,10 +389,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 () -> TaskUi.notice(this, "批量删除标签", p -> {
                     int count = new TagGroups(db).deleteTags(ids);
                     return "已删除 " + count + " 个标签";
-                }, () -> {
-                    exitSelectionMode();
-                    changed();
-                }));
+                }, () -> applyDeletionsLocally(ids, true)));
     }
 
     private void batchDeleteGroups() {
@@ -396,19 +400,13 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 () -> TaskUi.notice(this, "批量删除标签组", p -> {
                     int count = new TagGroups(db).deleteGroups(ids);
                     return "已删除 " + count + " 个标签组";
-                }, () -> {
-                    exitSelectionMode();
-                    changed();
-                }));
+                }, () -> applyDeletionsLocally(ids, false)));
     }
 
     private void batchAddToGroup() {
         List<Long> ids = new ArrayList<>(selected);
         if (ids.isEmpty()) return;
-        TagGroupUi.batchMembership(this, ids, true, () -> {
-            exitSelectionMode();
-            changed();
-        });
+        TagGroupUi.batchMembership(this, ids, true, this::onBatchAddedToGroup);
     }
 
     private void batchEditColor() {
@@ -421,14 +419,13 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 break;
             }
         }
-        TagColors.choose(this, "已选 " + ids.size() + " 个标签", initial,
-                value -> TaskUi.notice(this, "批量修改标签颜色", p -> {
-                    int count = TagColors.saveBatch(db, ids, value);
-                    return "已更新 " + count + " 个标签颜色";
-                }, () -> {
-                    exitSelectionMode();
-                    changed();
-                }));
+        TagColors.choose(this, "已选 " + ids.size() + " 个标签", initial, value -> {
+            int resolved = value == 0 ? TagColors.randomColor() : value;
+            TaskUi.notice(this, "批量修改标签颜色", p -> {
+                int count = TagColors.saveBatch(db, ids, resolved);
+                return "已更新 " + count + " 个标签颜色";
+            }, () -> applyColorsLocally(ids, resolved));
+        });
     }
 
     private void batchRenameTags() {
@@ -436,10 +433,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         if (chosen.isEmpty()) return;
         List<TagBatchRenameDialog.Target> targets = new ArrayList<>(chosen.size());
         for (Row r : chosen) targets.add(new TagBatchRenameDialog.Target(r.id, r.name));
-        TagBatchRenameDialog.open(this, db, targets, () -> {
-            exitSelectionMode();
-            changed();
-        });
+        TagBatchRenameDialog.open(this, db, targets, this::applyRenamesLocally);
     }
 
     @Override
@@ -449,7 +443,17 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     }
 
     @Override
+    protected void onStop() {
+        selfBroadcasts = 0;
+        super.onStop();
+    }
+
+    @Override
     protected void onFilesChanged() {
+        if (selfBroadcasts > 0) {
+            selfBroadcasts--;
+            return;
+        }
         reload();
     }
 
@@ -467,6 +471,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     }
 
     void reload() {
+        reloadCount++;
         int token = ++generation;
         TaskUi.interactionWorker.execute(() -> {
             List<Row> data = new ArrayList<>();
@@ -602,10 +607,97 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         };
     }
 
-    void changed() {
+    private void notifyFilesChanged(boolean notifyMetadataQueue) {
+        selfBroadcasts++;
         sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
-        MetadataQueue.changed(this);
+        if (notifyMetadataQueue) MetadataQueue.changed(this);
+    }
+
+    void changed() {
+        notifyFilesChanged(!groups);
         reload();
+    }
+
+    void applyColorsLocally(Collection<Long> ids, int color) {
+        Set<Long> targetIds = new HashSet<>(ids);
+        for (int i = 0, n = allRows.size(); i < n; i++) {
+            Row r = allRows.get(i);
+            if (targetIds.contains(r.id)) {
+                r.color = color;
+            }
+        }
+        if (selectionMode || !selected.isEmpty()) {
+            exitSelectionMode();
+        } else {
+            adapter.notifyDataSetChanged();
+        }
+        notifyFilesChanged(false);
+    }
+
+    void onBatchAddedToGroup() {
+        exitSelectionMode();
+        notifyFilesChanged(false);
+    }
+
+    void applyDeletionsLocally(Collection<Long> ids, boolean deletedTags) {
+        Set<Long> removed = new HashSet<>(ids);
+        allRows.removeIf(r -> removed.contains(r.id));
+        rows.removeIf(r -> removed.contains(r.id));
+        selectionMode = false;
+        selected.clear();
+        lastSearch = null;
+        updateToolbarUi();
+        updateEmptyText();
+        adapter.notifyDataSetChanged();
+        notifyFilesChanged(deletedTags);
+        if (!groups) {
+            refreshSearchSnapshotAsync(!currentQuery.isEmpty());
+        }
+    }
+
+    void applyRenamesLocally(List<TagBatchRenameDialog.PreviewItem> items) {
+        Map<Long, String> updates = new HashMap<>();
+        if (items != null) {
+            for (TagBatchRenameDialog.PreviewItem item : items) {
+                if (item.changed && item.error == null) {
+                    updates.put(item.id, item.newName);
+                }
+            }
+        }
+        if (!updates.isEmpty()) {
+            Collator collator = Collator.getInstance(Locale.CHINA);
+            for (int i = 0, n = allRows.size(); i < n; i++) {
+                Row r = allRows.get(i);
+                String nextName = updates.get(r.id);
+                if (nextName != null) {
+                    r.name = nextName;
+                    r.sortKey = collator.getCollationKey(nextName);
+                }
+            }
+        }
+        selectionMode = false;
+        selected.clear();
+        lastSearch = null;
+        notifyFilesChanged(true);
+        if (!groups && !currentQuery.isEmpty()) {
+            refreshSearchSnapshotAsync(true);
+        } else {
+            applyFilterAndSort();
+            if (!groups) refreshSearchSnapshotAsync(false);
+        }
+    }
+
+    private void refreshSearchSnapshotAsync(boolean refilter) {
+        final int token = ++snapshotGeneration;
+        TaskUi.interactionWorker.execute(() -> {
+            TagSearchIndex.Snapshot snap = TagSearchIndex.snapshot(db.getReadableDatabase());
+            runOnUiThread(() -> {
+                if (token != snapshotGeneration || isFinishing() || isDestroyed()) return;
+                searchSnapshot = snap;
+                lastSearch = null;
+                if (refilter) applyFilterAndSort();
+            });
+        });
     }
 
     void edit(Row row) {
@@ -616,7 +708,8 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         TagUi.input(this, "重命名标签", "新名称", row.name, name -> TaskUi.notice(this, "重命名标签", p -> {
             if (!db.renameTag(row.id, name)) throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");
             return "已重命名标签";
-        }, this::changed));
+        }, () -> applyRenamesLocally(Collections.singletonList(
+                new TagBatchRenameDialog.PreviewItem(row.id, row.name, name.trim(), true, null)))));
     }
 
     void remove(Row row) {
@@ -627,7 +720,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                     if (groups) new TagGroups(db).delete(row.id);
                     else db.deleteTag(row.id);
                     return groups ? "已删除标签组" : "已删除标签";
-                }, this::changed));
+                }, () -> applyDeletionsLocally(Collections.singleton(row.id), !groups)));
     }
 
     final BaseAdapter adapter = new BaseAdapter() {
@@ -702,7 +795,8 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             if (h.color != null) {
                 h.color.setImageDrawable(new ToolbarIcons.Icon("tag", row.color == 0 ? getColor(R.color.text) : row.color));
                 h.color.setContentDescription("标签颜色：" + row.name);
-                h.color.setOnClickListener(v -> TagColors.edit(TagManagementActivity.this, row.id, value -> reload()));
+                h.color.setOnClickListener(v -> TagColors.edit(TagManagementActivity.this, row.id,
+                        value -> applyColorsLocally(Collections.singleton(row.id), value)));
             }
 
             h.row.setOnLongClickListener(v -> {
@@ -768,6 +862,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     protected void onDestroy() {
         generation++;
         filterGeneration++;
+        snapshotGeneration++;
         uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
