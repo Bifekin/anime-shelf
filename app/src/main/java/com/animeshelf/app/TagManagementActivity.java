@@ -74,6 +74,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     int snapshotGeneration;
     int reloadCount;
     private int selfBroadcasts;
+    ListSelectionDrag selectionDrag;
 
     private TagSearchIndex.Snapshot searchSnapshot;
     private TagSearchIndex.SearchResult lastSearch;
@@ -193,6 +194,15 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         list.setDividerHeight(Ui.dp(this, 1));
         list.setFastScrollEnabled(true);
         list.setAdapter(adapter);
+        selectionDrag = new ListSelectionDrag(list, new ListSelectionDrag.Host() {
+            @Override public int itemCount() { return rows.size(); }
+            @Override public long itemIdAt(int position) { return rows.get(position).id; }
+            @Override public boolean isSelectionMode() { return selectionMode; }
+            @Override public Set<Long> selectedIds() { return selected; }
+            @Override public void enterSelectionMode() { TagManagementActivity.this.enterSelectionMode(); }
+            @Override public void onSelectionUpdated() { TagManagementActivity.this.onSelectionUpdated(); }
+            @Override public void exitSelectionMode() { TagManagementActivity.this.exitSelectionMode(); }
+        });
         area.addView(list);
 
         empty = Ui.muted(this, "");
@@ -292,8 +302,21 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         }
     }
 
-    void enterSelectionMode(long firstId) {
+    void enterSelectionMode() {
         if (!selectionMode) {
+            selectionMode = true;
+            if (searchExpanded) {
+                MediaBrowseUi.hideSearchKeyboard(searchInput);
+                searchInput.clearFocus();
+            }
+            updateToolbarUi();
+            onSelectionUpdated();
+        }
+    }
+
+    void enterSelectionMode(long firstId) {
+        boolean entering = !selectionMode;
+        if (entering) {
             selectionMode = true;
             if (searchExpanded) {
                 MediaBrowseUi.hideSearchKeyboard(searchInput);
@@ -301,8 +324,30 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             }
         }
         selected.add(firstId);
+        if (selectionDrag != null) selectionDrag.tapped(firstId);
         updateToolbarUi();
         adapter.notifyDataSetChanged();
+    }
+
+    void onSelectionUpdated() {
+        updateToolbarUi();
+        int childCount = list.getChildCount();
+        if (childCount <= 0) {
+            adapter.notifyDataSetChanged();
+            return;
+        }
+        int first = list.getFirstVisiblePosition();
+        boolean refreshed = false;
+        for (int i = 0; i < childCount; i++) {
+            int pos = first + i;
+            if (pos < 0 || pos >= rows.size()) continue;
+            View child = list.getChildAt(i);
+            if (child != null && child.getTag() instanceof Holder h) {
+                bindSelectionVisual(h, rows.get(pos));
+                refreshed = true;
+            }
+        }
+        if (!refreshed) adapter.notifyDataSetChanged();
     }
 
     void toggleSelection(long id) {
@@ -313,8 +358,8 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             exitSelectionMode();
             return;
         }
-        updateToolbarUi();
-        adapter.notifyDataSetChanged();
+        if (selectionDrag != null) selectionDrag.tapped(id);
+        onSelectionUpdated();
     }
 
     void toggleSelectAll() {
@@ -326,11 +371,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         for (int i = 0, n = rows.size(); i < n; i++) {
             selected.add(rows.get(i).id);
         }
-        updateToolbarUi();
-        adapter.notifyDataSetChanged();
+        if (selectionDrag != null) selectionDrag.resetAnchor();
+        onSelectionUpdated();
     }
 
     void exitSelectionMode() {
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         if (!selectionMode && selected.isEmpty()) return;
         selectionMode = false;
         selected.clear();
@@ -577,6 +623,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             selected.retainAll(visibleIds);
             if (selected.isEmpty()) {
                 selectionMode = false;
+                if (selectionDrag != null) selectionDrag.resetAnchor();
             }
         }
         updateToolbarUi();
@@ -645,6 +692,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         rows.removeIf(r -> removed.contains(r.id));
         selectionMode = false;
         selected.clear();
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         lastSearch = null;
         updateToolbarUi();
         updateEmptyText();
@@ -677,6 +725,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         }
         selectionMode = false;
         selected.clear();
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         lastSearch = null;
         notifyFilesChanged(true);
         if (!groups && !currentQuery.isEmpty()) {
@@ -684,6 +733,27 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         } else {
             applyFilterAndSort();
             if (!groups) refreshSearchSnapshotAsync(false);
+        }
+    }
+
+    void applyGroupEditedLocally(long groupId, String newName, int memberCount) {
+        boolean found = false;
+        Collator collator = Collator.getInstance(Locale.CHINA);
+        for (int i = 0, n = allRows.size(); i < n; i++) {
+            Row r = allRows.get(i);
+            if (r.id == groupId) {
+                r.name = newName;
+                r.count = memberCount;
+                r.sortKey = collator.getCollationKey(newName == null ? "" : newName);
+                found = true;
+                break;
+            }
+        }
+        notifyFilesChanged(false);
+        if (found) {
+            applyFilterAndSort();
+        } else {
+            reload();
         }
     }
 
@@ -702,7 +772,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
     void edit(Row row) {
         if (groups) {
-            TagGroupEditor.open(this, row.id, id -> changed());
+            TagGroupEditor.open(this, row.id, this::applyGroupEditedLocally);
             return;
         }
         TagUi.input(this, "重命名标签", "新名称", row.name, name -> TaskUi.notice(this, "重命名标签", p -> {
@@ -760,33 +830,11 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 h.row.addView(h.color, 1);
             }
             Row row = getItem(n);
-            boolean isSelected = selectionMode && selected.contains(row.id);
 
             h.name.setText(row.name);
             h.count.setText(groups ? "组内标签：" + row.count : "带标签：" + row.count);
             h.count.setTextColor(getColor(R.color.accent));
-
-            if (isSelected) {
-                int accent = getColor(R.color.accent);
-                h.row.setBackground(new SelectedRowDrawable(accent, Ui.dp(TagManagementActivity.this, 4)));
-                h.row.setActivated(true);
-                h.name.setTextColor(getColor(R.color.text));
-                h.name.setAlpha(1f);
-                h.name.setTypeface(null, Typeface.BOLD);
-                h.count.setAlpha(1f);
-            } else {
-                h.row.setBackground(null);
-                h.row.setActivated(false);
-                h.name.setTextColor(row.count > 0 ? getColor(R.color.text) : getColor(R.color.muted));
-                h.name.setAlpha(row.count > 0 ? 1f : .55f);
-                h.name.setTypeface(null, Typeface.NORMAL);
-                h.count.setAlpha(row.count > 0 ? 1f : .4f);
-            }
-
-            int trailingVis = selectionMode ? View.GONE : View.VISIBLE;
-            h.edit.setVisibility(trailingVis);
-            h.delete.setVisibility(trailingVis);
-            if (h.color != null) h.color.setVisibility(trailingVis);
+            bindSelectionVisual(h, row);
 
             h.edit.setContentDescription((groups ? "编辑标签组：" : "重命名：") + row.name);
             h.delete.setContentDescription("删除：" + row.name);
@@ -800,9 +848,14 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             }
 
             h.row.setOnLongClickListener(v -> {
-                Haptics.perform(v, HapticFeedbackConstants.LONG_PRESS);
-                if (selectionMode) toggleSelection(row.id);
-                else enterSelectionMode(row.id);
+                int pos = indexOfRow(row.id);
+                if (pos >= 0 && selectionDrag != null) {
+                    selectionDrag.begin(pos);
+                } else {
+                    Haptics.perform(v, HapticFeedbackConstants.LONG_PRESS);
+                    if (selectionMode) toggleSelection(row.id);
+                    else enterSelectionMode(row.id);
+                }
                 return true;
             });
             h.row.setOnClickListener(v -> {
@@ -824,6 +877,39 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             return h.row;
         }
     };
+
+    private int indexOfRow(long id) {
+        for (int i = 0, n = rows.size(); i < n; i++) {
+            if (rows.get(i).id == id) return i;
+        }
+        return -1;
+    }
+
+    private void bindSelectionVisual(Holder h, Row row) {
+        boolean isSelected = selectionMode && selected.contains(row.id);
+        if (isSelected) {
+            int accent = getColor(R.color.accent);
+            if (!(h.row.getBackground() instanceof SelectedRowDrawable)) {
+                h.row.setBackground(new SelectedRowDrawable(accent, Ui.dp(this, 4)));
+            }
+            h.row.setActivated(true);
+            h.name.setTextColor(getColor(R.color.text));
+            h.name.setAlpha(1f);
+            h.name.setTypeface(null, Typeface.BOLD);
+            h.count.setAlpha(1f);
+        } else {
+            if (h.row.getBackground() != null) h.row.setBackground(null);
+            h.row.setActivated(false);
+            h.name.setTextColor(row.count > 0 ? getColor(R.color.text) : getColor(R.color.muted));
+            h.name.setAlpha(row.count > 0 ? 1f : .55f);
+            h.name.setTypeface(null, Typeface.NORMAL);
+            h.count.setAlpha(row.count > 0 ? 1f : .4f);
+        }
+        int trailingVis = selectionMode ? View.GONE : View.VISIBLE;
+        h.edit.setVisibility(trailingVis);
+        h.delete.setVisibility(trailingVis);
+        if (h.color != null) h.color.setVisibility(trailingVis);
+    }
 
     static final class SelectedRowDrawable extends Drawable {
         final int accentColor;
@@ -863,6 +949,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         generation++;
         filterGeneration++;
         snapshotGeneration++;
+        if (selectionDrag != null) selectionDrag.finishDrag();
         uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }

@@ -15,11 +15,17 @@ public class SafeFastScrollListView extends ListView {
     public static final int FAST_SCROLL_GUTTER_DP = 8;
     static final int NATIVE_FAST_SCROLL_ZONE_DP = 64;
 
+    public interface DragTouchHandler {
+        boolean onTouch(MotionEvent ev);
+    }
+
     private final int gutterPx;
     private final int nativeZonePx;
     private boolean fastScrollRequested;
     private boolean allowFastScrollGesture;
     private int touchDepth;
+    private DragTouchHandler dragTouchHandler;
+    private boolean dragCancelDispatched;
 
     public SafeFastScrollListView(Context context) {
         super(context);
@@ -37,6 +43,36 @@ public class SafeFastScrollListView extends ListView {
     public void setFastScrollEnabled(boolean enabled) {
         fastScrollRequested = enabled;
         super.setFastScrollEnabled(enabled);
+    }
+
+    public void setDragTouchHandler(DragTouchHandler handler) {
+        dragTouchHandler = handler;
+        dragCancelDispatched = false;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            dragCancelDispatched = false;
+        }
+        if (dragTouchHandler != null && dragTouchHandler.onTouch(ev)) {
+            if (!dragCancelDispatched) {
+                dragCancelDispatched = true;
+                MotionEvent cancel = MotionEvent.obtain(ev);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragCancelDispatched = false;
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            dragCancelDispatched = false;
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     boolean isFastScrollActive() {

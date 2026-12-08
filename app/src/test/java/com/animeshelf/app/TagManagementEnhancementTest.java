@@ -4,14 +4,18 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.PopupMenu;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
@@ -307,5 +311,184 @@ public class TagManagementEnhancementTest {
         assertEquals("角色_a_v2", fixture.db.getTag(t1).name);
         assertEquals("角色_b_v2", fixture.db.getTag(t2).name);
         assertEquals("PENDING", fixture.state(img.id));
+    }
+
+    private static MotionEvent touchEvent(int action, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        return MotionEvent.obtain(now, now, action, x, y, 0);
+    }
+
+    private static float rowCenterY(TagManagementActivity activity, int pos) {
+        int childIndex = pos - activity.list.getFirstVisiblePosition();
+        View child = activity.list.getChildAt(childIndex);
+        assertNotNull("Expected visible child at pos " + pos, child);
+        return (child.getTop() + child.getBottom()) * 0.5f;
+    }
+
+    @Test
+    public void multiSelectLongPressRangeSelectDeselectDragAndAutoExitWorkTogether() throws Exception {
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            ids.add(fixture.db.createTag(String.format("T%02d", i)));
+        }
+
+        try (ActivityController<TagManagementActivity> host =
+                     Robolectric.buildActivity(TagManagementActivity.class).setup()) {
+            TagManagementActivity activity = host.get();
+            drain();
+            GalleryInteractionTest.layout(activity.list, 360, 800);
+            assertEquals(10, activity.rows.size());
+            assertTrue(activity.list.getChildCount() >= 9);
+
+            // 1. Long press row 1 -> enters selection mode with {1}, lift sets anchor=1
+            float y1 = rowCenterY(activity, 1);
+            activity.list.getChildAt(1).performLongClick();
+            assertTrue(activity.selectionMode);
+            assertTrue(activity.selectionDrag.isActive());
+            assertEquals(Collections.singleton(ids.get(1)), activity.selected);
+            assertEquals("1 / 10 ▾", activity.titleView.getText().toString());
+            MotionEvent up1 = touchEvent(MotionEvent.ACTION_UP, 100f, y1);
+            assertTrue(activity.list.dispatchTouchEvent(up1));
+            up1.recycle();
+            assertFalse(activity.selectionDrag.isActive());
+            assertEquals((long) ids.get(1), activity.selectionDrag.anchorId());
+
+            // 2. Long press unselected row 6 -> instantly selects range [1..6], lift sets anchor=6
+            float y6 = rowCenterY(activity, 6);
+            activity.list.getChildAt(6).performLongClick();
+            Set<Long> expected1To6 = new HashSet<>(ids.subList(1, 7));
+            assertEquals(expected1To6, activity.selected);
+            assertEquals("6 / 10 ▾", activity.titleView.getText().toString());
+            MotionEvent up6 = touchEvent(MotionEvent.ACTION_UP, 100f, y6);
+            assertTrue(activity.list.dispatchTouchEvent(up6));
+            up6.recycle();
+            assertEquals((long) ids.get(6), activity.selectionDrag.anchorId());
+
+            // 3. Long press selected row 4 -> instantly deselects range [4..6], leaving {1,2,3}, anchor=4
+            float y4 = rowCenterY(activity, 4);
+            activity.list.getChildAt(4).performLongClick();
+            Set<Long> expected1To3 = new HashSet<>(ids.subList(1, 4));
+            assertEquals(expected1To3, activity.selected);
+            assertEquals("3 / 10 ▾", activity.titleView.getText().toString());
+            MotionEvent up4 = touchEvent(MotionEvent.ACTION_UP, 100f, y4);
+            assertTrue(activity.list.dispatchTouchEvent(up4));
+            up4.recycle();
+            assertEquals((long) ids.get(4), activity.selectionDrag.anchorId());
+
+            // 4. Long press unselected row 5 and drag down to 8, then retract up to 6
+            float y8 = rowCenterY(activity, 8);
+            activity.list.getChildAt(5).performLongClick();
+            assertEquals(new HashSet<>(ids.subList(1, 6)), activity.selected);
+
+            MotionEvent move8 = touchEvent(MotionEvent.ACTION_MOVE, 100f, y8);
+            assertTrue(activity.list.dispatchTouchEvent(move8));
+            move8.recycle();
+            assertEquals(new HashSet<>(ids.subList(1, 9)), activity.selected);
+            assertEquals("8 / 10 ▾", activity.titleView.getText().toString());
+
+            MotionEvent move6 = touchEvent(MotionEvent.ACTION_MOVE, 100f, y6);
+            assertTrue(activity.list.dispatchTouchEvent(move6));
+            move6.recycle();
+            assertEquals(new HashSet<>(ids.subList(1, 7)), activity.selected);
+            assertEquals("6 / 10 ▾", activity.titleView.getText().toString());
+
+            MotionEvent upDrag = touchEvent(MotionEvent.ACTION_UP, 100f, y6);
+            assertTrue(activity.list.dispatchTouchEvent(upDrag));
+            upDrag.recycle();
+            assertEquals((long) ids.get(6), activity.selectionDrag.anchorId());
+
+            // 5. Long press selected row 1 -> deselects [1..6] -> empty -> lift auto-exits selection mode
+            activity.list.getChildAt(1).performLongClick();
+            assertTrue(activity.selected.isEmpty());
+            MotionEvent upEmpty = touchEvent(MotionEvent.ACTION_UP, 100f, y1);
+            assertTrue(activity.list.dispatchTouchEvent(upEmpty));
+            upEmpty.recycle();
+            assertFalse(activity.selectionMode);
+            assertEquals(-1L, activity.selectionDrag.anchorId());
+        }
+    }
+
+    @Test
+    public void multiSelectAnchorFallbackFastScrollGutterAndGroupModeWorkCorrectly() throws Exception {
+        List<Long> tagIds = new ArrayList<>();
+        tagIds.add(fixture.db.createTag("Alpha_0"));
+        tagIds.add(fixture.db.createTag("Keep_1"));
+        tagIds.add(fixture.db.createTag("Keep_2"));
+        tagIds.add(fixture.db.createTag("Keep_3"));
+
+        try (ActivityController<TagManagementActivity> host =
+                     Robolectric.buildActivity(TagManagementActivity.class).setup()) {
+            TagManagementActivity activity = host.get();
+            drain();
+            GalleryInteractionTest.layout(activity.list, 360, 600);
+            assertTrue(activity.list instanceof SafeFastScrollListView);
+            SafeFastScrollListView safeList = (SafeFastScrollListView) activity.list;
+
+            // Fast-scroll 8dp right gutter stays completely unblocked when drag is inactive
+            MotionEvent gutterDown = touchEvent(MotionEvent.ACTION_DOWN, 358f, 120f);
+            safeList.dispatchTouchEvent(gutterDown);
+            gutterDown.recycle();
+            assertFalse(activity.selectionDrag.isActive());
+            assertTrue(safeList.isAllowingFastScrollGesture());
+            MotionEvent gutterCancel = touchEvent(MotionEvent.ACTION_CANCEL, 358f, 120f);
+            safeList.dispatchTouchEvent(gutterCancel);
+            gutterCancel.recycle();
+
+            // Select Keep_1, then tap Alpha_0 so anchor = Alpha_0; filter to "Keep_" so Alpha_0 disappears
+            activity.enterSelectionMode(tagIds.get(1));
+            activity.toggleSelection(tagIds.get(0));
+            assertEquals((long) tagIds.get(0), activity.selectionDrag.anchorId());
+            activity.currentQuery = "Keep_";
+            activity.applyFilterAndSort();
+            drain();
+            GalleryInteractionTest.layout(activity.list, 360, 600);
+            assertEquals(3, activity.rows.size());
+            assertTrue(activity.selectionMode);
+            assertEquals(Collections.singleton(tagIds.get(1)), activity.selected);
+
+            // Anchor (Alpha_0) is invisible: long-pressing Keep_3 (index 2) falls back to Keep_3 itself
+            activity.selectionDrag.begin(2);
+            MotionEvent up = touchEvent(MotionEvent.ACTION_UP, 100f, 150f);
+            safeList.dispatchTouchEvent(up);
+            up.recycle();
+            assertEquals(new HashSet<>(Arrays.asList(tagIds.get(1), tagIds.get(3))), activity.selected);
+            assertEquals((long) tagIds.get(3), activity.selectionDrag.anchorId());
+
+            // Verify 72dp edge auto-scroll velocity curve (160~1400 dp/s)
+            int edge = activity.selectionDrag.edgeZonePx();
+            assertEquals(Ui.dp(activity, 72), edge);
+            assertEquals(0f, ListSelectionDrag.autoScrollVelocityDpPerSec(300f, 600, edge), 0.001f);
+            assertTrue(ListSelectionDrag.autoScrollVelocityDpPerSec(10f, 600, edge) <= -160f);
+            assertTrue(ListSelectionDrag.autoScrollVelocityDpPerSec(590f, 600, edge) >= 160f);
+            assertEquals(1400f, ListSelectionDrag.autoScrollVelocityDpPerSec(700f, 600, edge), 0.1f);
+        }
+
+        // Group management mode also supports long-press range select & deselect
+        TagGroups groups = new TagGroups(fixture.db);
+        long g0 = groups.create("组0");
+        long g1 = groups.create("组1");
+        long g2 = groups.create("组2");
+        long g3 = groups.create("组3");
+        try (ActivityController<TagManagementActivity> host = Robolectric.buildActivity(
+                TagManagementActivity.class,
+                new Intent(fixture.context, TagManagementActivity.class).putExtra("groups", true)).setup()) {
+            TagManagementActivity activity = host.get();
+            drain();
+            GalleryInteractionTest.layout(activity.list, 360, 600);
+            assertEquals(4, activity.rows.size());
+
+            activity.selectionDrag.begin(0);
+            MotionEvent up0 = touchEvent(MotionEvent.ACTION_UP, 100f, 30f);
+            activity.list.dispatchTouchEvent(up0);
+            up0.recycle();
+
+            activity.selectionDrag.begin(3);
+            MotionEvent up3 = touchEvent(MotionEvent.ACTION_UP, 100f, 200f);
+            activity.list.dispatchTouchEvent(up3);
+            up3.recycle();
+
+            assertEquals(new HashSet<>(Arrays.asList(g0, g1, g2, g3)), activity.selected);
+            assertEquals("4 / 4 ▾", activity.titleView.getText().toString());
+        }
     }
 }
