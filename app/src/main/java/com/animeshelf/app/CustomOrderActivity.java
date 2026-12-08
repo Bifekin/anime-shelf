@@ -1,11 +1,10 @@
 package com.animeshelf.app;
 
 import android.app.AlertDialog;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PointF;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.util.LruCache;
 import android.view.*;
@@ -70,8 +69,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
     private Long tapId;
     private View tapCell;
     private float tapX,tapY;
-    private ImageView ghost;
-    private Bitmap ghostBitmap;
+    ImageView ghost;
     private int animationGeneration;
     private final Set<Long> inflightPrefetch=new HashSet<>();
     private final Set<Long> requestedTagCovers=new HashSet<>();
@@ -544,17 +542,16 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         dragX=event.getX();dragY=event.getY();
         grabX=dragX-tile.getLeft();grabY=dragY-tile.getTop();
         draft.begin(id);dragging=true;
-        ghostBitmap=Bitmap.createBitmap(tile.getWidth(),tile.getHeight(),Bitmap.Config.ARGB_8888);
-        int[] decorations={R.id.badgeStateRow,R.id.badgeRating,R.id.badgeVideo,R.id.mediaFilename,R.id.selectionOverlay};
-        int[] visibility=new int[decorations.length];
-        for(int n=0;n<decorations.length;n++){
-            View decoration=tile.findViewById(decorations[n]);
-            visibility[n]=decoration.getVisibility();
-            decoration.setVisibility(View.INVISIBLE);
+        ImageView src=tile.findViewById(R.id.image);
+        ghost=new ImageView(this);
+        ghost.setBackgroundColor(getColor(R.color.surface2));
+        ghost.setScaleType(src!=null?src.getScaleType():ImageView.ScaleType.CENTER_CROP);
+        Drawable drawable=src!=null?src.getDrawable():null;
+        if(drawable!=null){
+            Drawable.ConstantState state=drawable.getConstantState();
+            ghost.setImageDrawable(state!=null?state.newDrawable(getResources()).mutate():drawable);
         }
-        tile.draw(new Canvas(ghostBitmap));
-        for(int n=0;n<decorations.length;n++)tile.findViewById(decorations[n]).setVisibility(visibility[n]);
-        ghost=new ImageView(this);ghost.setImageBitmap(ghostBitmap);ghost.setAlpha(.92f);
+        ghost.setAlpha(.92f);
         stage.addView(ghost,new FrameLayout.LayoutParams(tile.getWidth(),tile.getHeight()));
         moveGhost();
         ghost.setScaleX(.91f);ghost.setScaleY(.91f);ghost.animate().scaleX(1.03f).scaleY(1.03f).setDuration(100).start();
@@ -614,13 +611,13 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         if(!dragging)return;
         grid.removeCallbacks(edgeScroll);
         PointF anchor=new PointF(ghost.getTranslationX(),ghost.getTranslationY());
-        ImageView released=ghost;Bitmap bitmap=ghostBitmap;
+        ImageView released=ghost;
         Set<Long> releasedIds=draft.moving;
-        ghost=null;ghostBitmap=null;dragging=false;pointer=-1;heldIndex=-1;draft.end(accepted);
+        ghost=null;dragging=false;pointer=-1;heldIndex=-1;draft.end(accepted);
         grid.requestDisallowInterceptTouchEvent(false);
         refresh(270,anchor,releasedIds);status();
         released.animate().alpha(0).scaleX(.93f).scaleY(.93f).setDuration(155).withEndAction(()->{
-            stage.removeView(released);released.setImageDrawable(null);bitmap.recycle();
+            stage.removeView(released);released.setImageDrawable(null);
         }).start();
     }
 
