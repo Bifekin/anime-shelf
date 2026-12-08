@@ -98,6 +98,9 @@
     <string name="settings_title">設定</string>
     <string name="settings_section_library">ライブラリとファイル</string>
     <string name="settings_section_organize">ファイル整理</string>
+    <string name="settings_section_ai">AI とモデル</string>
+    <string name="settings_model_management">モデル管理</string>
+    <string name="settings_model_management_hint">ローカル AI モデルのダウンロード・インポート・切替・削除</string>
     <string name="settings_section_backup">バックアップ</string>
     <string name="settings_section_display">表示とストレージ</string>
     <string name="settings_section_help">ヘルプと診断</string>

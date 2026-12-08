@@ -37,7 +37,7 @@ public final class AssistScanService extends Service {
     static void requestPause(Context c){
         if(!running)return;pausing=true;
         TagInference model=activeModel;if(model!=null)model.cancel();
-        AutoTagScanService.changed(c);
+        AutoTagScanService.changed(c,ModelTasks.ASSIST);
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
@@ -76,7 +76,7 @@ public final class AssistScanService extends Service {
             return invalid[0];
         };
         try{
-            store.start(token,spec);AutoTagScanService.changed(this);
+            store.start(token,spec);AutoTagScanService.changed(this,ModelTasks.ASSIST);
             String payload=AssistEngine.payload(spec);
             if(payload.startsWith("selection:"))try{SelectionStore.keepForModelTask(this,payload.substring(10));}
                 catch(java.io.FileNotFoundException e){throw new java.io.IOException("原来的选图记录已丢失，请从图库重新选择图片",e);}
@@ -97,7 +97,7 @@ public final class AssistScanService extends Service {
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
                     TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
-                    AutoTagScanService.changed(this);
+                    AutoTagScanService.changed(this,ModelTasks.ASSIST);
                     if(newScores[0])sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
                     stopSelf();
                 });
@@ -161,7 +161,7 @@ public final class AssistScanService extends Service {
     }
     private void tasksMessage(AssistStore store,String token,String text){
         inferenceSummary=text;
-        new ModelTasks(store.library).note(token,text);AutoTagScanService.changed(this);
+        new ModelTasks(store.library).note(token,text);AutoTagScanService.changed(this,ModelTasks.ASSIST);
     }
     @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
     @Override public void onDestroy(){if(running)requestPause(this);worker.shutdownNow();super.onDestroy();}

@@ -10,7 +10,7 @@ import android.widget.*;
 import java.util.*;
 
 public class ToolsActivity extends BaseGalleryActivity {
-    AppDatabase db;StorageAccess storage;LinearLayout body;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
+    AppDatabase db;StorageAccess storage;LinearLayout body,modelRow;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
     String restoreUri,restoreName;AlertDialog restoreDialog;Button restoreFileButton;
 
     static final class CacheStats {
@@ -30,6 +30,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
 
     @Override public void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);storage=new StorageAccess(this);backupThumbnails=saved!=null&&saved.getBoolean("backupThumbnails");backupModels=saved!=null&&saved.getBoolean("backupModels");backupIndex=saved!=null&&saved.getBoolean("backupIndex");home();if(saved!=null){restoreMigrate=saved.getBoolean("restoreMigrate");restoreUri=saved.getString("restoreUri");restoreName=saved.getString("restoreName");if(saved.getBoolean("backupPage"))backupHome();if(saved.getBoolean("restoreOpen"))showRestore();}if(getIntent().hasExtra("resolveMetadata")){long id=getIntent().getLongExtra("resolveMetadata",0);Models.MediaItem m=db.getMedia(id);if(m!=null)resolve(id,m.name);}}
+    @Override protected void onResume(){super.onResume();if(!backupPage)refreshModelSummary();}
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     LinearLayout button(String text,String hint,Runnable action){LinearLayout row=SettingsUi.row(this,text,hint,action);body.addView(row);return row;}
     void home(){backupPage=false;
@@ -45,6 +46,13 @@ public class ToolsActivity extends BaseGalleryActivity {
         if(BuildConfig.IMAGE_SEARCH)button(getString(R.string.settings_similar),getString(R.string.settings_similar_hint),
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
         button(getString(R.string.settings_large_files),getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
+        if(BuildConfig.AUTO_TAG){
+            section(getString(R.string.settings_section_ai));
+            modelRow=button(getString(R.string.settings_model_management),getString(R.string.settings_model_management_hint),
+                    ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelManagementActivity")));
+        }else{
+            modelRow=null;
+        }
         section(getString(R.string.settings_section_backup));
         LinearLayout backupRow=button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
         section(getString(R.string.settings_section_display));
@@ -88,6 +96,29 @@ public class ToolsActivity extends BaseGalleryActivity {
                             +" · 模型推荐 "+Ui.size(stats.modelBytes)
                             +" · 以图识图 "+Ui.size(stats.imageSearchDbBytes);
                     ((TextView)backupRow.getChildAt(1)).setText(summary);
+                }
+            });
+        });
+        refreshModelSummary();
+    }
+    private void refreshModelSummary(){
+        if(!BuildConfig.AUTO_TAG||modelRow==null)return;
+        LinearLayout targetRow=modelRow;
+        Context app=getApplicationContext();
+        TaskUi.worker.execute(()->{
+            String summary=null;
+            try{
+                Object result=Class.forName("com.animeshelf.app.ModelManagementActivity")
+                        .getMethod("summary",Context.class).invoke(null,app);
+                if(result instanceof String s&&!s.isEmpty())summary=s;
+            }catch(Exception ignored){}
+            if(summary==null)return;
+            String text=summary;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||backupPage||modelRow!=targetRow)return;
+                if(targetRow.getChildCount()>1&&targetRow.getChildAt(1) instanceof TextView detail){
+                    detail.setText(text);
+                    targetRow.setContentDescription(getString(R.string.settings_model_management)+"，"+text);
                 }
             });
         });

@@ -7,7 +7,8 @@ import java.util.*;
 /** Durable task history. A retry changes the attempt token, not the task's identity. */
 public final class ModelTasks {
     public static final String RECOGNITION="recognition", VISUAL="visual", CHANGED=".AUTO_TAG_CHANGED";
-    public static final String IMAGE_SEARCH="image_search";
+    public static final String IMAGE_SEARCH="image_search", ASSIST="assist", VISUAL_INDEX="visual_index";
+    public static final String EXTRA_SOURCE="source";
     private static final String COLUMNS="token,scope,state,done,failed,total,message,id,kind,created,updated,preparing";
     final AppDatabase library;
     public ModelTasks(AppDatabase library){this.library=library;}

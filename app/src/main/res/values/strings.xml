@@ -104,6 +104,9 @@
     <string name="settings_title">设置</string>
     <string name="settings_section_library">图库与文件</string>
     <string name="settings_section_organize">文件整理</string>
+    <string name="settings_section_ai">AI 与模型</string>
+    <string name="settings_model_management">模型管理</string>
+    <string name="settings_model_management_hint">管理本地 AI 模型的下载、导入、默认项与清理</string>
     <string name="settings_section_backup">图库备份</string>
     <string name="settings_section_display">显示与存储</string>
     <string name="settings_section_help">帮助与诊断</string>

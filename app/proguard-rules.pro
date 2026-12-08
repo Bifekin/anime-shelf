@@ -31,6 +31,7 @@
 -keep class com.animeshelf.app.AssistActivity { *; }
 -keep class com.animeshelf.app.AutoTagActivity { *; }
 -keep class com.animeshelf.app.ModelTasksActivity { *; }
+-keep class com.animeshelf.app.ModelManagementActivity { *; }
 -keep class com.animeshelf.app.accel.AcceleratorService { *; }
 
 # ONNX Runtime & Qualcomm QNN JNI callbacks

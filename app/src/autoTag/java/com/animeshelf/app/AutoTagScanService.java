@@ -39,9 +39,14 @@ public final class AutoTagScanService extends Service {
         c.startForegroundService(intent);
     }
     public static void changed(Context c){
-        c.sendBroadcast(new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName()));
+        changed(c,null);
     }
-    static void requestPause(Context c){if(running){pause=true;changed(c);}}
+    public static void changed(Context c,String source){
+        Intent intent=new Intent(c.getPackageName()+ModelTasks.CHANGED).setPackage(c.getPackageName());
+        if(source!=null)intent.putExtra(ModelTasks.EXTRA_SOURCE,source);
+        c.sendBroadcast(intent);
+    }
+    static void requestPause(Context c){if(running){pause=true;changed(c,ModelTasks.VISUAL_INDEX);}}
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
@@ -81,7 +86,7 @@ public final class AutoTagScanService extends Service {
             return invalid[0];
         };
         try{
-            store.start(token,spec);changed(this);Request request=Request.parse(spec);
+            store.start(token,spec);changed(this,ModelTasks.VISUAL_INDEX);Request request=Request.parse(spec);
             IntConsumer download=percent->{if(percent%5==0){tasks.preparing(token,percent);report("准备视觉模型 "+percent+"%");}};
             if(!AutoTagModel.install(this,imported,mirror,stopped,download)||stopped.getAsBoolean())return;
             try(AutoTagModel model=new AutoTagModel(this)){
@@ -100,7 +105,7 @@ public final class AutoTagScanService extends Service {
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
                     TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+summary,false));
-                    changed(this);stopSelf();
+                    changed(this,ModelTasks.VISUAL_INDEX);stopSelf();
                 });
             }
         }
