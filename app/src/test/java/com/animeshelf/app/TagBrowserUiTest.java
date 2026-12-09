@@ -248,7 +248,7 @@ public class TagBrowserUiTest {
     }
     @Test public void rootMenuMovesBothCreationActionsIntoManagement()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",2)).setup()){
-            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"标签管理","标签组管理","更改视图","设置自定义排序","隐藏无标签入口"};assertEquals(labels.length,menu.getMenu().size());for(int i=0;i<labels.length;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();menu=browser.more();menu.getMenu().performIdentifierAction(11,0);assertEquals("tag",Shadows.shadowOf(a).getNextStartedActivity().getStringExtra("category"));menu.dismiss();
+            MainActivity a=host.get();TagBrowser browser=(TagBrowser)field(a,"tagBrowser");PopupMenu menu=browser.more();String[] labels={"更改视图","设置自定义排序","隐藏无标签入口","标签管理","标签组管理"};assertEquals(labels.length,menu.getMenu().size());for(int i=0;i<labels.length;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());menu.getMenu().performIdentifierAction(0,0);Intent launched=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(TagManagementActivity.class.getName(),launched.getComponent().getClassName());assertFalse(launched.getBooleanExtra("groups",true));menu.dismiss();menu=browser.more();menu.getMenu().performIdentifierAction(11,0);assertEquals("tag",Shadows.shadowOf(a).getNextStartedActivity().getStringExtra("category"));menu.dismiss();
         }
     }
     @Test public void managementRowsDimUnusedNamesButKeepTheirEditButtonsEnabled()throws Exception{
@@ -278,16 +278,16 @@ public class TagBrowserUiTest {
             for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge})assertEquals(View.GONE,main.findViewById(id).getVisibility());assertEquals(View.VISIBLE,main.findViewById(R.id.btnTagSelectionMenu).getVisibility());assertEquals(View.GONE,browser.groupButton.getVisibility());
             main.findViewById(R.id.btnTagSelectionMenu).performClick();
             PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            String[] names={"置顶","添加到书签","重命名标签","恢复默认缩略图"};
-            assertEquals(4,menu.getMenu().size());
+            String[] names={"置顶","添加到书签","恢复默认缩略图","加入标签组","重命名","修改颜色","删除标签"};
+            assertEquals(7,menu.getMenu().size());
             for(int i=0;i<names.length;i++)assertEquals(names[i],menu.getMenu().getItem(i).getTitle());
-            assertTrue(menu.getMenu().getItem(2).isEnabled());
+            assertTrue(menu.getMenu().getItem(4).isEnabled());
             menu.getMenu().performIdentifierAction(3,0);drain();
             assertEquals(1,Bookmarks.rows(db.getReadableDatabase()).size());
             menu.dismiss();
             browser.selectVisible();
             menu=browser.selectedMenu();
-            assertFalse(menu.getMenu().getItem(2).isEnabled());
+            assertTrue(menu.getMenu().getItem(4).isEnabled());
             menu.getMenu().performIdentifierAction(1,0);drain();
             assertTrue(CategoryOrderEditor.tagPins(db).containsAll(java.util.Arrays.asList(a,b)));
             main.onBackPressed();

@@ -229,15 +229,17 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     public PopupMenu showMenu() {
         PopupMenu menu=new PopupMenu(this,moreButton);
-        menu.getMenu().add(0,3,0,R.string.image_search_complete_index)
+        var items=menu.getMenu();
+        items.setGroupDividerEnabled(true);
+        items.add(1,3,0,R.string.image_search_complete_index)
                 .setEnabled(canScan||ImageSearchService.running())
                 .setOnMenuItemClickListener(item->{ scan(); return true; });
-        menu.getMenu().add(0,2,1,R.string.image_search_similarity).setOnMenuItemClickListener(item->{
+        items.add(1,2,1,R.string.image_search_similarity).setOnMenuItemClickListener(item->{
             chooseSimilarity();
             return true;
         });
         var display=getSharedPreferences("display",0);
-        menu.getMenu().add(0,1,2,getString(R.string.image_search_show_filenames))
+        items.add(2,1,10,getString(R.string.image_search_show_filenames))
                 .setOnMenuItemClickListener(item->{
                     boolean next=!display.getBoolean("showFilenames",false);
                     display.edit().putBoolean("showFilenames",next).apply();

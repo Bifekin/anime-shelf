@@ -26,6 +26,7 @@ final class AlbumBrowser extends LinearLayout {
     volatile int generation;
     boolean disposed;
     AlbumSelection selection;
+    RecyclerSelectionDrag<Long> selectionDrag;
 
     static final java.util.concurrent.ExecutorService coverWorker = TaskUi.albumReadWorker;
 
@@ -62,14 +63,35 @@ final class AlbumBrowser extends LinearLayout {
         adapter.requestCover = this::requestCover;
         adapter.requestStats = this::requestStats;
         adapter.onClick = album -> {
-            if (selection != null && selection.active()) selection.toggle(album);
-            else open.accept(album);
+            if (selection != null && selection.active()) {
+                selection.toggle(album);
+                if (selectionDrag != null) selectionDrag.tapped(album.id);
+            } else {
+                open.accept(album);
+            }
         };
         adapter.onLongClick = album -> {
-            if (selection != null) selection.toggle(album);
+            if (selection != null) {
+                selection.toggle(album);
+                if (selectionDrag != null) selectionDrag.tapped(album.id);
+            }
+        };
+        adapter.onLongClickPosition = position -> {
+            if (selection == null || selectionDrag == null || position < 0 || position >= adapter.getCount()) return false;
+            selectionDrag.begin(position);
+            return true;
         };
         CategoryView.ALBUMS.configure(grid);
         grid.setAdapter(adapter);
+        selectionDrag = new RecyclerSelectionDrag<>(grid, new RecyclerSelectionDrag.Host<>() {
+            @Override public int itemCount() { return adapter.getCount(); }
+            @Override public Long itemKeyAt(int position) { return adapter.getItem(position).id; }
+            @Override public boolean isSelectionMode() { return selection != null && selection.active(); }
+            @Override public Set<Long> selectedKeys() { return selection != null ? selection.selected : Collections.emptySet(); }
+            @Override public void enterSelectionMode() { if (selection != null) selection.enterSelectionMode(); }
+            @Override public void onSelectionUpdated() { if (selection != null) selection.onSelectionUpdated(); }
+            @Override public void exitSelectionMode() { if (selection != null) selection.cancel(); }
+        });
         EdgeFastScroll.attach(grid, position -> {
             if (position < 0 || position >= adapter.getCount()) return "";
             Models.Album item = adapter.getItem(position);
@@ -115,6 +137,7 @@ final class AlbumBrowser extends LinearLayout {
             if (adapter.getCount() > 0) grid.scrollToPosition(0);
         });
         selection = new AlbumSelection(activity, title, adapter::refreshSelection, this::reload);
+        if (selectionDrag != null) selection.setOnExitSelection(selectionDrag::resetAnchor);
         adapter.selection = selection;
     }
 

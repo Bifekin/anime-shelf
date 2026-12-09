@@ -20,12 +20,17 @@ final class TagHeader {
     void render(){
         if(detached)return;boolean selecting=browser.isSelecting(),filter=browser.searchExpanded&&!selecting;
         title.setVisibility(selecting?View.VISIBLE:View.GONE);
-        title.setTextColor(Color.WHITE);
-        title.setOnClickListener(selecting?v->{
-            if(browser.filtering())return;
-            if(browser.adapter.selected.size()==browser.selectionTotal()){browser.adapter.selected.clear();browser.updateSelection();}
-            else browser.selectVisible();
-        }:null);
+        if(selecting){
+            SelectionUi.bindCountButton(title,browser.adapter.selected.size(),browser.selectionTotal(),"个标签",()->{
+                if(browser.filtering())return;
+                if(browser.adapter.selected.size()==browser.selectionTotal()){browser.cancelSelection();}
+                else browser.selectVisible();
+            });
+        }else{
+            title.setTextColor(Color.WHITE);
+            title.setOnClickListener(null);
+            title.setClickable(false);
+        }
         String full=browser.groupLabel;browser.groupButton.setText(full);browser.groupButton.setContentDescription("选择标签组："+full);
         int controls=0;
         for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.topBadge})

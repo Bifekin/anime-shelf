@@ -33,5 +33,5 @@ final class AlbumUi {
                         },()->changed(a,refresh)));
     }
 
-    static void memberItems(Activity a,Menu menu,long id){menu.add(3,32,20,"添加图片").setOnMenuItemClickListener(item->{AlbumMemberPickerActivity.open(a,id,false);return true;});menu.add(3,33,21,"从相册移除图片").setOnMenuItemClickListener(item->{AlbumMemberPickerActivity.open(a,id,true);return true;});}
+    static void memberItems(Activity a,Menu menu,long id){menu.add(3,32,33,"添加图片").setOnMenuItemClickListener(item->{AlbumMemberPickerActivity.open(a,id,false);return true;});menu.add(3,33,34,"从相册移除图片").setOnMenuItemClickListener(item->{AlbumMemberPickerActivity.open(a,id,true);return true;});}
 }

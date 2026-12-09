@@ -69,11 +69,15 @@ public class DuplicateFilesTest {
             assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,tap));
             assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,tap));
             assertFalse(mergeOptionIsVisible(gallery));
+            assertFalse(pager.adapter.isSelectionMode());
             long hold=SystemClock.uptimeMillis();
             assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,hold));
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(ViewConfiguration.getLongPressTimeout()+10L,TimeUnit.MILLISECONDS);
-            assertTrue(mergeOptionIsVisible(gallery));
             GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,hold);
+            new MediaBrowseTest().drain(pager);
+            assertFalse(mergeOptionIsVisible(gallery));
+            assertTrue(pager.adapter.isSelectionMode());
+            assertEquals(new java.util.HashSet<>(Arrays.asList(a.id,b.id)),pager.adapter.getSelected());
         }
         assertEquals(Arrays.asList(a.id,b.id),query.ids(fixture.db));
         query.grouping="duplicates";

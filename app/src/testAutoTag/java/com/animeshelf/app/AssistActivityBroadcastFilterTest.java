@@ -82,7 +82,8 @@ public class AssistActivityBroadcastFilterTest {
 
     @Test
     public void ignoresImageSearchAndVisualIndexBroadcastsWithoutRefreshingOrLockingButtons() throws Exception {
-        db.createTag("蓝天");
+        long sky = db.createTag("蓝天");
+        store.link("blue_sky", sky);
         image("a", "blue_sky=240");
         String selection = SelectionStore.save(context, images.stream().map(m -> m.id).toList());
 

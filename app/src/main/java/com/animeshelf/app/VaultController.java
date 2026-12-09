@@ -160,9 +160,13 @@ final class VaultController {
         }
         titleView.setOnClickListener(active && !busy ? v -> toggleAll() : null);
         titleView.setClickable(active && !busy);
-        backView.setImageDrawable(new ToolbarIcons.Icon(active ? "close" : "back", Color.WHITE));
-        backView.setContentDescription(active ? "退出选择" : "返回");
-        backView.setTooltipText(active ? "退出选择" : "返回");
+        if (active) {
+            SelectionUi.applyCloseButton(backView, "退出选择", null);
+        } else {
+            backView.setImageDrawable(new ToolbarIcons.Icon("back", Color.WHITE));
+            backView.setContentDescription("返回");
+            backView.setTooltipText("返回");
+        }
         if (browseView != null) browseView.selecting(active);
         if (sortView != null) sortView.setVisibility(active ? View.GONE : View.VISIBLE);
         if (grid == null) return;

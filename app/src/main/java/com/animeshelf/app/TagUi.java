@@ -39,6 +39,16 @@ public final class TagUi {
     static void confirm(Activity a,String title,String message,Runnable yes){
         dialog(a,title,message).setPositiveButton("确定",(x,n)->yes.run()).setNegativeButton("取消",null).show();
     }
+    static void openTagGallery(Activity activity,View hapticAnchor,long tagId,String tagName){
+        if(activity==null||activity.isFinishing()||activity.isDestroyed()||tagId<=0)return;
+        if(hapticAnchor!=null)Haptics.perform(hapticAnchor,HapticFeedbackConstants.LONG_PRESS);
+        LibraryQuery query=new LibraryQuery();
+        query.mode="tag";
+        query.id=tagId;
+        activity.startActivity(new android.content.Intent(activity,GalleryActivity.class)
+                .putExtra("query",query.json())
+                .putExtra("title","# "+(tagName==null?"":tagName)));
+    }
     static final class Choice {
         final long id;final String name,hint,search;final int depth;
         Choice(long id,String name,String hint){this(id,name,hint,0);}

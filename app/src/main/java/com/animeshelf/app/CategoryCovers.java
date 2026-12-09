@@ -12,6 +12,9 @@ final class CategoryCovers {
     private static final int BATCH_SQL_CHUNK = 64;
     private static final String RATING_COVER_PREFIX = "ratingCover:";
     private static final String RATING_DEFAULT_COVER_PREFIX = "ratingDefaultCover:";
+    static final String RATING_PIN_PREFIX = "ratingPin:";
+    static final String MODEL_PIN_PREFIX = "modelPin:";
+    static final String MODEL_COVER_PREFIX = "modelCover:";
 
     static final class RatingStat {
         final int rating;
@@ -506,9 +509,85 @@ final class CategoryCovers {
         }
         return latestUri;
     }
+    static Set<Integer> ratingPins(AppDatabase db){
+        Set<Integer> pins=new HashSet<>();
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT key FROM library_settings WHERE key LIKE 'ratingPin:%' AND value='1'",null)){
+            while(c.moveToNext()){
+                int bucket=parseBucket(c.getString(0).substring(RATING_PIN_PREFIX.length()));
+                if(bucket>=0)pins.add(bucket);
+            }
+        }
+        return pins;
+    }
+
+    static void pinRatings(AppDatabase db,Collection<Integer> buckets,boolean pin){
+        if(buckets==null||buckets.isEmpty())return;
+        SQLiteDatabase wdb=db.getWritableDatabase();
+        wdb.beginTransaction();
+        try{
+            for(int bucket:buckets){
+                if(bucket<0||bucket>5)continue;
+                String key=RATING_PIN_PREFIX+bucket;
+                if(pin)wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{key,"1"});
+                else wdb.delete("library_settings","key=?",new String[]{key});
+            }
+            wdb.setTransactionSuccessful();
+        }finally{wdb.endTransaction();}
+    }
+
+    static Set<String> modelPins(AppDatabase db){
+        Set<String> pins=new HashSet<>();
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT key FROM library_settings WHERE key LIKE 'modelPin:%' AND value='1'",null)){
+            while(c.moveToNext()){
+                String id=c.getString(0).substring(MODEL_PIN_PREFIX.length());
+                if(!id.isEmpty())pins.add(id);
+            }
+        }
+        return pins;
+    }
+
+    static void pinModels(AppDatabase db,Collection<String> engineIds,boolean pin){
+        if(engineIds==null||engineIds.isEmpty())return;
+        SQLiteDatabase wdb=db.getWritableDatabase();
+        wdb.beginTransaction();
+        try{
+            for(String engineId:engineIds){
+                if(engineId==null||engineId.isEmpty())continue;
+                String key=MODEL_PIN_PREFIX+engineId;
+                if(pin)wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{key,"1"});
+                else wdb.delete("library_settings","key=?",new String[]{key});
+            }
+            wdb.setTransactionSuccessful();
+        }finally{wdb.endTransaction();}
+    }
+
+    static void modelCover(AppDatabase db,String engineId,long media){
+        if(engineId==null||engineId.isEmpty())throw new IllegalArgumentException("模型无效");
+        SQLiteDatabase wdb=db.getWritableDatabase();
+        if(media==0){
+            wdb.delete("library_settings","key IN (?,?)",
+                    new String[]{MODEL_COVER_PREFIX+engineId,ModelRecommendationBrowser.MODEL_DEFAULT_COVER_PREFIX+engineId});
+            return;
+        }
+        if(!available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");
+        AssistEngine engine=AssistEngine.byId(engineId);
+        if(BuildConfig.AUTO_TAG&&engine!=null){
+            try(Cursor c=db.getReadableDatabase().rawQuery(
+                    "SELECT 1 FROM media m WHERE m.id=? AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine),
+                    new String[]{Long.toString(media)})){
+                if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前模型推荐中的可用图片");
+            }
+        }
+        wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                new Object[]{MODEL_COVER_PREFIX+engineId,Long.toString(media)});
+    }
+
     static String currentAction(LibraryQuery q){
         if(q==null||(!q.categoryCover&&!"folder".equals(q.mode))||"pending".equals(q.filter)||"trash".equals(q.filter)||"offline".equals(q.filter))return null;
         if(q.ratingBucket>=0&&q.ratingBucket<=5)return "设为当前评级缩略图";
+        if("modelRecommendations".equals(q.mode)&&q.rule!=null&&!q.rule.isEmpty())return "设为当前模型推荐缩略图";
         if("folder".equals(q.mode)&&q.folder.contains("|"))return "设为当前文件夹缩略图";
         if("tag".equals(q.mode)&&q.id>0)return "设为当前标签缩略图";
         if(("album".equals(q.mode)||"smart".equals(q.mode))&&q.id>0)return "设为当前相册缩略图";
@@ -518,6 +597,7 @@ final class CategoryCovers {
         if(currentAction(query)==null)return;
         apply(a,id->{AppDatabase db=AppDatabase.get(a);
             if(query.ratingBucket>=0)rating(db,query.ratingBucket,id);
+            else if("modelRecommendations".equals(query.mode))modelCover(db,query.rule,id);
             else if("folder".equals(query.mode))folder(db,query.folder,id);
             else if("tag".equals(query.mode))TagCatalog.cover(db,query.id,id);
             else album(db,query.id,id);

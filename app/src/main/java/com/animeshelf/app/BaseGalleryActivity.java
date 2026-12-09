@@ -16,7 +16,7 @@ public abstract class BaseGalleryActivity extends Activity {
     static void clearSubmittedSelection(Activity activity,java.util.Collection<Long> ids){
         if(activity instanceof BaseGalleryActivity)((BaseGalleryActivity)activity).clearSubmittedSelection(new java.util.HashSet<>(ids));
     }
-    void clearSubmittedSelection(java.util.Set<Long> ids){}
+    protected void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
     protected boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){

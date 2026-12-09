@@ -51,7 +51,7 @@ public class VaultRepositoryTest {
             assertTrue(check instanceof SelectionOverlay);
             assertEquals(android.view.View.GONE,check.getVisibility());
             assertTrue(first.performLongClick());
-            assertEquals("1/2",title.getText().toString());
+            assertEquals("1 / 2 ▾",title.getText().toString());
             assertEquals(android.view.View.VISIBLE,check.getVisibility());
             android.widget.LinearLayout page=org.robolectric.util.ReflectionHelpers.getField(activity,"page");
             android.widget.LinearLayout bar=(android.widget.LinearLayout)page.getChildAt(0);
@@ -62,7 +62,7 @@ public class VaultRepositoryTest {
             assertNotNull(SettingsLayoutTest.text(menu.getContentView(),"导出所选媒体"));
             menu.dismiss();
             assertTrue(title.performClick());
-            assertEquals("2/2",title.getText().toString());
+            assertEquals("2 / 2 ▾",title.getText().toString());
             assertEquals(android.view.View.VISIBLE,second.findViewById(R.id.selectionOverlay).getVisibility());
             assertTrue(title.performClick());
             assertEquals("加密保险箱",title.getText().toString());

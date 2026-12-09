@@ -116,7 +116,7 @@ public class TitleCountLayoutTest {
             ((SelectionDrag) dragField.get(activity)).begin(0);
             assertEquals(View.GONE, titleCount.getVisibility());
             assertFalse(MarqueeTitleUi.isEnabled(title));
-            assertEquals("1/2", title.getText().toString());
+            assertEquals("1 / 2 ▾", title.getText().toString());
 
             // Exiting selection mode restores titleCount and marquee
             activity.onBackPressed();

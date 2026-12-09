@@ -73,6 +73,7 @@ public final class TagAdapter extends RecyclerView.Adapter<TagAdapter.Holder> {
     Consumer<Models.Tag> requestCover;
     Consumer<Models.Tag> onClick;
     Predicate<Models.Tag> onLongClick;
+    java.util.function.IntPredicate onLongClickPosition;
     boolean selecting;
 
     public TagAdapter(Context context) {
@@ -333,6 +334,12 @@ public final class TagAdapter extends RecyclerView.Adapter<TagAdapter.Holder> {
         holder.container.setOnClickListener(v -> {
             if (onClick != null) onClick.accept(tag);
         });
-        holder.container.setOnLongClickListener(v -> onLongClick != null && onLongClick.test(tag));
+        holder.container.setOnLongClickListener(v -> {
+            if (onLongClickPosition != null) {
+                int pos = holder.getBindingAdapterPosition();
+                if (pos != RecyclerView.NO_POSITION) return onLongClickPosition.test(pos);
+            }
+            return onLongClick != null && onLongClick.test(tag);
+        });
     }
 }

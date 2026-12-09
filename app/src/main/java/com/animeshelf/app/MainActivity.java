@@ -310,7 +310,7 @@ public class MainActivity extends BaseGalleryActivity {
         });
     }
 
-    @Override void clearSubmittedSelection(java.util.Set<Long> ids){
+    @Override protected void clearSubmittedSelection(java.util.Set<Long> ids){
         if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
     void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
@@ -720,7 +720,11 @@ public class MainActivity extends BaseGalleryActivity {
     // ============================================================
 
     private void showTags(){tagBrowser=new TagBrowser(this,db,tagGroup,tagSearch,tagSearchVisible,id->{tagGroup=id;StartupView.tagGroup(this,id);});tagBrowser.selectionChanged=()->{
-        boolean selecting=tagBrowser.isSelecting();title.setText(selecting?tagBrowser.adapter.selected.size()+"/"+tagBrowser.selectionTotal():"标签组");TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,selecting?R.drawable.ic_nav_back:R.drawable.ic_nav_menu);nav.setContentDescription(selecting?"取消标签选择":"分类导航");
+        boolean selecting=tagBrowser.isSelecting();
+        if(!selecting)title.setText("标签组");
+        TextView nav=findViewById(R.id.btnNavigation);
+        Ui.setVectorIcon(nav,selecting?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
+        nav.setContentDescription(selecting?"取消标签选择":"分类导航");
     };tagBrowser.restoreSelection(savedTagSelecting,savedTagSelection);savedTagSelecting=false;savedTagSelection=null;content.addView(tagBrowser);tagBrowser.attachHeader(title);}
 
     private int selectedNavigation(){

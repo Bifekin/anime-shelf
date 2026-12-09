@@ -16,29 +16,13 @@ final class AssistRank {
         final int id,category;
         final String key,label,qualified;
         Feature(int id,String key,int category){this.id=id;this.category=category;this.key=key;
-            label=(category==4?ROLES:ALIASES).getOrDefault(key,key.replace('_',' '));
+            label=key.replace('_',' ');
             qualified=category==4?"character:"+key:category==1?"artist:"+key:category==9&&id<0?"rating:"+key:key;
         }
         String key(){return qualified;}
     }
-    private static final Map<String,String> ROLES=Map.ofEntries(
-            Map.entry("hatsune_miku","初音未来"),Map.entry("hakurei_reimu","博丽灵梦"),Map.entry("kirisame_marisa","雾雨魔理沙"),
-            Map.entry("hu_tao_(genshin_impact)","胡桃（原神）"),Map.entry("rem_(re:zero)","蕾姆（Re:Zero）"),
-            Map.entry("sakura_kinomoto","木之本樱"),Map.entry("kinomoto_sakura","木之本樱"),
-            Map.entry("lumine_(genshin_impact)","荧（原神）"),Map.entry("nahida_(genshin_impact)","纳西妲（原神）"),
-            Map.entry("furina_(genshin_impact)","芙宁娜（原神）"),Map.entry("raiden_shogun_(genshin_impact)","雷电将军（原神）"),
-            Map.entry("saber","阿尔托莉雅（Fate）"),Map.entry("tohsaka_rin","远坂凛"),Map.entry("kagamine_rin","镜音铃"));
-    private static final Map<String,String> ALIASES=Map.ofEntries(
-            Map.entry("blue_sky","蓝天"),Map.entry("night","夜景"),Map.entry("night_sky","夜空"),
-            Map.entry("twintails","双马尾"),Map.entry("short_hair","短发"),Map.entry("long_hair","长发"),
-            Map.entry("serafuku","水手服"),Map.entry("kimono","和服"),Map.entry("yukata","浴衣"),
-            Map.entry("school_uniform","校服"),Map.entry("sunset","夕阳"),Map.entry("cloud","云"),
-            Map.entry("sky","天空"),Map.entry("starry_sky","星空"),Map.entry("rain","雨"),
-            Map.entry("snow","雪"),Map.entry("ponytail","马尾"),Map.entry("braid","麻花辫"),
-            Map.entry("glasses","眼镜"),Map.entry("ribbon","缎带"),Map.entry("outdoors","户外"),
-            Map.entry("indoors","室内"),Map.entry("scenery","风景"),Map.entry("cityscape","城市景观"),
-            Map.entry("cherry_blossoms","樱花"),Map.entry("flower","花"),Map.entry("sailor_collar","水手领"),
-            Map.entry("black_hair","黑发"),Map.entry("white_hair","白发"),Map.entry("blonde_hair","金发"));
+    private static final String[] ARTIST_PREFIXES={"画师:","画师：","artist:","a-"};
+    private static final String[] ROLE_PREFIXES={"c-"};
     static final Feature R16=new Feature(-1,"R16",9),R18=new Feature(-1,"R18",9);
     static List<Feature> load(Context context)throws IOException{
         return load(context,AssistEngine.HARUKA);
@@ -81,7 +65,7 @@ final class AssistRank {
     static boolean artistPrefix(String name){
         if(name==null)return false;
         String n=name.trim().toLowerCase(Locale.ROOT);
-        return n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:");
+        return n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:")||n.startsWith("a-");
     }
     static Set<Long> artistTags(AssistStore store,TagDraft tags){
         Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(artistPrefix(t.name))ids.add(t.id);
@@ -406,13 +390,32 @@ final class AssistRank {
     }
     private static Map<String,Long> matched(AssistStore store,TagDraft tags,List<Feature> features){
         Map<String,Long> result=store.mappings();
-        Map<String,Long> normalized=new HashMap<>();
-        tags.names.forEach((name,id)->normalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
+        Map<String,Long> currentNormalized=new HashMap<>();
+        for(Models.Tag t:tags.tags.values()){
+            if(t.name!=null)currentNormalized.merge(t.name.toLowerCase(Locale.ROOT),t.id,Math::min);
+        }
+        Map<String,Long> aliasNormalized=new HashMap<>();
+        tags.names.forEach((name,id)->aliasNormalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
+        Map<String,Long> normalized=new HashMap<>(aliasNormalized);
+        normalized.putAll(currentNormalized);
         for(Feature f:features)if(linkable(f)&&!result.containsKey(f.key())){
-            Long id=normalized.get(f.key);
-            if(id==null)id=normalized.get(f.label.toLowerCase(Locale.ROOT));
-            if(id==null&&artist(f))for(String prefix:List.of("画师:","画师：","artist:")){
-                id=normalized.get(prefix+f.key);if(id==null)id=normalized.get(prefix+f.label.toLowerCase(Locale.ROOT));if(id!=null)break;
+            String rawKey=f.key.toLowerCase(Locale.ROOT);
+            String spacedLabel=f.label.toLowerCase(Locale.ROOT);
+            Long id=normalized.get(rawKey);
+            if(id==null)id=normalized.get(spacedLabel);
+            if(id==null&&artist(f)){
+                for(String prefix:ARTIST_PREFIXES){
+                    id=normalized.get(prefix+rawKey);
+                    if(id==null)id=normalized.get(prefix+spacedLabel);
+                    if(id!=null)break;
+                }
+            }
+            if(id==null&&role(f)){
+                for(String prefix:ROLE_PREFIXES){
+                    id=normalized.get(prefix+rawKey);
+                    if(id==null)id=normalized.get(prefix+spacedLabel);
+                    if(id!=null)break;
+                }
             }
             if(id!=null)result.put(f.key(),id);
         }

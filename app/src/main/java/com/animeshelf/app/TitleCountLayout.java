@@ -31,7 +31,7 @@ public class TitleCountLayout extends ViewGroup {
         return parent instanceof TitleCountLayout ? (View) parent : title;
     }
 
-    static View toolbarOf(View title) {
+    public static View toolbarOf(View title) {
         View slot = slotOf(title);
         return slot == null ? null : (View) slot.getParent();
     }

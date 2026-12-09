@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.*;
-import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Paint;
 import android.os.Handler;
@@ -301,12 +300,7 @@ final class TagGroupEditor {
         if (saving || activity.isFinishing() || activity.isDestroyed()) return;
         Models.Tag found = findTag(tagId);
         if (found == null) return;
-        LibraryQuery query = new LibraryQuery();
-        query.mode = "tag";
-        query.id = found.id;
-        activity.startActivity(new Intent(activity, GalleryActivity.class)
-                .putExtra("query", query.json())
-                .putExtra("title", "# " + found.name));
+        TagUi.openTagGallery(activity, list, found.id, found.name);
     }
 
     void show() {

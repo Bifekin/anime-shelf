@@ -638,10 +638,12 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
-            assertEquals("定位查询图",popup.getMenu().getItem(0).getTitle().toString());
-            assertEquals("更改视图",popup.getMenu().getItem(1).getTitle().toString());
+            assertEquals("更改视图",popup.getMenu().getItem(0).getTitle().toString());
+            assertNotNull(popup.getMenu().findItem(36));
+            assertEquals("定位查询图",popup.getMenu().findItem(36).getTitle().toString());
+            assertEquals(2,popup.getMenu().findItem(36).getGroupId());
 
-            assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+            assertTrue(popup.getMenu().performIdentifierAction(36,0));
             assertTrue("Expected smooth scroll animation to start",tiles.isSmoothScrolling());
             for (int step=0;step<60&&tiles.isSmoothScrolling();step++) {
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS);
@@ -675,7 +677,7 @@ public class ImageSearchFlowTest {
             View more=activity.findViewById(R.id.btnSelect);
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            assertTrue(popup.getMenu().performIdentifierAction(popup.getMenu().getItem(0).getItemId(),0));
+            assertTrue(popup.getMenu().performIdentifierAction(36,0));
             assertTrue(tiles.isSmoothScrolling());
             for (int step=0;step<60&&tiles.isSmoothScrolling();step++) {
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS);

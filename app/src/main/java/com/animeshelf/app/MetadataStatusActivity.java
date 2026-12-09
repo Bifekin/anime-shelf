@@ -299,13 +299,15 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
 
     PopupMenu menu(){
         PopupMenu menu=new PopupMenu(this,overflow!=null?overflow:more);
+        android.view.Menu items=menu.getMenu();
+        items.setGroupDividerEnabled(true);
         boolean active=run!=null&&run.active(),running=MetadataWriteService.running;
         if(active){
-            if(running)menu.getMenu().add(0,2,1,"安全暂停");
-            else{menu.getMenu().add(0,1,1,"继续保存");menu.getMenu().add(0,3,2,"结束当前批次");}
+            if(running)items.add(1,2,1,"安全暂停");
+            else{items.add(1,1,1,"继续保存");items.add(1,3,2,"结束当前批次");}
         }
-        menu.getMenu().add(0,20,10,"清理空 XMP").setEnabled(!running);
-        menu.getMenu().add(0,30,20,"说明");
+        items.add(2,20,10,"清理空 XMP").setEnabled(!running);
+        items.add(2,30,20,"说明");
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:if(run!=null){MetadataWriteService.start(this,run.id);reload();}break;
             case 2:MetadataWriteService.pause(this);reload();break;

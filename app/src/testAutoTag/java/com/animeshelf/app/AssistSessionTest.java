@@ -24,8 +24,8 @@ public class AssistSessionTest {
     @Test public void creatingARecommendationTagPersistsItsDefinitionBeforeApplyingImages()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");
         try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"和服 · ");action("新建标签");
-            dialog().getButton(-1).performClick();settle();long id=TagDraft.load(f.db,List.of()).names.get("和服");
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");action("新建标签");
+            dialog().getButton(-1).performClick();settle();long id=TagDraft.load(f.db,List.of()).names.get("kimono");
             assertTrue(id>0);assertEquals(Long.valueOf(id),f.store.mappings().get("kimono"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
             description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();settle();
             assertNotNull(f.db.getTag(id));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
@@ -35,9 +35,9 @@ public class AssistSessionTest {
         Models.MediaItem a=f.image("a","blue_sky=240","cloud=235"),b=f.image("b","blue_sky=240","cloud=235");
         try(var host=f.open()){
             AssistActivity activity=host.get();Rows rows=recommendationRows(activity.findViewById(android.R.id.content));
-            row(rows,"发现新特征");row(rows,"蓝天 · ");action("新建标签");child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");dialog().getButton(-1).performClick();settle();action("加入本批");apply(activity);
+            row(rows,"发现新特征");row(rows,"blue sky · ");action("新建标签");child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");dialog().getButton(-1).performClick();settle();action("加入本批");apply(activity);
             long tag=TagDraft.load(f.db,List.of()).names.get("天空类");assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));
-            row(rows,"云 · ");action("关联标签");
+            row(rows,"cloud · ");action("关联标签");
             AlertDialog picker=dialog();
             var release=new java.util.concurrent.CountDownLatch(1);
             TaskUi.associationWorker.execute(()->{
@@ -53,7 +53,7 @@ public class AssistSessionTest {
                 row(rows,"角色候选");
                 int hidden=AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选");
                 assertTrue(hidden>=0);
-                row(rows,"云 · ");
+                row(rows,"cloud · ");
                 assertTrue(dialog().isShowing());
                 assertNotNull(containing(dialog().getWindow().getDecorView(),"推荐图片"));
                 dialog().dismiss();
@@ -70,7 +70,7 @@ public class AssistSessionTest {
         }
     }
     @Test public void undoStartsOverForEachVisitEvenWhenTheSelectionIsIdentical()throws Exception{
-        long original=f.db.createTag("原有"),kimono=f.db.createTag("和服");Models.MediaItem image=f.image("a","kimono=240");f.db.addTagToMedia(image.id,original,"MANUAL",1);
+        long original=f.db.createTag("原有"),kimono=f.db.createTag("和服");f.store.link("kimono",kimono);Models.MediaItem image=f.image("a","kimono=240");f.db.addTagToMedia(image.id,original,"MANUAL",1);
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"和服 · ");settle();action("加入本批");apply(host.get());
             call(host.get(),"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"本次进入推荐页的第 1 批"));
@@ -92,7 +92,7 @@ public class AssistSessionTest {
         assertEquals(Set.of(other),f.store.tagsFor(image.id,false));assertFalse(f.store.lastBatch("visit-b").tags().isEmpty());assertTrue(f.store.lastBatch("fresh-visit").tags().isEmpty());
     }
     @Test public void rotatingThePagePreservesTheCurrentVisitAndUndo()throws Exception{
-        long tag=f.db.createTag("和服");Models.MediaItem image=f.image("a","kimono=240");
+        long tag=f.db.createTag("和服");f.store.link("kimono",tag);Models.MediaItem image=f.image("a","kimono=240");
         try(var host=f.open()){
             row(recommendationRows(host.get().findViewById(android.R.id.content)),"和服 · ");settle();action("加入本批");apply(host.get());
             host.recreate();settle();call(host.get(),"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"本次进入推荐页的第 1 批"));
@@ -102,13 +102,13 @@ public class AssistSessionTest {
     @Test public void rejectionFoldShowsMatchedPhotosAndRestoresOnlyCheckedPhotos()throws Exception{
         Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");
         try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"和服 · ");action("不符合");
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");action("不符合");
             assertEquals(b.id,grid().idAt(1));grid().tap(1);action("记为不符合");dialog().getButton(-1).performClick();settle();
             assertTrue(f.store.rejected("kimono",a.id));assertFalse(f.store.rejected("kimono",b.id));
             awaitRow(rows,"不符合标签 (1)");
-            row(rows,"不符合标签 (1)");row(rows,"和服 · 不符合 1 张");assertEquals(1,grid().count());assertEquals(a.id,grid().idAt(0));
+            row(rows,"不符合标签 (1)");row(rows,"kimono · 不符合 1 张");assertEquals(1,grid().count());assertEquals(a.id,grid().idAt(0));
             action("重新加入候选");assertFalse(f.store.rejected("kimono",a.id));assertTrue(f.store.tagsFor(a.id,false).isEmpty());
-            boolean found=false;for(int i=0;i<rows.count();i++)if(rows.textAt(i).toString().contains("和服 · 2/2"))found=true;assertTrue(found);
+            boolean found=false;for(int i=0;i<rows.count();i++)if(rows.textAt(i).toString().contains("kimono · 2/2"))found=true;assertTrue(found);
         }
     }
     private static void awaitRow(Rows list,String text){
@@ -133,7 +133,7 @@ public class AssistSessionTest {
     @Test public void characterAndArtistRowsUseTheSamePreviewSurface()throws Exception{
         f.image("a","hatsune_miku=245","kantoku=100");
         try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"角色候选");row(rows,"初音未来 · ");assertEquals(1,grid().count());
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"角色候选");row(rows,"hatsune miku · ");assertEquals(1,grid().count());
             assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));assertNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"跳过"));
             description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();row(rows,"画师候选");row(rows,"kantoku · ");assertEquals(1,grid().count());assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));
         }

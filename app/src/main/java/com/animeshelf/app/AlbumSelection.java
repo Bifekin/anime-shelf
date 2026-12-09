@@ -10,63 +10,71 @@ import java.util.*;
 
 /** Album selection is separate from photo selection and never changes media files. */
 final class AlbumSelection {
- final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;
+ final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;Runnable onExitSelection;
  AlbumSelection(Activity a,View title,Runnable repaint,Runnable refresh){this.a=a;original=TitleCountLayout.toolbarOf(title);this.repaint=repaint;this.refresh=refresh;}
+ void setOnExitSelection(Runnable callback){this.onExitSelection=callback;}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}
  boolean active(){return bar!=null;}
  long[] ids(){long[] ids=new long[selected.size()];int n=0;for(long id:selected)ids[n++]=id;return ids;}
  void restore(long[] ids){if(ids!=null)for(long id:ids)selected.add(id);}
  void rows(List<Models.Album> rows){this.rows=new ArrayList<>(rows);Set<Long> available=new HashSet<>();for(Models.Album r:rows)available.add(r.id);selected.retainAll(available);if(!selected.isEmpty()&&!active())show();if(active()){if(selected.isEmpty())cancel();else render();}}
+ void enterSelectionMode(){if(!active())show();render();repaint.run();}
+ void onSelectionUpdated(){if(!active()&&!selected.isEmpty())show();if(active())render();repaint.run();}
  void toggle(Models.Album album){if(!selected.remove(album.id))selected.add(album.id);if(selected.isEmpty()){cancel();return;}if(!active())show();render();repaint.run();}
- void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(button("back","取消相册选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));count.setOnClickListener(v->{if(selected.size()==rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);render();repaint.run();});play=button("play","播放所选相册",this::slideshow);delete=button("trash","删除所选相册",this::delete);more=button("more","所选相册更多操作",()->menu());bar.addView(play);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
- void render(){count.setText(selected.size()+"/"+rows.size());count.setContentDescription("已选择 "+selected.size()+" 个相册，共 "+rows.size()+" 个；点击全选或清空");play.setEnabled(!selected.isEmpty());delete.setEnabled(!selected.isEmpty());more.setEnabled(!selected.isEmpty());for(View v:new View[]{play,delete,more})v.setAlpha(v.isEnabled()?1f:.35f);}
- void cancel(){selected.clear();if(bar!=null){((ViewGroup)bar.getParent()).removeView(bar);bar=null;original.setVisibility(View.VISIBLE);}repaint.run();}
+ private void toggleAll(){if(selected.size()==rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);render();repaint.run();}
+ void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(SelectionUi.closeButton(a,"取消相册选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));play=button("play","播放所选相册",this::slideshow);delete=button("trash","删除所选相册",this::delete);more=button("more","所选相册更多操作",this::menu);bar.addView(play);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
+ void render(){SelectionUi.bindCountButton(count,selected.size(),rows.size(),"个相册",this::toggleAll);play.setEnabled(!selected.isEmpty());delete.setEnabled(!selected.isEmpty());more.setEnabled(!selected.isEmpty());for(View v:new View[]{play,delete,more})v.setAlpha(v.isEnabled()?1f:.35f);}
+ void cancel(){selected.clear();if(onExitSelection!=null)onExitSelection.run();if(bar!=null){((ViewGroup)bar.getParent()).removeView(bar);bar=null;original.setVisibility(View.VISIBLE);}repaint.run();}
  List<Long> snapshot(){return new ArrayList<>(selected);}
  Models.Album single(){if(selected.size()!=1)return null;return AlbumRules.definition(AppDatabase.get(a),selected.iterator().next());}
  PopupMenu menu(){
     PopupMenu popup=new PopupMenu(a,more);
     Menu menu=popup.getMenu();
     menu.setGroupDividerEnabled(true);
-    Models.Album album=single();
-    if(album!=null){
-        if(album.smart)menu.add(1,14,0,"编辑规则").setOnMenuItemClickListener(item->AlbumUi.editRules(a,album.id));
-        menu.add(1,10,1,"重命名相册").setOnMenuItemClickListener(item->{
-            AlbumUi.rename(a,album,refresh);
-            return true;
-        });
-        menu.add(1,11,2,"移动相册").setOnMenuItemClickListener(item->{
-            AlbumDestinationActivity.open(a,album.id,false);
-            return true;
-        });
-        if(album.smart)menu.add(1,12,3,"固定为普通相册").setOnMenuItemClickListener(item->{
-            AlbumUi.freeze(a,album,refresh);
-            return true;
-        });
-        else menu.add(1,13,3,"合并到其他普通相册").setOnMenuItemClickListener(item->{
-            AlbumDestinationActivity.open(a,album.id,true);
-            return true;
-        });
-    }
     List<Long> ids=snapshot();
-    menu.add(2,1,10,"添加到书签").setOnMenuItemClickListener(item->{
-        Bookmarks.add(a,rows.stream().filter(row->ids.contains(row.id))
-                .map(row->new Bookmarks.Target(row.name,query(row))).collect(java.util.stream.Collectors.toList()));
-        return true;
-    });
-    boolean unpin=rows.stream().anyMatch(row->selected.contains(row.id)&&row.sortOrder<0);
+    boolean enabled=!ids.isEmpty();
+    boolean unpin=enabled&&ids.stream().allMatch(id->rows.stream().anyMatch(row->row.id==id&&row.sortOrder<0));
     String pin=unpin?"取消置顶":"置顶";
-    menu.add(3,3,20,pin).setOnMenuItemClickListener(item->{
+    menu.add(1,3,0,pin).setEnabled(enabled).setOnMenuItemClickListener(item->{
         batch(pin,"已"+pin,ids,(db,sql,row)->{
             if(unpin)sql.execSQL("UPDATE albums SET sort_order=0 WHERE id=?",new Object[]{row.id});
             else if(row.sortOrder>=0)AlbumOps.pin(db,row.id);
         });
         return true;
     });
-    menu.add(3,2,21,"恢复默认缩略图").setOnMenuItemClickListener(item->{
+    menu.add(1,1,1,"添加到书签").setEnabled(enabled).setOnMenuItemClickListener(item->{
+        Bookmarks.add(a,rows.stream().filter(row->ids.contains(row.id))
+                .map(row->new Bookmarks.Target(row.name,query(row))).collect(java.util.stream.Collectors.toList()));
+        return true;
+    });
+    menu.add(1,2,2,"恢复默认缩略图").setEnabled(enabled).setOnMenuItemClickListener(item->{
         batch("恢复默认缩略图","已恢复默认缩略图",ids,(db,sql,row)->
                 sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE id=?",new Object[]{row.id}));
         return true;
     });
+    Models.Album album=single();
+    if(album!=null){
+        if(album.smart)menu.add(2,14,10,"编辑规则").setOnMenuItemClickListener(item->AlbumUi.editRules(a,album.id));
+        menu.add(2,10,11,"重命名相册").setOnMenuItemClickListener(item->{
+            AlbumUi.rename(a,album,refresh);
+            return true;
+        });
+        menu.add(2,11,12,"移动相册").setOnMenuItemClickListener(item->{
+            AlbumDestinationActivity.open(a,album.id,false);
+            return true;
+        });
+        if(album.smart)menu.add(2,12,13,"固定为普通相册").setOnMenuItemClickListener(item->{
+            AlbumUi.freeze(a,album,refresh);
+            return true;
+        });
+        else menu.add(2,13,13,"合并到其他普通相册").setOnMenuItemClickListener(item->{
+            AlbumDestinationActivity.open(a,album.id,true);
+            return true;
+        });
+    }else if(ids.size()>1){
+        menu.add(2,10,11,"重命名相册").setEnabled(false);
+        menu.add(2,11,12,"移动相册").setEnabled(false);
+    }
     popup.show();
     return popup;
  }

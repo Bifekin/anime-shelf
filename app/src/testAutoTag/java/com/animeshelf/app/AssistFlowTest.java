@@ -54,19 +54,19 @@ public class AssistFlowTest {
         assertTrue(haruka.cache(image,"digest",AssistStore.pack(values("blue_sky=230","hatsune_miku=241","kantoku=82",
                 "rating_e=195","rating_q=190","rating_g=10","rating_s=8")),"haruka"));
         AssistRank.Result result=AssistRank.recommend(haruka,features,List.of(image),()->false);
-        assertEquals(List.of("蓝天"),labels(result.novel));assertEquals(List.of("初音未来"),labels(result.characters));
+        assertEquals(List.of("blue sky"),labels(result.novel));assertEquals(List.of("hatsune miku"),labels(result.characters));
         assertEquals(List.of("kantoku"),labels(result.artists));assertEquals(List.of("R16","R18"),labels(result.ratings));
         assertTrue(tags(image).isEmpty());assertEquals(0,db.getMedia(image.id).rating);
         haruka.engine.select(context);assertEquals(AssistEngine.HARUKA,AssistEngine.selected(context));
     }
     @Test public void disjointBatchesFindUnseenTagsAndNeverUseRatingOrCharacterAsTag()throws Exception{
-        long sky=db.createTag("蓝天");
+        long sky=db.createTag("蓝天");store.link("blue_sky",sky);
         Models.MediaItem a=picture("a","Pictures/Day/","blue_sky=244","twintails=230");
         Models.MediaItem b=picture("b","Pictures/Night/","night=232","short_hair=230","kimono=242","rating_e=228");
-        assertEquals(List.of("蓝天"),labels(forImages(a).known));assertEquals(List.of("双马尾"),labels(forImages(a).novel));
+        assertEquals(List.of("蓝天"),labels(forImages(a).known));assertEquals(List.of("twintails"),labels(forImages(a).novel));
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a)))));
         AssistRank.Result two=forImages(b);
-        assertTrue(two.known.isEmpty());assertEquals(List.of("短发","和服","夜景"),labels(two.novel));
+        assertTrue(two.known.isEmpty());assertEquals(List.of("kimono","night","short hair"),labels(two.novel));
         assertEquals(List.of("R18"),labels(two.ratings));assertEquals(Set.of(b.id),two.ratings.get(0).scores.keySet());assertTrue(tags(b).isEmpty());
     }
     @Test public void confirmOnlySelectedAndUndoLeavesOriginalOrReaddedRelations()throws Exception{
@@ -85,8 +85,8 @@ public class AssistFlowTest {
     }
     @Test public void unknownDoesNotBecomeNegativeAndExclusionCanBeReversed()throws Exception{
         Models.MediaItem a=picture("a","Pictures/","kimono=245");
-        assertEquals(List.of("和服"),labels(forImages(a).novel));
-        assertEquals(List.of("和服"),labels(forImages(a).novel));
+        assertEquals(List.of("kimono"),labels(forImages(a).novel));
+        assertEquals(List.of("kimono"),labels(forImages(a).novel));
         store.reject("kimono",0,List.of(a),false);assertTrue(forImages(a).novel.isEmpty());
         long custom=db.createTag("传统服饰");store.map("kimono",custom);assertTrue(forImages(a).known.isEmpty());
         store.reject("kimono",0,List.of(a),true);assertEquals(List.of("传统服饰"),labels(forImages(a).known));
@@ -97,8 +97,8 @@ public class AssistFlowTest {
     @Test public void globalIgnoresSurviveReopenAndApplyAcrossModelsWithoutClearingScores()throws Exception{
         Models.MediaItem a=picture("a","Pictures/","kimono=248","hatsune_miku=250","blue_sky=245");
         Models.MediaItem b=picture("b","Pictures/","kimono=247","hatsune_miku=248","blue_sky=240");
-        long sky=db.createTag("蓝天");db.addTagToMedia(a.id,sky,"MANUAL",1);
-        AssistStore.Ignore kimono=new AssistStore.Ignore(0,"kimono","和服"),miku=new AssistStore.Ignore(0,"character:hatsune_miku","初音未来"),
+        long sky=db.createTag("蓝天");store.link("blue_sky",sky);db.addTagToMedia(a.id,sky,"MANUAL",1);
+        AssistStore.Ignore kimono=new AssistStore.Ignore(0,"kimono","kimono"),miku=new AssistStore.Ignore(0,"character:hatsune_miku","hatsune miku"),
                 skyRule=new AssistStore.Ignore(sky,null,"蓝天");
         store.ignore(kimono,true);store.ignore(miku,true);store.ignore(skyRule,true);
         long custom=db.createTag("传统服饰");store.map("kimono",custom);
@@ -118,7 +118,7 @@ public class AssistFlowTest {
         pixai.ignore(kantoku,false);assertEquals(List.of("kantoku"),labels(AssistRank.recommend(pixai,features,List.of(b),()->false).artists));
         store.ignore(kimono,false);store.ignore(miku,false);store.ignore(skyRule,false);features=wdFeatures;
         assertEquals(Set.of("传统服饰","晴空"),new HashSet<>(labels(forImages(a,b).known)));
-        assertEquals(List.of("初音未来"),labels(forImages(a,b).characters));
+        assertEquals(List.of("hatsune miku"),labels(forImages(a,b).characters));
         assertTrue(store.missing(new LibraryQuery(),0,Long.MAX_VALUE).isEmpty());
     }
     @Test public void previewOpensOnlyMatchedPhotosWithoutSelectingOrTagging()throws Exception{
@@ -126,7 +126,7 @@ public class AssistFlowTest {
         Intent intent=new Intent(context,AssistActivity.class).putExtra("selection",SelectionStore.save(context,List.of(a.id,b.id)));
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();
-            Rows rows=recommendationRows(screen.findViewById(android.R.id.content));clickRow(rows,"发现新特征");clickRow(rows,"双马尾");
+            Rows rows=recommendationRows(screen.findViewById(android.R.id.content));clickRow(rows,"发现新特征");clickRow(rows,"twintails");
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             Grid matches=reviewGrid(dialog.getWindow().getDecorView());
             assertEquals(1,matches.count());assertEquals(a.id,matches.idAt(0));
@@ -185,16 +185,16 @@ public class AssistFlowTest {
         store.reject(null,jk,List.of(rejected),true);assertEquals(List.of("JK"),labels(forImages(positive).known));
     }
     @Test public void roleCandidatesStaySeparateAndCanBeConfirmedForOnlyOneImage()throws Exception{
-        long role=db.createTag("初音未来");
+        long role=db.createTag("初音未来");store.link("character:hatsune_miku",role);
         Models.MediaItem a=picture("first","Pictures/","hatsune_miku=244","hakurei_reimu=231","character_name=254","artist_name=253");
         Models.MediaItem b=picture("second","Pictures/","hatsune_miku=243","hakurei_reimu=80");
         AssistRank.Result result=forImages(a,b);
         assertTrue(result.known.isEmpty());assertTrue(result.novel.isEmpty());
-        assertEquals(List.of("博丽灵梦","初音未来"),labels(result.characters));
+        assertEquals(List.of("hakurei reimu","初音未来"),labels(result.characters));
         assertEquals(Set.of(a.id),result.characters.get(0).scores.keySet());
         assertEquals(Set.of(a.id,b.id),result.characters.get(1).scores.keySet());
         assertEquals(2,store.apply(List.of(new AssistStore.Confirmation(role,"character:hatsune_miku","初音未来",List.of(b)),
-                new AssistStore.Confirmation(0,"character:hakurei_reimu","博丽灵梦",List.of(a)))));
+                new AssistStore.Confirmation(0,"character:hakurei_reimu","hakurei reimu",List.of(a)))));
         long newRole=store.mappings().get("character:hakurei_reimu");
         assertTrue(AssistRank.characterTags(store).contains(newRole));
         assertEquals(Set.of(newRole),tags(a));assertEquals(Set.of(role),tags(b));
@@ -202,7 +202,7 @@ public class AssistFlowTest {
         store.reject("character:hakurei_reimu",0,List.of(a),false);
         assertEquals(List.of("初音未来"),labels(forImages(a,b).characters));
         store.reject("character:hakurei_reimu",0,List.of(a),true);
-        assertEquals(List.of("博丽灵梦","初音未来"),labels(forImages(a,b).characters));
+        assertEquals(List.of("hakurei reimu","初音未来"),labels(forImages(a,b).characters));
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),role,List.of(),Set.of(),()->false).scores().keySet());
     }
     @Test public void artistCandidatesRequireAConfidentLeadAndRespectReview()throws Exception{
@@ -210,6 +210,7 @@ public class AssistFlowTest {
                 weak=picture("weak","Pictures/"),tie=picture("tie","Pictures/"),manual=picture("manual","Pictures/");
         assertTrue(forImages(a).artists.isEmpty());
         long sky=db.createTag("蓝天"),original=db.createTag("原画师"),author=db.createTag("画师：kantoku");
+        store.link("blue_sky",sky);
         TagGroups groups=new TagGroups(db);groups.add(groups.create("画师"),original);
         db.addTagToMedia(a.id,sky,"MANUAL",1);db.addTagToMedia(manual.id,original,"MANUAL",1);
         AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);features=AssistRank.load(context,AssistEngine.PIXAI);
@@ -221,7 +222,7 @@ public class AssistFlowTest {
         assertTrue(pixai.cache(manual,"manual",AssistStore.pack(values("kantoku=220")),"artist"));
         List<Models.MediaItem> batch=List.of(a,b,weak,tie,manual);
         AssistRank.Result result=AssistRank.recommend(pixai,features,batch,()->false);
-        assertEquals(List.of("博丽灵梦"),labels(result.characters));assertTrue(result.novel.isEmpty());
+        assertEquals(List.of("hakurei reimu"),labels(result.characters));assertTrue(result.novel.isEmpty());
         assertEquals(1,result.artists.size());AssistRank.Row candidate=result.artists.get(0);
         assertEquals(author,candidate.tag);assertEquals("artist:kantoku",candidate.feature.key());assertEquals(Set.of(a.id,b.id),candidate.scores.keySet());
         pixai.reject(candidate.feature.key(),0,List.of(b),false);
@@ -255,8 +256,8 @@ public class AssistFlowTest {
         pixai.start("pixai",request);
         assertTrue(pixai.cache(a,"image",AssistStore.pack(values("hakurei_reimu=240","rating:q=250")),"pixai"));
         AssistRank.Result switched=AssistRank.recommend(pixai,features,List.of(a),()->false);
-        assertEquals(List.of("博丽灵梦"),labels(switched.characters));assertEquals(List.of("R16"),labels(switched.ratings));
-        features=original;assertEquals(List.of("初音未来"),labels(forImages(a).characters));
+        assertEquals(List.of("hakurei reimu"),labels(switched.characters));assertEquals(List.of("R16"),labels(switched.ratings));
+        features=original;assertEquals(List.of("hatsune miku"),labels(forImages(a).characters));
         assertNotNull(store.digest("image"));assertNotNull(pixai.digest("image"));
         assertEquals(Set.of(rating),tags(a));
     }

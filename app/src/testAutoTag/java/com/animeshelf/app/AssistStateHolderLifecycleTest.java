@@ -91,6 +91,7 @@ public class AssistStateHolderLifecycleTest {
     @Test
     public void restoredActivityRecoversStagedImagesThatStillMatchTheDraft() throws Exception {
         long tag=fixture.db.createTag("和服");
+        fixture.store.link("kimono", tag);
         Models.MediaItem same=fixture.image("kept", "kimono=240");
         Models.MediaItem changed=fixture.image("changed", "kimono=240");
         Bundle saved=new Bundle();

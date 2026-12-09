@@ -225,6 +225,11 @@ final class TagBatchRenameDialog {
 
     /** Atomically commits validated tag renames in a single non-exclusive SQLite transaction. */
     static int commit(AppDatabase db, List<PreviewItem> items) {
+        return commit(db, items, true);
+    }
+
+    /** Atomically commits validated tag renames in a single non-exclusive SQLite transaction. */
+    static int commit(AppDatabase db, List<PreviewItem> items, boolean keepOldAsAlias) {
         List<PreviewItem> changed = new ArrayList<>();
         List<Target> targets = new ArrayList<>(items.size());
         for (PreviewItem item : items) {
@@ -324,12 +329,14 @@ final class TagBatchRenameDialog {
                     deleteAlias.bindString(1, item.newName);
                     deleteAlias.executeUpdateDelete();
                 }
-                for (PreviewItem item : changed) {
-                    String currentDbName = currentNamesById.get(item.id);
-                    if (currentDbName != null && !currentDbName.isEmpty() && !seenNew.contains(currentDbName)) {
-                        insertAlias.bindString(1, currentDbName);
-                        insertAlias.bindLong(2, item.id);
-                        insertAlias.executeInsert();
+                if (keepOldAsAlias) {
+                    for (PreviewItem item : changed) {
+                        String currentDbName = currentNamesById.get(item.id);
+                        if (currentDbName != null && !currentDbName.isEmpty() && !seenNew.contains(currentDbName)) {
+                            insertAlias.bindString(1, currentDbName);
+                            insertAlias.bindLong(2, item.id);
+                            insertAlias.executeInsert();
+                        }
                     }
                 }
             }
@@ -382,7 +389,7 @@ final class TagBatchRenameDialog {
 
     final AlertDialog dialog;
     final EditText addPrefix, addSuffix, removePrefix, removeSuffix, find, replace;
-    final CheckBox ignoreCase, cleanSpaces;
+    final CheckBox ignoreCase, cleanSpaces, keepOldAlias;
     final TextView summary;
     final ListView previewList;
     final PreviewAdapter previewAdapter;
@@ -424,6 +431,13 @@ final class TagBatchRenameDialog {
         cleanSpaces.setTextSize(13);
         flags.addView(cleanSpaces, new LinearLayout.LayoutParams(0, -2, 1));
         body.addView(flags);
+
+        keepOldAlias = new CheckBox(activity);
+        keepOldAlias.setText("保留旧名为别名");
+        keepOldAlias.setTextColor(activity.getColor(R.color.text));
+        keepOldAlias.setTextSize(13);
+        keepOldAlias.setChecked(true);
+        body.addView(keepOldAlias, new LinearLayout.LayoutParams(-1, -2));
 
         summary = Ui.muted(activity, "");
         summary.setTextSize(13);
@@ -499,9 +513,10 @@ final class TagBatchRenameDialog {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 if (currentPlan == null || !currentPlan.canApply()) return;
                 List<PreviewItem> planItems = new ArrayList<>(currentPlan.items);
+                boolean keepAlias = keepOldAlias.isChecked();
                 dialog.dismiss();
                 TaskUi.notice(activity, "批量重命名标签", progress -> {
-                    int updated = commit(db, planItems);
+                    int updated = commit(db, planItems, keepAlias);
                     return "已重命名 " + updated + " 个标签";
                 }, () -> {
                     if (onApplied != null) onApplied.accept(planItems);
