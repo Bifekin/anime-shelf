@@ -527,7 +527,10 @@ public final class FolderBrowser extends LinearLayout {
         header = new MediaBrowseUi(activity, title, activity.findViewById(R.id.btnSearch), text, expanded,
                 "文件夹", "按文件夹名称或路径实时搜索", this::setSearch);
         selection = new FolderSelection(activity, title, adapter::refreshSelection, this::reload, nested);
-        if (selectionDrag != null) selection.setOnExitSelection(selectionDrag::resetAnchor);
+        if (selectionDrag != null) {
+            selection.setOnExitSelection(selectionDrag::resetAnchor);
+            selection.setOnResetAnchor(selectionDrag::resetAnchor);
+        }
         adapter.selection = selection;
     }
 

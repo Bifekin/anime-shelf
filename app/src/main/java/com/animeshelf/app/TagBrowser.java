@@ -147,8 +147,11 @@ public final class TagBrowser extends LinearLayout {
             }
             @Override public boolean isSelectionMode() { return adapter.selecting; }
             @Override public Set<Long> selectedKeys() { return adapter.selected; }
-            @Override public void enterSelectionMode() { adapter.selecting = true; updateSelection(); }
-            @Override public void onSelectionUpdated() { updateSelection(); }
+            @Override public void enterSelectionMode() { adapter.selecting = true; }
+            @Override public void onSelectionUpdated() {
+                if (!adapter.selected.isEmpty()) adapter.selecting = true;
+                updateSelection();
+            }
             @Override public void exitSelectionMode() { cancelSelection(); }
         });
         EdgeFastScroll.attach(grid, position -> {
@@ -289,6 +292,7 @@ public final class TagBrowser extends LinearLayout {
         if (filtering) return;
         adapter.selecting = true;
         for (Models.Tag tag : adapter.items) if (tag.id > 0) adapter.selected.add(tag.id);
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         updateSelection();
     }
 
@@ -325,10 +329,11 @@ public final class TagBrowser extends LinearLayout {
         menu.getMenu().add(1, 1, 0, unpin ? "取消置顶" : "置顶").setEnabled(!ids.isEmpty());
         menu.getMenu().add(1, 3, 1, "添加到书签").setEnabled(!ids.isEmpty());
         menu.getMenu().add(1, 0, 2, "恢复默认缩略图").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(2, 10, 3, "加入标签组").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(2, 2, 4, "重命名").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(2, 11, 5, "修改颜色").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(2, 12, 6, "删除标签").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 10, 10, "加入标签组").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 2, 11, "重命名").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 13, 12, "管理别名").setEnabled(ids.size() == 1);
+        menu.getMenu().add(2, 11, 13, "修改颜色").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(3, 12, 20, "删除标签").setEnabled(!ids.isEmpty());
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 0:
@@ -378,6 +383,17 @@ public final class TagBrowser extends LinearLayout {
                     });
                     break;
                 }
+                case 13:
+                    if (ids.size() == 1) {
+                        long tagId = ids.get(0);
+                        Models.Tag tag = catalogById.get(tagId);
+                        if (tag == null) tag = db.getTag(tagId);
+                        if (tag != null) {
+                            TagBatchActions.manageAliases(activity, db, tagId, tag.name,
+                                    () -> AlbumUi.changed(activity, this::reload));
+                        }
+                    }
+                    break;
                 case 11: {
                     int initialColor = 0;
                     for (long id : ids) {

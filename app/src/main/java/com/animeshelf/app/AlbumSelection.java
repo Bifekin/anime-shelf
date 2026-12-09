@@ -10,9 +10,10 @@ import java.util.*;
 
 /** Album selection is separate from photo selection and never changes media files. */
 final class AlbumSelection {
- final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;Runnable onExitSelection;
+ final Activity a;final View original;final Runnable repaint,refresh;final Set<Long> selected=new LinkedHashSet<>();List<Models.Album> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;Runnable onExitSelection,onResetAnchor;
  AlbumSelection(Activity a,View title,Runnable repaint,Runnable refresh){this.a=a;original=TitleCountLayout.toolbarOf(title);this.repaint=repaint;this.refresh=refresh;}
  void setOnExitSelection(Runnable callback){this.onExitSelection=callback;}
+ void setOnResetAnchor(Runnable callback){this.onResetAnchor=callback;}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}
  boolean active(){return bar!=null;}
  long[] ids(){long[] ids=new long[selected.size()];int n=0;for(long id:selected)ids[n++]=id;return ids;}
@@ -21,7 +22,7 @@ final class AlbumSelection {
  void enterSelectionMode(){if(!active())show();render();repaint.run();}
  void onSelectionUpdated(){if(!active()&&!selected.isEmpty())show();if(active())render();repaint.run();}
  void toggle(Models.Album album){if(!selected.remove(album.id))selected.add(album.id);if(selected.isEmpty()){cancel();return;}if(!active())show();render();repaint.run();}
- private void toggleAll(){if(selected.size()==rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);render();repaint.run();}
+ void toggleAll(){if(rows.isEmpty()||selected.size()>=rows.size()){cancel();return;}for(Models.Album r:rows)selected.add(r.id);if(onResetAnchor!=null)onResetAnchor.run();render();repaint.run();}
  void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(SelectionUi.closeButton(a,"取消相册选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));play=button("play","播放所选相册",this::slideshow);delete=button("trash","删除所选相册",this::delete);more=button("more","所选相册更多操作",this::menu);bar.addView(play);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
  void render(){SelectionUi.bindCountButton(count,selected.size(),rows.size(),"个相册",this::toggleAll);play.setEnabled(!selected.isEmpty());delete.setEnabled(!selected.isEmpty());more.setEnabled(!selected.isEmpty());for(View v:new View[]{play,delete,more})v.setAlpha(v.isEnabled()?1f:.35f);}
  void cancel(){selected.clear();if(onExitSelection!=null)onExitSelection.run();if(bar!=null){((ViewGroup)bar.getParent()).removeView(bar);bar=null;original.setVisibility(View.VISIBLE);}repaint.run();}

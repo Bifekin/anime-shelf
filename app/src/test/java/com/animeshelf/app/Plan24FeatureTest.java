@@ -153,8 +153,17 @@ public class Plan24FeatureTest {
             ActivitySmokeTest.drain();
             assertEquals(2, activity.rows.size());
 
-            // Topbar group filter button switches group cleanly
+            // M2: groupBtn uses WRAP_CONTENT inside weight=1 groupSlot so down arrow hugs group name
             Button groupBtn = activity.groupBtn;
+            LinearLayout groupSlot = activity.groupSlot;
+            assertNotNull(groupSlot);
+            assertSame(groupSlot, groupBtn.getParent());
+            assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, groupBtn.getLayoutParams().width);
+            LinearLayout.LayoutParams slotLp = (LinearLayout.LayoutParams) groupSlot.getLayoutParams();
+            assertEquals(0, slotLp.width);
+            assertEquals(1f, slotLp.weight, 0.001f);
+
+            // Topbar group filter button switches group cleanly
             assertEquals("全部标签", groupBtn.getText().toString());
             groupBtn.performClick();
             PopupWindow popup = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
@@ -165,27 +174,57 @@ public class Plan24FeatureTest {
             assertEquals(1, activity.rows.size());
             assertEquals(t1, activity.rows.get(0).id);
 
-            // Switch back to all and enter multi-select
+            // Switch back to all and verify M4 row menu deduplication (only 2 items)
             groupBtn.performClick();
             popup = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
             ActivitySmokeTest.text(popup.getContentView(), "全部标签").performClick();
             ActivitySmokeTest.drain();
             assertEquals(2, activity.rows.size());
 
+            PopupMenu rowMenu = activity.showRowMenu(groupBtn, activity.rows.get(0));
+            assertEquals(List.of("管理别名", "所属标签组"), menuTitles(rowMenu));
+            rowMenu.dismiss();
+
+            // M3: single-select enables "管理别名", multi-select disables it; grouped G1 & G2
             activity.enterSelectionMode(t1);
-            ReflectionHelpers.callInstanceMethod(activity, "showMoreMenu");
-            PopupMenu singleMenu = ShadowPopupMenu.getLatestPopupMenu();
-            assertEquals(List.of("加入标签组", "重命名", "修改颜色", "删除标签"), menuTitles(singleMenu));
+            PopupMenu singleMenu = activity.showMoreMenu();
+            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "删除标签"), menuTitles(singleMenu));
             assertTrue(singleMenu.getMenu().getItem(1).isEnabled());
+            assertTrue(singleMenu.getMenu().getItem(2).isEnabled());
+            assertEquals(1, singleMenu.getMenu().getItem(0).getGroupId());
+            assertEquals(2, singleMenu.getMenu().getItem(4).getGroupId());
             singleMenu.dismiss();
 
-            // Multi-select keeps rename enabled and identical order
+            // Multi-select keeps rename enabled, disables manage aliases
             activity.selected.add(t2);
-            ReflectionHelpers.callInstanceMethod(activity, "showMoreMenu");
-            PopupMenu multiMenu = ShadowPopupMenu.getLatestPopupMenu();
-            assertEquals(List.of("加入标签组", "重命名", "修改颜色", "删除标签"), menuTitles(multiMenu));
+            PopupMenu multiMenu = activity.showMoreMenu();
+            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "删除标签"), menuTitles(multiMenu));
             assertTrue(multiMenu.getMenu().getItem(1).isEnabled());
+            assertFalse(multiMenu.getMenu().getItem(2).isEnabled());
             multiMenu.dismiss();
+        }
+
+        // M3: Group mode single-select enables "编辑标签组", multi-select disables it
+        long gScene = groups.create("场景");
+        try (ActivityController<TagManagementActivity> host = Robolectric.buildActivity(
+                TagManagementActivity.class,
+                new Intent(context, TagManagementActivity.class).putExtra("groups", true)).setup().visible()) {
+            TagManagementActivity activity = host.get();
+            ActivitySmokeTest.drain();
+            activity.enterSelectionMode(gRole);
+            PopupMenu singleGroupMenu = activity.showMoreMenu();
+            assertEquals(List.of("编辑标签组", "批量删除"), menuTitles(singleGroupMenu));
+            assertTrue(singleGroupMenu.getMenu().getItem(0).isEnabled());
+            assertEquals(1, singleGroupMenu.getMenu().getItem(0).getGroupId());
+            assertEquals(2, singleGroupMenu.getMenu().getItem(1).getGroupId());
+            singleGroupMenu.dismiss();
+
+            activity.selected.add(gScene);
+            PopupMenu multiGroupMenu = activity.showMoreMenu();
+            assertEquals(List.of("编辑标签组", "批量删除"), menuTitles(multiGroupMenu));
+            assertFalse(multiGroupMenu.getMenu().getItem(0).isEnabled());
+            assertTrue(multiGroupMenu.getMenu().getItem(1).isEnabled());
+            multiGroupMenu.dismiss();
         }
     }
 
@@ -397,5 +436,107 @@ public class Plan24FeatureTest {
         Set<Long> initial = new LinkedHashSet<>(Arrays.asList(10L, 20L, 30L));
         RangeSelection<Long> deselect = new RangeSelection<>(Arrays.asList(10L, 20L, 30L, 40L), initial, 0, false);
         assertEquals(Collections.singleton(30L), deselect.at(1));
+    }
+
+    @Test
+    public void tagBrowserLongPressSingleTagEntersSelectionAndMenuHasManageAliases() {
+        long m = seedMedia("tb.jpg", "Pictures/TB", 0);
+        long t1 = db.createTag("星辰");
+        long t2 = db.createTag("海洋");
+        db.addTagToMedia(m, t1, "MANUAL", 1);
+        db.addTagToMedia(m, t2, "MANUAL", 1);
+
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                MainActivity.class, new Intent(context, MainActivity.class).putExtra("section", 2)).setup().visible()) {
+            MainActivity activity = host.get();
+            TagBrowser browser = ReflectionHelpers.getField(activity, "tagBrowser");
+            for (int i = 0; i < 4; i++) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+                ActivitySmokeTest.drain();
+            }
+            assertEquals(2, browser.adapter.getCount());
+
+            // M1: Long-pressing a single tag via selectionDrag.begin(0) must enter selection mode cleanly
+            RecyclerSelectionDrag<Long> drag = ReflectionHelpers.getField(browser, "selectionDrag");
+            drag.begin(0);
+            assertTrue("Long-press single tag must keep selecting=true", browser.isSelecting());
+            assertEquals(1, browser.adapter.selected.size());
+            TextView title = activity.findViewById(R.id.title);
+            assertEquals("1 / 2 ▾", title.getText().toString());
+
+            // M3: Single-select menu enables "管理别名" in Group 2 and puts "删除标签" in Group 3
+            PopupMenu single = browser.selectedMenu();
+            assertEquals(List.of("置顶", "添加到书签", "恢复默认缩略图",
+                    "加入标签组", "重命名", "管理别名", "修改颜色", "删除标签"), menuTitles(single));
+            assertTrue(single.getMenu().findItem(13).isEnabled());
+            assertEquals(2, single.getMenu().findItem(13).getGroupId());
+            assertEquals(3, single.getMenu().findItem(12).getGroupId());
+            single.dismiss();
+
+            // Multi-select disables "管理别名"
+            browser.toggle(browser.adapter.getItem(1).id);
+            assertEquals(2, browser.adapter.selected.size());
+            PopupMenu multi = browser.selectedMenu();
+            assertFalse(multi.getMenu().findItem(13).isEnabled());
+            multi.dismiss();
+        }
+    }
+
+    @Test
+    public void collectionSelectionsResetDragAnchorAfterToggleAll() {
+        try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a = host.get();
+            LinearLayout root = new LinearLayout(a);
+            LinearLayout bar = new LinearLayout(a);
+            TextView title = new TextView(a);
+            title.setId(R.id.title);
+            bar.addView(title);
+            root.addView(bar);
+            a.setContentView(root);
+
+            // 1) FolderSelection
+            int[] folderResets = {0};
+            FolderSelection fs = new FolderSelection(a, title, () -> {}, () -> {}, false);
+            fs.setOnResetAnchor(() -> folderResets[0]++);
+            Models.FolderNode fa = new Models.FolderNode(); fa.path = "primary|A"; fa.name = "A";
+            Models.FolderNode fb = new Models.FolderNode(); fb.path = "primary|B"; fb.name = "B";
+            fs.rows(List.of(fa, fb));
+            fs.toggle(fa);
+            assertEquals(0, folderResets[0]);
+            fs.toggleAll();
+            assertEquals(2, fs.selected.size());
+            assertEquals(1, folderResets[0]);
+            fs.cancel();
+
+            // 2) AlbumSelection
+            int[] albumResets = {0};
+            AlbumSelection as = new AlbumSelection(a, title, () -> {}, () -> {});
+            as.setOnResetAnchor(() -> albumResets[0]++);
+            Models.Album a1 = new Models.Album(); a1.id = 1; a1.name = "A1";
+            Models.Album a2 = new Models.Album(); a2.id = 2; a2.name = "A2";
+            as.rows(List.of(a1, a2));
+            as.toggle(a1);
+            assertEquals(0, albumResets[0]);
+            as.toggleAll();
+            assertEquals(2, as.selected.size());
+            assertEquals(1, albumResets[0]);
+            as.cancel();
+
+            // 3) CollectionBookmarkSelection
+            int[] bookmarkResets = {0};
+            CollectionBookmarkSelection cs = new CollectionBookmarkSelection(a, () -> {});
+            cs.setOnResetAnchor(() -> bookmarkResets[0]++);
+            LibraryQuery q1 = new LibraryQuery(); q1.ratingBucket = 5;
+            LibraryQuery q2 = new LibraryQuery(); q2.ratingBucket = 4;
+            Bookmarks.Target t1 = new Bookmarks.Target("5星", q1);
+            Bookmarks.Target t2 = new Bookmarks.Target("4星", q2);
+            cs.rows(List.of(t1, t2));
+            cs.toggle(t1);
+            assertEquals(0, bookmarkResets[0]);
+            cs.toggleAll();
+            assertEquals(2, cs.selected.size());
+            assertEquals(1, bookmarkResets[0]);
+            cs.cancel();
+        }
     }
 }

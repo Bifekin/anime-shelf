@@ -1,7 +1,11 @@
 package com.animeshelf.app;
 import android.content.Context;
 import android.graphics.Color;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.*;
 import android.widget.*;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -99,7 +103,9 @@ public final class CoverCards {
         int nameGravity=(collectionStyle&&!suffix.isEmpty()&&mode!=CategoryView.LIST)?Gravity.CENTER:Gravity.START;
         if(h.name.getGravity()!=nameGravity)h.name.setGravity(nameGravity);
         h.detail.setTextSize(detailSize);
-        ((Caption)h.name).bind(name,suffix);
+        Caption captionText=(Caption)h.name;
+        captionText.setSuffixColor(mode==CategoryView.LIST?c.getColor(R.color.muted):Caption.DEFAULT_SUFFIX_COLOR);
+        captionText.bind(name,suffix);
         if(!TextUtils.equals(h.detail.getText(),detail))h.detail.setText(detail);
         h.detail.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
         root.setContentDescription(name+"，"+detail);
@@ -193,7 +199,12 @@ public final class CoverCards {
     }
 
     private static final class Caption extends TextView {
+        private static final float SUFFIX_SCALE=0.75f;
+        private static final int DEFAULT_SUFFIX_COLOR=0xCCFFFFFF;
         private String name="",suffix="";
+        private int suffixColor=DEFAULT_SUFFIX_COLOR;
+        private String lastRendered;
+        private int lastRenderedColor;
         Caption(Context c){
             super(c);
             setMaxLines(1);
@@ -201,19 +212,36 @@ public final class CoverCards {
             setEllipsize(TextUtils.TruncateAt.END);
             setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
         }
+        void setSuffixColor(int color){
+            this.suffixColor=color;
+        }
         void bind(String name,String suffix){
             this.name=name.replace('\n',' ').replace('\r',' ');
             this.suffix=suffix;
-            setText(this.name+suffix);
+            applyRendered(this.name+suffix);
+        }
+        private void applyRendered(String text){
+            if(text.equals(lastRendered)&&suffixColor==lastRenderedColor)return;
+            lastRendered=text;
+            lastRenderedColor=suffixColor;
+            if(suffix.isEmpty()||!text.endsWith(suffix)){
+                setText(text);
+                return;
+            }
+            int start=text.length()-suffix.length();
+            SpannableString spanned=new SpannableString(text);
+            spanned.setSpan(new RelativeSizeSpan(SUFFIX_SCALE),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            spanned.setSpan(new ForegroundColorSpan(suffixColor),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            setText(spanned);
         }
         @Override protected void onMeasure(int width,int height){
             String text=name+suffix;
             if(!suffix.isEmpty()&&View.MeasureSpec.getMode(width)!=View.MeasureSpec.UNSPECIFIED){
                 int available=View.MeasureSpec.getSize(width)-getCompoundPaddingLeft()-getCompoundPaddingRight();
-                float nameWidth=available-getPaint().measureText(suffix);
+                float nameWidth=available-getPaint().measureText(suffix)*SUFFIX_SCALE;
                 text=caption(nameWidth);
             }
-            if(!TextUtils.equals(getText(),text))setText(text);
+            applyRendered(text);
             super.onMeasure(width,height);
         }
         private String caption(float nameWidth){

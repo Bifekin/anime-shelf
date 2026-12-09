@@ -133,6 +133,37 @@ public class CategoryViewTest {
         assertEquals(View.GONE,holder.detail.getVisibility());
     }
 
+    @Test public void collectionSuffixUsesSmallerMutedSpanWhilePreservingTextAndPrimaryColor(){
+        Context context=RuntimeEnvironment.getApplication();
+        GridView grid=new GridView(context);
+        grid.setNumColumns(3);
+        GalleryInteractionTest.layout(grid,320,700);
+
+        View gridTile=CoverCards.collection(context,null,grid,CategoryView.GRID,"智能作品",12,"",null,3);
+        CoverCards.Holder gh=(CoverCards.Holder)gridTile.getTag();
+        assertEquals("智能作品 12",gh.name.getText().toString());
+        assertEquals(android.graphics.Color.WHITE,gh.name.getCurrentTextColor());
+        assertTrue(gh.name.getText() instanceof android.text.Spanned);
+        android.text.Spanned gSpanned=(android.text.Spanned)gh.name.getText();
+        android.text.style.RelativeSizeSpan[] gSizes=gSpanned.getSpans(0,gSpanned.length(),android.text.style.RelativeSizeSpan.class);
+        android.text.style.ForegroundColorSpan[] gColors=gSpanned.getSpans(0,gSpanned.length(),android.text.style.ForegroundColorSpan.class);
+        assertEquals(1,gSizes.length);
+        assertEquals(0.75f,gSizes[0].getSizeChange(),0.001f);
+        assertEquals("智能作品".length(),gSpanned.getSpanStart(gSizes[0]));
+        assertEquals(gSpanned.length(),gSpanned.getSpanEnd(gSizes[0]));
+        assertEquals(1,gColors.length);
+        assertEquals(0xCCFFFFFF,gColors[0].getForegroundColor());
+
+        View listTile=CoverCards.collection(context,null,grid,CategoryView.LIST,"智能作品",12,"智能相册",null,1);
+        CoverCards.Holder lh=(CoverCards.Holder)listTile.getTag();
+        assertEquals("智能作品 12",lh.name.getText().toString());
+        assertTrue(lh.name.getText() instanceof android.text.Spanned);
+        android.text.Spanned lSpanned=(android.text.Spanned)lh.name.getText();
+        android.text.style.ForegroundColorSpan[] lColors=lSpanned.getSpans(0,lSpanned.length(),android.text.style.ForegroundColorSpan.class);
+        assertEquals(1,lColors.length);
+        assertEquals(context.getColor(R.color.muted),lColors[0].getForegroundColor());
+    }
+
     private static void openViews(MainActivity activity,int section){
         if(section==1||section==2){
             assertEquals(View.GONE,activity.findViewById(R.id.btnView).getVisibility());

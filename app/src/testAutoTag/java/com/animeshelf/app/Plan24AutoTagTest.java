@@ -190,15 +190,25 @@ public class Plan24AutoTagTest {
             assertEquals(2, pager.total);
             assertFalse(activity.isFinishing());
 
-            // Selection mode updates topbar to x / y ▾ and hides customOrder/cover in SelectionActions
+            // Selection mode updates topbar to x / y ▾ and bottom bar opens SelectionActions with hidden customOrder/cover
             MediaAdapter adapter = ReflectionHelpers.getField(activity, "adapter");
             SelectionDrag drag = ReflectionHelpers.getField(activity, "drag");
             drag.begin(0);
+            drag.tapped(0);
             assertTrue(adapter.isSelectionMode());
             assertEquals("1 / 2 ▾", ((TextView) activity.findViewById(R.id.title)).getText().toString());
             assertEquals(View.GONE, titleCount.getVisibility());
 
-            PopupMenu selMenu = activity.showMenu();
+            // M5: tapping topbar toggleAll selects all and resets drag anchor
+            activity.findViewById(R.id.title).performClick();
+            assertEquals(2, adapter.getSelected().size());
+            assertEquals(-1L, drag.anchor);
+
+            View bottomMore = activity.findViewById(R.id.selectionBar).findViewById(R.id.btnMoreViewer);
+            assertNotNull(bottomMore);
+            assertTrue(bottomMore.performClick());
+            PopupMenu selMenu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNotNull(selMenu);
             Menu m = selMenu.getMenu();
             assertNull(m.findItem(2)); // no customOrder
             assertNull(m.findItem(6)); // no cover

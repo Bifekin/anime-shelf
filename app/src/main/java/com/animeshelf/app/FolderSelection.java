@@ -9,9 +9,10 @@ import java.util.*;
 
 /** Directory selection is independent of media selection. */
 final class FolderSelection {
- final Activity a;final boolean nested;final View original;final Runnable repaint,refresh;final Set<String> selected=new LinkedHashSet<>();List<Models.FolderNode> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;Runnable onExitSelection;
+ final Activity a;final boolean nested;final View original;final Runnable repaint,refresh;final Set<String> selected=new LinkedHashSet<>();List<Models.FolderNode> rows=new ArrayList<>();LinearLayout bar;TextView count;ImageButton play,delete,more;Runnable onExitSelection,onResetAnchor;
  FolderSelection(Activity a,TextView title,Runnable repaint,Runnable refresh,boolean nested){this.a=a;this.nested=nested;original=TitleCountLayout.toolbarOf(title);this.repaint=repaint;this.refresh=refresh;}
  void setOnExitSelection(Runnable callback){this.onExitSelection=callback;}
+ void setOnResetAnchor(Runnable callback){this.onResetAnchor=callback;}
  boolean active(){return bar!=null;}
  void rows(List<Models.FolderNode> list){rows=new ArrayList<>(list);Set<String> known=new HashSet<>();for(Models.FolderNode f:rows)known.add(f.path);selected.retainAll(known);if(!selected.isEmpty()&&!active())show();if(active()){if(selected.isEmpty())cancel();else render();}}
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(a,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));return b;}
@@ -19,7 +20,7 @@ final class FolderSelection {
  void enterSelectionMode(){if(!active())show();render();repaint.run();}
  void onSelectionUpdated(){if(!active()&&!selected.isEmpty())show();if(active())render();repaint.run();}
  void toggle(Models.FolderNode f){if(!selected.remove(f.path))selected.add(f.path);if(selected.isEmpty()){cancel();return;}if(!active())show();render();repaint.run();}
- private void toggleAll(){if(selected.size()==rows.size()){cancel();return;}for(Models.FolderNode f:rows)selected.add(f.path);render();repaint.run();}
+ void toggleAll(){if(rows.isEmpty()||selected.size()>=rows.size()){cancel();return;}for(Models.FolderNode f:rows)selected.add(f.path);if(onResetAnchor!=null)onResetAnchor.run();render();repaint.run();}
  void show(){View focus=original.findFocus();if(focus!=null){((android.view.inputmethod.InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.addView(SelectionUi.closeButton(a,"取消文件夹选择",this::cancel));count=Ui.title(a,"",18);count.setTextColor(Color.WHITE);bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));play=button("play","播放所选文件夹",this::slideshow);delete=button("trash","删除所选文件夹",this::delete);more=button("more","所选文件夹更多操作",this::menu);bar.addView(play);bar.addView(delete);bar.addView(more);ViewGroup parent=(ViewGroup)original.getParent();parent.addView(bar,parent.indexOfChild(original),new ViewGroup.LayoutParams(-1,Ui.dp(a,56)));original.setVisibility(View.GONE);}
  void render(){SelectionUi.bindCountButton(count,selected.size(),rows.size(),"个文件夹",this::toggleAll);for(View v:new View[]{play,delete,more}){v.setEnabled(!selected.isEmpty());v.setAlpha(v.isEnabled()?1f:.35f);}}
  void cancel(){selected.clear();if(onExitSelection!=null)onExitSelection.run();if(bar!=null){((ViewGroup)bar.getParent()).removeView(bar);bar=null;original.setVisibility(View.VISIBLE);}repaint.run();}

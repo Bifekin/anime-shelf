@@ -137,7 +137,10 @@ final class AlbumBrowser extends LinearLayout {
             if (adapter.getCount() > 0) grid.scrollToPosition(0);
         });
         selection = new AlbumSelection(activity, title, adapter::refreshSelection, this::reload);
-        if (selectionDrag != null) selection.setOnExitSelection(selectionDrag::resetAnchor);
+        if (selectionDrag != null) {
+            selection.setOnExitSelection(selectionDrag::resetAnchor);
+            selection.setOnResetAnchor(selectionDrag::resetAnchor);
+        }
         adapter.selection = selection;
     }
 

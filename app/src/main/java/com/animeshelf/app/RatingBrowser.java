@@ -63,6 +63,7 @@ final class RatingBrowser extends GridView implements AbsListViewSelectionDrag.T
          @Override public void exitSelectionMode(){selection.cancel();}
      });
      selection.setOnExitSelection(selectionDrag::resetAnchor);
+     selection.setOnResetAnchor(selectionDrag::resetAnchor);
      setHorizontalSpacing(Ui.dp(a,2));
      setVerticalSpacing(Ui.dp(a,2));
      setAdapter(adapter);
