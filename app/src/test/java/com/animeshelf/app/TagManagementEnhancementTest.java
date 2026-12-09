@@ -165,13 +165,15 @@ public class TagManagementEnhancementTest {
             assertEquals(2, activity.selected.size());
             assertEquals("2 / 2 ▾", activity.titleView.getText().toString());
 
-            // Selection-mode more menu has 4 unified batch actions matching TagBrowser G2
+            // Selection-mode more menu has 5 unified batch actions matching TagBrowser G2/G3
             PopupMenu selMenu = activity.showMoreMenu();
-            assertEquals(4, selMenu.getMenu().size());
+            assertEquals(5, selMenu.getMenu().size());
             assertEquals("加入标签组", selMenu.getMenu().getItem(0).getTitle());
             assertEquals("重命名", selMenu.getMenu().getItem(1).getTitle());
-            assertEquals("修改颜色", selMenu.getMenu().getItem(2).getTitle());
-            assertEquals("删除标签", selMenu.getMenu().getItem(3).getTitle());
+            assertEquals("管理别名", selMenu.getMenu().getItem(2).getTitle());
+            assertFalse(selMenu.getMenu().getItem(2).isEnabled());
+            assertEquals("修改颜色", selMenu.getMenu().getItem(3).getTitle());
+            assertEquals("删除标签", selMenu.getMenu().getItem(4).getTitle());
             selMenu.dismiss();
 
             // Tap "2 / 2 ▾" again clears selection and auto-exits multi-select
@@ -225,8 +227,11 @@ public class TagManagementEnhancementTest {
             activity.enterSelectionMode(g1);
             activity.toggleSelection(g2);
             PopupMenu menu = activity.showMoreMenu();
-            assertEquals(1, menu.getMenu().size());
-            assertEquals("批量删除", menu.getMenu().getItem(0).getTitle());
+            assertEquals(2, menu.getMenu().size());
+            assertEquals("编辑标签组", menu.getMenu().getItem(0).getTitle());
+            assertFalse(menu.getMenu().getItem(0).isEnabled());
+            assertEquals("批量删除", menu.getMenu().getItem(1).getTitle());
+            assertTrue(menu.getMenu().getItem(1).isEnabled());
             menu.getMenu().performIdentifierAction(20, 0);
             AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(confirm);

@@ -168,7 +168,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         ((ViewGroup) TitleCountLayout.toolbarOf(title)).addView(selectionTop);
 
         View.OnClickListener toggleAll = v -> {
-            if (adapter.isSelectionMode() && pager != null) pager.toggleAll();
+            if (adapter.isSelectionMode() && pager != null) {
+                pager.toggleAll();
+                if (drag != null) drag.resetAnchor();
+            }
         };
         title.setOnClickListener(toggleAll);
         View titleContainer = findViewById(R.id.titleContainer);
@@ -360,9 +363,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     public PopupMenu showMenu() {
-        if (adapter.isSelectionMode()) {
-            return SelectionUi.menu(this, selectBtn, adapter.getSelectedList(), currentQuery(), () -> reload(true));
-        }
         var display = getSharedPreferences("display", 0);
         return MediaBrowseUi.menu(this, selectBtn, currentQuery(), this::presentation, () -> {}, menu -> {
             var items = menu.getMenu();

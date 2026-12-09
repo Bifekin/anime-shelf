@@ -66,6 +66,7 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
             @Override public void exitSelectionMode(){selection.cancel();}
         });
         selection.setOnExitSelection(selectionDrag::resetAnchor);
+        selection.setOnResetAnchor(selectionDrag::resetAnchor);
         setHorizontalSpacing(Ui.dp(activity,2));
         setVerticalSpacing(Ui.dp(activity,2));
         setAdapter(new BaseAdapter(){

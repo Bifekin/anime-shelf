@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -13,7 +12,6 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,7 +22,6 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -34,7 +31,6 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.PopupWindow;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.CollationKey;
 import java.text.Collator;
@@ -62,6 +58,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     TextView empty;
     TextView backBtn;
     TextView titleView;
+    LinearLayout groupSlot;
     Button groupBtn;
     LinearLayout searchContainer;
     EditText searchInput;
@@ -160,7 +157,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         groupBtn.setCompoundDrawablesRelative(null, null, downArrow, null);
         groupBtn.setCompoundDrawablePadding(Ui.dp(this, 4));
         groupBtn.setOnClickListener(v -> chooseGroup());
-        top.addView(groupBtn, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+        groupSlot = new LinearLayout(this);
+        groupSlot.setOrientation(LinearLayout.HORIZONTAL);
+        groupSlot.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        groupSlot.addView(groupBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 48)));
+        top.addView(groupSlot, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
 
         searchContainer = new LinearLayout(this);
         searchContainer.setOrientation(LinearLayout.HORIZONTAL);
@@ -351,25 +353,43 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
     PopupMenu showMoreMenu() {
         PopupMenu menu = new PopupMenu(this, moreBtn);
+        menu.getMenu().setGroupDividerEnabled(true);
         if (selectionMode) {
             if (groups) {
-                menu.getMenu().add(0, 20, 0, "批量删除")
+                menu.getMenu().add(1, 21, 0, "编辑标签组")
+                        .setEnabled(selected.size() == 1)
+                        .setOnMenuItemClickListener(item -> {
+                            editSelectedGroup();
+                            return true;
+                        });
+                menu.getMenu().add(2, 20, 10, "批量删除")
+                        .setEnabled(!selected.isEmpty())
                         .setOnMenuItemClickListener(item -> { batchDeleteGroups(); return true; });
             } else {
-                menu.getMenu().add(0, 11, 0, "加入标签组")
+                menu.getMenu().add(1, 11, 0, "加入标签组")
+                        .setEnabled(!selected.isEmpty())
                         .setOnMenuItemClickListener(item -> { batchAddToGroup(); return true; });
-                menu.getMenu().add(0, 13, 1, "重命名")
+                menu.getMenu().add(1, 13, 1, "重命名")
+                        .setEnabled(!selected.isEmpty())
                         .setOnMenuItemClickListener(item -> { batchRenameTags(); return true; });
-                menu.getMenu().add(0, 12, 2, "修改颜色")
+                menu.getMenu().add(1, 14, 2, "管理别名")
+                        .setEnabled(selected.size() == 1)
+                        .setOnMenuItemClickListener(item -> {
+                            manageSelectedTagAliases();
+                            return true;
+                        });
+                menu.getMenu().add(1, 12, 3, "修改颜色")
+                        .setEnabled(!selected.isEmpty())
                         .setOnMenuItemClickListener(item -> { batchEditColor(); return true; });
-                menu.getMenu().add(0, 10, 3, "删除标签")
+                menu.getMenu().add(2, 10, 10, "删除标签")
+                        .setEnabled(!selected.isEmpty())
                         .setOnMenuItemClickListener(item -> { batchDeleteTags(); return true; });
             }
         } else {
-            menu.getMenu().add(0, 1, 0, groups ? "新建标签组" : "新建标签")
+            menu.getMenu().add(1, 1, 0, groups ? "新建标签组" : "新建标签")
                     .setOnMenuItemClickListener(item -> { createItem(); return true; });
             if (!groups) {
-                menu.getMenu().add(0, 2, 1, emptyOnly ? "取消筛选为空标签" : "筛选为空的标签")
+                menu.getMenu().add(1, 2, 1, emptyOnly ? "取消筛选为空标签" : "筛选为空的标签")
                         .setOnMenuItemClickListener(item -> {
                             emptyOnly = !emptyOnly;
                             updateToolbarUi();
@@ -380,6 +400,40 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         }
         menu.show();
         return menu;
+    }
+
+    private Row findRowById(long id) {
+        for (int i = 0, n = rows.size(); i < n; i++) {
+            Row r = rows.get(i);
+            if (r.id == id) return r;
+        }
+        for (int i = 0, n = allRows.size(); i < n; i++) {
+            Row r = allRows.get(i);
+            if (r.id == id) return r;
+        }
+        return null;
+    }
+
+    private void editSelectedGroup() {
+        if (!groups || selected.size() != 1) return;
+        Row target = findRowById(selected.iterator().next());
+        if (target != null) edit(target);
+    }
+
+    private void manageSelectedTagAliases() {
+        if (groups || selected.size() != 1) return;
+        long tagId = selected.iterator().next();
+        Row target = findRowById(tagId);
+        String name = target != null ? target.name : null;
+        if (name == null) {
+            Models.Tag tag = db.getTag(tagId);
+            if (tag == null) return;
+            name = tag.name;
+        }
+        TagBatchActions.manageAliases(this, db, tagId, name, () -> {
+            notifyFilesChanged(false);
+            reload();
+        });
     }
 
     private void createItem() {
@@ -487,7 +541,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             SelectionUi.applyCloseButton(backBtn, "取消选择", null);
             SelectionUi.bindCountButton(titleView, selected.size(), rows.size(), "项", this::toggleSelectAll);
             titleView.setVisibility(View.VISIBLE);
-            groupBtn.setVisibility(View.GONE);
+            groupSlot.setVisibility(View.GONE);
             searchContainer.setVisibility(View.GONE);
             searchBtn.setVisibility(View.GONE);
             sortBtn.setVisibility(View.GONE);
@@ -501,12 +555,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 titleView.setOnClickListener(null);
                 titleView.setClickable(false);
                 titleView.setVisibility(searchExpanded ? View.GONE : View.VISIBLE);
-                groupBtn.setVisibility(View.GONE);
+                groupSlot.setVisibility(View.GONE);
             } else {
                 String label = emptyOnly ? selectedGroupLabel + " · 空标签" : selectedGroupLabel;
                 groupBtn.setText(label);
                 groupBtn.setContentDescription("选择标签组：" + selectedGroupLabel);
-                groupBtn.setVisibility(searchExpanded ? View.GONE : View.VISIBLE);
+                groupSlot.setVisibility(searchExpanded ? View.GONE : View.VISIBLE);
                 titleView.setVisibility(View.GONE);
             }
             searchContainer.setVisibility(searchExpanded ? View.VISIBLE : View.GONE);
@@ -934,26 +988,20 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         PopupMenu menu = new PopupMenu(this, anchor);
         String aliasLabel = row.aliasCount > 0 ? "管理别名 (" + row.aliasCount + ")" : "管理别名";
         menu.getMenu().add(0, 1, 0, aliasLabel);
-        menu.getMenu().add(0, 2, 1, "重命名");
-        menu.getMenu().add(0, 3, 2, "所属标签组");
-        menu.getMenu().add(0, 4, 3, "修改颜色");
-        menu.getMenu().add(0, 5, 4, "删除标签");
+        menu.getMenu().add(0, 3, 1, "所属标签组");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
-                    openAliasManager(row);
-                    return true;
-                case 2:
-                    edit(row);
+                    TagBatchActions.manageAliases(this, db, row.id, row.name, () -> {
+                        notifyFilesChanged(false);
+                        reload();
+                    });
                     return true;
                 case 3:
-                    TagGroupUi.membership(this, row.id, this::reload);
-                    return true;
-                case 4:
-                    TagColors.edit(this, row.id, value -> applyColorsLocally(Collections.singleton(row.id), value));
-                    return true;
-                case 5:
-                    remove(row);
+                    TagGroupUi.membership(this, row.id, () -> {
+                        notifyFilesChanged(false);
+                        reload();
+                    });
                     return true;
                 default:
                     return false;
@@ -961,185 +1009,6 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         });
         menu.show();
         return menu;
-    }
-
-    AlertDialog openAliasManager(Row row) {
-        LinearLayout body = TagUi.column(this);
-        body.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
-
-        LinearLayout inputRow = new LinearLayout(this);
-        inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setGravity(Gravity.CENTER_VERTICAL);
-        EditText aliasInput = TagUi.field(this, "输入别名");
-        inputRow.addView(aliasInput, new LinearLayout.LayoutParams(0, -2, 1));
-        Button addBtn = Ui.button(this, "添加");
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, Ui.dp(this, 44));
-        addLp.leftMargin = Ui.dp(this, 8);
-        inputRow.addView(addBtn, addLp);
-        body.addView(inputRow);
-
-        TextView errorView = Ui.muted(this, "");
-        errorView.setTextColor(getColor(R.color.semantic_danger));
-        errorView.setTextSize(12);
-        errorView.setSingleLine(true);
-        errorView.setEllipsize(TextUtils.TruncateAt.END);
-        errorView.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4));
-        errorView.setVisibility(View.GONE);
-        body.addView(errorView);
-
-        TextView emptyAlias = Ui.muted(this, "暂无历史别名");
-        emptyAlias.setPadding(Ui.dp(this, 2), Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 12));
-        body.addView(emptyAlias);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout chipRows = TagUi.column(this);
-        scroll.addView(chipRows, new ScrollView.LayoutParams(-1, -2));
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, -2);
-        scrollLp.topMargin = Ui.dp(this, 6);
-        body.addView(scroll, scrollLp);
-
-        List<String> aliases = new ArrayList<>(db.getTagAliases(row.id));
-        boolean[] mutated = {false};
-
-        Runnable[] renderRef = new Runnable[1];
-        renderRef[0] = () -> {
-            chipRows.removeAllViews();
-            row.aliasCount = aliases.size();
-            if (aliases.isEmpty()) {
-                emptyAlias.setVisibility(View.VISIBLE);
-                scroll.setVisibility(View.GONE);
-                return;
-            }
-            emptyAlias.setVisibility(View.GONE);
-            scroll.setVisibility(View.VISIBLE);
-            int maxWidth = Math.max(Ui.dp(this, 220),
-                    getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 88));
-            int gap = Ui.dp(this, 6);
-            int chipPadH = Ui.dp(this, 10);
-            int chipPadV = Ui.dp(this, 5);
-            Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
-            measure.setTextSize(13 * getResources().getDisplayMetrics().scaledDensity);
-            LinearLayout currentLine = null;
-            int used = 0;
-            for (int i = 0; i < aliases.size(); i++) {
-                String alias = aliases.get(i);
-                int estWidth = (int) Math.ceil(measure.measureText(alias)) + chipPadH * 2 + Ui.dp(this, 26);
-                if (currentLine == null || (used > 0 && used + estWidth > maxWidth)) {
-                    currentLine = new LinearLayout(this);
-                    currentLine.setOrientation(LinearLayout.HORIZONTAL);
-                    currentLine.setGravity(Gravity.CENTER_VERTICAL);
-                    LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(-1, -2);
-                    if (chipRows.getChildCount() > 0) lineLp.topMargin = gap;
-                    chipRows.addView(currentLine, lineLp);
-                    used = 0;
-                }
-                LinearLayout pill = new LinearLayout(this);
-                pill.setOrientation(LinearLayout.HORIZONTAL);
-                pill.setGravity(Gravity.CENTER_VERTICAL);
-                pill.setPadding(chipPadH, chipPadV, Ui.dp(this, 6), chipPadV);
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(getColor(R.color.surface));
-                bg.setCornerRadius(Ui.dp(this, 14));
-                bg.setStroke(Ui.dp(this, 1), getColor(R.color.line));
-                pill.setBackground(bg);
-
-                TextView label = new TextView(this);
-                label.setText(alias);
-                label.setTextSize(13);
-                label.setTextColor(getColor(R.color.text));
-                label.setSingleLine(true);
-                label.setEllipsize(TextUtils.TruncateAt.END);
-                pill.addView(label);
-
-                TextView removeBtn = new TextView(this);
-                removeBtn.setText("×");
-                removeBtn.setTextSize(15);
-                removeBtn.setTextColor(getColor(R.color.muted));
-                removeBtn.setGravity(Gravity.CENTER);
-                removeBtn.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 4), 0);
-                removeBtn.setContentDescription("删除别名：" + alias);
-                removeBtn.setClickable(true);
-                removeBtn.setFocusable(true);
-                removeBtn.setOnClickListener(v -> {
-                    if (db.deleteTagAlias(row.id, alias)) {
-                        aliases.remove(alias);
-                        mutated[0] = true;
-                        errorView.setVisibility(View.GONE);
-                        renderRef[0].run();
-                    }
-                });
-                pill.addView(removeBtn);
-
-                LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
-                if (used > 0) pillLp.leftMargin = gap;
-                currentLine.addView(pill, pillLp);
-                used += estWidth + gap;
-            }
-        };
-
-        aliasInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                errorView.setVisibility(View.GONE);
-            }
-        });
-
-        addBtn.setOnClickListener(v -> {
-            String value = aliasInput.getText().toString().trim();
-            AppDatabase.AliasResult result = db.addTagAlias(row.id, value);
-            if (result.status == AppDatabase.AliasStatus.ADDED) {
-                aliasInput.setText("");
-                errorView.setVisibility(View.GONE);
-                aliases.clear();
-                aliases.addAll(db.getTagAliases(row.id));
-                mutated[0] = true;
-                renderRef[0].run();
-                return;
-            }
-            String err;
-            switch (result.status) {
-                case EMPTY:
-                    err = "请输入别名";
-                    break;
-                case SAME_AS_CURRENT:
-                    err = "与当前标签名相同";
-                    break;
-                case ALREADY_EXISTS:
-                    err = "该别名已存在";
-                    break;
-                case CONFLICT_TAG:
-                    err = "已被标签「" + result.conflictName + "」使用";
-                    break;
-                case CONFLICT_ALIAS:
-                    err = "已被标签「" + result.conflictName + "」的别名使用";
-                    break;
-                default:
-                    err = "无法添加别名";
-                    break;
-            }
-            errorView.setText(err);
-            errorView.setVisibility(View.VISIBLE);
-        });
-
-        renderRef[0].run();
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("管理别名 · " + row.name)
-                .setView(body)
-                .setPositiveButton("完成", null)
-                .create();
-        dialog.setOnDismissListener(d -> {
-            if (mutated[0]) {
-                adapter.notifyDataSetChanged();
-                notifyFilesChanged(false);
-                refreshSearchSnapshotAsync(!currentQuery.isEmpty());
-            }
-        });
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        }
-        return dialog;
     }
 
     void remove(Row row) {

@@ -142,6 +142,11 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         if (position >= 0 && position < adapter.getCount()) anchor = adapter.getItem(position).id;
     }
 
+    public void resetAnchor() {
+        anchor = -1;
+        lastId = -1;
+    }
+
     int edgeZonePx() {
         int height = grid.getHeight();
         if (height <= 0) return Ui.dp(grid.getContext(), EDGE_ZONE_DP);

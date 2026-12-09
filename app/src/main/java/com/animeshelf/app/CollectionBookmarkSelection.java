@@ -24,6 +24,7 @@ final class CollectionBookmarkSelection {
     private TextView count;
     private ImageButton more;
     private Runnable onExitSelection;
+    private Runnable onResetAnchor;
 
     CollectionBookmarkSelection(Activity activity, Runnable repaint) {
         this(activity, repaint, null);
@@ -38,6 +39,10 @@ final class CollectionBookmarkSelection {
 
     void setOnExitSelection(Runnable onExitSelection) {
         this.onExitSelection = onExitSelection;
+    }
+
+    void setOnResetAnchor(Runnable onResetAnchor) {
+        this.onResetAnchor = onResetAnchor;
     }
 
     boolean active() {
@@ -94,12 +99,13 @@ final class CollectionBookmarkSelection {
         repaint.run();
     }
 
-    private void toggleAll() {
+    void toggleAll() {
         if (visible.isEmpty() || selected.size() >= visible.size()) {
             cancel();
             return;
         }
         selected.addAll(visible.keySet());
+        if (onResetAnchor != null) onResetAnchor.run();
         if (bar == null) show();
         render();
         repaint.run();
