@@ -35,7 +35,7 @@ public final class PullScanLayout extends FrameLayout {
         rest=Ui.dp(context,46);
     }
 
-    void bind(BaseGalleryActivity activity,View target,BooleanSupplier selectionActive){
+    public void bind(BaseGalleryActivity activity,View target,BooleanSupplier selectionActive){
         grid=target;
         blocked=selectionActive;
         request=activity::requestPullScan;

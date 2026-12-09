@@ -35,7 +35,6 @@ final class TagChipAdapter extends BaseAdapter {
     }
     static final class Row {String header,menuKey;boolean groupSelector,markDraftChanges;int columns;final List<Chip> chips=new ArrayList<>();final List<Integer> widths=new ArrayList<>();}
     final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
-    LongConsumer editColor;
     LongConsumer onLongClick;
     boolean compactFlow;
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
@@ -81,7 +80,7 @@ final class TagChipAdapter extends BaseAdapter {
                 ?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
         int horizontal=Ui.dp(context,compact?7:10),vertical=Ui.dp(context,compact?4:6);
         int gapPx=Ui.dp(context,compact?4:6);
-        LongConsumer longAction=onLongClick!=null?onLongClick:editColor;
+        LongConsumer longAction=onLongClick;
         for(int i=0;i<holder.chips.size();i++){
             TextView view=holder.chips.get(i);if(i>=row.chips.size()){view.setVisibility(View.GONE);continue;}Chip chip=row.chips.get(i);view.setVisibility(View.VISIBLE);view.setTag(chip.id);view.setTextSize(compact?COMPACT_TEXT_SIZE:14);
             view.setTypeface(TagChipStyle.TYPEFACE);

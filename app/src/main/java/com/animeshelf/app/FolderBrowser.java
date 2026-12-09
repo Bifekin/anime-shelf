@@ -56,6 +56,7 @@ public final class FolderBrowser extends LinearLayout {
 
     MediaBrowseUi header;
     FolderSelection selection;
+    RecyclerSelectionDrag<String> selectionDrag;
 
     public FolderBrowser(Activity a, boolean tree) {
         this(a, tree, "");
@@ -87,8 +88,20 @@ public final class FolderBrowser extends LinearLayout {
         adapter.requestCover = this::requestCover;
         adapter.onClick = this::onItemClick;
         adapter.onLongClick = folderPicked != null ? null : this::onItemLongClick;
+        adapter.onLongClickPosition = folderPicked != null ? null : this::onItemLongClickPosition;
         CategoryView.FOLDERS.configure(grid);
         grid.setAdapter(adapter);
+        if (folderPicked == null) {
+            selectionDrag = new RecyclerSelectionDrag<>(grid, new RecyclerSelectionDrag.Host<>() {
+                @Override public int itemCount() { return adapter.getCount(); }
+                @Override public String itemKeyAt(int position) { return adapter.getItem(position).path; }
+                @Override public boolean isSelectionMode() { return selection != null && selection.active(); }
+                @Override public Set<String> selectedKeys() { return selection != null ? selection.selected : Collections.emptySet(); }
+                @Override public void enterSelectionMode() { if (selection != null) selection.enterSelectionMode(); }
+                @Override public void onSelectionUpdated() { if (selection != null) selection.onSelectionUpdated(); }
+                @Override public void exitSelectionMode() { if (selection != null) selection.cancel(); }
+            });
+        }
         EdgeFastScroll.attach(grid, position -> {
             if (position < 0 || position >= adapter.getCount()) return "";
             Models.FolderNode f = adapter.getItem(position);
@@ -141,6 +154,7 @@ public final class FolderBrowser extends LinearLayout {
         }
         if (selection != null && selection.active()) {
             selection.toggle(folder);
+            if (selectionDrag != null) selectionDrag.tapped(folder.path);
             return;
         }
         activity.startActivity(new Intent(activity, GalleryActivity.class)
@@ -153,6 +167,13 @@ public final class FolderBrowser extends LinearLayout {
     private boolean onItemLongClick(Models.FolderNode folder) {
         if (selection == null || folder == null) return false;
         selection.toggle(folder);
+        if (selectionDrag != null) selectionDrag.tapped(folder.path);
+        return true;
+    }
+
+    private boolean onItemLongClickPosition(int position) {
+        if (selection == null || selectionDrag == null || position < 0 || position >= adapter.getCount()) return false;
+        selectionDrag.begin(position);
         return true;
     }
 
@@ -506,6 +527,7 @@ public final class FolderBrowser extends LinearLayout {
         header = new MediaBrowseUi(activity, title, activity.findViewById(R.id.btnSearch), text, expanded,
                 "文件夹", "按文件夹名称或路径实时搜索", this::setSearch);
         selection = new FolderSelection(activity, title, adapter::refreshSelection, this::reload, nested);
+        if (selectionDrag != null) selection.setOnExitSelection(selectionDrag::resetAnchor);
         adapter.selection = selection;
     }
 

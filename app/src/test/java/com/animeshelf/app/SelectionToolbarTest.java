@@ -22,7 +22,7 @@ public class SelectionToolbarTest {
         TextView title=a.findViewById(R.id.title);
         title.performClick();drain(pager);
         assertEquals(301,adapter.getSelected().size());
-        assertEquals("301/301",title.getText().toString());
+        assertEquals("301 / 301 ▾",title.getText().toString());
         title.performClick();drain(pager);
         assertTrue(adapter.getSelected().isEmpty());
         assertFalse(adapter.isSelectionMode());

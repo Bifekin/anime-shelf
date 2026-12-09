@@ -150,14 +150,14 @@ public class VaultTaskRegressionTest {
             touch(grid,time,android.view.MotionEvent.ACTION_MOVE,last);
             touch(grid,time,android.view.MotionEvent.ACTION_UP,last);
             android.widget.TextView title=ReflectionHelpers.getField(activity,"title");
-            assertEquals("5/5",title.getText().toString());
+            assertEquals("5 / 5 ▾",title.getText().toString());
             activity.onBackPressed();
             assertEquals("加密保险箱",title.getText().toString());
 
             View second=((android.widget.LinearLayout)grid.getChildAt(3)).getChildAt(0);
             assertTrue(first.performLongClick());
             assertTrue(second.performLongClick());
-            assertEquals("3/5",title.getText().toString());
+            assertEquals("3 / 5 ▾",title.getText().toString());
 
             List<org.json.JSONObject> assets=vault.assets();
             TimeZone utc=TimeZone.getTimeZone("UTC");

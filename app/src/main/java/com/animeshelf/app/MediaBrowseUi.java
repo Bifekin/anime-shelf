@@ -58,7 +58,7 @@ public final class MediaBrowseUi {
         render();
         if(expanded)focusSearch(input);
     }
-    void selecting(boolean value){if(value&&!selecting){hideKeyboard();input.clearFocus();}selecting=value;render();}
+    public void selecting(boolean value){if(value&&!selecting){hideKeyboard();input.clearFocus();}selecting=value;render();}
     static void focusSearch(EditText field){
         if(!field.requestFocus())return;
         field.post(()->{
@@ -88,21 +88,23 @@ public final class MediaBrowseUi {
         if(save==null&&visible){save=ToolbarIcons.button(a,"metadataUpdate","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
         if(save!=null)save.setVisibility(visible?View.VISIBLE:View.GONE);
     }
-    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){
+    public static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){
         return menu(a,anchor,query,presentation,customOrder,null);
     }
-    static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Consumer<PopupMenu> customize){
+    public static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,Consumer<PopupMenu> customize){
         PopupMenu popup=new PopupMenu(a,anchor);
-        popup.getMenu().add(0,0,1,"更改视图");
-        popup.getMenu().add(0,1,2,"切换文件名可见");
-        popup.getMenu().add(0,2,3,"设置自定义排序");
+        android.view.Menu items=popup.getMenu();
+        items.setGroupDividerEnabled(true);
+        items.add(1,0,1,"更改视图");
+        items.add(1,1,2,"切换文件名可见");
+        items.add(1,2,3,"设置自定义排序");
+        if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
+            items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){
-            popup.getMenu().add(0,5,5,"元数据任务");
+            items.add(2,5,22,"元数据任务");
         }
         if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
-            popup.getMenu().add(2,6,11,"保存为智能相册");
-        if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
-            popup.getMenu().add(0,7,7,"查找待补标图片");
+            items.add(3,6,32,"保存为智能相册");
         popup.setOnMenuItemClickListener(item->{
             int n=item.getItemId();
             if(n==0)DisplayOptions.views(a,anchor,presentation);

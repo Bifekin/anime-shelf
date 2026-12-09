@@ -70,6 +70,7 @@ public class AssistReviewTest {
     static void call(AssistActivity activity,String method)throws Exception{var m=AssistActivity.class.getDeclaredMethod(method);m.setAccessible(true);m.invoke(activity);settle();}
     @Test public void toolbarApplySummarizesDistinctTagsAndUndoListsOnlyAddedRelations()throws Exception{
         long sky=db.createTag("蓝天"),original=db.createTag("原有标签");
+        store.link("blue_sky",sky);
         Models.MediaItem a=image("a","blue_sky=240","kimono=240"),b=image("b","blue_sky=240","kimono=240");
         db.addTagToMedia(b.id,sky,"MANUAL",1);db.addTagToMedia(a.id,original,"MANUAL",1);
         try(var host=open()){
@@ -78,14 +79,14 @@ public class AssistReviewTest {
             View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
             row(rows,"蓝天 · ");settle();action("加入本批");
             assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.textAt(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
-            row(rows,"发现新特征");row(rows,"和服 · ");action("新建标签");
+            row(rows,"发现新特征");row(rows,"kimono · ");action("新建标签");
             dialog().getButton(-1).performClick();settle();action("加入本批");
-            assertEquals("和服 · 2/2 · 已核对 2 张",rows.textAt(AssistNavigationTest.indexOf(rows,"和服 · ")));
+            assertEquals("kimono · 2/2 · 已核对 2 张",rows.textAt(AssistNavigationTest.indexOf(rows,"kimono · ")));
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
             assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
-            assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · 和服 · 2 张"));
-            assertNotNull(TagDraft.load(db,List.of()).names.get("和服"));
+            assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · kimono · 2 张"));
+            assertNotNull(TagDraft.load(db,List.of()).names.get("kimono"));
             var release=new java.util.concurrent.CountDownLatch(1);
             TaskUi.annotationWorker.execute(()->{
                 try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}
@@ -99,11 +100,11 @@ public class AssistReviewTest {
                 row(rows,"角色候选");
                 assertTrue(AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选")>=0);
             }finally{release.countDown();}
-            settle();long kimono=TagDraft.load(db,List.of()).names.get("和服");
+            settle();long kimono=TagDraft.load(db,List.of()).names.get("kimono");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
             assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
             call(activity,"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"撤销上一批标签标注"));
-            String summary=containing(dialog().getWindow().getDecorView(),"本次进入推荐页").getText().toString();assertTrue(summary.contains("蓝天 · 1 张"));assertTrue(summary.contains("和服 · 2 张"));
+            String summary=containing(dialog().getWindow().getDecorView(),"本次进入推荐页").getText().toString();assertTrue(summary.contains("蓝天 · 1 张"));assertTrue(summary.contains("kimono · 2 张"));
             action("撤销本批标注");
             assertEquals(Set.of(original),store.tagsFor(a.id,false));assertEquals(Set.of(sky),store.tagsFor(b.id,false));assertNotNull(db.getTag(kimono));
         }
@@ -112,11 +113,11 @@ public class AssistReviewTest {
         image("a","kimono=240");
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
-            row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
+            row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
             assertNotNull(reviewGrid(preview.getWindow().getDecorView()));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
             assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
             description(preview.getWindow().getDecorView(),"关闭核对窗口").performClick();settle();assertFalse(preview.isShowing());assertSame(preview,dialog());
-            row(rows,"和服 · ");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            row(rows,"kimono · ");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
             action("忽略标签");org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(101,0);settle();assertFalse(preview.isShowing());
             assertTrue(store.ignores().isEmpty());assertTrue(store.tagsFor(images.get(0).id,false).isEmpty());assertTrue(java.util.stream.IntStream.range(0,rows.count())
@@ -406,7 +407,8 @@ public class AssistReviewTest {
     }
 
     @Test public void longPressingCandidateAndReviewTitlesCopiesOnlyTheTagName()throws Exception{
-        db.createTag("蓝天");
+        long sky=db.createTag("蓝天");
+        store.link("blue_sky",sky);
         image("a","blue_sky=240","kimono=242");
         try(var host=open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
@@ -417,10 +419,10 @@ public class AssistReviewTest {
             assertEquals("蓝天",clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             dialog().dismiss();
             row(rows,"发现新特征");
-            row(rows,"和服 · ");
+            row(rows,"kimono · ");
             settle();
-            assertTrue(description(dialog().getWindow().getDecorView(),"和服 · 推荐图片").performLongClick());
-            assertEquals("和服",clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            assertTrue(description(dialog().getWindow().getDecorView(),"kimono · 推荐图片").performLongClick());
+            assertEquals("kimono",clipboard.getPrimaryClip().getItemAt(0).getText().toString());
         }
     }
 
@@ -429,7 +431,7 @@ public class AssistReviewTest {
         try(var host=open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
             row(rows,"角色候选");
-            row(rows,"初音未来 · ");
+            row(rows,"hatsune miku · ");
             Grid grid=reviewGrid(dialog().getWindow().getDecorView());
             AssistThumbnailAdapter.Tile tile=grid.adapter.onCreateViewHolder(grid.view,0);
             grid.adapter.onBindViewHolder(tile,0);
@@ -440,7 +442,8 @@ public class AssistReviewTest {
     }
 
     @Test public void togglingOneThumbnailPublishesOnlyItsSelectionPayload()throws Exception{
-        db.createTag("蓝天");
+        long sky=db.createTag("蓝天");
+        store.link("blue_sky",sky);
         image("a","blue_sky=240");
         image("b","blue_sky=230");
         try(var host=open()){
@@ -464,7 +467,8 @@ public class AssistReviewTest {
     }
 
     @Test public void reviewLoadsUnmatchedImagesOnlyOnDemandAndRetainsThemWhenReopened()throws Exception{
-        db.createTag("蓝天");
+        long sky=db.createTag("蓝天");
+        store.link("blue_sky",sky);
         image("hit","blue_sky=240");
         image("other","kimono=240");
         try(var host=open()){
@@ -544,6 +548,7 @@ public class AssistReviewTest {
     @Test public void largeSummaryReopensFromDiskAndUpdatesAfterTheLibraryChanges()throws Exception{
         Models.MediaItem a=image("first-page","blue_sky=240","hatsune_miku=229","rating_e=200");
         long sky=db.createTag("蓝天");
+        store.link("blue_sky",sky);
         var sql=db.getWritableDatabase();
         sql.beginTransaction();
         try{
@@ -638,12 +643,12 @@ public class AssistReviewTest {
         }
     }
     @Test public void summaryMergesAliasesAndUndoRejectsAChangedBatch()throws Exception{
-        long sky=db.createTag("蓝天"),extra=db.createTag("其他");Models.MediaItem a=image("a","blue_sky=240","sky=240"),b=image("b","blue_sky=240","sky=240");
+        long sky=db.createTag("蓝天"),extra=db.createTag("其他");store.link("blue_sky",sky);Models.MediaItem a=image("a","blue_sky=240","sky=240"),b=image("b","blue_sky=240","sky=240");
         db.addTagToMedia(b.id,sky,"MANUAL",1);
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"蓝天 · ");settle();action("加入本批");
-            row(rows,"发现新特征");row(rows,"天空 · ");action("新建标签");
+            row(rows,"发现新特征");row(rows,"sky · ");action("新建标签");
             child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
             assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();

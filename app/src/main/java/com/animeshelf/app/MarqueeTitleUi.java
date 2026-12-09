@@ -4,10 +4,10 @@ import android.text.TextUtils;
 import android.widget.TextView;
 
 /** Configures controllable marquee playback on single-line toolbar titles. */
-final class MarqueeTitleUi {
+public final class MarqueeTitleUi {
     private MarqueeTitleUi() {}
 
-    static void enable(TextView tv) {
+    public static void enable(TextView tv) {
         if (tv == null) return;
         if (tv instanceof MarqueeTitleView) {
             ((MarqueeTitleView) tv).setMarqueeEnabled(true);
@@ -21,7 +21,7 @@ final class MarqueeTitleUi {
         tv.setSelected(true);
     }
 
-    static void disable(TextView tv) {
+    public static void disable(TextView tv) {
         if (tv == null) return;
         if (tv instanceof MarqueeTitleView) {
             ((MarqueeTitleView) tv).setMarqueeEnabled(false);
@@ -32,7 +32,7 @@ final class MarqueeTitleUi {
         tv.setHorizontalFadingEdgeEnabled(false);
     }
 
-    static void reset(TextView tv) {
+    public static void reset(TextView tv) {
         if (tv == null) return;
         if (tv instanceof MarqueeTitleView) {
             MarqueeTitleView view = (MarqueeTitleView) tv;
@@ -45,7 +45,7 @@ final class MarqueeTitleUi {
         tv.setSelected(true);
     }
 
-    static boolean isEnabled(TextView tv) {
+    public static boolean isEnabled(TextView tv) {
         if (tv instanceof MarqueeTitleView) {
             return ((MarqueeTitleView) tv).isMarqueeEnabled();
         }

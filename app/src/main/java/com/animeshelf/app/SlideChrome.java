@@ -4,12 +4,12 @@ import android.animation.ValueAnimator;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
-final class SlideChrome {
+public final class SlideChrome {
     static boolean visible(View view){
         Boolean target=(Boolean)view.getTag(R.id.chromeVisibility);
         return target==null?view.getVisibility()==View.VISIBLE:target;
     }
-    static void vertical(View view,boolean show,int direction){
+    public static void vertical(View view,boolean show,int direction){
         Boolean previous=(Boolean)view.getTag(R.id.chromeVisibility);
         if(previous!=null&&previous==show)return;
         view.setTag(R.id.chromeVisibility,show);

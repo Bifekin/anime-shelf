@@ -7,36 +7,46 @@ import android.widget.*;
 import java.util.*;
 
 final class SelectionActions {
-    static final String[] LABELS={"复制","移动","设置自定义排序","添加到普通相册","保存元数据","还原磁盘上的元数据","设置为文件夹缩略图","详情","在文件夹中显示"};
-    static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
+    static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
         List<Long> ids=new ArrayList<>(selection);LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);
+        Menu menu=popup.getMenu();
+        menu.setGroupDividerEnabled(true);
+        if("smart".equals(q.mode)){
+            int archived=TrashUi.archivedCount(AppDatabase.get(a),ids);
+            if(archived>0){
+                if(archived==ids.size()){
+                    menu.add(1,20,1,"恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
+                    menu.add(1,21,2,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
+                }
+                menu.add(2,7,10,"详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
+                popup.show();return popup;
+            }
+        }
+        boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
+        boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
+        boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;
         if (BuildConfig.IMAGE_SEARCH) {
-            Models.MediaItem image=ids.size()==1?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
-            popup.getMenu().add(0,11,12,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
+            Models.MediaItem image=single?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
+            menu.add(1,11,1,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
                 if (image==null) return false;
                 a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.imagesearch.ImageSearchActivity")
                         .putExtra("imageSearchSource",image.id));
                 return true;
             });
         }
-        if("smart".equals(q.mode)){
-            int archived=TrashUi.archivedCount(AppDatabase.get(a),ids);
-            if(archived>0){
-                if(archived==ids.size()){
-                    popup.getMenu().add("恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
-                    popup.getMenu().add("永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
-                }
-                popup.getMenu().add("详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
-                popup.show();return popup;
-            }
-        }
-        for(int i=0;i<LABELS.length;i++)if(i!=4)popup.getMenu().add(0,i,i<2?i:i+1,i==6?coverLabel(q):LABELS[i]).setEnabled(!ids.isEmpty()&&((i!=6&&i!=8)||ids.size()==1));
-        popup.getMenu().add(0,9,2,"裁剪与旋转（另存）").setEnabled(ids.size()==1);
+        menu.add(1,7,2,"详情").setEnabled(hasAny);
+        menu.add(1,8,3,"在文件夹中显示").setEnabled(single);
+        menu.add(2,1,10,"移动").setEnabled(hasAny);
+        menu.add(2,0,11,"复制").setEnabled(hasAny);
+        menu.add(2,9,12,"裁剪与旋转（另存）").setEnabled(single);
+        menu.add(3,5,20,"还原磁盘上的元数据").setEnabled(hasAny);
+        menu.add(3,3,21,"添加到普通相册").setEnabled(hasAny);
+        if(!groupedMode)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
+        if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
-            popup.getMenu().add(0,10,11,"移入加密保险箱").setEnabled(!ids.isEmpty());
+            menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);
         }
-        if(CategoryCovers.currentAction(q)==null)popup.getMenu().findItem(6).setEnabled(false);
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();AppDatabase db=AppDatabase.get(a);
             if(n==10)VaultActivity.fromGallery(a,ids);
             else if(n==9){a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));}

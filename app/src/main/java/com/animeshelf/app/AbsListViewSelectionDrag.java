@@ -6,17 +6,22 @@ import android.os.Looper;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ListView;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
- * Long-press range selection / deselection and continuous drag-select controller for ListView,
- * mirroring gallery SelectionDrag semantics with 72dp edge auto-scroll and RangeSelection<Long>.
+ * Long-press range selection / deselection and continuous drag-select controller for any AbsListView
+ * (ListView, SafeFastScrollListView, GridView), mirroring gallery SelectionDrag semantics with
+ * 72dp edge auto-scroll and generic RangeSelection<K>.
  */
-final class ListSelectionDrag {
+final class AbsListViewSelectionDrag<K> {
     static final int EDGE_ZONE_DP = 72;
     static final float MIN_SPEED_DP_PER_SEC = 160f;
     static final float MAX_SPEED_DP_PER_SEC = 1400f;
@@ -24,23 +29,28 @@ final class ListSelectionDrag {
     private static final float MIN_FRAME_DT = 1f / 240f;
     private static final float MAX_FRAME_DT = 0.05f;
 
-    interface Host {
+    interface TouchHost {
+        void setDragTouchHandler(SafeFastScrollListView.DragTouchHandler handler);
+    }
+
+    interface Host<K> {
         int itemCount();
-        long itemIdAt(int position);
+        K itemKeyAt(int position);
         boolean isSelectionMode();
-        Set<Long> selectedIds();
+        Set<K> selectedKeys();
         void enterSelectionMode();
         void onSelectionUpdated();
         void exitSelectionMode();
     }
 
-    final ListView list;
-    final Host host;
+    final AbsListView list;
+    final Host<K> host;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private RangeSelection<Long> range;
-    long anchorId = -1L;
-    private long lastId = -1L;
+    private RangeSelection<K> range;
+    private Map<K, Integer> keyToRangeIndex;
+    K anchorKey;
+    private K lastKey;
     boolean active;
     float x;
     float y;
@@ -49,11 +59,13 @@ final class ListSelectionDrag {
     private float scrollRemainderPx;
 
     @SuppressLint("ClickableViewAccessibility")
-    ListSelectionDrag(ListView listView, Host host) {
+    AbsListViewSelectionDrag(AbsListView listView, Host<K> host) {
         this.list = listView;
         this.host = host;
         if (listView instanceof SafeFastScrollListView safe) {
             safe.setDragTouchHandler(this::onTouch);
+        } else if (listView instanceof TouchHost touchHost) {
+            touchHost.setDragTouchHandler(this::onTouch);
         } else {
             listView.setOnTouchListener((v, ev) -> onTouch(ev));
         }
@@ -67,41 +79,55 @@ final class ListSelectionDrag {
         return active;
     }
 
-    long anchorId() {
-        return anchorId;
+    K anchorKey() {
+        return anchorKey;
     }
 
-    void tapped(long id) {
+    void tapped(K key) {
         if (active) finishDrag();
-        anchorId = id;
+        anchorKey = key;
     }
 
     void resetAnchor() {
         if (active) finishDrag();
-        anchorId = -1L;
+        anchorKey = null;
     }
 
     void begin(int position) {
         int count = host.itemCount();
         if (position < 0 || position >= count) return;
         if (active) {
-            if (lastId > 0) anchorId = lastId;
+            if (lastKey != null) anchorKey = lastKey;
             finishDrag();
         }
-        long id = host.itemIdAt(position);
-        List<Long> visibleIds = collectVisibleIds(count);
-        boolean select = !host.selectedIds().contains(id);
-        int start = (host.isSelectionMode() && !host.selectedIds().isEmpty() && anchorId > 0)
-                ? visibleIds.indexOf(anchorId)
-                : -1;
-        if (start < 0) start = position;
+        K key = host.itemKeyAt(position);
+        if (key == null) return;
 
-        range = new RangeSelection<>(visibleIds, host.selectedIds(), start, select);
+        List<K> visibleKeys = new ArrayList<>(count);
+        Map<K, Integer> indexMap = new HashMap<>(count * 2 + 2);
+        for (int i = 0; i < count; i++) {
+            K k = host.itemKeyAt(i);
+            if (k != null && !indexMap.containsKey(k)) {
+                indexMap.put(k, visibleKeys.size());
+                visibleKeys.add(k);
+            }
+        }
+        Integer targetIdx = indexMap.get(key);
+        if (targetIdx == null) return;
+
+        boolean select = !host.selectedKeys().contains(key);
+        Integer anchorIdx = (host.isSelectionMode() && !host.selectedKeys().isEmpty() && anchorKey != null)
+                ? indexMap.get(anchorKey)
+                : null;
+        int start = anchorIdx != null ? anchorIdx : targetIdx;
+
+        range = new RangeSelection<>(visibleKeys, host.selectedKeys(), start, select);
+        keyToRangeIndex = indexMap;
         if (!host.isSelectionMode()) {
             host.enterSelectionMode();
         }
         active = true;
-        lastId = -1L;
+        lastKey = null;
         stopAutoScroll();
         if (list.getParent() != null) {
             list.getParent().requestDisallowInterceptTouchEvent(true);
@@ -116,7 +142,7 @@ final class ListSelectionDrag {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (active) {
-                if (lastId > 0) anchorId = lastId;
+                if (lastKey != null) anchorKey = lastKey;
                 finishDrag();
             }
             return false;
@@ -128,10 +154,10 @@ final class ListSelectionDrag {
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            if (lastId > 0) anchorId = lastId;
+            if (lastKey != null) anchorKey = lastKey;
             finishDrag();
-            if (host.selectedIds().isEmpty()) {
-                anchorId = -1L;
+            if (host.selectedKeys().isEmpty()) {
+                anchorKey = null;
                 host.exitSelectionMode();
             }
             return true;
@@ -148,6 +174,7 @@ final class ListSelectionDrag {
         }
         active = false;
         range = null;
+        keyToRangeIndex = null;
         stopAutoScroll();
     }
 
@@ -157,14 +184,6 @@ final class ListSelectionDrag {
         scrollRemainderPx = 0f;
         list.removeCallbacks(scrollRunnable);
         handler.removeCallbacks(scrollRunnable);
-    }
-
-    private List<Long> collectVisibleIds(int count) {
-        List<Long> ids = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            ids.add(host.itemIdAt(i));
-        }
-        return ids;
     }
 
     int edgeZonePx() {
@@ -190,8 +209,8 @@ final class ListSelectionDrag {
         int clampedY = (int) Math.max(0, Math.min(height - 1, touchY));
         int pos = list.pointToPosition(clampedX, clampedY);
 
-        if (pos == AdapterView.INVALID_POSITION) {
-            int divider = Math.max(1, list.getDividerHeight());
+        if (pos == AdapterView.INVALID_POSITION && list instanceof ListView lv) {
+            int divider = Math.max(1, lv.getDividerHeight());
             pos = list.pointToPosition(clampedX, Math.max(0, clampedY - divider - 1));
         }
         if (pos == AdapterView.INVALID_POSITION) {
@@ -203,14 +222,15 @@ final class ListSelectionDrag {
             } else if (list.getChildCount() > 0) {
                 int first = list.getFirstVisiblePosition();
                 int bestPos = first;
-                int bestDist = Integer.MAX_VALUE;
+                long bestDistSq = Long.MAX_VALUE;
                 for (int i = 0, n = list.getChildCount(); i < n; i++) {
                     View child = list.getChildAt(i);
                     if (child == null) continue;
-                    int mid = (child.getTop() + child.getBottom()) / 2;
-                    int dist = Math.abs(clampedY - mid);
-                    if (dist < bestDist) {
-                        bestDist = dist;
+                    long dx = clampedX - (child.getLeft() + child.getRight()) / 2L;
+                    long dy = clampedY - (child.getTop() + child.getBottom()) / 2L;
+                    long distSq = dx * dx + dy * dy;
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
                         bestPos = first + i;
                     }
                 }
@@ -222,13 +242,15 @@ final class ListSelectionDrag {
 
     void move(int position) {
         int count = host.itemCount();
-        if (position < 0 || position >= count || range == null) return;
-        long id = host.itemIdAt(position);
-        if (id == lastId && lastId > 0) return;
-        lastId = id;
+        if (position < 0 || position >= count || range == null || keyToRangeIndex == null) return;
+        K key = host.itemKeyAt(position);
+        if (key == null || Objects.equals(key, lastKey)) return;
+        Integer idx = keyToRangeIndex.get(key);
+        if (idx == null) return;
+        lastKey = key;
 
-        Set<Long> next = range.at(position);
-        Set<Long> current = host.selectedIds();
+        Set<K> next = range.at(idx);
+        Set<K> current = host.selectedKeys();
         if (!next.equals(current)) {
             current.clear();
             current.addAll(next);

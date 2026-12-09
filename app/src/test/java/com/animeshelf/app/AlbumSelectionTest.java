@@ -29,16 +29,17 @@ public class AlbumSelectionTest {
  EditText input(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof ViewGroup)for(int n=0;n<((ViewGroup)v).getChildCount();n++){EditText found=input(((ViewGroup)v).getChildAt(n));if(found!=null)return found;}return null;}
  @Test public void longPressUsesContextToolbarAndCompactMenuAndBackRestoresBrowsing()throws Exception{
   try(ActivityController<MainActivity> h=Robolectric.buildActivity(MainActivity.class,new Intent(f.c,MainActivity.class).putExtra("section",1)).setup()){
-   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);AlbumAdapter.Holder vh=b.adapter.onCreateViewHolder(b.grid,b.adapter.getItemViewType(0));b.adapter.onBindViewHolder(vh,0);vh.itemView.performLongClick();AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1/2",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertTrue(vh.card.isActivated());assertNotNull(vh.card.getForeground());assertEquals(5,s.bar.getChildCount());
+   MainActivity a=h.get();settle(a);AlbumBrowser b=browser(a);AlbumAdapter.Holder vh=b.adapter.onCreateViewHolder(b.grid,b.adapter.getItemViewType(0));b.adapter.onBindViewHolder(vh,0);vh.itemView.performLongClick();AlbumSelection s=b.selection;assertTrue(s.active());assertEquals("1 / 2 ▾",s.count.getText().toString());assertEquals(View.GONE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertTrue(vh.card.isActivated());assertNotNull(vh.card.getForeground());assertEquals(5,s.bar.getChildCount());
    PopupMenu menu=s.menu();
-   assertEquals("重命名相册",menu.getMenu().getItem(0).getTitle());
-   assertEquals("移动相册",menu.getMenu().getItem(1).getTitle());
-   assertEquals("添加到书签",menu.getMenu().findItem(1).getTitle());
-   assertEquals("置顶",menu.getMenu().findItem(3).getTitle());
-   assertEquals("恢复默认缩略图",menu.getMenu().findItem(2).getTitle());
-   assertNotEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(3).getGroupId());
+   assertEquals("置顶",menu.getMenu().getItem(0).getTitle());
+   assertEquals("添加到书签",menu.getMenu().getItem(1).getTitle());
+   assertEquals("恢复默认缩略图",menu.getMenu().getItem(2).getTitle());
+   assertEquals("重命名相册",menu.getMenu().getItem(3).getTitle());
+   assertEquals("移动相册",menu.getMenu().getItem(4).getTitle());
+   assertEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(3).getGroupId());
+   assertNotEquals(menu.getMenu().findItem(1).getGroupId(),menu.getMenu().findItem(10).getGroupId());
    menu.dismiss();s.toggle(b.adapter.getItem(1));
-   menu=s.menu();assertEquals(3,menu.getMenu().size());assertNull(menu.getMenu().findItem(14));assertNull(menu.getMenu().findItem(10));assertNull(menu.getMenu().findItem(11));assertNull(menu.getMenu().findItem(12));menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertNull(vh.card.getForeground());
+   menu=s.menu();assertEquals(5,menu.getMenu().size());assertNull(menu.getMenu().findItem(14));assertNull(menu.getMenu().findItem(12));assertNull(menu.getMenu().findItem(13));assertFalse(menu.getMenu().findItem(10).isEnabled());assertFalse(menu.getMenu().findItem(11).isEnabled());menu.dismiss();s.count.performClick();assertTrue(s.selected.isEmpty());assertFalse(s.active());assertEquals(View.VISIBLE,s.original.getVisibility());b.adapter.onBindViewHolder(vh,0,Collections.singletonList(AlbumAdapter.PAYLOAD_SELECTION));assertNull(vh.card.getForeground());
   }
  }
  @Test public void managementRenamesBothAlbumTypesAndMoveUsesTheAlbumPicker()throws Exception{
@@ -47,9 +48,10 @@ public class AlbumSelectionTest {
    for(long id:new long[]{f.album,smart}){
     s.toggle(f.db.getAlbum(id));
     PopupMenu popup=s.menu();Menu menu=popup.getMenu();
-    int offset=id==smart?1:0;
+    int base=3;
+    int offset=base+(id==smart?1:0);
     if(id==smart){
-     assertEquals("编辑规则",menu.getItem(0).getTitle());
+     assertEquals("编辑规则",menu.getItem(base).getTitle());
      assertTrue(menu.performIdentifierAction(14,0));
      Intent editor=Shadows.shadowOf(a).getNextStartedActivity();
      assertEquals(SmartAlbumActivity.class.getName(),editor.getComponent().getClassName());

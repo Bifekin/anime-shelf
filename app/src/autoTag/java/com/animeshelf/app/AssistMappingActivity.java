@@ -41,6 +41,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     private AssistStore store;
     private AssistMappingManager manager;
 
+    private View backButton;
     private TextView titleView;
     private EditText searchInput;
     private ImageButton searchButton;
@@ -52,6 +53,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     private ListView listView;
     private TextView emptyView;
     private MappingTableAdapter adapter;
+    AbsListViewSelectionDrag<Long> selectionDrag;
 
     private List<AssistMappingManager.Group> allGroups = Collections.emptyList();
     private List<AssistMappingManager.Group> visibleGroups = new ArrayList<>();
@@ -101,7 +103,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         Ui.blueChrome(this, root);
 
         LinearLayout toolbar = Ui.toolbar(this, "图库-模型标签映射", null, null);
-        toolbar.getChildAt(0).setOnClickListener(v -> handleBackNavigation());
+        backButton = toolbar.getChildAt(0);
+        backButton.setOnClickListener(v -> handleBackNavigation());
         titleView = (TextView) toolbar.getChildAt(1);
         titleView.setOnClickListener(v -> {
             if (!selecting) return;
@@ -150,11 +153,20 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         addHorizontalDivider(root);
 
         FrameLayout body = new FrameLayout(this);
-        listView = new ListView(this);
+        listView = new SafeFastScrollListView(this);
         listView.setFastScrollEnabled(true);
         listView.setDividerHeight(Ui.dp(this, 1));
         adapter = new MappingTableAdapter();
         listView.setAdapter(adapter);
+        selectionDrag = new AbsListViewSelectionDrag<>(listView, new AbsListViewSelectionDrag.Host<>() {
+            @Override public int itemCount() { return visibleGroups.size(); }
+            @Override public Long itemKeyAt(int position) { return visibleGroups.get(position).tag().id; }
+            @Override public boolean isSelectionMode() { return selecting; }
+            @Override public Set<Long> selectedKeys() { return selectedTagIds; }
+            @Override public void enterSelectionMode() { AssistMappingActivity.this.enterSelectionMode(null); }
+            @Override public void onSelectionUpdated() { renderToolbar(); adapter.notifyDataSetChanged(); }
+            @Override public void exitSelectionMode() { AssistMappingActivity.this.exitSelectionMode(); }
+        });
         listView.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= visibleGroups.size()) return;
             AssistMappingManager.Group group = visibleGroups.get(position);
@@ -166,10 +178,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         });
         listView.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= visibleGroups.size()) return false;
-            AssistMappingManager.Group group = visibleGroups.get(position);
-            Haptics.perform(view, HapticFeedbackConstants.LONG_PRESS);
-            if (!selecting) selecting = true;
-            toggleSelection(group.tag().id);
+            selectionDrag.begin(position);
             return true;
         });
         body.addView(listView, new FrameLayout.LayoutParams(-1, -1));
@@ -319,6 +328,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         }
         visibleGroups = AssistMappingManager.sort(filtered, sortKey, ascending);
         adapter.submit(visibleGroups);
+        if (selecting) renderToolbar();
 
         updateHeaderIndicators(sortKey, ascending);
         updateSummary(query);
@@ -418,26 +428,21 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     PopupMenu openMoreMenu() {
         PopupMenu menu = new PopupMenu(this, moreButton);
         Menu items = menu.getMenu();
+        items.setGroupDividerEnabled(true);
         if (selecting) {
             List<AssistMappingManager.Group> chosen = selectedGroups();
-            if (chosen.size() == 1) {
-                items.add(0, 1, 0, "修改所选").setOnMenuItemClickListener(item -> {
-                    manager.edit(chosen.get(0));
-                    return true;
-                });
-            }
-            items.add(0, 2, 1, "删除所选").setEnabled(!chosen.isEmpty());
-            items.add(0, 3, 2, allVisibleSelected() ? "取消全选" : "全选").setEnabled(!visibleGroups.isEmpty());
-            menu.setOnMenuItemClickListener(item -> {
-                if (item.getItemId() == 2) manager.confirmDeleteGroups(chosen);
-                else if (item.getItemId() == 3) toggleSelectAllVisible();
-                else return false;
+            items.add(1, 1, 0, "修改所选").setEnabled(chosen.size() == 1).setOnMenuItemClickListener(item -> {
+                if (chosen.size() == 1) manager.edit(chosen.get(0));
+                return true;
+            });
+            items.add(1, 2, 1, "删除所选").setEnabled(!chosen.isEmpty()).setOnMenuItemClickListener(item -> {
+                manager.confirmDeleteGroups(chosen);
                 return true;
             });
         } else {
-            items.add(0, 1, 0, "新增映射");
-            items.add(0, 2, 1, "修改映射").setEnabled(!allGroups.isEmpty());
-            items.add(0, 3, 2, "删除映射").setEnabled(!allGroups.isEmpty());
+            items.add(1, 1, 0, "新增映射");
+            items.add(1, 2, 1, "修改映射").setEnabled(!allGroups.isEmpty());
+            items.add(1, 3, 2, "删除映射").setEnabled(!allGroups.isEmpty());
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1:
@@ -474,6 +479,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
 
     private void exitSelectionMode() {
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         selecting = false;
         selectedTagIds.clear();
         renderToolbar();
@@ -482,6 +488,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private void toggleSelection(long tagId) {
         if (!selectedTagIds.remove(tagId)) selectedTagIds.add(tagId);
+        if (selectedTagIds.isEmpty()) {
+            exitSelectionMode();
+            return;
+        }
+        if (selectionDrag != null) selectionDrag.tapped(tagId);
         renderToolbar();
         adapter.notifyDataSetChanged();
     }
@@ -499,6 +510,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         } else {
             for (AssistMappingManager.Group g : visibleGroups) selectedTagIds.add(g.tag().id);
         }
+        if (selectionDrag != null) selectionDrag.resetAnchor();
+        if (selectedTagIds.isEmpty()) {
+            exitSelectionMode();
+            return;
+        }
         renderToolbar();
         adapter.notifyDataSetChanged();
     }
@@ -513,7 +529,24 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private void renderToolbar() {
         boolean showSearch = searchExpanded && !selecting;
-        titleView.setText(selecting ? "已选 " + selectedTagIds.size() + " 项" : "图库-模型标签映射");
+        if (backButton instanceof TextView tv) {
+            if (selecting) {
+                SelectionUi.applyCloseButton(tv, "取消选择", null);
+            } else {
+                Ui.setVectorIcon(tv, R.drawable.ic_nav_back);
+                tv.setContentDescription(getString(R.string.common_back));
+                tv.setTooltipText(getString(R.string.common_back));
+            }
+        }
+        if (selecting) {
+            int total = Math.max(visibleGroups.size(), selectedTagIds.size());
+            SelectionUi.bindCountButton(titleView, selectedTagIds.size(), total, "项", this::toggleSelectAllVisible);
+        } else {
+            titleView.setText("图库-模型标签映射");
+            titleView.setContentDescription(null);
+            titleView.setOnClickListener(null);
+            titleView.setClickable(false);
+        }
         titleView.setVisibility(showSearch ? View.GONE : View.VISIBLE);
         searchInput.setVisibility(showSearch ? View.VISIBLE : View.GONE);
         searchButton.setVisibility(selecting ? View.GONE : View.VISIBLE);

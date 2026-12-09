@@ -64,7 +64,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                     .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
         });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
-        list=new SafeFastScrollListView(this);list.setDivider(null);list.setPadding(0,0,0,0);list.setClipToPadding(false);list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.editColor=this::editColor;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
+        list=new SafeFastScrollListView(this);list.setDivider(null);list.setPadding(0,0,0,0);list.setClipToPadding(false);list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.onLongClick=this::openTagGallery;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSearchUi();if(draft==null||saving||!alive())return;if(draft.tags.size()<=ASYNC_SEARCH_THRESHOLD){rebuild();list.setSelection(0);}else scheduleSearchRebuild();}});
         list.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{if(r-l!=oldR-oldL)rebuild();});load();
     }
@@ -175,9 +175,11 @@ public final class TagEditorActivity extends BaseGalleryActivity {
             if(row.chips.get(i).id==id)row.chips.set(i,updated);
         }
     }
-    void editColor(long id){
-        if(draft==null||saving||!draft.tags.containsKey(id))return;
-        TagColors.edit(this,id,color->{if(alive()&&draft.tags.containsKey(id)){draft.tags.get(id).color=color;rebuild();}});
+    void openTagGallery(long id){
+        if(draft==null||saving)return;
+        Models.Tag tag=draft.tags.get(id);
+        if(tag==null)return;
+        TagUi.openTagGallery(this,list,id,tag.name);
     }
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.interactionWorker.execute(()->{try{

@@ -66,9 +66,9 @@ public class ModelRecommendationsTest {
             assertEquals(List.of(both.id),query.ids(db));
         }
         ModelRecommendationDetails.Comparison comparison=ModelRecommendationDetails.read(context,both.id);
-        ModelRecommendationDetails.Row sky=comparison.rows().stream().filter(row->row.label().equals("蓝天")).findFirst().orElseThrow();
+        ModelRecommendationDetails.Row sky=comparison.rows().stream().filter(row->row.label().equals("blue sky")).findFirst().orElseThrow();
         assertEquals(Integer.valueOf(240),sky.score(AssistEngine.HARUKA));assertEquals(Integer.valueOf(220),sky.score(AssistEngine.PIXAI));
-        ModelRecommendationDetails.Row hair=comparison.rows().stream().filter(row->row.label().equals("短发")).findFirst().orElseThrow();
+        ModelRecommendationDetails.Row hair=comparison.rows().stream().filter(row->row.label().equals("short hair")).findFirst().orElseThrow();
         assertNull(hair.score(AssistEngine.HARUKA));assertEquals(Integer.valueOf(210),hair.score(AssistEngine.PIXAI));
         assertEquals(Integer.valueOf(200),comparison.rows().stream().filter(row->row.label().equals("普通（G）"))
                 .findFirst().orElseThrow().score(AssistEngine.HARUKA));
@@ -83,7 +83,7 @@ public class ModelRecommendationsTest {
             ActivitySmokeTest.drain();
             assertNotNull(ActivitySmokeTest.text(dialog,"Haruka Base"));
             assertNotNull(ActivitySmokeTest.text(dialog,"PixAI"));
-            assertNotNull(ActivitySmokeTest.text(dialog,"短发"));
+            assertNotNull(ActivitySmokeTest.text(dialog,"short hair"));
         }
     }
 

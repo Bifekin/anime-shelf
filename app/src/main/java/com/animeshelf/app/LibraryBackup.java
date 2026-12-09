@@ -57,7 +57,7 @@ public final class LibraryBackup {
             "tag_aliases","tag_groups","tag_group_items","tag_usage","folder_rules",
             "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order"};
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
-    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
+    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
     static final String MANIFEST="manifest.json";
     static final String DATABASE="library.db";
     static final String COMPLETE="backup-complete";
@@ -759,7 +759,7 @@ public final class LibraryBackup {
         try(Cursor q=db.rawQuery("SELECT key,value FROM library_settings WHERE "+ORGANIZATION,null)){
             while(q.moveToNext()){
                 String key=q.getString(0),value=q.getString(1);
-                if(!key.startsWith("ratingCover:")||!unsupportedReference(unsupportedIds,value))out.put(key,value);
+                if((!key.startsWith("ratingCover:")&&!key.startsWith("modelCover:"))||!unsupportedReference(unsupportedIds,value))out.put(key,value);
             }
         }
     }
@@ -1202,7 +1202,9 @@ public final class LibraryBackup {
                         Iterator<String> keys=settings.keys();
                         while(keys.hasNext()){
                             String pin=keys.next();
-                            if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("tagPin:[0-9]+")
+                            if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("ratingPin:[0-5]")
+                                    ||pin.startsWith("modelPin:")||pin.startsWith("modelCover:")
+                                    ||pin.matches("tagPin:[0-9]+")
                                     ||pin.matches("tagOrder:-?[0-9]+")||pin.equals("folderOrder")||pin.equals(Bookmarks.ORDER)){
                                 db.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",new Object[]{pin,settings.getString(pin)});
                             }

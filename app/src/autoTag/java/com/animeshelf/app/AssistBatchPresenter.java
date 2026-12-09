@@ -239,7 +239,7 @@ final class AssistBatchPresenter {
         if(!searching||known>0)addGroup(lines,headers,"known","推荐标签 ("+known+")",knownOpen,()->state.showRecommendations=!state.showRecommendations);
         if(knownOpen){
             for(AssistRank.Row row:result.known)if(visible(row)){
-                append(lines,"known",row,guarded(()->review.chooseKnown(row)),guarded(()->review.discover(row)));
+                append(lines,"known",row,guarded(()->review.chooseKnown(row)));
             }
             if(!searching&&known==0)message(lines,"known:empty","暂无可直接应用的已有标签",null);
         }
@@ -248,7 +248,7 @@ final class AssistBatchPresenter {
         boolean novelOpen = expanded("novel", state.discovery);
         if(!searching||novel>0)addGroup(lines,headers,"novel","发现新特征 ("+novel+")",novelOpen,()->state.discovery=!state.discovery);
         if(novelOpen)for(AssistRank.Row row:result.novel)if(visible(row)){
-            append(lines,"novel",row,()->review.discover(row),null);
+            append(lines,"novel",row,()->review.discover(row));
         }
 
         int roles=(int)result.characters.stream().filter(this::visible).count();
@@ -279,7 +279,7 @@ final class AssistBatchPresenter {
         if(ratingsOpen){
             if(!searching&&ratings==0)message(lines,"rating:empty","暂无 R16 / R18 候选",null);
             for(AssistRank.Row row:result.ratings)if(visible(row)){
-                append(lines,"rating",row,guarded(()->review.discover(row)),null);
+                append(lines,"rating",row,guarded(()->review.discover(row)));
             }
         }
 
@@ -360,12 +360,16 @@ final class AssistBatchPresenter {
                                      String kind,String title,List<AssistRank.Row> candidates){
         if(candidates.isEmpty())return;
         lines.add(new AssistRecommendationAdapter.Line("sub:"+section+":"+kind,title,false,0,null,null,null,null));
-        for(AssistRank.Row row:candidates)append(lines,section,row,guarded(()->review.discover(row)),null);
+        for(AssistRank.Row row:candidates)append(lines,section,row,guarded(()->review.discover(row)));
     }
 
     private void append(List<AssistRecommendationAdapter.Line> lines,String section,AssistRank.Row row,
-                        Runnable action,Runnable longPress){
+                        Runnable action){
         int tintEnd=row.tag>0?row.title.length():0;
+        Runnable longPress=row.tag>0?guarded(()->{
+            activity.persistReviewDraft();
+            TagUi.openTagGallery(activity,rows,row.tag,row.title);
+        }):null;
         String translated=null;
         if(tintEnd==0&&state.translateModelTags&&activity.currentEngine()==AssistEngine.HARUKA
                 &&state.translations!=null&&row.feature!=null&&(AssistRank.selectable(row.feature)||AssistRank.role(row.feature))){

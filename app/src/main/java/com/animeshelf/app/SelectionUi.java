@@ -1,14 +1,53 @@
 package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-final class SelectionUi {
-    static void count(TextView title,int selected,int total){title.setText(selected+"/"+total);title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或清空选择");}
-    static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
+public final class SelectionUi {
+    static void applyCloseButton(View button,String contentDescription,Runnable onCancel){
+        if(button instanceof ImageView iv){
+            Drawable icon=iv.getContext().getDrawable(R.drawable.ic_nav_close);
+            if(icon!=null){
+                icon=icon.mutate();
+                icon.setTint(Color.WHITE);
+            }
+            iv.setImageDrawable(icon);
+            iv.setScaleType(ImageView.ScaleType.CENTER);
+        }else if(button instanceof TextView tv){
+            Ui.setVectorIcon(tv,R.drawable.ic_nav_close);
+        }
+        button.setContentDescription(contentDescription);
+        button.setTooltipText(contentDescription);
+        if(onCancel!=null)button.setOnClickListener(v->onCancel.run());
+    }
+
+    static ImageButton closeButton(Activity a,String contentDescription,Runnable onCancel){
+        ImageButton b=ToolbarIcons.button(a,"close",contentDescription,onCancel);
+        applyCloseButton(b,contentDescription,onCancel);
+        return b;
+    }
+
+    static void bindCountButton(TextView view,int selected,int total,String unit,Runnable onToggleAll){
+        view.setText(selected+" / "+total+" ▾");
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(18);
+        view.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+        view.setMinHeight(Ui.dp(view.getContext(),48));
+        view.setContentDescription("已选 "+selected+" "+unit+"，共 "+total+" "+unit+"；点击全选或取消全选");
+        view.setOnClickListener(onToggleAll==null?null:v->onToggleAll.run());
+        view.setClickable(onToggleAll!=null);
+    }
+
+    public static void count(TextView title,int selected,int total){
+        title.setText(selected+" / "+total+" ▾");
+        title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或取消全选");
+    }
+    public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         GradientDrawable capsule=new GradientDrawable();
         capsule.setColor(a.getColor(R.color.toolbar));
@@ -46,11 +85,11 @@ final class SelectionUi {
         },changed);
     }
     static ViewerButton button(Activity a,String icon,String label){ViewerButton b=new ViewerButton(a);b.glyph(icon,false);b.setContentDescription(label);b.setTooltipText(label);return b;}
-    static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}
-    static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,boolean trash){
+    public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}
+    public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,boolean trash){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);if(trash){ViewerButton restore=button(a,"restore","恢复所选图片"),purge=button(a,"trash","永久删除所选图片");row.addView(restore,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));row.addView(purge,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));restore.setOnClickListener(v->TrashUi.restore(a,ids.get()));purge.setOnClickListener(v->TrashUi.purge(a,ids.get()));row.setVisibility(View.GONE);return row;}String[] icons={"share","trash","play"},labels={"分享所选图片","删除所选图片","播放所选图片"};for(int i=0;i<3;i++){final int n=i;ViewerButton b=button(a,icons[i],labels[i]);b.setId(new int[]{R.id.btnShare,R.id.btnDelete,R.id.btnSlideshow}[i]);row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));b.setOnClickListener(v->{List<Long> chosen=ids.get();if(chosen.isEmpty())return;if(n==0)share(a,chosen);else if(n==1)TrashUi.confirm(a,chosen);else a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,chosen)).putExtra("query",query.get().json()).putExtra("slideshow",true));});}row.setVisibility(View.GONE);return row;
     }
-    static void enabled(LinearLayout row,boolean enabled){
+    public static void enabled(LinearLayout row,boolean enabled){
         if(row.getTag() instanceof java.util.function.Supplier){
             @SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=new ArrayList<>(source.get());
             Models.MediaItem single=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;
@@ -64,5 +103,5 @@ final class SelectionUi {
     }
     static PopupMenu rating(Activity a,View anchor,List<Long> ids,Runnable done){PopupMenu menu=new PopupMenu(a,anchor);String[] labels={"清除评级","1","2","3","4","5"};for(int n=0;n<labels.length;n++)menu.getMenu().add(0,n,n,labels[n]);menu.setOnMenuItemClickListener(item->{BatchMenu.value(a,ids,item.getItemId(),null,done);return true;});menu.show();return menu;}
     static void share(Activity a,List<Long> ids){if(ids.isEmpty())return;if(ids.size()>200){Ui.toast(a,"单次分享最多 200 张，请减少选择");return;}ArrayList<android.net.Uri> uris=new ArrayList<>();for(long id:ids){Models.MediaItem m=AppDatabase.get(a).getMedia(id);if(m!=null)uris.add(ShareProvider.shareUri(a,m));}if(uris.isEmpty())return;Intent it=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);ClipData clip=ClipData.newRawUri("图片",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));it.setClipData(clip);try{a.startActivity(Intent.createChooser(it,"分享图片"));}catch(Exception e){Ui.toast(a,"没有可接收的应用");}}
-    static void menu(Activity a,View anchor,List<Long> ids,LibraryQuery query,Runnable done){SelectionActions.show(a,anchor,ids,query,done);}
+    public static PopupMenu menu(Activity a,View anchor,List<Long> ids,LibraryQuery query,Runnable done){return SelectionActions.show(a,anchor,ids,query,done);}
 }

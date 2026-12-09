@@ -883,16 +883,128 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(cache!=null)cache.put(clean,id);
         return id;
     }
+    public enum AliasStatus {
+        ADDED,
+        EMPTY,
+        SAME_AS_CURRENT,
+        ALREADY_EXISTS,
+        CONFLICT_TAG,
+        CONFLICT_ALIAS
+    }
+
+    public static final class AliasResult {
+        public final AliasStatus status;
+        public final String conflictName;
+
+        public AliasResult(AliasStatus status, String conflictName) {
+            this.status = status;
+            this.conflictName = conflictName;
+        }
+    }
+
     public boolean renameTag(long id, String name) {
+        return renameTag(id, name, true);
+    }
+
+    public boolean renameTag(long id, String name, boolean keepOldAsAlias) {
         String clean=name==null?"":name.trim();if(clean.isEmpty())return false;
         SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();try{
+            String oldName;
+            try(Cursor q=sql.rawQuery("SELECT name FROM tags WHERE id=?",new String[]{""+id})){
+                if(!q.moveToFirst())return false;
+                oldName=q.getString(0);
+            }
+            if(clean.equals(oldName)){
+                sql.setTransactionSuccessful();
+                return true;
+            }
+            try(Cursor existing=sql.rawQuery("SELECT 1 FROM tags WHERE name=? AND id<>?",new String[]{clean,""+id})){if(existing.moveToFirst())return false;}
             try(Cursor alias=sql.rawQuery("SELECT 1 FROM tag_aliases WHERE alias=? AND tag_id<>?",new String[]{clean,""+id})){if(alias.moveToFirst())return false;}
+            sql.delete("tag_aliases","alias=? AND tag_id=?",new String[]{clean,""+id});
             ContentValues v=new ContentValues();v.put("name",clean);boolean ok=sql.update("tags",v,"id=?",new String[]{""+id})>0;
-            if(ok)sql.execSQL("UPDATE sidecar_jobs SET error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) AND status='PENDING'",new Object[]{id});
+            if(ok){
+                if(!keepOldAsAlias&&oldName!=null&&!oldName.isEmpty()){
+                    sql.delete("tag_aliases","alias=? AND tag_id=?",new String[]{oldName,""+id});
+                }
+                sql.execSQL("UPDATE sidecar_jobs SET error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=?) AND status='PENDING'",new Object[]{id});
+            }
             sql.setTransactionSuccessful();
             if(ok){TagSearchIndex.invalidate();TagCatalogCache.invalidate();}
             return ok;
         }catch(Exception error){return false;}finally{sql.endTransaction();}
+    }
+
+    public List<String> getTagAliases(long tagId) {
+        List<String> list = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT alias FROM tag_aliases WHERE tag_id=? ORDER BY alias COLLATE NOCASE ASC, alias ASC",
+                new String[]{String.valueOf(tagId)})) {
+            while (c.moveToNext()) list.add(c.getString(0));
+        }
+        return list;
+    }
+
+    public Map<Long, Integer> getTagAliasCounts() {
+        Map<Long, Integer> counts = new java.util.HashMap<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT tag_id, COUNT(*) FROM tag_aliases GROUP BY tag_id", null)) {
+            while (c.moveToNext()) counts.put(c.getLong(0), c.getInt(1));
+        }
+        return counts;
+    }
+
+    public AliasResult addTagAlias(long tagId, String alias) {
+        String clean = alias == null ? "" : alias.trim();
+        if (clean.isEmpty()) return new AliasResult(AliasStatus.EMPTY, null);
+        SQLiteDatabase sql = getWritableDatabase();
+        sql.beginTransaction();
+        try {
+            String currentName;
+            try (Cursor c = sql.rawQuery("SELECT name FROM tags WHERE id=?", new String[]{String.valueOf(tagId)})) {
+                if (!c.moveToFirst()) return new AliasResult(AliasStatus.EMPTY, null);
+                currentName = c.getString(0);
+            }
+            if (clean.equals(currentName)) {
+                return new AliasResult(AliasStatus.SAME_AS_CURRENT, currentName);
+            }
+            try (Cursor c = sql.rawQuery("SELECT id, name FROM tags WHERE name=? LIMIT 1", new String[]{clean})) {
+                if (c.moveToFirst()) {
+                    long owner = c.getLong(0);
+                    if (owner == tagId) return new AliasResult(AliasStatus.SAME_AS_CURRENT, c.getString(1));
+                    return new AliasResult(AliasStatus.CONFLICT_TAG, c.getString(1));
+                }
+            }
+            try (Cursor c = sql.rawQuery(
+                    "SELECT a.tag_id, t.name FROM tag_aliases a LEFT JOIN tags t ON t.id=a.tag_id WHERE a.alias=? LIMIT 1",
+                    new String[]{clean})) {
+                if (c.moveToFirst()) {
+                    long owner = c.getLong(0);
+                    if (owner == tagId) return new AliasResult(AliasStatus.ALREADY_EXISTS, currentName);
+                    return new AliasResult(AliasStatus.CONFLICT_ALIAS, c.getString(1));
+                }
+            }
+            ContentValues v = new ContentValues();
+            v.put("alias", clean);
+            v.put("tag_id", tagId);
+            sql.insertOrThrow("tag_aliases", null, v);
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+        TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
+        return new AliasResult(AliasStatus.ADDED, null);
+    }
+
+    public boolean deleteTagAlias(long tagId, String alias) {
+        if (alias == null) return false;
+        int removed = getWritableDatabase().delete("tag_aliases", "tag_id=? AND alias=?",
+                new String[]{String.valueOf(tagId), alias});
+        if (removed > 0) {
+            TagSearchIndex.invalidate();
+            TagCatalogCache.invalidate();
+        }
+        return removed > 0;
     }
 
     public void deleteTag(long id) {

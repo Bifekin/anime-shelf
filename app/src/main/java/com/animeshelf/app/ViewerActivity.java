@@ -518,20 +518,24 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(readOnly())return;
         if(media==null)return;
         android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));
+        android.view.Menu items=menu.getMenu();
+        items.setGroupDividerEnabled(true);
         LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
-        String[] titles={"复制","移动","重命名","裁剪与旋转（另存）","添加到相册","保存元数据",
-                "还原磁盘上的元数据",SelectionActions.coverLabel(source),"详情","在文件夹中显示"};
-        for(int n=0;n<titles.length;n++){
-            if(n!=8&&(!media.video||n!=3&&n!=7))menu.getMenu().add(0,n,n,titles[n]);
-        }
-        menu.getMenu().add(0,10,10,"分享");
-        menu.getMenu().add(0,12,12,"幻灯片放映");
-        if(!media.video){
-            if(!media.offline)menu.getMenu().add(0,13,13,"移入加密保险箱");
-            menu.getMenu().findItem(7).setEnabled(CategoryCovers.currentAction(source)!=null);
-        }
-        if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)menu.getMenu().add(0,14,14,"查找相似图片");
-        if(!media.offline)menu.getMenu().add(0,15,3,"修改时间");
+        if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)items.add(1,14,1,"以图搜图");
+        items.add(1,1,2,"移动");
+        items.add(1,0,3,"复制");
+        items.add(1,2,4,"重命名");
+        items.add(2,5,10,"保存元数据");
+        items.add(2,6,11,"还原磁盘上的元数据");
+        items.add(2,4,12,"添加到普通相册");
+        String coverAction=!media.video?CategoryCovers.currentAction(source):null;
+        if(coverAction!=null)items.add(2,7,13,coverAction);
+        if(!media.video)items.add(3,3,20,"裁剪与旋转（另存）");
+        if(!media.offline)items.add(3,15,21,"修改时间");
+        items.add(3,9,22,"在文件夹中显示");
+        items.add(4,12,30,"幻灯片放映");
+        items.add(4,10,31,"分享");
+        if(!media.video&&!media.offline)items.add(4,13,32,"移入加密保险箱");
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
             case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")

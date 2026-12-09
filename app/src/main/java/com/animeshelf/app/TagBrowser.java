@@ -59,6 +59,7 @@ public final class TagBrowser extends LinearLayout {
     List<Models.Tag> catalog = Collections.emptyList();
     private List<TagGroups.Group> filterGroups = Collections.emptyList();
     TagHeader header;
+    RecyclerSelectionDrag<Long> selectionDrag;
     boolean searchExpanded;
     final Consumer<Long> groupChanged;
     long group;
@@ -135,8 +136,21 @@ public final class TagBrowser extends LinearLayout {
         adapter.requestCover = this::requestCover;
         adapter.onClick = this::onItemClick;
         adapter.onLongClick = this::onItemLongClick;
+        adapter.onLongClickPosition = this::onItemLongClickPosition;
         CategoryView.TAGS.configure(grid);
         grid.setAdapter(adapter);
+        selectionDrag = new RecyclerSelectionDrag<>(grid, new RecyclerSelectionDrag.Host<>() {
+            @Override public int itemCount() { return adapter.getCount(); }
+            @Override public Long itemKeyAt(int position) {
+                long id = adapter.getItem(position).id;
+                return id > 0 ? id : null;
+            }
+            @Override public boolean isSelectionMode() { return adapter.selecting; }
+            @Override public Set<Long> selectedKeys() { return adapter.selected; }
+            @Override public void enterSelectionMode() { adapter.selecting = true; updateSelection(); }
+            @Override public void onSelectionUpdated() { updateSelection(); }
+            @Override public void exitSelectionMode() { cancelSelection(); }
+        });
         EdgeFastScroll.attach(grid, position -> {
             if (position < 0 || position >= adapter.getCount()) return "";
             Models.Tag t = adapter.getItem(position);
@@ -197,6 +211,7 @@ public final class TagBrowser extends LinearLayout {
         if (t == null) return;
         if (adapter.selecting) {
             toggle(t.id);
+            if (t.id > 0 && selectionDrag != null) selectionDrag.tapped(t.id);
             return;
         }
         LibraryQuery q = new LibraryQuery();
@@ -214,6 +229,15 @@ public final class TagBrowser extends LinearLayout {
         if (t == null || t.id == 0) return false;
         adapter.selecting = true;
         toggle(t.id);
+        if (selectionDrag != null) selectionDrag.tapped(t.id);
+        return true;
+    }
+
+    private boolean onItemLongClickPosition(int position) {
+        if (selectionDrag == null || position < 0 || position >= adapter.getCount()) return false;
+        Models.Tag t = adapter.getItem(position);
+        if (t == null || t.id <= 0) return false;
+        selectionDrag.begin(position);
         return true;
     }
 
@@ -269,6 +293,7 @@ public final class TagBrowser extends LinearLayout {
     }
 
     void cancelSelection() {
+        if (selectionDrag != null) selectionDrag.resetAnchor();
         adapter.selecting = false;
         adapter.selected.clear();
         updateSelection();
@@ -296,10 +321,14 @@ public final class TagBrowser extends LinearLayout {
         Set<Long> pins = CategoryOrderEditor.tagPins(db);
         boolean unpin = !ids.isEmpty() && pins.containsAll(ids);
         PopupMenu menu = new PopupMenu(activity, header.selectionMenu);
-        menu.getMenu().add(0, 1, 0, unpin ? "取消置顶" : "置顶").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(0, 3, 1, "添加到书签").setEnabled(!ids.isEmpty());
-        menu.getMenu().add(0, 2, 2, "重命名标签").setEnabled(ids.size() == 1);
-        menu.getMenu().add(0, 0, 3, "恢复默认缩略图").setEnabled(!ids.isEmpty());
+        menu.getMenu().setGroupDividerEnabled(true);
+        menu.getMenu().add(1, 1, 0, unpin ? "取消置顶" : "置顶").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(1, 3, 1, "添加到书签").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(1, 0, 2, "恢复默认缩略图").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 10, 3, "加入标签组").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 2, 4, "重命名").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 11, 5, "修改颜色").setEnabled(!ids.isEmpty());
+        menu.getMenu().add(2, 12, 6, "删除标签").setEnabled(!ids.isEmpty());
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 0:
@@ -328,16 +357,49 @@ public final class TagBrowser extends LinearLayout {
                         return targets;
                     });
                     break;
-                case 2:
-                    Models.Tag selected = db.getTag(ids.get(0));
-                    if (selected != null) {
-                        TagUi.input(activity, "重命名标签", "新名称", selected.name, name -> {
-                            if (!db.renameTag(selected.id, name)) {
-                                throw new IllegalArgumentException("名称重复或修改失败");
-                            }
-                            AlbumUi.changed(activity, this::reload);
-                        });
+                case 10:
+                    TagBatchActions.addToGroup(activity, ids, () -> {
+                        cancelSelection();
+                        activity.sendBroadcast(new Intent(activity.getPackageName() + ".FILES_CHANGED")
+                                .setPackage(activity.getPackageName()));
+                        reload();
+                    });
+                    break;
+                case 2: {
+                    List<TagBatchRenameDialog.Target> targets = new ArrayList<>(ids.size());
+                    for (long id : ids) {
+                        Models.Tag tag = catalogById.get(id);
+                        if (tag == null) tag = db.getTag(id);
+                        if (tag != null) targets.add(new TagBatchRenameDialog.Target(tag.id, tag.name));
                     }
+                    TagBatchActions.rename(activity, db, targets, applied -> {
+                        cancelSelection();
+                        AlbumUi.changed(activity, this::reload);
+                    });
+                    break;
+                }
+                case 11: {
+                    int initialColor = 0;
+                    for (long id : ids) {
+                        Models.Tag tag = catalogById.get(id);
+                        if (tag != null && tag.color != 0) {
+                            initialColor = tag.color;
+                            break;
+                        }
+                    }
+                    TagBatchActions.editColor(activity, db, ids, initialColor, color -> {
+                        cancelSelection();
+                        activity.sendBroadcast(new Intent(activity.getPackageName() + ".FILES_CHANGED")
+                                .setPackage(activity.getPackageName()));
+                        reload();
+                    });
+                    break;
+                }
+                case 12:
+                    TagBatchActions.deleteTags(activity, db, ids, () -> {
+                        cancelSelection();
+                        AlbumUi.changed(activity, this::reload);
+                    });
                     break;
                 default:
                     return false;
@@ -868,11 +930,13 @@ public final class TagBrowser extends LinearLayout {
 
     PopupMenu more() {
         PopupMenu menu = new PopupMenu(activity, activity.findViewById(R.id.topBadge));
-        menu.getMenu().add(0, 0, 0, "标签管理");
-        menu.getMenu().add(0, 1, 1, "标签组管理");
-        menu.getMenu().add(0, 10, 2, "更改视图");
-        menu.getMenu().add(0, 11, 3, "设置自定义排序");
-        menu.getMenu().add(0, 2, 4, prefs.getBoolean("showUntaggedTag", true) ? "隐藏无标签入口" : "显示无标签入口");
+        android.view.Menu items = menu.getMenu();
+        items.setGroupDividerEnabled(true);
+        items.add(1, 10, 0, "更改视图");
+        items.add(1, 11, 1, "设置自定义排序");
+        items.add(1, 2, 2, prefs.getBoolean("showUntaggedTag", true) ? "隐藏无标签入口" : "显示无标签入口");
+        items.add(2, 0, 10, "标签管理");
+        items.add(2, 1, 11, "标签组管理");
         menu.setOnMenuItemClickListener(item -> {
             int n = item.getItemId();
             if (n == 10) presentation();

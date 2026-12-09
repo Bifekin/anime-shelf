@@ -165,13 +165,13 @@ public class TagManagementEnhancementTest {
             assertEquals(2, activity.selected.size());
             assertEquals("2 / 2 ▾", activity.titleView.getText().toString());
 
-            // Selection-mode more menu has 4 batch actions
+            // Selection-mode more menu has 4 unified batch actions matching TagBrowser G2
             PopupMenu selMenu = activity.showMoreMenu();
             assertEquals(4, selMenu.getMenu().size());
-            assertEquals("批量删除", selMenu.getMenu().getItem(0).getTitle());
-            assertEquals("批量加入标签组", selMenu.getMenu().getItem(1).getTitle());
-            assertEquals("批量改色", selMenu.getMenu().getItem(2).getTitle());
-            assertEquals("批量重命名", selMenu.getMenu().getItem(3).getTitle());
+            assertEquals("加入标签组", selMenu.getMenu().getItem(0).getTitle());
+            assertEquals("重命名", selMenu.getMenu().getItem(1).getTitle());
+            assertEquals("修改颜色", selMenu.getMenu().getItem(2).getTitle());
+            assertEquals("删除标签", selMenu.getMenu().getItem(3).getTitle());
             selMenu.dismiss();
 
             // Tap "2 / 2 ▾" again clears selection and auto-exits multi-select
@@ -351,7 +351,7 @@ public class TagManagementEnhancementTest {
             assertTrue(activity.list.dispatchTouchEvent(up1));
             up1.recycle();
             assertFalse(activity.selectionDrag.isActive());
-            assertEquals((long) ids.get(1), activity.selectionDrag.anchorId());
+            assertEquals(ids.get(1), activity.selectionDrag.anchorKey());
 
             // 2. Long press unselected row 6 -> instantly selects range [1..6], lift sets anchor=6
             float y6 = rowCenterY(activity, 6);
@@ -362,7 +362,7 @@ public class TagManagementEnhancementTest {
             MotionEvent up6 = touchEvent(MotionEvent.ACTION_UP, 100f, y6);
             assertTrue(activity.list.dispatchTouchEvent(up6));
             up6.recycle();
-            assertEquals((long) ids.get(6), activity.selectionDrag.anchorId());
+            assertEquals(ids.get(6), activity.selectionDrag.anchorKey());
 
             // 3. Long press selected row 4 -> instantly deselects range [4..6], leaving {1,2,3}, anchor=4
             float y4 = rowCenterY(activity, 4);
@@ -373,7 +373,7 @@ public class TagManagementEnhancementTest {
             MotionEvent up4 = touchEvent(MotionEvent.ACTION_UP, 100f, y4);
             assertTrue(activity.list.dispatchTouchEvent(up4));
             up4.recycle();
-            assertEquals((long) ids.get(4), activity.selectionDrag.anchorId());
+            assertEquals(ids.get(4), activity.selectionDrag.anchorKey());
 
             // 4. Long press unselected row 5 and drag down to 8, then retract up to 6
             float y8 = rowCenterY(activity, 8);
@@ -395,7 +395,7 @@ public class TagManagementEnhancementTest {
             MotionEvent upDrag = touchEvent(MotionEvent.ACTION_UP, 100f, y6);
             assertTrue(activity.list.dispatchTouchEvent(upDrag));
             upDrag.recycle();
-            assertEquals((long) ids.get(6), activity.selectionDrag.anchorId());
+            assertEquals(ids.get(6), activity.selectionDrag.anchorKey());
 
             // 5. Long press selected row 1 -> deselects [1..6] -> empty -> lift auto-exits selection mode
             activity.list.getChildAt(1).performLongClick();
@@ -404,7 +404,7 @@ public class TagManagementEnhancementTest {
             assertTrue(activity.list.dispatchTouchEvent(upEmpty));
             upEmpty.recycle();
             assertFalse(activity.selectionMode);
-            assertEquals(-1L, activity.selectionDrag.anchorId());
+            assertNull(activity.selectionDrag.anchorKey());
         }
     }
 
@@ -437,7 +437,7 @@ public class TagManagementEnhancementTest {
             // Select Keep_1, then tap Alpha_0 so anchor = Alpha_0; filter to "Keep_" so Alpha_0 disappears
             activity.enterSelectionMode(tagIds.get(1));
             activity.toggleSelection(tagIds.get(0));
-            assertEquals((long) tagIds.get(0), activity.selectionDrag.anchorId());
+            assertEquals(tagIds.get(0), activity.selectionDrag.anchorKey());
             activity.currentQuery = "Keep_";
             activity.applyFilterAndSort();
             drain();
@@ -452,15 +452,15 @@ public class TagManagementEnhancementTest {
             safeList.dispatchTouchEvent(up);
             up.recycle();
             assertEquals(new HashSet<>(Arrays.asList(tagIds.get(1), tagIds.get(3))), activity.selected);
-            assertEquals((long) tagIds.get(3), activity.selectionDrag.anchorId());
+            assertEquals(tagIds.get(3), activity.selectionDrag.anchorKey());
 
             // Verify 72dp edge auto-scroll velocity curve (160~1400 dp/s)
             int edge = activity.selectionDrag.edgeZonePx();
             assertEquals(Ui.dp(activity, 72), edge);
-            assertEquals(0f, ListSelectionDrag.autoScrollVelocityDpPerSec(300f, 600, edge), 0.001f);
-            assertTrue(ListSelectionDrag.autoScrollVelocityDpPerSec(10f, 600, edge) <= -160f);
-            assertTrue(ListSelectionDrag.autoScrollVelocityDpPerSec(590f, 600, edge) >= 160f);
-            assertEquals(1400f, ListSelectionDrag.autoScrollVelocityDpPerSec(700f, 600, edge), 0.1f);
+            assertEquals(0f, AbsListViewSelectionDrag.autoScrollVelocityDpPerSec(300f, 600, edge), 0.001f);
+            assertTrue(AbsListViewSelectionDrag.autoScrollVelocityDpPerSec(10f, 600, edge) <= -160f);
+            assertTrue(AbsListViewSelectionDrag.autoScrollVelocityDpPerSec(590f, 600, edge) >= 160f);
+            assertEquals(1400f, AbsListViewSelectionDrag.autoScrollVelocityDpPerSec(700f, 600, edge), 0.1f);
         }
 
         // Group management mode also supports long-press range select & deselect

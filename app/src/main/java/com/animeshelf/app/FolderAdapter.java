@@ -60,6 +60,7 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
     Consumer<Models.FolderNode> requestCover;
     Consumer<Models.FolderNode> onClick;
     Predicate<Models.FolderNode> onLongClick;
+    java.util.function.IntPredicate onLongClickPosition;
 
     public FolderAdapter(Context context) {
         this.context = context;
@@ -322,6 +323,12 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
         holder.container.setOnClickListener(v -> {
             if (onClick != null) onClick.accept(f);
         });
-        holder.container.setOnLongClickListener(v -> onLongClick != null && onLongClick.test(f));
+        holder.container.setOnLongClickListener(v -> {
+            if (onLongClickPosition != null) {
+                int pos = holder.getBindingAdapterPosition();
+                if (pos != RecyclerView.NO_POSITION) return onLongClickPosition.test(pos);
+            }
+            return onLongClick != null && onLongClick.test(f);
+        });
     }
 }

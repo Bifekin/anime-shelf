@@ -38,9 +38,9 @@ public class AssistNavigationTest {
         return titles;
     }
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
-    private void ignoreLocal(Rows rows){row(rows,"发现新特征");row(rows,"和服 · ");action("忽略标签");popup("本次忽略");}
+    private void ignoreLocal(Rows rows){row(rows,"发现新特征");row(rows,"kimono · ");action("忽略标签");popup("本次忽略");}
     @Test public void recommendationSearchKeepsMatchingGroupsAndRestoresNormalExpansion()throws Exception{
-        f.db.createTag("蓝天");
+        long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);
         f.image("a","blue_sky=240","kimono=240","hatsune_miku=245");
         try(var host=f.open()){
             AssistActivity activity=host.get();
@@ -57,14 +57,14 @@ public class AssistNavigationTest {
             settle();
             assertEquals(3,rows.count());
             assertTrue(rows.textAt(1).contains("▾ 发现新特征 (1)"));
-            assertTrue(rows.textAt(2).contains("和服"));
+            assertTrue(rows.textAt(2).contains("kimono"));
             query.setText("hatsune miku");
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(90));
             settle();
             assertEquals(4,rows.count());
             assertTrue(rows.textAt(1).contains("角色候选 (1)"));
             assertEquals("未添加",rows.textAt(2));
-            assertTrue(rows.textAt(3).contains("初音未来"));
+            assertTrue(rows.textAt(3).contains("hatsune miku"));
             activity.onBackPressed();
             settle();
             assertFalse(activity.isFinishing());
@@ -94,7 +94,7 @@ public class AssistNavigationTest {
         }
     }
     @Test public void expandingAnInlineGroupKeepsItsPositionAndNeutralHeading()throws Exception{
-        f.db.createTag("蓝天");f.image("a","blue_sky=240","kimono=240");
+        long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);f.image("a","blue_sky=240","kimono=240");
         try(var host=f.open()){
             AssistActivity activity=host.get();
             View root=activity.findViewById(android.R.id.content);
@@ -113,11 +113,11 @@ public class AssistNavigationTest {
             assertEquals(activity.getColor(R.color.surface2),((android.graphics.drawable.ColorDrawable)heading.getBackground()).getColor());
             assertEquals(activity.getColor(R.color.text),heading.getCurrentTextColor());
             assertEquals(View.INVISIBLE,((FrameLayout)rows.view.getParent()).getChildAt(1).getVisibility());
-            assertTrue(indexOf(rows,"和服 · ")>position);
+            assertTrue(indexOf(rows,"kimono · ")>position);
         }
     }
     @Test public void recommendationHeaderPinsAfterIntroductionAndCollapsesAtGroupStart()throws Exception{
-        f.db.createTag("蓝天");f.image("a","blue_sky=240");
+        long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);f.image("a","blue_sky=240");
         try(var host=f.open()){
             View root=host.get().findViewById(android.R.id.content);
             GalleryInteractionTest.layout(root,393,335);
@@ -224,8 +224,8 @@ public class AssistNavigationTest {
         assertTrue("Text extends beyond the row",text.getTop()+needed<=row.getHeight());
     }
     @Test public void compactRowsShowBatchRatiosAndAverage()throws Exception{
-        f.db.createTag("蓝天");
-        f.db.createTag("初音未来");
+        long sky=f.db.createTag("蓝天"),miku=f.db.createTag("初音未来");
+        f.store.link("blue_sky",sky);f.store.link("character:hatsune_miku",miku);
         f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
         f.image("b","hatsune_miku=180","kantoku=160");
         try(var host=f.open()){
@@ -269,8 +269,8 @@ public class AssistNavigationTest {
         }
     }
     @Test public void showConfidenceControlsCandidateRowsAndThumbnailBadges()throws Exception{
-        f.db.createTag("蓝天");
-        f.db.createTag("初音未来");
+        long sky=f.db.createTag("蓝天"),miku=f.db.createTag("初音未来");
+        f.store.link("blue_sky",sky);f.store.link("character:hatsune_miku",miku);
         f.image("a","hatsune_miku=240","kantoku=224","blue_sky=240");
         try(var host=f.open()){
             View root=host.get().findViewById(android.R.id.content);
@@ -315,7 +315,7 @@ public class AssistNavigationTest {
     }
 
     @Test public void reviewViewerShowsAndUpdatesTheCurrentImageCheck()throws Exception{
-        f.db.createTag("蓝天");
+        long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);
         f.image("a","blue_sky=240");
         f.image("b","blue_sky=200");
         try(var host=f.open()){
@@ -367,7 +367,7 @@ public class AssistNavigationTest {
     }
 
     @Test public void reviewUsesThreeEqualTextActionsAndAnchoredIgnoreKeepsSelection()throws Exception{
-        f.db.createTag("蓝天");f.image("a","blue_sky=240");
+        long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);f.image("a","blue_sky=240");
         try(var host=f.open()){
             row(recommendationRows(host.get().findViewById(android.R.id.content)),"蓝天 · ");settle();AlertDialog review=dialog();
             View root=review.getWindow().getDecorView();assertNotNull(ActivitySmokeTest.text(root,"加入本批"));assertNull(ActivitySmokeTest.text(root,"更多"));assertNotNull(ActivitySmokeTest.text(root,"不符合"));
@@ -379,19 +379,19 @@ public class AssistNavigationTest {
         Models.MediaItem image=f.image("a","kimono=240","blue_sky=240");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));ignoreLocal(rows);
-            f.store.ignore(new AssistStore.Ignore(0,"blue_sky","蓝天"),true);call(host.get(),"refresh");
-            row(rows,"本次忽略标签 (1)");row(rows,"和服 · 本次忽略");assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("重新加入候选");
-            assertEquals(1,f.store.ignores().size());row(rows,"全局忽略标签 (1)");row(rows,"蓝天 · 全局忽略");settle();assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");settle();
-            assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"蓝天 · ");
+            f.store.ignore(new AssistStore.Ignore(0,"blue_sky","blue sky"),true);call(host.get(),"refresh");
+            row(rows,"本次忽略标签 (1)");row(rows,"kimono · 本次忽略");assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("重新加入候选");
+            assertEquals(1,f.store.ignores().size());row(rows,"全局忽略标签 (1)");row(rows,"blue sky · 全局忽略");settle();assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");settle();
+            assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"blue sky · ");
         }
     }
     @Test public void globalRuleReplacesTheSameLocalIgnoreAndUnmatchedGlobalRulesRemainManageable()throws Exception{
         f.image("a","kimono=240");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));ignoreLocal(rows);
-            f.store.ignore(new AssistStore.Ignore(0,"kimono","和服"),true);f.store.ignore(new AssistStore.Ignore(0,"night","夜景"),true);call(host.get(),"refresh");
-            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (2)");row(rows,"夜景 · 全局忽略");settle();assertEquals(0,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");
-            assertEquals(List.of(new AssistStore.Ignore(0,"kimono","和服")),f.store.ignores());
+            f.store.ignore(new AssistStore.Ignore(0,"kimono","kimono"),true);f.store.ignore(new AssistStore.Ignore(0,"night","night"),true);call(host.get(),"refresh");
+            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (2)");row(rows,"night · 全局忽略");settle();assertEquals(0,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");
+            assertEquals(List.of(new AssistStore.Ignore(0,"kimono","kimono")),f.store.ignores());
         }
     }
     @Test public void localIgnoresSurviveRotationAndStartFreshOnTheNextVisit()throws Exception{
@@ -497,7 +497,7 @@ public class AssistNavigationTest {
             assertTrue(matches>0);
             assertEquals(matches,lists.get(1).getCount());
             row(lists.get(0),"天空");
-            row(lists.get(1),"蓝天 · blue_sky");
+            row(lists.get(1),"blue sky · blue_sky");
             assertNotNull(containing(view,"←"));
             assertTrue(add.getButton(-1).isEnabled());
             assertTrue(f.store.mappings().isEmpty());
@@ -555,7 +555,7 @@ public class AssistNavigationTest {
             settle();
             assertEquals(1,table.getCount());
             assertTrue(table.getAdapter().getItem(0).toString().startsWith("夜景 "));
-            searchInput.setText("蓝天");
+            searchInput.setText("blue sky");
             settle();
             assertEquals(1,table.getCount());
             assertTrue(table.getAdapter().getItem(0).toString().startsWith("天空 "));
@@ -574,10 +574,14 @@ public class AssistNavigationTest {
             // More menu -> 删除映射 enters selection mode -> select row -> 删除所选 -> confirm
             activity.openMoreMenu();popup("删除映射");
             table.performItemClick(null,0,table.getAdapter().getItemId(0));
-            assertEquals(List.of("修改所选","删除所选","全选"),labels(activity.openMoreMenu()));
+            PopupMenu singleMenu=activity.openMoreMenu();
+            assertEquals(List.of("修改所选","删除所选"),labels(singleMenu));
+            assertTrue(item(singleMenu.getMenu(),"修改所选").isEnabled());
             ShadowPopupMenu.getLatestPopupMenu().dismiss();
             table.performItemClick(null,1,table.getAdapter().getItemId(1));
-            assertEquals(List.of("删除所选","全选"),labels(activity.openMoreMenu()));
+            PopupMenu multiMenu=activity.openMoreMenu();
+            assertEquals(List.of("修改所选","删除所选"),labels(multiMenu));
+            assertFalse(item(multiMenu.getMenu(),"修改所选").isEnabled());
             ShadowPopupMenu.getLatestPopupMenu().dismiss();
             table.performItemClick(null,1,table.getAdapter().getItemId(1));
             activity.openMoreMenu();popup("删除所选");
@@ -609,14 +613,14 @@ public class AssistNavigationTest {
             settle();
             rows.view.forceLayout();
             GalleryInteractionTest.layout(rows.view,rows.view.getWidth(),rows.view.getHeight());
-            int kimonoPos=indexOf(rows,"和服 · ");
+            int kimonoPos=indexOf(rows,"kimono · ");
             rows.jump(kimonoPos,0);
             rows.view.forceLayout();
             GalleryInteractionTest.layout(rows.view,rows.view.getWidth(),rows.view.getHeight());
             int beforeFirst=rows.first();
             assertTrue("Expected scrolled position inside discovery section",beforeFirst>=kimonoPos&&beforeFirst>0);
 
-            row(rows,"和服 · ");
+            row(rows,"kimono · ");
             settle();
             AlertDialog preview=dialog();
             assertNotNull(containing(preview.getWindow().getDecorView(),"推荐图片"));
@@ -653,13 +657,16 @@ public class AssistNavigationTest {
         f.image("a");try(var host=f.open()){
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
-            assertEquals(List.of("模型配置","模型任务管理","切换识别模型","模型加速配置","全局","图库-模型标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"),actual);
+            List<String> expected=new ArrayList<>(List.of("模型配置","模型任务管理","切换识别模型"));
+            if(BuildConfig.MODEL_ACCEL)expected.add("模型加速配置");
+            expected.addAll(List.of("全局","图库-模型标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
+            assertEquals(expected,actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }
     }
     @Test public void cancellingCreateAndLinkReturnsToTheSamePreviewWithoutCreatingTags()throws Exception{
         f.image("a","kimono=240");try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
             action("新建标签");dialog().getButton(-2).performClick();settle();visible(preview);assertTrue(TagDraft.load(f.db,List.of()).tags.isEmpty());
             ActivitySmokeTest.text(preview.getWindow().getDecorView(),"关联标签").performClick();settle();dialog().cancel();settle();visible(preview);
             assertEquals(1,reviewGrid(preview.getWindow().getDecorView()).count());assertTrue(f.store.mappings().isEmpty());
@@ -713,12 +720,12 @@ public class AssistNavigationTest {
         for(var group:groups)assertEquals(List.of(higher,many,few),group);
     }
     @Test public void existingNamesUseTheThemeAccentInGeneralCharacterAndArtistRows()throws Exception{
-        long general=f.db.createTag("蓝天"),role=f.db.createTag("初音未来");f.store.link("character:hatsune_miku",role);f.store.createLinkedTag("artist:kantoku","kantoku");
+        long general=f.db.createTag("蓝天"),role=f.db.createTag("初音未来");f.store.link("blue_sky",general);f.store.link("character:hatsune_miku",role);f.store.createLinkedTag("artist:kantoku","kantoku");
         f.image("a","blue_sky=220","cloud=210","hatsune_miku=230","kantoku=100");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));assertNotNull(f.db.getTag(general));
             assertExistingName(host.get(),rows,"蓝天 · ");row(rows,"角色候选");assertExistingName(host.get(),rows,"初音未来 · ");row(rows,"画师候选");TextView recycled=assertExistingName(host.get(),rows,"kantoku · ");
-            row(rows,"发现新特征");TextView unknown=(TextView)rows.bind(indexOf(rows,"云 · "),recycled);
+            row(rows,"发现新特征");TextView unknown=(TextView)rows.bind(indexOf(rows,"cloud · "),recycled);
             assertFalse(unknown.getText() instanceof android.text.Spanned);assertEquals(host.get().getColor(R.color.text),unknown.getCurrentTextColor());
         }
     }
@@ -730,14 +737,14 @@ public class AssistNavigationTest {
     }
     @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
             action("新建标签");dialog().getButton(-1).performClick();settle();AlertDialog review=dialog();assertNotSame(preview,review);assertNotNull(ActivitySmokeTest.text(review.getWindow().getDecorView(),"加入本批"));
-            review.cancel();settle();visible(preview);assertNotNull(TagDraft.load(f.db,List.of()).names.get("和服"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+            review.cancel();settle();visible(preview);assertNotNull(TagDraft.load(f.db,List.of()).names.get("kimono"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
         }
     }
     @Test public void rejectingReturnsThroughConfirmationAndRetainsTheCheckboxSelection()throws Exception{
         Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"和服 · ");AlertDialog preview=dialog();action("不符合");AlertDialog marking=dialog();
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();action("不符合");AlertDialog marking=dialog();
             Grid grid=reviewGrid(marking.getWindow().getDecorView());grid.tap(1);action("记为不符合");dialog().getButton(-2).performClick();settle();visible(marking);
             assertNotNull(containing(marking.getWindow().getDecorView(),"已选 1 / 2"));assertFalse(f.store.rejected("kimono",a.id));marking.cancel();settle();visible(preview);
         }

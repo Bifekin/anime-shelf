@@ -66,6 +66,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
     Consumer<Models.Album> requestStats;
     Consumer<Models.Album> onClick;
     Consumer<Models.Album> onLongClick;
+    java.util.function.IntPredicate onLongClickPosition;
 
     public AlbumAdapter(Context context, AppDatabase db) {
         this.context = context;
@@ -276,6 +277,10 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
             if (onClick != null) onClick.accept(album);
         });
         holder.container.setOnLongClickListener(v -> {
+            if (onLongClickPosition != null) {
+                int pos = holder.getBindingAdapterPosition();
+                if (pos != RecyclerView.NO_POSITION) return onLongClickPosition.test(pos);
+            }
             if (onLongClick != null) {
                 onLongClick.accept(album);
                 return true;

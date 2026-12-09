@@ -1493,6 +1493,15 @@ final class ViewerTagSheet {
                         toggleTag((Models.Tag) bound, (TextView) v);
                     }
                 });
+                chip.setLongClickable(true);
+                chip.setOnLongClickListener(v -> {
+                    Object bound = v.getTag(R.id.tagSheetChips);
+                    if (bound instanceof Models.Tag tag && tag.id > 0) {
+                        TagUi.openTagGallery(activity, v, tag.id, tag.name);
+                        return true;
+                    }
+                    return false;
+                });
                 chips.add(chip);
                 rowLayout.addView(chip, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
