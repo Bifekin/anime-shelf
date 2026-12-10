@@ -104,6 +104,22 @@
     <!-- Settings / Tools -->
     <string name="settings_title">设置</string>
     <string name="settings_section_library">图库与文件</string>
+    <string name="settings_section_privacy">安全与隐私</string>
+    <string name="settings_app_lock">应用锁</string>
+    <string name="settings_app_lock_enabled">已开启 · 点击关闭</string>
+    <string name="settings_app_lock_disabled">已关闭 · 点击设置 PIN 码</string>
+    <string name="settings_app_lock_change_pin">修改 PIN 码</string>
+    <string name="settings_app_lock_change_pin_hint">验证当前 PIN 后设置新 PIN</string>
+    <string name="settings_app_lock_biometric">生物识别解锁</string>
+    <string name="settings_app_lock_biometric_enroll">请先在系统设置中录入生物识别</string>
+    <string name="settings_app_lock_timeout">自动锁定延迟</string>
+    <string name="settings_app_lock_timeout_now">切到后台立即锁定</string>
+    <string name="settings_app_lock_timeout_30s">后台 30 秒后锁定</string>
+    <string name="settings_app_lock_timeout_1m">后台 1 分钟后锁定</string>
+    <string name="settings_app_lock_timeout_5m">后台 5 分钟后锁定</string>
+    <string name="settings_screen_protection">防截屏与后台缩略图遮罩</string>
+    <string name="settings_privacy_enabled">已开启</string>
+    <string name="settings_privacy_disabled">已关闭</string>
     <string name="settings_section_organize">文件整理</string>
     <string name="settings_section_ai">AI 与模型</string>
     <string name="settings_model_management">模型管理</string>

@@ -34,7 +34,7 @@ final class VaultStateHolder {
     Uri archiveUri;
     String filename = "";
     boolean searchExpanded;
-    JSONObject restoring;
+    List<JSONObject> restoringSelection = Collections.emptyList();
     List<VaultRepository.Source> cleanupSources = Collections.emptyList();
     List<JSONObject> exporting = Collections.emptyList();
     final Set<String> selected = new LinkedHashSet<>();
@@ -86,7 +86,7 @@ final class VaultStateHolder {
         searchExpanded = false;
         exporting = Collections.emptyList();
         selected.clear();
-        restoring = null;
+        restoringSelection = Collections.emptyList();
         cleanupSources = Collections.emptyList();
         thumbnails.evictAll();
     }

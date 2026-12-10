@@ -1,7 +1,6 @@
 package com.animeshelf.app.security;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -14,19 +13,15 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Spinner;
 import android.widget.TextView;
 import com.animeshelf.app.BaseGalleryActivity;
-import com.animeshelf.app.DisplayOptions;
 import com.animeshelf.app.R;
 import com.animeshelf.app.SettingsUi;
-import com.animeshelf.app.TagUi;
 import com.animeshelf.app.Ui;
 
-/** Full-screen privacy unlock screen & settings dialog for App Lock. */
+/** Full-screen privacy unlock screen for App Lock. */
 public final class AppLockActivity extends BaseGalleryActivity {
     public EditText pinInput;
     public TextView feedback;
@@ -34,6 +29,8 @@ public final class AppLockActivity extends BaseGalleryActivity {
     public Button biometricButton;
     private CancellationSignal biometricCancel;
     private boolean biometricAutoPrompted;
+    private int pinRequest;
+    private final Runnable cooldownTick = this::updateCooldown;
 
     public static void launch(Activity host) {
         if (host == null || host instanceof AppLockActivity || host.isFinishing()) return;
@@ -126,6 +123,7 @@ public final class AppLockActivity extends BaseGalleryActivity {
             finish();
             return;
         }
+        updateCooldown();
         if (!biometricAutoPrompted
                 && AppLockManager.isBiometricEnabled(this)
                 && AppLockManager.canUseBiometric(this)) {
@@ -136,6 +134,8 @@ public final class AppLockActivity extends BaseGalleryActivity {
 
     @Override
     protected void onPause() {
+        pinRequest++;
+        if (feedback != null) feedback.removeCallbacks(cooldownTick);
         if (biometricCancel != null) {
             biometricCancel.cancel();
             biometricCancel = null;
@@ -149,25 +149,42 @@ public final class AppLockActivity extends BaseGalleryActivity {
     }
 
     public void submitPin() {
-        long cooldown = AppLockManager.remainingCooldownMs();
-        if (cooldown > 0L) {
-            long sec = (cooldown + 999L) / 1000L;
-            feedback.setText("尝试次数过多，请 " + sec + " 秒后重试");
+        if (!unlockButton.isEnabled() || AppLockManager.remainingCooldownMs()>0) {
+            updateCooldown();
             return;
         }
-        String pin = pinInput.getText() == null ? "" : pinInput.getText().toString().trim();
-        if (AppLockManager.verifyPin(this, pin)) {
-            pinInput.setText("");
-            finish();
-            return;
-        }
+        String pin=pinInput.getText().toString().trim();
+        try { AppLockManager.validatePinFormat(pin); }
+        catch(IllegalArgumentException invalid) { feedback.setText(invalid.getMessage()); return; }
         pinInput.setText("");
-        long nextCooldown = AppLockManager.remainingCooldownMs();
-        if (nextCooldown > 0L) {
-            feedback.setText("错误次数过多，已暂停验证 " + ((nextCooldown + 999L) / 1000L) + " 秒");
-        } else {
-            feedback.setText("PIN 码不正确，请重试");
-        }
+        unlockButton.setEnabled(false);
+        biometricButton.setEnabled(false);
+        feedback.setText("正在验证…");
+        int request=++pinRequest;
+        AppLockManager.PIN_WORKER.execute(() -> {
+            boolean matched;
+            try { matched=AppLockManager.checkPin(this,pin); }
+            catch(RuntimeException error) { matched=false; }
+            boolean success=matched;
+            runOnUiThread(() -> {
+                if(isFinishing() || isDestroyed() || pinRequest!=request)return;
+                if(success){AppLockManager.markUnlocked();finish();return;}
+                feedback.setText("PIN 码不正确，请重试");
+                updateCooldown();
+            });
+        });
+    }
+
+    private void updateCooldown() {
+        if (feedback==null) return;
+        feedback.removeCallbacks(cooldownTick);
+        long remaining=AppLockManager.remainingCooldownMs();
+        unlockButton.setEnabled(remaining==0);
+        biometricButton.setEnabled(true);
+        if(remaining>0) {
+            feedback.setText(AppLockManager.cooldownMessage());
+            feedback.postDelayed(cooldownTick,Math.min(remaining,1000));
+        } else if(feedback.getText().toString().startsWith("尝试次数过多")) feedback.setText("");
     }
 
     private void startBiometricPrompt() {
@@ -201,114 +218,7 @@ public final class AppLockActivity extends BaseGalleryActivity {
         });
     }
 
-    public static void showSettingsDialog(Activity activity) {
-        boolean enabled = AppLockManager.isEnabled(activity);
-        LinearLayout form = TagUi.column(activity);
-        int pad = Ui.dp(activity, 20);
-        form.setPadding(pad, Ui.dp(activity, 8), pad, 0);
-
-        TextView stateNote = Ui.muted(activity, enabled
-                ? "应用锁已开启。修改 PIN 码或关闭应用锁时需先验证当前 PIN。"
-                : "设置 4–8 位数字 PIN 码保护整个图库，可配合生物识别快速解锁。");
-        form.addView(stateNote);
-
-        EditText currentPin = null;
-        if (enabled) {
-            currentPin = numericField(activity, "当前 PIN 码");
-            form.addView(currentPin);
-        }
-
-        EditText newPin = numericField(activity, enabled ? "新 PIN 码（留空则保持不变）" : "设置 4–8 位数字 PIN 码");
-        EditText confirmPin = numericField(activity, enabled ? "确认新 PIN 码" : "再次输入 PIN 码");
-        form.addView(newPin);
-        form.addView(confirmPin);
-
-        CheckBox biometric = new CheckBox(activity);
-        biometric.setText("允许生物识别解锁");
-        biometric.setTextColor(activity.getColor(R.color.text));
-        boolean canBio = AppLockManager.canUseBiometric(activity);
-        biometric.setEnabled(canBio);
-        biometric.setChecked(canBio && AppLockManager.isBiometricEnabled(activity));
-        if (!canBio) biometric.setText("允许生物识别解锁（设备未录入）");
-        form.addView(biometric);
-
-        CheckBox secureScreen = new CheckBox(activity);
-        secureScreen.setText("防截屏与后台缩略图遮罩");
-        secureScreen.setTextColor(activity.getColor(R.color.text));
-        secureScreen.setChecked(AppLockManager.isSecureScreenEnabled(activity));
-        form.addView(secureScreen);
-
-        TextView timeoutLabel = Ui.muted(activity, "自动锁定延迟");
-        timeoutLabel.setPadding(0, Ui.dp(activity, 8), 0, Ui.dp(activity, 4));
-        form.addView(timeoutLabel);
-        Spinner timeoutSpinner = DisplayOptions.choices(activity, AppLockManager.TIMEOUT_LABELS);
-        timeoutSpinner.setSelection(AppLockManager.timeoutIndex(activity));
-        form.addView(timeoutSpinner);
-
-        final EditText currentPinField = currentPin;
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle("应用锁与隐私保护")
-                .setView(form)
-                .setPositiveButton("保存", null)
-                .setNegativeButton("取消", null);
-        if (enabled) {
-            builder.setNeutralButton("关闭应用锁", null);
-        }
-        AlertDialog dialog = DisplayOptions.plain(builder.show());
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String enteredNew = newPin.getText().toString().trim();
-            String enteredConfirm = confirmPin.getText().toString().trim();
-            if (enabled) {
-                if (!enteredNew.isEmpty()) {
-                    if (!AppLockManager.verifyPin(activity, currentPinField.getText().toString().trim())) {
-                        Ui.toast(activity, "当前 PIN 码不正确");
-                        return;
-                    }
-                    if (!enteredNew.equals(enteredConfirm)) {
-                        Ui.toast(activity, "两次输入的新 PIN 码不一致");
-                        return;
-                    }
-                    try {
-                        AppLockManager.enablePin(activity, enteredNew);
-                    } catch (IllegalArgumentException e) {
-                        Ui.toast(activity, e.getMessage());
-                        return;
-                    }
-                }
-            } else {
-                if (!enteredNew.equals(enteredConfirm)) {
-                    Ui.toast(activity, "两次输入的 PIN 码不一致");
-                    return;
-                }
-                try {
-                    AppLockManager.enablePin(activity, enteredNew);
-                } catch (IllegalArgumentException e) {
-                    Ui.toast(activity, e.getMessage());
-                    return;
-                }
-            }
-            AppLockManager.setBiometricEnabled(activity, canBio && biometric.isChecked());
-            AppLockManager.setSecureScreenEnabled(activity, secureScreen.isChecked());
-            int tIdx = Math.max(0, Math.min(AppLockManager.TIMEOUT_VALUES_MS.length - 1, timeoutSpinner.getSelectedItemPosition()));
-            AppLockManager.setTimeoutMs(activity, AppLockManager.TIMEOUT_VALUES_MS[tIdx]);
-            Ui.toast(activity, "隐私与锁屏设置已保存");
-            dialog.dismiss();
-        });
-        if (enabled) {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                if (!AppLockManager.verifyPin(activity, currentPinField.getText().toString().trim())) {
-                    Ui.toast(activity, "请输入当前 PIN 码后再关闭应用锁");
-                    return;
-                }
-                AppLockManager.disable(activity);
-                AppLockManager.setSecureScreenEnabled(activity, false);
-                Ui.toast(activity, "已关闭应用锁");
-                dialog.dismiss();
-            });
-        }
-    }
-
-    private static EditText numericField(Activity activity, String hint) {
+    static EditText numericField(Activity activity, String hint) {
         EditText input = new EditText(activity);
         input.setHint(hint);
         input.setSingleLine(true);

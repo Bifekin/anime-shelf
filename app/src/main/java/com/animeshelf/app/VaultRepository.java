@@ -19,6 +19,9 @@ public final class VaultRepository implements AutoCloseable {
     private JSONObject index;
     private String committed;
     private volatile boolean fallback, closed;
+    final VaultThumbnails thumbnails = new VaultThumbnails(this);
+
+    boolean isClosed() { return closed; }
 
     interface Input { InputStream open() throws Exception; }
 
@@ -211,20 +214,24 @@ public final class VaultRepository implements AutoCloseable {
     }
 
     synchronized int importSources(List<Source> sources) throws Exception {
+        return importSources(sources,count->{});
+    }
+
+    synchronized int importSources(List<Source> sources,java.util.function.IntConsumer progress) throws Exception {
         synchronized (WRITE_LOCK) {
             checkWritable();
-            List<JSONObject> assets = assets();
-            int added = 0;
-            Map<Source,String> imported = new LinkedHashMap<>();
-            for (Source source : sources) {
-                JSONObject asset=storeAsset(source,System.currentTimeMillis());
-                assets.add(asset);
-                imported.put(source,asset.getString("id"));
-                added++;
-            }
-            if (added > 0) {
-                commit(new JSONArray(assets), Math.addExact(index.getLong("generation"), 1));
-                imported.forEach((source, assetId) -> source.committedAsset = assetId);
+            List<JSONObject> assets=assets();
+            int added=0;
+            for(int start=0;start<sources.size();start+=VaultBatch.SIZE){
+                List<Source> batch=sources.subList(start,Math.min(sources.size(),start+VaultBatch.SIZE));
+                long addedAt=System.currentTimeMillis();
+                List<VaultBatch.Result<JSONObject>> staged=VaultBatch.run(batch,source->storeAsset(source,addedAt));
+                for(var entry:staged)if(entry.error()!=null)throw entry.error();
+                for(var entry:staged)assets.add(entry.value());
+                commit(new JSONArray(assets),Math.addExact(index.getLong("generation"),1));
+                for(int i=0;i<batch.size();i++)batch.get(i).committedAsset=staged.get(i).value().getString("id");
+                added+=batch.size();
+                progress.accept(added);
             }
             return added;
         }
@@ -234,7 +241,20 @@ public final class VaultRepository implements AutoCloseable {
         validateName(source.name);
         validateDirectory(source.directory);
         String assetId=UUID.randomUUID().toString();
-        JSONObject primary=storeObject(assetId,"primary",source.name,source.primary);
+        try(VaultThumbnails.Capture capture=VaultSources.isImage(source.name,null)
+                &&!"ORPHAN".equals(source.status)?new VaultThumbnails.Capture():null){
+            if(capture==null)return storeAsset(source,addedAt,assetId,source.primary);
+            JSONObject asset=storeAsset(source,addedAt,assetId,()->{
+                InputStream input=source.primary.open();
+                return input==null?null:capture.from(input);
+            });
+            thumbnails.rememberImport(asset,capture);
+            return asset;
+        }
+    }
+
+    private JSONObject storeAsset(Source source,long addedAt,String assetId,Input image)throws Exception{
+        JSONObject primary=storeObject(assetId,"primary",source.name,image);
         JSONObject xmp=source.xmp==null?null:storeObject(assetId,"xmp",source.xmpName,source.xmp);
         JSONObject asset=new JSONObject().put("id",assetId).put("name",source.name)
                 .put("directory",source.directory).put("modified",source.modified).put("added",addedAt)
@@ -257,34 +277,67 @@ public final class VaultRepository implements AutoCloseable {
                     prior.put(movesForAsset.getString(i),asset);
                 locations.computeIfAbsent(VaultMove.location(asset),key->new ArrayList<>()).add(asset);
             }
-            VaultMove.DirectoryIndex directoryIndex=new VaultMove.DirectoryIndex();
+            Map<String,List<VaultMove.Entry>> groups=new LinkedHashMap<>();
+            for(VaultMove.Entry entry:moves)groups.computeIfAbsent(VaultMove.location(entry.source()),key->new ArrayList<>()).add(entry);
+            var directoryIndexes=new java.util.concurrent.ConcurrentHashMap<Thread,VaultMove.DirectoryIndex>();
+            List<String> locationsInOrder=new ArrayList<>(groups.keySet());
+            long addedAt=System.currentTimeMillis();
+            java.util.concurrent.atomic.AtomicInteger count=new java.util.concurrent.atomic.AtomicInteger();
+            List<VaultBatch.Result<StagedMoves>> staged=VaultBatch.run(locationsInOrder,location-> {
+                List<JSONObject> matches=locations.get(location);
+                return stageMoves(context,groups.get(location),prior,
+                        matches==null?new ArrayList<>():new ArrayList<>(matches),
+                        directoryIndexes.computeIfAbsent(Thread.currentThread(),key->new VaultMove.DirectoryIndex()),
+                        addedAt,stopped,()->{
+                            synchronized(count){prepared.accept(count.incrementAndGet());}
+                        });
+            });
             Map<String,String> verified=new LinkedHashMap<>();
             boolean changed=false;
-            long addedAt=System.currentTimeMillis();
-            int staged=0;
-            for(VaultMove.Entry entry:moves){
-                if(stopped.getAsBoolean())break;
-                try{
-                    JSONObject asset=prior.get(entry.id());
-                    if(asset==null){
-                        asset=VaultMove.prepare(context,entry.source(),locations.get(VaultMove.location(entry.source())),directoryIndex);
-                        if(asset==null){
-                            asset=storeAsset(entry.source(),addedAt);
-                            rows.add(asset);
-                            locations.computeIfAbsent(VaultMove.location(asset),key->new ArrayList<>()).add(asset);
-                        }
-                        JSONArray moveItems=asset.optJSONArray("moveItems");
-                        if(moveItems==null){moveItems=new JSONArray();asset.put("moveItems",moveItems);}
-                        moveItems.put(entry.id());
-                        changed=true;
-                    }
-                    verified.put(entry.id(),asset.getString("id"));
-                }catch(Exception error){errors.put(entry.id(),error);}
-                prepared.accept(++staged);
+            for(var result:staged){
+                if(result.error()!=null)throw result.error();
+                StagedMoves group=result.value();
+                rows.addAll(group.newAssets());
+                errors.putAll(group.errors());
+                verified.putAll(group.verified());
+                changed|=group.changed();
             }
             if(changed)commit(new JSONArray(rows),Math.addExact(index.getLong("generation"),1));
             return verified;
         }
+    }
+
+    private record StagedMoves(List<JSONObject> newAssets,Map<String,String> verified,
+                               Map<String,Exception> errors,boolean changed){}
+
+    private StagedMoves stageMoves(android.content.Context context,List<VaultMove.Entry> entries,
+            Map<String,JSONObject> prior,List<JSONObject> matches,VaultMove.DirectoryIndex directoryIndex,
+            long addedAt,java.util.function.BooleanSupplier stopped,Runnable prepared){
+        List<JSONObject> newAssets=new ArrayList<>();
+        Map<String,String> verified=new LinkedHashMap<>();
+        Map<String,Exception> errors=new LinkedHashMap<>();
+        boolean changed=false;
+        for(VaultMove.Entry entry:entries){
+            if(stopped.getAsBoolean())break;
+            try{
+                JSONObject asset=prior.get(entry.id());
+                if(asset==null){
+                    asset=VaultMove.prepare(context,entry.source(),matches.isEmpty()?null:matches,directoryIndex);
+                    if(asset==null){
+                        asset=storeAsset(entry.source(),addedAt);
+                        newAssets.add(asset);
+                        matches.add(asset);
+                    }
+                    JSONArray moveItems=asset.optJSONArray("moveItems");
+                    if(moveItems==null){moveItems=new JSONArray();asset.put("moveItems",moveItems);}
+                    moveItems.put(entry.id());
+                    changed=true;
+                }
+                verified.put(entry.id(),asset.getString("id"));
+            }catch(Exception failure){errors.put(entry.id(),failure);}
+            prepared.run();
+        }
+        return new StagedMoves(newAssets,verified,errors,changed);
     }
 
     synchronized String sealMoveSource(String scope,JSONObject source)throws Exception{
@@ -368,6 +421,11 @@ public final class VaultRepository implements AutoCloseable {
     }
 
     synchronized Map<String,Exception> restoreAndRemove(List<String> ids,OriginalWriter writer)throws Exception{
+        return restoreAndRemove(ids,asset->"",writer);
+    }
+
+    synchronized Map<String,Exception> restoreAndRemove(List<String> ids,java.util.function.Function<JSONObject,String> lane,
+                                                        OriginalWriter writer)throws Exception{
         synchronized(WRITE_LOCK){
             checkWritable();
             List<JSONObject> rows=assets();
@@ -375,16 +433,25 @@ public final class VaultRepository implements AutoCloseable {
             for(JSONObject asset:rows)byId.put(asset.getString("id"),asset);
             Set<String> restored=new HashSet<>();
             Map<String,Exception> errors=new LinkedHashMap<>();
+            Map<String,List<JSONObject>> groups=new LinkedHashMap<>();
             for(String id:new LinkedHashSet<>(ids)){
                 JSONObject asset=byId.get(id);
-                if(asset==null){
-                    errors.put(id,new IOException("保险箱资产已变化，请刷新"));
-                    continue;
+                if(asset==null)errors.put(id,new IOException("保险箱资产已变化，请刷新"));
+                else groups.computeIfAbsent(lane.apply(asset),key->new ArrayList<>()).add(asset);
+            }
+            for(var result:VaultBatch.run(new ArrayList<>(groups.values()),group->{
+                Map<String,Exception> outcomes=new LinkedHashMap<>();
+                for(JSONObject asset:group){
+                    String id=asset.getString("id");
+                    try{writer.restore(asset);outcomes.put(id,null);}
+                    catch(Exception failure){outcomes.put(id,failure);}
                 }
-                try{
-                    writer.restore(asset);
-                    restored.add(id);
-                }catch(Exception failure){errors.put(id,failure);}
+                return outcomes;
+            })){
+                if(result.error()!=null)throw result.error();
+                result.value().forEach((id,error)->{
+                    if(error==null)restored.add(id);else errors.put(id,error);
+                });
             }
             if(!restored.isEmpty()){
                 rows.removeIf(asset->restored.contains(asset.optString("id")));
@@ -403,7 +470,7 @@ public final class VaultRepository implements AutoCloseable {
         return bytes.toByteArray();
     }
 
-    synchronized void readObject(String assetId, String role, JSONObject ref, OutputStream target) throws Exception {
+    void readObject(String assetId, String role, JSONObject ref, OutputStream target) throws Exception {
         requireOpen();
         String object = uuid(ref.getString("object"));
         byte[] key = VaultCrypto.decode(ref.getString("key"), 32);

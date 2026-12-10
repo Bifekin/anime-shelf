@@ -21,12 +21,7 @@ public abstract class BaseGalleryActivity extends Activity {
     protected boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){
         super.onStart();
-        if(!(this instanceof VaultActivity)&&!(this instanceof AppLockActivity)){
-            if(AppLockManager.isSecureScreenEnabled(this))
-                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-            else
-                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        }
+        refreshScreenProtection();
         android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");
         String publisherPermission=getPackageName()+".permission.LIBRARY_EVENTS";
         if(android.os.Build.VERSION.SDK_INT>=33)
@@ -37,6 +32,12 @@ public abstract class BaseGalleryActivity extends Activity {
         if(AppLockManager.onActivityStarted(this)){
             AppLockActivity.launch(this);
         }
+    }
+    public final void refreshScreenProtection() {
+        if(this instanceof VaultActivity || this instanceof AppLockActivity)return;
+        int secure=android.view.WindowManager.LayoutParams.FLAG_SECURE;
+        if(AppLockManager.isSecureScreenEnabled(this))getWindow().addFlags(secure);
+        else getWindow().clearFlags(secure);
     }
     @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}AppLockManager.onActivityStopped(this);super.onStop();}
     @Override protected void onPause(){AutoScan.pause(this);super.onPause();}
@@ -74,6 +75,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        refreshScreenProtection();
         if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
         String lang=LocaleFormat.selectedLanguage(this);

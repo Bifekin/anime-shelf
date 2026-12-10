@@ -33,14 +33,15 @@ public final class AppLockManager {
     private static final long COOLDOWN_MS = 30_000L;
 
     public static final long[] TIMEOUT_VALUES_MS = {0L, 30_000L, 60_000L, 300_000L};
-    public static final String[] TIMEOUT_LABELS = {"切到后台立即锁定", "后台 30 秒后锁定", "后台 1 分钟后锁定", "后台 5 分钟后锁定"};
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    static final java.util.concurrent.ExecutorService PIN_WORKER = java.util.concurrent.Executors.newSingleThreadExecutor(
+            task -> new Thread(task, "AnimeShelf-AppLock"));
     private static int startedActivities;
-    private static boolean sessionUnlocked;
-    private static long backgroundedAtElapsed = -1L;
-    private static int failedAttempts;
-    private static long cooldownUntilElapsed;
+    private static volatile boolean sessionUnlocked;
+    private static volatile long backgroundedAtElapsed = -1L;
+    private static volatile int failedAttempts;
+    private static volatile long cooldownUntilElapsed;
 
     private AppLockManager() {}
 
@@ -100,17 +101,17 @@ public final class AppLockManager {
         }
     }
 
-    public static void enablePin(Context context, String pin) {
+    public static synchronized void enablePin(Context context, String pin) {
         validatePinFormat(pin);
         byte[] salt = new byte[16];
         RANDOM.nextBytes(salt);
         byte[] hash = deriveHash(pin, salt);
         try {
-            prefs(context).edit()
+            SharedPreferences settings=prefs(context);
+            persistPin(settings, settings.edit()
                     .putBoolean(KEY_ENABLED, true)
                     .putString(KEY_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-                    .putString(KEY_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
-                    .apply();
+                    .putString(KEY_HASH, Base64.encodeToString(hash, Base64.NO_WRAP)));
             sessionUnlocked = true;
             failedAttempts = 0;
             cooldownUntilElapsed = 0L;
@@ -119,16 +120,32 @@ public final class AppLockManager {
         }
     }
 
-    public static void disable(Context context) {
-        prefs(context).edit()
+    public static synchronized void disable(Context context) {
+        SharedPreferences settings=prefs(context);
+        persistPin(settings, settings.edit()
                 .putBoolean(KEY_ENABLED, false)
                 .remove(KEY_SALT)
                 .remove(KEY_HASH)
-                .putBoolean(KEY_BIOMETRIC, false)
-                .apply();
+                .putBoolean(KEY_BIOMETRIC, false));
         sessionUnlocked = true;
         failedAttempts = 0;
         cooldownUntilElapsed = 0L;
+    }
+
+    private static void persistPin(SharedPreferences settings, SharedPreferences.Editor change) {
+        SharedPreferences.Editor previous=settings.edit()
+                .putBoolean(KEY_ENABLED,settings.getBoolean(KEY_ENABLED,false))
+                .putString(KEY_SALT,settings.getString(KEY_SALT,null))
+                .putString(KEY_HASH,settings.getString(KEY_HASH,null))
+                .putBoolean(KEY_BIOMETRIC,settings.getBoolean(KEY_BIOMETRIC,false));
+        if (!change.commit()) {
+            previous.commit();
+            throw new IllegalStateException("无法保存应用锁设置，请重试");
+        }
+    }
+
+    static String cooldownMessage() {
+        return "尝试次数过多，请 " + ((remainingCooldownMs()+999)/1000) + " 秒后重试";
     }
 
     public static void validatePinFormat(String pin) {
@@ -149,6 +166,12 @@ public final class AppLockManager {
     }
 
     public static boolean verifyPin(Context context, String pin) {
+        if (!checkPin(context,pin)) return false;
+        markUnlocked();
+        return true;
+    }
+
+    static synchronized boolean checkPin(Context context, String pin) {
         if (remainingCooldownMs() > 0L) return false;
         if (!isEnabled(context) || pin == null) return false;
         SharedPreferences p = prefs(context);
@@ -163,7 +186,8 @@ public final class AppLockManager {
             Arrays.fill(expected, (byte) 0);
         }
         if (matched) {
-            markUnlocked();
+            failedAttempts = 0;
+            cooldownUntilElapsed = 0L;
             return true;
         }
         failedAttempts++;
