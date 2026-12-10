@@ -249,6 +249,68 @@ public class MediaRecyclerViewTest {
     }
 
     @Test
+    public void modelBadgePayloadKeepsTheThumbnailAndCombinesWithSelection() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaRecyclerAdapter adapter = new MediaRecyclerAdapter(context);
+        List<Models.MediaItem> before = sampleItems(3);
+        List<Models.MediaItem> after = sampleItems(3);
+        after.get(1).modelRead = true;
+        adapter.submitList(mediaEntries(before));
+        List<Integer> positions = new ArrayList<>();
+        List<Object> payloads = new ArrayList<>();
+        adapter.registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver() {
+            @Override public void onItemRangeChanged(int start, int count, Object payload) {
+                for (int position = start; position < start + count; position++) {
+                    positions.add(position);
+                    payloads.add(payload);
+                }
+            }
+        });
+
+        adapter.submitList(mediaEntries(after));
+
+        assertTrue(adapter.lastSubmitUsedFastPath());
+        assertEquals(List.of(1), positions);
+        Object badgePayload = payloads.get(0);
+        assertNotNull(badgePayload);
+
+        var holder = (MediaRecyclerAdapter.MediaHolder) adapter.onCreateViewHolder(
+                new android.widget.FrameLayout(context), MediaRecyclerAdapter.TYPE_MEDIA);
+        var thumbnail = new android.graphics.drawable.ColorDrawable(0xff8844bb);
+        Object thumbnailRequest = new Object();
+        holder.image.setImageDrawable(thumbnail);
+        holder.image.setTag(thumbnailRequest);
+        assertEquals(View.GONE, holder.itemView.findViewById(R.id.badgeModelRead).getVisibility());
+        adapter.setSelectionState(true, Set.of(after.get(1).id));
+        adapter.onBindViewHolder(holder, 1, List.of(badgePayload, MediaRecyclerAdapter.PAYLOAD_SELECTION));
+
+        assertEquals(View.VISIBLE, holder.itemView.findViewById(R.id.badgeModelRead).getVisibility());
+        assertEquals(View.VISIBLE, holder.overlay.getVisibility());
+        assertSame(thumbnail, holder.image.getDrawable());
+        assertSame(thumbnailRequest, holder.image.getTag());
+
+        positions.clear();
+        payloads.clear();
+        List<Models.MediaItem> mixed = sampleItems(3);
+        mixed.get(0).uri += "-moved";
+        mixed.get(0).modelRead = true;
+        mixed.get(2).offline = true;
+        mixed.get(2).modelRead = true;
+        adapter.submitList(mediaEntries(mixed));
+
+        assertFalse(adapter.lastSubmitUsedFastPath());
+        assertNull(payloads.get(positions.indexOf(0)));
+        assertSame(badgePayload, payloads.get(positions.indexOf(1)));
+        assertNull(payloads.get(positions.indexOf(2)));
+    }
+
+    private static List<MediaRecyclerAdapter.Entry> mediaEntries(List<Models.MediaItem> items) {
+        List<MediaRecyclerAdapter.Entry> rows = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) rows.add(MediaRecyclerAdapter.Entry.media(items.get(i), i));
+        return rows;
+    }
+
+    @Test
     public void pureAppendUsesFastPathAndOnlyNotifiesInsertedAndAffectedHeader() {
         Context context = RuntimeEnvironment.getApplication();
         MediaRecyclerAdapter adapter = new MediaRecyclerAdapter(context);

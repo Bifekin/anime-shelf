@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -191,22 +192,27 @@ static void append_unique(BatchCand *out, int *outCount, int maxOut, const Batch
     }
 }
 
+static int read_rename_path(JNIEnv *env, jbyteArray input, char *path) {
+    if (input == NULL) return EBADMSG;
+    jsize size = (*env)->GetArrayLength(env, input);
+    if (size < 2 || size > PATH_MAX) return ENAMETOOLONG;
+    (*env)->GetByteArrayRegion(env, input, 0, size, (jbyte *) path);
+    if ((*env)->ExceptionCheck(env)) return ENOMEM;
+    if (path[0] != '/' || path[size - 1] != '\0' || memchr(path, '\0', (size_t) size - 1) != NULL)
+        return EBADMSG;
+    return 0;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_animeshelf_app_LocalFileMove_renameNoReplace(JNIEnv *env, jclass type,
                                                       jbyteArray source, jbyteArray target) {
     (void) type;
-    jbyte *from = (*env)->GetByteArrayElements(env, source, NULL);
-    if (from == NULL) return ENOMEM;
-    jbyte *to = (*env)->GetByteArrayElements(env, target, NULL);
-    if (to == NULL) {
-        (*env)->ReleaseByteArrayElements(env, source, from, JNI_ABORT);
-        return ENOMEM;
-    }
-    int result = syscall(__NR_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE_FLAG);
-    int error = result == 0 ? 0 : errno;
-    (*env)->ReleaseByteArrayElements(env, target, to, JNI_ABORT);
-    (*env)->ReleaseByteArrayElements(env, source, from, JNI_ABORT);
-    return error;
+    char from[PATH_MAX], to[PATH_MAX];
+    int error = read_rename_path(env, source, from);
+    if (error != 0) return error;
+    error = read_rename_path(env, target, to);
+    if (error != 0) return error;
+    return syscall(__NR_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE_FLAG) == 0 ? 0 : errno;
 }
 
 JNIEXPORT jfloat JNICALL

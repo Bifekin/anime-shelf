@@ -1,7 +1,12 @@
 package com.animeshelf.app;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.os.Handler;
+import android.os.Looper;
 import com.animeshelf.app.security.AppLockActivity;
 import com.animeshelf.app.security.AppLockManager;
 
@@ -9,20 +14,39 @@ import com.animeshelf.app.security.AppLockManager;
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme;
     private String appliedLanguage;
+    private static final long MODEL_REFRESH_INTERVAL_MS = 800;
     private boolean filesRegistered;
-    private final android.content.BroadcastReceiver filesReceiver=new android.content.BroadcastReceiver(){@Override public void onReceive(Context context,android.content.Intent intent){if(!isFinishing()&&!isDestroyed()){
-        onFilesChanged();
-    }}};
+    private final Handler modelChangeHandler = new Handler(Looper.getMainLooper());
+    private final Runnable modelChangeTask = () -> {
+        if (filesRegistered && !isFinishing() && !isDestroyed()) onModelStateChanged();
+    };
+    private final BroadcastReceiver filesReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!filesRegistered || isFinishing() || isDestroyed()) return;
+            String action = intent.getAction();
+            if ((getPackageName() + ".FILES_CHANGED").equals(action)) {
+                onFilesChanged();
+            } else if (BuildConfig.AUTO_TAG && (getPackageName() + ModelTasks.CHANGED).equals(action)) {
+                String source = intent.getStringExtra(ModelTasks.EXTRA_SOURCE);
+                if ((source == null || ModelTasks.ASSIST.equals(source) || "models".equals(source) || "tasks".equals(source))
+                        && !modelChangeHandler.hasCallbacks(modelChangeTask)) {
+                    modelChangeHandler.postDelayed(modelChangeTask, MODEL_REFRESH_INTERVAL_MS);
+                }
+            }
+        }
+    };
     static void clearSubmittedSelection(Activity activity,java.util.Collection<Long> ids){
         if(activity instanceof BaseGalleryActivity)((BaseGalleryActivity)activity).clearSubmittedSelection(new java.util.HashSet<>(ids));
     }
     protected void clearSubmittedSelection(java.util.Set<Long> ids){}
     protected void onFilesChanged(){}
+    protected void onModelStateChanged(){}
     protected boolean allowsAutoScan(){return true;}
     @Override protected void onStart(){
         super.onStart();
         refreshScreenProtection();
-        android.content.IntentFilter filter=new android.content.IntentFilter(getPackageName()+".FILES_CHANGED");
+        IntentFilter filter = new IntentFilter(getPackageName() + ".FILES_CHANGED");
+        if (BuildConfig.AUTO_TAG) filter.addAction(getPackageName() + ModelTasks.CHANGED);
         String publisherPermission=getPackageName()+".permission.LIBRARY_EVENTS";
         if(android.os.Build.VERSION.SDK_INT>=33)
             registerReceiver(filesReceiver,filter,publisherPermission,null,Context.RECEIVER_NOT_EXPORTED);
@@ -39,7 +63,15 @@ public abstract class BaseGalleryActivity extends Activity {
         if(AppLockManager.isSecureScreenEnabled(this))getWindow().addFlags(secure);
         else getWindow().clearFlags(secure);
     }
-    @Override protected void onStop(){if(filesRegistered){unregisterReceiver(filesReceiver);filesRegistered=false;}AppLockManager.onActivityStopped(this);super.onStop();}
+    @Override protected void onStop() {
+        modelChangeHandler.removeCallbacks(modelChangeTask);
+        if (filesRegistered) {
+            unregisterReceiver(filesReceiver);
+            filesRegistered = false;
+        }
+        AppLockManager.onActivityStopped(this);
+        super.onStop();
+    }
     @Override protected void onPause(){AutoScan.pause(this);super.onPause();}
     private static final int PULL_SCAN_PERMISSION=7311;
     String pullScanFolder(){return null;}
