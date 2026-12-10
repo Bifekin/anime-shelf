@@ -7,7 +7,6 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
 
-import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.LocalFileMove;
 import com.animeshelf.app.StorageAccess;
 import com.animeshelf.app.StoragePaths;
@@ -152,7 +151,8 @@ public final class HiddenStorage {
             inside(root, from);
             inside(root, to);
             source = requireSource(from, expected);
-            renameIfVacant(from, to);
+            if (LocalFileMove.moveWhenVacant(from, to) != LocalFileMove.Outcome.MOVED)
+                throw new IOException("此存储位置不支持同卷原子移动，已跳过");
         } else if (outcome != LocalFileMove.Outcome.MOVED) {
             throw new IOException("此存储位置不支持同卷原子移动，已跳过");
         }
@@ -172,22 +172,5 @@ public final class HiddenStorage {
         return source;
     }
 
-    private static void renameIfVacant(File from, File to) throws IOException {
-        // The caller holds the app file lock. POSIX rename cannot exclude an external writer
-        // between this live target check and the syscall.
-        if (stat(to) != null) throw targetConflict(to);
-        try {
-            Os.rename(from.getPath(), to.getPath());
-        } catch (ErrnoException error) {
-            if (error.errno == OsConstants.EEXIST || error.errno == OsConstants.ENOTEMPTY) throw targetConflict(to);
-            if (error.errno == OsConstants.EXDEV || error.errno == OsConstants.EACCES
-                    || error.errno == OsConstants.EROFS || error.errno == OsConstants.EPERM)
-                throw new IOException("此存储位置不支持同卷原子移动，已跳过", error);
-            throw new IOException("同卷移动失败（errno=" + error.errno + "）", error);
-        }
-    }
 
-    private static FileOperations.TargetConflict targetConflict(File target) {
-        return new FileOperations.TargetConflict("目标已有同名文件，未覆盖：" + target.getName());
-    }
 }

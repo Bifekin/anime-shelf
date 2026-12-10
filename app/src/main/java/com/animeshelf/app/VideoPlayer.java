@@ -729,6 +729,15 @@ final class VideoPlayer {
         }
     }
 
+    void stopAndReleaseCurrent() {
+        resumePosition = position();
+        rememberPosition();
+        source = null;
+        wantsPlayback = false;
+        releaseDecoder();
+        updateButtons();
+    }
+
     private void releaseDecoder() {
         dismissSpeedMenu();
         finishScrub();
@@ -754,6 +763,7 @@ final class VideoPlayer {
             }
             try { video.detachPlayer(oldPlayer); } catch (RuntimeException ignored) {}
             try { oldPlayer.stop(); } catch (RuntimeException ignored) {}
+            try { oldPlayer.clearMediaItems(); } catch (RuntimeException ignored) {}
             try { oldPlayer.release(); } catch (RuntimeException ignored) {}
         }
         setLoading(false);

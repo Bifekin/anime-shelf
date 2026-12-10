@@ -535,18 +535,15 @@ public class ViewerActivity extends BaseGalleryActivity {
         items.add(3,9,22,"在文件夹中显示");
         items.add(4,12,30,"幻灯片放映");
         if(!media.hidden)items.add(4,10,31,"分享");
-        if(!media.video&&!media.offline){
-            if(!media.hidden)items.add(4,13,32,"移入加密保险箱");
-            items.add(4,media.hidden?17:16,33,media.hidden?"取消隐藏（恢复外部可见）":"隐藏此图片");
+        if(!media.offline){
+            if(!media.video&&!media.hidden)items.add(4,13,32,"移入加密保险箱");
+            String hideLabel=media.hidden?"取消隐藏（恢复外部可见）":media.video?"隐藏此视频":"隐藏此图片";
+            items.add(4,media.hidden?17:16,33,hideLabel);
         }
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
-            case 16:com.animeshelf.app.hidden.HiddenUi.viewer(this,media.id,()->{
-                if(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp())load();
-                else if(ids==null||ids.length==0)finish();
-                else {finishIfHiddenEmptiesViewer=true;refreshFiles(true);}
-            });break;
-            case 17:com.animeshelf.app.hidden.HiddenUi.gallery(this,current,false,()->refreshFiles(true));break;
+            case 16:changeHidden(true);break;
+            case 17:changeHidden(false);break;
             case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")
                     .putExtra("imageSearchSource",media.id));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
@@ -555,6 +552,20 @@ public class ViewerActivity extends BaseGalleryActivity {
             case 9:LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath",q.folder).putExtra("query",q.json()).putExtra("title",media.relativePath));break;
         }return true;});menu.show();
     }
+    private void changeHidden(boolean hide) {
+        long id=media.id;
+        boolean video=media.video;
+        com.animeshelf.app.hidden.HiddenUi.viewer(this,id,hide,video,
+                ()->{if(video&&videoPlayer!=null&&media!=null&&media.id==id)videoPlayer.stopAndReleaseCurrent();},
+                ()->{
+                    if(!hide){refreshFiles(true);return;}
+                    if(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp())load();
+                    else if(ids==null||ids.length==0)finish();
+                    else {finishIfHiddenEmptiesViewer=true;refreshFiles(true);}
+                },
+                ()->{if(video&&media!=null&&media.id==id)load();});
+    }
+
     @Override protected void onSaveInstanceState(Bundle out){
         out.putBoolean("emptyViewer",ids!=null&&ids.length==0);
         out.putBoolean("controlsVisible",controlsVisible);

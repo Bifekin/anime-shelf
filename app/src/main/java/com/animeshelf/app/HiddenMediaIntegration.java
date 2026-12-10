@@ -31,7 +31,7 @@ public final class HiddenMediaIntegration {
 
     public Map<Long, Models.MediaItem> availableMedia(List<Long> batch, boolean hidden) {
         Map<Long, Models.MediaItem> items = new HashMap<>();
-        String where = "SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND is_video=0"
+        String where = "SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0"
                 + " AND hidden=" + (hidden ? 1 : 0) + " AND id IN(" + BulkMetadataEdit.marks(batch.size()) + ")";
         for (Models.MediaItem item : library.rawMedia(where, mediaIds(batch), false)) items.put(item.id, item);
         return items;
@@ -174,9 +174,9 @@ public final class HiddenMediaIntegration {
             }
             if (updated != 1) throw new IOException("图库记录已变化");
 
-            if (features != null && ImageSearchIndex.moveFeatures(features, from, uri, from.dateModified, from.size) > 0)
+            if (!from.video && features != null && ImageSearchIndex.moveFeatures(features, from, uri, from.dateModified, from.size) > 0)
                 featuresMoved = true;
-            if (embedding != null) {
+            if (!from.video && embedding != null) {
                 Models.MediaItem to = new Models.MediaItem();
                 to.id = from.id;
                 to.uri = uri;

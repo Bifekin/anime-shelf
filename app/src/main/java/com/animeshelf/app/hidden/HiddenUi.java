@@ -18,20 +18,32 @@ public final class HiddenUi {
     private HiddenUi() {}
 
     public static void gallery(Activity activity, List<Long> ids, boolean hide, Runnable done) {
-        String title = hide ? "隐藏所选图片" : "取消隐藏（恢复外部可见）";
+        String title = hide ? "隐藏所选媒体" : "取消隐藏（恢复外部可见）";
+        confirm(activity, title, hide, () -> execute(activity, title, ids, hide, null, done, null));
+    }
+
+    public static void viewer(Activity activity, long id, boolean hide, boolean video,
+                              Runnable beforeMove, Runnable done, Runnable failed) {
+        String title = hide ? (video ? "隐藏此视频" : "隐藏此图片") : "取消隐藏（恢复外部可见）";
+        Runnable start = () -> {
+            beforeMove.run();
+            execute(activity, title, List.of(id), hide, null, done, failed);
+        };
+        if (hide) start.run();
+        else confirm(activity, title, false, start);
+    }
+
+    private static void confirm(Activity activity, String title, boolean hide, Runnable confirmed) {
         String message = hide
-                ? "仅处理同卷可直访的图片。隐藏后可从主菜单的「隐藏媒体」找回，图库标注会保留。"
-                : "图片将回到原文件夹并重新出现在系统相册。遇到同名文件时会另用编号名称。";
+                ? "仅处理同卷可直访的图片和视频。隐藏后可从主菜单的「隐藏媒体」找回，图库标注会保留。"
+                : "媒体将回到记录的目标文件夹并重新出现在系统相册。遇到同名文件时会另用编号名称。";
         new AlertDialog.Builder(activity).setTitle(title).setMessage(message)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认", (dialog, button) -> execute(activity, title, ids, hide, null, done)).show();
+                .setPositiveButton("确认", (dialog, button) -> confirmed.run()).show();
     }
 
-    public static void viewer(Activity activity, long id, Runnable done) {
-        execute(activity, "隐藏此图片", List.of(id), true, null, done);
-    }
-
-    private static void execute(Activity a, String title, List<Long> ids, boolean hide, Long rule, Runnable done) {
+    private static void execute(Activity a, String title, List<Long> ids, boolean hide, Long rule,
+                                Runnable done, Runnable failed) {
         Context context = a.getApplicationContext();
         HiddenRepository repository = new HiddenRepository(AppDatabase.get(context));
         if (ids.size() == 1) {
@@ -41,18 +53,22 @@ public final class HiddenUi {
                     if (result.succeeded() > 0) changed(context);
                     a.runOnUiThread(() -> {
                         Toast.makeText(context, summary(hide, result), Toast.LENGTH_SHORT).show();
-                        if (result.succeeded() > 0 && !a.isFinishing() && !a.isDestroyed() && done != null) done.run();
+                        Runnable completion = result.succeeded() > 0 ? done : failed;
+                        if (completion != null && !a.isFinishing() && !a.isDestroyed()) completion.run();
                     });
                 } catch (RuntimeException failure) {
-                    a.runOnUiThread(() -> Toast.makeText(context,
-                            failure.getMessage() == null ? title + "失败" : failure.getMessage(), Toast.LENGTH_LONG).show());
+                    a.runOnUiThread(() -> {
+                        Toast.makeText(context, failure.getMessage() == null ? title + "失败" : failure.getMessage(),
+                                Toast.LENGTH_LONG).show();
+                        if (failed != null && !a.isFinishing() && !a.isDestroyed()) failed.run();
+                    });
                 }
             });
             return;
         }
         TaskUi.result(a, title, p -> {
             HiddenRepository.Result result = execute(repository, ids, hide, rule,
-                    count -> p.set("已处理 " + count + " / " + ids.size() + " 张"), () -> p.cancelled);
+                    count -> p.set("已处理 " + count + " / " + ids.size() + " 项"), () -> p.cancelled);
             if (result.succeeded() > 0) changed(context);
             return result;
         }, result -> {
@@ -68,8 +84,8 @@ public final class HiddenUi {
     }
 
     private static String summary(boolean hide, HiddenRepository.Result result) {
-        String text = (hide ? "已隐藏 " : "已恢复外部可见 ") + result.succeeded() + " 张";
-        if (result.skipped() > 0) text += "，跳过 " + result.skipped() + " 张";
+        String text = (hide ? "已隐藏 " : "已恢复外部可见 ") + result.succeeded() + " 项";
+        if (result.skipped() > 0) text += "，跳过 " + result.skipped() + " 项";
         if (!result.reason().isEmpty()) text += "。"+result.reason();
         return text;
     }
@@ -115,14 +131,15 @@ public final class HiddenUi {
 
     private static void preview(Activity a, AppDatabase db, HiddenRules.Rule rule) {
         TaskUi.worker.execute(() -> {
-            List<Long> matches = HiddenRules.matches(db, rule.id());
+            HiddenRules.Match matches = HiddenRules.matchingMedia(db, rule.id());
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) return;
                 AlertDialog dialog = new AlertDialog.Builder(a).setTitle(rule.name())
-                        .setMessage("命中 " + matches.size() + " 张候选图片。仅隐藏可直接访问且支持同卷移动的图片。")
+                        .setMessage("将隐藏 " + matches.images() + " 张图片、" + matches.videos()
+                                + " 个视频。仅处理可直接访问且支持同卷移动的媒体。")
                         .setNegativeButton("取消", null)
-                        .setPositiveButton("隐藏", (d, n) -> execute(a, "按规则隐藏", matches, true, rule.id(), null)).show();
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!matches.isEmpty());
+                        .setPositiveButton("隐藏", (d, n) -> execute(a, "按规则隐藏", matches.ids(), true, rule.id(), null, null)).show();
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!matches.ids().isEmpty());
             });
         });
     }

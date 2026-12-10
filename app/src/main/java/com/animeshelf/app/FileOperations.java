@@ -36,7 +36,37 @@ public class FileOperations {
     private byte[] buffer(){int target=bulk?4*BUFFER_SIZE:BUFFER_SIZE;if(ioBuffer==null||ioBuffer.length!=target)ioBuffer=new byte[target];return ioBuffer;}
     public FileOperations(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);storage=new StorageAccess(c);directories=new TransferDirectories(storage);}
     boolean nativeMovesAvailable(){return LocalFileMove.available();}
-    boolean moveLocal(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
+    LocalFileMove.Outcome moveLocalOutcome(File source,File target)throws IOException{
+        return LocalFileMove.moveOutcome(source,target);
+    }
+    LocalFileMove.Outcome moveVacant(File source,File target)throws IOException{
+        return LocalFileMove.moveWhenVacant(source,target);
+    }
+    private boolean moveLocal(File source,File target)throws IOException{
+        return moveLocalOutcome(source,target)==LocalFileMove.Outcome.MOVED;
+    }
+    private enum LocalMoveResult { MOVED_NATIVE, MOVED_FALLBACK, UNAVAILABLE }
+    private LocalMoveResult moveLocalDetailed(StorageAccess.Ref source,StorageAccess.Ref target,
+                                              JSONObject expected,boolean allowFallback)throws Exception{
+        checkFileState(source,expected);
+        LocalFileMove.Outcome result=moveLocalOutcome(source.file,target.file);
+        if(result==LocalFileMove.Outcome.MOVED)return LocalMoveResult.MOVED_NATIVE;
+        if(result!=LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE||!allowFallback)return LocalMoveResult.UNAVAILABLE;
+        checkFileState(source,expected);
+        storage.requireOrdinaryLocation(target,HIDDEN_TRANSFER_TARGET);
+        return moveVacant(source.file,target.file)==LocalFileMove.Outcome.MOVED
+                ?LocalMoveResult.MOVED_FALLBACK:LocalMoveResult.UNAVAILABLE;
+    }
+    private JSONObject verifyFallbackMove(StorageAccess.Ref source,StorageAccess.Ref target,
+                                          JSONObject expected)throws Exception{
+        JSONObject actual=fileState(target);
+        if(!actual.has("owner")||actual.getLong("size")!=expected.getLong("size")
+                ||!actual.getString("modified").equals(expected.getString("modified"))||exists(source)){
+            throw new IOException("移动后无法核对文件，已保留供核对");
+        }
+        actual.remove("identity");
+        return actual;
+    }
     private void recordMediaChanges(JSONObject data,boolean moved){
         for(String key:moved?new String[]{"oldPath","newPath"}:new String[]{"newPath"}){
             recordMediaChange(data.optString(key));
@@ -62,7 +92,7 @@ public class FileOperations {
         return hex(sha.digest());
     }
     static String hex(byte[] h){return StorageAccess.hex(h);}
-    private JSONObject fileState(StorageAccess.Ref ref)throws Exception{
+    JSONObject fileState(StorageAccess.Ref ref)throws Exception{
         JSONObject state=new JSONObject();
         if(ref.file!=null){
             java.nio.file.attribute.BasicFileAttributes attrs=java.nio.file.Files.readAttributes(
@@ -153,7 +183,7 @@ public class FileOperations {
         try{Files.readAttributes(ref.file.toPath(),java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);return true;}
         catch(java.nio.file.NoSuchFileException missing){return false;}
     }
-    void rollback(JSONObject data)throws Exception{
+    private void rollback(long job,JSONObject data)throws Exception{
         Map<StorageAccess.Ref,JSONObject> verified=new LinkedHashMap<>();
         for(String key:new String[]{"destImage","destXmp","tempImage","tempXmp"})if(data.has(key)){
             if(key.equals("destImage")&&data.optBoolean("renamedImage"))continue;
@@ -175,7 +205,7 @@ public class FileOperations {
             }
             verified.put(ref,actual);
         }
-        if(data.optBoolean("renamedImage"))undoRename(data);
+        if(data.optBoolean("renamedImage"))undoRename(job,data);
         for(Map.Entry<StorageAccess.Ref,JSONObject> file:verified.entrySet())deleteVerified(file.getKey(),file.getValue());
         directories.clear();
     }
@@ -198,17 +228,23 @@ public class FileOperations {
         checkFileState(target,targetState);
         checkFileState(source,sourceState);
     }
-    private void undoRename(JSONObject data)throws Exception{
+    private void undoRename(long job,JSONObject data)throws Exception{
         StorageAccess.Ref source=storage.fromToken(data.getString("sourceImage"));
         StorageAccess.Ref target=storage.fromToken(data.getString("destImage"));
         JSONObject expected=data.getJSONObject("destImageProof");
         if(exists(source)){
-            checkFileState(source,expected);
+            JSONObject restored=data.optJSONObject("rollbackImageProof");
+            checkFileState(source,restored!=null?restored:expected);
+            if(exists(target))throw new IOException("源和目标均有文件，已保留供核对");
             return;
         }
-        checkFileState(target,expected);
-        if(!moveLocal(target.file,source.file))throw new IOException("无法安全恢复原文件位置，请核对源目录和目标目录");
-        checkFileState(source,expected);
+        LocalMoveResult result=moveLocalDetailed(target,source,expected,!data.optBoolean("archive"));
+        if(result==LocalMoveResult.UNAVAILABLE)
+            throw new IOException("无法安全恢复原文件位置，请核对源目录和目标目录");
+        if(result==LocalMoveResult.MOVED_FALLBACK){
+            data.put("rollbackImageProof",verifyFallbackMove(target,source,expected));
+            updatePayload(job,data);
+        }else checkFileState(source,expected);
     }
     void removeVerifiedSources(JSONObject data)throws Exception{
         removeVerifiedSources(data,false);
@@ -318,11 +354,18 @@ public class FileOperations {
     private StorageAccess.Ref executePlannedRename(StorageAccess.Ref image,StorageAccess.Ref source,StorageAccess.Ref dest,
                                                    StorageAccess.Ref target,JSONObject expected,String route,
                                                    String name,long job,JSONObject payload)throws Exception{
-        boolean moved;
-        try{moved=moveLocal(image.file,target.file);}
+        LocalMoveResult result;
+        try{result=moveLocalDetailed(image,target,expected,!payload.optBoolean("archive"));}
         catch(TargetConflict conflict){clearRenameIntent(job,payload);throw conflict;}
-        if(!moved){unavailableMoves.add(route);clearRenameIntent(job,payload);return null;}
-        checkFileState(target,expected);
+        if(result==LocalMoveResult.UNAVAILABLE){
+            unavailableMoves.add(route);
+            clearRenameIntent(job,payload);
+            return null;
+        }
+        if(result==LocalMoveResult.MOVED_FALLBACK){
+            payload.put("destImageProof",verifyFallbackMove(image,target,expected));
+            updatePayload(job,payload);
+        }else checkFileState(target,expected);
         directories.changed(source,image.file.getName(),null);
         directories.changed(dest,name,target);
         checkpoint.reached("IMAGE_CREATED",job);
@@ -509,7 +552,7 @@ public class FileOperations {
         StorageAccess.Ref plannedRenameTarget=null;
         JSONObject plannedRenameExpected=null;
         String plannedRenameRoute=null;
-        if(move&&keepModified==sourceModified&&image.file!=null&&dest.file!=null&&nativeMovesAvailable()){
+        if(move&&keepModified==sourceModified&&image.file!=null&&dest.file!=null&&(!archive||nativeMovesAvailable())){
             String route=source.token()+"\n"+capabilityDir.token();
             if(!unavailableMoves.contains(route)){
                 JSONObject expected=fileState(image);
@@ -764,7 +807,7 @@ public class FileOperations {
                         e.addSuppressed(restoreXmpError);
                     }
                 }
-                try{rollback(payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
+                try{rollback(job,payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
             }
             throw e;
         }
@@ -1024,7 +1067,7 @@ public class FileOperations {
             if(p!=null)p.check();JSONObject data=new JSONObject((String)row[3]);String status=(String)row[2],operation=(String)row[1];
             if("PURGE".equals(operation)&&"PURGING".equals(status)){new TrashPurger(context).purge((Long)row[4],p);recovered++;continue;}
             if("STAGING".equals(status)){
-                rollback(data);
+                rollback((Long)row[0],data);
                 state((Long)row[0],"ROLLED_BACK");
             }else{
                 // An older build could publish a normal file into the reserved hidden directory.

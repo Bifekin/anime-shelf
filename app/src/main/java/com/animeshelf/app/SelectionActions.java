@@ -28,11 +28,11 @@ final class SelectionActions {
         AppDatabase library=AppDatabase.get(a);
         for(int start=0;start<ids.size()&&!(canHide&&canRestore);start+=400){
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
-            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT DISTINCT hidden FROM media WHERE deleted=0 AND offline=0 AND is_video=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT DISTINCT hidden FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){if(rows.getInt(0)==0)canHide=true;else canRestore=true;}
             }
         }
-        if(canHide)menu.add(4,12,31,"隐藏所选图片");
+        if(canHide)menu.add(4,12,31,"隐藏所选媒体");
         if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
         boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;

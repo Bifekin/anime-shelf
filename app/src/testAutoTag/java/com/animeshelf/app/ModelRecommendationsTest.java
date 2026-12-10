@@ -188,8 +188,9 @@ public class ModelRecommendationsTest {
         Models.MediaItem same=picture("same-old",1),changed=picture("changed-old",2);
         FileOperations files=new FileOperations(context){
             @Override boolean nativeMovesAvailable(){return true;}
-            @Override boolean moveLocal(File from,File to)throws java.io.IOException{
-                Files.move(from.toPath(),to.toPath());return true;
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from,File to)throws java.io.IOException{
+                Files.move(from.toPath(),to.toPath());
+                return LocalFileMove.Outcome.MOVED;
             }
         };
         for(Models.MediaItem image:List.of(same,changed)){

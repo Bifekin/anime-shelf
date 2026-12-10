@@ -30,34 +30,46 @@ public final class HiddenRules {
         return db.getWritableDatabase().insertOrThrow("hidden_rules", null, values);
     }
 
+    record Match(List<Long> ids, int videos) {
+        int images() { return ids.size() - videos; }
+    }
+
     public static List<Long> matches(AppDatabase db, long rule) {
+        return matchingMedia(db, rule).ids();
+    }
+
+    static Match matchingMedia(AppDatabase db, long rule) {
         SQLiteDatabase sql = db.getReadableDatabase();
         List<Long> ids = new ArrayList<>();
         String condition;
         String[] args = null;
         try (Cursor r = sql.rawQuery("SELECT rule_type,expr_json FROM hidden_rules WHERE id=?", HiddenStore.args(rule))) {
-            if (!r.moveToFirst()) return ids;
+            if (!r.moveToFirst()) return new Match(ids, 0);
             if ("rating".equals(r.getString(0))) {
                 condition = "REPLACE(REPLACE(UPPER(TRIM(t.name)),'-',''),' ','') IN('R16','R18')";
             } else if ("tag".equals(r.getString(0))) {
                 try {
                     args = HiddenStore.args(new org.json.JSONArray(r.getString(1)).getLong(0));
                 } catch (org.json.JSONException invalid) {
-                    return ids;
+                    return new Match(ids, 0);
                 }
                 condition = "t.id=?";
             } else {
-                return ids;
+                return new Match(ids, 0);
             }
         }
-        try (Cursor c = sql.rawQuery("SELECT m.id FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                + " AND m.is_video=0 AND m.hidden=0 AND m.path<>''" + HiddenSql.notPending("m")
+        int videos = 0;
+        try (Cursor c = sql.rawQuery("SELECT m.id,m.is_video FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                + " AND m.hidden=0 AND m.path<>''" + HiddenSql.notPending("m")
                 + " AND (m.uri LIKE 'file:%' OR m.uri LIKE 'content://media/%'"
                 + (com.animeshelf.app.StorageAccess.allFilesAccess()?" OR m.uri LIKE 'content://com.android.externalstorage.documents/%'":"")+")"
                 + " AND EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id"
                 + " WHERE mt.media_id=m.id AND mt.confirmed=1 AND " + condition + ") ORDER BY m.id", args)) {
-            while (c.moveToNext()) ids.add(c.getLong(0));
+            while (c.moveToNext()) {
+                ids.add(c.getLong(0));
+                if (c.getInt(1) == 1) videos++;
+            }
         }
-        return ids;
+        return new Match(ids, videos);
     }
 }
