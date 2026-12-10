@@ -67,6 +67,47 @@ public class ThumbnailLoaderScaleTest {
     }
 
     @Test
+    public void hiddenVideoKeepsItsMemoryAndWebpThumbnailInBothDirections() throws Exception {
+        ThumbnailLoader loader = ThumbnailLoader.get(context);
+        Models.MediaItem video = new Models.MediaItem();
+        video.video = true;
+        video.uri = "file:///Pictures/movie.mp4";
+        video.dateModified = 1700000000000L;
+        video.size = 420;
+        String visible = video.uri;
+        String hidden = "file:///Pictures/.AnimeShelfHidden/12/12.asvid";
+        String version = video.dateModified + ":" + video.size;
+        assertTrue(ThumbnailLoader.isLikelyVideoUri(hidden));
+
+        for (int edge : new int[]{200, 320, 512}) {
+            String key = ThumbnailLoader.key(visible, edge, version, true);
+            Bitmap bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+            loader.memory.put(key, bitmap);
+            File cache = loader.cacheFile(ThumbnailLoader.cacheName(visible, key));
+            loader.writeDisk(loader.new Request(key, visible, edge, true), bitmap, cache);
+            assertTrue(cache.isFile());
+        }
+        for (String target : new String[]{hidden, visible}) {
+            String source = video.uri;
+            Bitmap cached = loader.peek(video, 320);
+            assertNotNull(cached);
+            ThumbnailLoader.relocateCache(context,
+                    List.of(new ThumbnailLoader.UriMove(source, target, video.dateModified, video.size, true)));
+            assertNull(loader.peek(video, 320));
+            video.uri = target;
+            assertSame(cached, loader.peek(video, 320));
+            loader.diskWriteWorkers.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            for (int edge : new int[]{200, 320, 512}) {
+                String previous = ThumbnailLoader.key(source, edge, version, true);
+                String next = ThumbnailLoader.key(target, edge, version, true);
+                assertFalse(loader.cacheFile(ThumbnailLoader.cacheName(source, previous)).exists());
+                assertTrue(loader.cacheFile(ThumbnailLoader.cacheName(target, next)).length() > 0);
+            }
+        }
+        assertEquals(0, loader.videoWorkers.getTaskCount());
+    }
+
+    @Test
     public void invalidateWithTenThousandEntriesSkipsDirectoryScanAndFinishesUnder10ms() throws Exception {
         ThumbnailLoader loader = ThumbnailLoader.get(context);
         // Ensure startup disk index has completed deterministically

@@ -132,6 +132,10 @@ final class FakeMedia3Player {
                 playbackState = Player.STATE_IDLE;
                 return null;
             }
+            case "clearMediaItems" -> {
+                mediaItem = null;
+                return null;
+            }
             case "release" -> {
                 playWhenReady = false;
                 released = true;

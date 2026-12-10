@@ -99,7 +99,7 @@ public final class MediaBrowseUi {
         items.add(1,1,2,"切换文件名可见");
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
-                ?"隐藏已隐藏图片":"显示已隐藏图片");
+                ?"隐藏已隐藏媒体":"显示已隐藏媒体");
         if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){

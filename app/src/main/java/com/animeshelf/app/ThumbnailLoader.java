@@ -14,6 +14,7 @@ import java.util.concurrent.*;
 
 public final class ThumbnailLoader {
     private static final String FIRST_FRAME_SUFFIX="@first-frame";
+    private static final int[] RELOCATION_BUCKETS = {200, 320, 512};
     private static final long MIN_DISK_BYTES=256L*1024*1024;
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
@@ -32,6 +33,11 @@ public final class ThumbnailLoader {
     static ThumbnailLoader INSTANCE;
     final Context context;
     final LruCache<String,Bitmap> memory;
+    private final Map<String, UriMove> movingCache = new LinkedHashMap<>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, UriMove> entry) {
+            return size() > 2048;
+        }
+    };
     final ThreadPoolExecutor workers;
     final ThreadPoolExecutor diskWorkers;
     final ThreadPoolExecutor diskWriteWorkers;
@@ -250,6 +256,65 @@ public final class ThumbnailLoader {
             }catch(Exception ignored){}
         }
         return null;
+    }
+
+    public record UriMove(String oldUri, String newUri, long modified, long size, boolean video) {
+        String version() { return modified + ":" + size; }
+    }
+
+    public static void relocateCache(Context context, List<UriMove> moves) {
+        if (moves.isEmpty()) return;
+        ThumbnailLoader loader = get(context);
+        synchronized (loader.movingCache) {
+            for (UriMove move : moves) loader.movingCache.put(move.newUri, move);
+        }
+        for (UriMove move : moves) {
+            for (int edge : RELOCATION_BUCKETS) {
+                String oldKey = key(move.oldUri, edge, move.version(), move.video);
+                Bitmap bitmap = loader.memory.get(oldKey);
+                if (bitmap != null && !bitmap.isRecycled()) {
+                    loader.memory.remove(oldKey);
+                    loader.memory.put(key(move.newUri, edge, move.version(), move.video), bitmap);
+                }
+            }
+        }
+        long epoch = loader.diskEpoch;
+        try {
+            loader.diskWriteWorkers.execute(() -> {
+                for (UriMove move : moves) {
+                    try { loader.relocateDisk(move, epoch); }
+                    catch (Exception unavailable) { /* The thumbnail can be regenerated. */ }
+                    finally {
+                        synchronized (loader.movingCache) { loader.movingCache.remove(move.newUri, move); }
+                    }
+                }
+            });
+        } catch (RejectedExecutionException unavailable) {
+            synchronized (loader.movingCache) {
+                for (UriMove move : moves) loader.movingCache.remove(move.newUri, move);
+            }
+        }
+    }
+
+    private void relocateDisk(UriMove move, long epoch) throws Exception {
+        synchronized (diskLock) {
+            if (diskEpoch != epoch) return;
+            for (int edge : RELOCATION_BUCKETS) {
+                String fromName = cacheName(move.oldUri, key(move.oldUri, edge, move.version(), move.video));
+                String toName = cacheName(move.newUri, key(move.newUri, edge, move.version(), move.video));
+                File from = existingCacheFile(fromName);
+                if (from == null || existingCacheFile(toName) != null) continue;
+                File to = cacheFile(toName);
+                File parent = to.getParentFile();
+                if (parent == null || !parent.isDirectory() && !parent.mkdirs()) continue;
+                if (!from.renameTo(to)) continue;
+                if (diskIndexed) {
+                    if (existingCacheFile(fromName) == null) removeEntryLocked(fromName);
+                    indexEntryLocked(toName, to.length());
+                    lastKnownDiskMod = disk.lastModified();
+                }
+            }
+        }
     }
 
     private boolean isFlatFile(File file){
@@ -479,6 +544,7 @@ public final class ThumbnailLoader {
         String ext=NaturalNames.extension(Uri.parse(uri).getLastPathSegment());
         if(ext==null||ext.isEmpty())return false;
         switch(ext.toLowerCase(Locale.ROOT)){
+            case "asvid":
             case "mp4":
             case "mkv":
             case "webm":
@@ -642,7 +708,12 @@ public final class ThumbnailLoader {
                 String name=cacheName(request.uri,request.key);
                 String hitName=name;
                 boolean reusedPrefix=false;
+                String previous = relocationCacheName(request);
                 File file=existingCacheFile(name);
+                if (file == null && previous != null) {
+                    file = existingCacheFile(previous);
+                    if (file != null) hitName = previous;
+                }
                 if(file==null&&request.versionless){
                     String[] reused=new String[1];
                     file=findBestPrefixCacheFile(request.uri,reused);
@@ -656,7 +727,7 @@ public final class ThumbnailLoader {
                     if(bitmap!=null&&reusedPrefix&&!isAcceptablePrefixBitmap(bitmap,request.size)){
                         bitmap=null;
                     }
-                    if(bitmap!=null)touchDisk(hitName,file.length());
+                    if(bitmap!=null&&!hitName.equals(previous))touchDisk(hitName,file.length());
                 }
             }catch(Exception|OutOfMemoryError ignored){}
             if(bitmap!=null){
@@ -677,6 +748,15 @@ public final class ThumbnailLoader {
                 request.deliver(null);
             }
         }
+    }
+
+    private String relocationCacheName(Request request) throws Exception {
+        UriMove move;
+        synchronized (movingCache) { move = movingCache.get(request.uri); }
+        if (move == null || move.video != request.video) return null;
+        if (!request.versionless && !request.key.equals(key(request.uri, request.size, move.version(), request.video)))
+            return null;
+        return cacheName(move.oldUri, key(move.oldUri, request.size, move.version(), request.video));
     }
 
     private static Bitmap decodeCachedFile(File file){
@@ -717,10 +797,18 @@ public final class ThumbnailLoader {
             long writeEpoch=diskEpoch;
             try{
                 name=cacheName(uri,key);
+                String previous = relocationCacheName(this);
                 File existing=existingCacheFile(name);
                 if(existing!=null){
                     bitmap=decodeCachedFile(existing);
                     if(bitmap!=null)touchDisk(name,existing.length());
+                } else if (previous != null) {
+                    File prior = existingCacheFile(previous);
+                    if (prior != null) bitmap = decodeCachedFile(prior);
+                    if (bitmap == null) {
+                        File relocated = existingCacheFile(name);
+                        if (relocated != null) bitmap = decodeCachedFile(relocated);
+                    }
                 }
                 if(bitmap==null&&!cancel.isCanceled()){
                     bitmap=decode(uri,size,cancel,video);
@@ -947,6 +1035,9 @@ public final class ThumbnailLoader {
         Set<String> hashes=new HashSet<>();
         Set<String> prefixes=new HashSet<>();
         Set<String> targets=new HashSet<>(uris);
+        synchronized(loader.movingCache){
+            loader.movingCache.values().removeIf(move->targets.contains(move.oldUri)||targets.contains(move.newUri));
+        }
         for(String uri:uris){
             String hash=StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             hashes.add(hash);

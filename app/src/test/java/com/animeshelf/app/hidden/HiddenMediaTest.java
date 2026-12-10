@@ -19,6 +19,7 @@ import com.animeshelf.app.Models;
 import com.animeshelf.app.ShareProvider;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.StorageAccess;
+import com.animeshelf.app.XmpCodec;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -141,6 +142,69 @@ public class HiddenMediaTest {
         assertArrayEquals(annotation,Files.readAllBytes(new File(pictures,"sample (1).xmp").toPath()));
         assertFalse(xmp.exists());
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+    }
+
+    @Test public void mixedRuleHidesVideosAndTheirSidecarsAndRestoresNewLogicalDestination() throws Exception {
+        Models.MediaItem image = image("rating.jpg", 31);
+        Models.MediaItem mp4 = media("recording.mp4", 32, "video/mp4");
+        Models.MediaItem mkv = media("recording2.mkv", 33, "video/x-matroska");
+        byte[] annotation = XmpCodec.write(null, List.of("R18"), 3, false);
+        for (Models.MediaItem item : List.of(image, mp4, mkv)) {
+            library.addTagToMedia(item.id, "R18", "MANUAL", 1);
+            String stem = item.name.substring(0, item.name.lastIndexOf('.'));
+            Files.write(new File(pictures, stem + ".xmp").toPath(), annotation);
+        }
+        long rule = HiddenRules.rules(library).get(0).id();
+        HiddenRules.Match match = HiddenRules.matchingMedia(library, rule);
+        assertEquals(1, match.images());
+        assertEquals(2, match.videos());
+
+        File restored = new File(root, "Restored");
+        assertTrue(restored.mkdir());
+        LocalRename.forcedOutcome = LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE;
+        FileStat.virtualInodes = true;
+        HiddenRepository repository = new HiddenRepository(library);
+        assertEquals(3, repository.hideByRule(rule, match.ids(), null, () -> false).succeeded());
+        assertTrue(library.getMedia(image.id).path.endsWith(".asimg"));
+        for (Models.MediaItem video : List.of(mp4, mkv)) {
+            Models.MediaItem hidden = library.getMedia(video.id);
+            File backing = new File(hidden.path);
+            File xmp = new File(backing.getParentFile(), video.id + ".asxmp");
+            assertEquals(HiddenStorage.hiddenPath(root, video.id, ".asvid"), backing);
+            assertTrue(hidden.video);
+            assertTrue(xmp.isFile());
+            assertFalse(new File(video.path).exists());
+            byte[] mediaBytes = Files.readAllBytes(backing.toPath());
+            byte[] xmpBytes = Files.readAllBytes(xmp.toPath());
+
+            String newName = "new-" + video.name;
+            repository.relocateHiddenMedia(hidden, restored, newName);
+            assertEquals(backing.getPath(), library.getMedia(video.id).path);
+            assertFalse(new File(restored, newName).exists());
+            assertEquals(1, repository.unhideMedia(List.of(video.id), null, () -> false).succeeded());
+            Models.MediaItem visible = library.getMedia(video.id);
+            assertFalse(visible.hidden);
+            assertTrue(visible.video);
+            assertEquals(new File(restored, newName).getPath(), visible.path);
+            assertEquals(video.dateModified, visible.dateModified);
+            assertArrayEquals(mediaBytes, Files.readAllBytes(new File(visible.path).toPath()));
+            File restoredXmp = new File(restored, newName.substring(0, newName.lastIndexOf('.')) + ".xmp");
+            assertArrayEquals(xmpBytes, Files.readAllBytes(restoredXmp.toPath()));
+            assertFalse(backing.exists());
+        }
+        assertEquals(10, FileStat.renameCalls);
+    }
+
+    @Test public void recoveryRecognizesAnInterruptedAsvidMove() throws Exception {
+        Models.MediaItem original = media("interrupted.mp4", 34, "video/mp4");
+        File hidden = journal(original);
+        Files.move(new File(original.path).toPath(), hidden.toPath());
+        HiddenRecovery.recover(library);
+        Models.MediaItem recovered = library.getMedia(original.id);
+        assertTrue(recovered.hidden);
+        assertTrue(recovered.video);
+        assertTrue(recovered.path.endsWith(".asvid"));
+        assertArrayEquals(new byte[]{34}, Files.readAllBytes(hidden.toPath()));
     }
 
     @Test public void interruptedHideRollsBackOrFinishesFromVerifiedDiskState() throws Exception {
@@ -400,6 +464,10 @@ public class HiddenMediaTest {
     }
 
     private Models.MediaItem image(String name,int data) throws Exception {
+        return media(name, data, "image/jpeg");
+    }
+
+    private Models.MediaItem media(String name,int data,String mime) throws Exception {
         File file=new File(pictures,name);
         Files.write(file.toPath(),new byte[]{(byte)data});
         Models.MediaItem m=new Models.MediaItem();
@@ -407,7 +475,8 @@ public class HiddenMediaTest {
         m.path=file.getPath();
         m.uri=Uri.fromFile(file).toString();
         m.relativePath="Pictures/";
-        m.mime="image/jpeg";
+        m.mime=mime;
+        m.video=mime.startsWith("video/");
         m.size=file.length();
         m.dateModified=file.lastModified();
         return library.getMedia(library.upsertMedia(m));
@@ -415,7 +484,7 @@ public class HiddenMediaTest {
 
     private File journal(Models.MediaItem item) throws Exception {
         File source=new File(item.path);
-        File destination=HiddenStorage.hiddenPath(root,item.id,".asimg");
+        File destination=HiddenStorage.hiddenPath(root,item.id,item.video ? ".asvid" : ".asimg");
         HiddenStorage.prepareHiddenDirectory(root);
         HiddenStorage.prepareBucket(root,destination.getParentFile());
         sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"

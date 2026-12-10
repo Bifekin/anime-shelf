@@ -1363,8 +1363,11 @@ public class CommercialPerformanceGateTest {
             int[] atomicMoveReads = {0};
             FileOperations atomicFiles = new FileOperations(ctx) {
                 @Override boolean nativeMovesAvailable() { return true; }
-                @Override boolean moveLocal(File from, File to) throws java.io.IOException {
-                    try { java.nio.file.Files.move(from.toPath(), to.toPath()); return true; }
+                @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws java.io.IOException {
+                    try {
+                        java.nio.file.Files.move(from.toPath(), to.toPath());
+                        return LocalFileMove.Outcome.MOVED;
+                    }
                     catch (java.nio.file.FileAlreadyExistsException conflict) { throw new TargetConflict(to.getName()); }
                 }
                 @Override java.io.InputStream input(StorageAccess.Ref ref) throws Exception {

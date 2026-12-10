@@ -119,7 +119,8 @@ public class FileTransfer99Test {
         m.name = name;
         m.path = file.getAbsolutePath();
         m.uri = Uri.fromFile(file).toString();
-        m.mime = name.endsWith(".jpg") ? "image/jpeg" : "image/png";
+        m.video = name.endsWith(".mp4");
+        m.mime = m.video ? "video/mp4" : name.endsWith(".jpg") ? "image/jpeg" : "image/png";
         m.volume = "primary";
         m.relativePath = "source/";
         m.size = file.length();
@@ -177,14 +178,129 @@ public class FileTransfer99Test {
         int mediaReads;
         LocalMoves() { super(FileTransfer99Test.this.context); }
         @Override boolean nativeMovesAvailable() { return true; }
-        @Override boolean moveLocal(File from, File to) throws IOException {
-            try { Files.move(from.toPath(), to.toPath()); return true; }
+        @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws IOException {
+            try {
+                Files.move(from.toPath(), to.toPath());
+                return LocalFileMove.Outcome.MOVED;
+            }
             catch (FileAlreadyExistsException conflict) { throw new TargetConflict(to.getName()); }
         }
         @Override InputStream input(StorageAccess.Ref ref) throws Exception {
-            if (ref.file.getName().endsWith(".png")) mediaReads++;
+            if (ref.file.getName().endsWith(".png") || ref.file.getName().endsWith(".mp4")) mediaReads++;
             return super.input(ref);
         }
+    }
+
+    private class FuseMoves extends LocalMoves {
+        int nativeAttempts;
+        int fallbackAttempts;
+        LocalFileMove.Outcome fallbackOutcome = LocalFileMove.Outcome.MOVED;
+        boolean createConflict;
+
+        @Override boolean nativeMovesAvailable() { return false; }
+
+        @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws IOException {
+            if (!from.getName().endsWith(".probe")) {
+                nativeAttempts++;
+                if (createConflict) Files.write(to.toPath(), REPLACEMENT);
+            }
+            return LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE;
+        }
+
+        @Override LocalFileMove.Outcome moveVacant(File from, File to) throws IOException {
+            fallbackAttempts++;
+            if (fallbackOutcome != LocalFileMove.Outcome.MOVED) return fallbackOutcome;
+            return super.moveVacant(from, to);
+        }
+
+        @Override org.json.JSONObject fileState(StorageAccess.Ref ref) throws Exception {
+            org.json.JSONObject state = super.fileState(ref);
+            String path = ref.file.getPath();
+            state.put("owner", path).put("identity", path);
+            return state;
+        }
+    }
+
+    @Test public void fuseMoveAndBatchRenameRefreshProofWithoutReadingMedia() throws Exception {
+        FuseMoves files = new FuseMoves();
+        files.setBulk(true);
+        for (String name : new String[]{"image.png", "movie.mp4", "second.png"}) {
+            Models.MediaItem item = media(name);
+            Models.MediaItem moved = files.transfer(item, target(), name, true, false, null);
+            assertEquals(item.id, moved.id);
+            assertFalse(new File(item.path).exists());
+            assertTrue(new File(moved.path).isFile());
+
+            String renamed = "renamed-" + name;
+            long id;
+            synchronized (SidecarManager.LOCK) {
+                id = files.transferLocked(moved, target(), renamed, true, 0, "RENAME", null);
+            }
+            Models.MediaItem current = db.getMedia(id);
+            assertEquals(item.id, id);
+            assertEquals(renamed, current.name);
+            assertEquals(item.dateModified, current.dateModified);
+            assertFalse(new File(moved.path).exists());
+            assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(current.path).toPath()));
+        }
+        assertEquals(6, files.fallbackAttempts);
+        assertEquals(0, files.mediaReads);
+        assertEquals(0, files.recover(null));
+    }
+
+    @Test public void fuseRollbackAndCommitRecoveryUseRefreshedOwner() throws Exception {
+        for (String boundary : new String[]{"XMP_CREATED", "COMMITTED"}) {
+            Models.MediaItem item = media(boundary + ".mp4");
+            db.addTagToMedia(item.id, "测试标签", "MANUAL", 1);
+            assertTrue(new SidecarManager(context, db).exportById(item.id));
+            File sidecar = new File(source, boundary + ".xmp");
+            byte[] expectedXmp = Files.readAllBytes(sidecar.toPath());
+            FuseMoves files = new FuseMoves();
+            files.checkpoint = (point, id) -> { if (boundary.equals(point)) throw new SimulatedDeath(); };
+            assertThrows(SimulatedDeath.class,
+                    () -> files.transfer(item, target(), item.name, true, false, null));
+
+            FuseMoves recovered = new FuseMoves();
+            assertEquals(1, recovered.recoverFor(item.id, null));
+            boolean committed = "COMMITTED".equals(boundary);
+            assertEquals(committed, target(item).exists());
+            assertEquals(!committed, new File(item.path).exists());
+            assertEquals(!committed, sidecar.exists());
+            File restoredXmp = new File(committed ? destination : source, sidecar.getName());
+            assertArrayEquals(expectedXmp, Files.readAllBytes(restoredXmp.toPath()));
+            assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(db.getMedia(item.id).path).toPath()));
+            assertEquals(committed ? 0 : 1, recovered.fallbackAttempts);
+            assertEquals(0, files.mediaReads + recovered.mediaReads);
+        }
+    }
+
+    @Test public void fuseChecksLiveConflictBeforeRename() throws Exception {
+        Models.MediaItem item = media("fuse-conflict.mp4");
+        FuseMoves files = new FuseMoves();
+        files.createConflict = true;
+        assertThrows(FileOperations.TargetConflict.class,
+                () -> files.transfer(item, target(), item.name, true, false, null));
+        assertEquals(1, files.fallbackAttempts);
+        assertEquals(0, files.mediaReads);
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(new File(item.path).toPath()));
+        assertArrayEquals(REPLACEMENT, Files.readAllBytes(target(item).toPath()));
+        assertEquals(0, files.recover(null));
+    }
+
+    @Test public void fuseCrossDeviceOnlyProbesRouteOnceAndVerifiesCopies() throws Exception {
+        FuseMoves files = new FuseMoves();
+        files.fallbackOutcome = LocalFileMove.Outcome.CROSS_DEVICE;
+        files.setBulk(true);
+        for (String name : new String[]{"cross-fuse.mp4", "another.png"}) {
+            Models.MediaItem item = media(name);
+            files.transfer(item, target(), name, true, false, null);
+            assertArrayEquals(ORIGINAL, Files.readAllBytes(target(item).toPath()));
+            assertFalse(new File(item.path).exists());
+        }
+        assertEquals(1, files.nativeAttempts);
+        assertEquals(1, files.fallbackAttempts);
+        assertTrue(files.mediaReads >= 4);
+        assertEquals(0, files.recover(null));
     }
 
     @Test public void nativeMoveKeepsIdAndMtimeWithoutReadingImageBytes() throws Exception {
@@ -202,10 +318,10 @@ public class FileTransfer99Test {
     @Test public void trashReusesCrossVolumeAndPublicationProbesAcrossPrivateBuckets()throws Exception{
         int[] attempts=new int[2];
         LocalMoves files=new LocalMoves(){
-            @Override boolean moveLocal(File from,File to)throws IOException{
-                if(from.getParentFile().equals(source)){attempts[0]++;return false;}
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from,File to)throws IOException{
+                if(from.getParentFile().equals(source)){attempts[0]++;return LocalFileMove.Outcome.CROSS_DEVICE;}
                 if(to.getName().endsWith(".probe"))attempts[1]++;
-                return super.moveLocal(from,to);
+                return super.moveLocalOutcome(from,to);
             }
         };
         for(int i=0;i<4;i++){
@@ -236,9 +352,9 @@ public class FileTransfer99Test {
     @Test public void nativeMoveNeverOverwritesFileCreatedAfterPreflight() throws Exception {
         Models.MediaItem item = media("race.png");
         LocalMoves files = new LocalMoves() {
-            @Override boolean moveLocal(File from, File to) throws IOException {
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws IOException {
                 if (from.equals(new File(item.path))) Files.write(to.toPath(), REPLACEMENT);
-                return super.moveLocal(from, to);
+                return super.moveLocalOutcome(from, to);
             }
         };
         try { files.transfer(item, target(), item.name, true, false, null); fail(); }
@@ -251,6 +367,9 @@ public class FileTransfer99Test {
     @Test public void copyFailureRemovesOnlyTheOwnedPartialTargetAndAllowsRetry() throws Exception {
         Models.MediaItem item = media("partial.png");
         FileOperations files = new FileOperations(context) {
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) {
+                return LocalFileMove.Outcome.CROSS_DEVICE;
+            }
             @Override OutputStream output(StorageAccess.Ref ref) throws Exception {
                 return new FilterOutputStream(super.output(ref)) {
                     @Override public void write(byte[] bytes, int offset, int count) throws IOException {
@@ -271,6 +390,9 @@ public class FileTransfer99Test {
     @Test public void interruptedDirectCopyCanProveAndRemoveItsPartialBytes() throws Exception {
         Models.MediaItem item = media("interrupted.png");
         FileOperations files = new FileOperations(context) {
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) {
+                return LocalFileMove.Outcome.CROSS_DEVICE;
+            }
             @Override OutputStream output(StorageAccess.Ref ref) throws Exception {
                 return new FilterOutputStream(super.output(ref)) {
                     @Override public void write(byte[] bytes, int offset, int count) throws IOException {
@@ -394,9 +516,9 @@ public class FileTransfer99Test {
         // Cross-volume MOVE (durableDeleteSource == true) MUST still run full verifyCopy() even when bulk == true
         Models.MediaItem moveItem = media("cross-vol-move.png");
         LocalMoves crossVolMove = new LocalMoves() {
-            @Override boolean moveLocal(File from, File to) throws IOException {
-                if (from.getParentFile().equals(source)) return false;
-                return super.moveLocal(from, to);
+            @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws IOException {
+                if (from.getParentFile().equals(source)) return LocalFileMove.Outcome.CROSS_DEVICE;
+                return super.moveLocalOutcome(from, to);
             }
         };
         crossVolMove.setBulk(true);

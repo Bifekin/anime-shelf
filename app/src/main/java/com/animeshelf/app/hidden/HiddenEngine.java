@@ -10,6 +10,7 @@ import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.HiddenMediaIntegration;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.ThumbnailLoader;
 
 import java.io.File;
 import java.io.IOException;
@@ -99,8 +100,8 @@ final class HiddenEngine {
                     for (long id : batch) {
                         try {
                             Models.MediaItem item = media.get(id);
-                            if (item == null) throw new IOException("仅支持可访问的本地图片");
-                            if (pending.contains(id)) throw new IOException("图片有未完成的文件任务");
+                            if (item == null) throw new IOException("仅支持可访问的本地媒体");
+                            if (pending.contains(id)) throw new IOException("媒体有未完成的文件任务");
                             Prepared row = hide ? prepareHide(context, item, journals)
                                     : prepareRestore(context, sql, item, restoring.get(id), reserved, journals);
                             prepared.add(row);
@@ -141,6 +142,10 @@ final class HiddenEngine {
         return new HiddenRepository.Result(success, ids.size() - success, reason);
     }
 
+    private static String hiddenExtension(Models.MediaItem media) {
+        return media.video ? ".asvid" : ".asimg";
+    }
+
     private Prepared prepareHide(RunContext context, Models.MediaItem media, Set<String> journals) throws Exception {
         File root = context.root(media.volume);
         File source = HiddenStorage.inside(root, new File(media.path));
@@ -148,17 +153,19 @@ final class HiddenEngine {
         if (source.getPath().startsWith(new File(root, HiddenStorage.DIRECTORY).getPath() + File.separator)
                 || !source.getName().equals(media.name)
                 || !source.equals(expected) && !source.equals(expected.getCanonicalFile()))
-            throw new IOException("仅支持可直接访问的原存储卷图片");
+            throw new IOException("仅支持可直接访问的原存储卷媒体");
         if (!integration.isDirectSource(media, source))
-            throw new IOException("仅支持本地文件，纯 SAF 图片已跳过");
+            throw new IOException("仅支持本地文件，纯 SAF 媒体已跳过");
         StructStat status = HiddenStorage.stat(source);
         String identity = HiddenStorage.identity(status);
         if (identity == null || media.size > 0 && status.st_size != media.size)
-            throw new IOException("原图片已变化，请先刷新图库");
-        File hidden = HiddenStorage.hiddenPath(root, media.id, ".asimg");
+            throw new IOException("原媒体已变化，请先刷新图库");
+        File hidden = HiddenStorage.hiddenPath(root, media.id, hiddenExtension(media));
         File hiddenSidecar = HiddenStorage.hiddenPath(root, media.id, ".asxmp");
         context.prepareBucket(root, hidden.getParentFile());
-        if (HiddenStorage.stat(hidden) != null || HiddenStorage.stat(hiddenSidecar) != null)
+        File otherType = HiddenStorage.hiddenPath(root, media.id, media.video ? ".asimg" : ".asvid");
+        if (HiddenStorage.stat(hidden) != null || HiddenStorage.stat(otherType) != null
+                || HiddenStorage.stat(hiddenSidecar) != null)
             throw new IOException("隐藏位置已有文件，已保留原文件");
         File sidecar = integration.sourceSidecar(source, journals);
         String sidecarKey = sidecar == null ? null : HiddenStorage.identity(HiddenStorage.inside(root, sidecar));
@@ -194,9 +201,9 @@ final class HiddenEngine {
         HiddenStorage.inside(root, target);
         StructStat status = HiddenStorage.stat(record.hidden);
         String image = HiddenStorage.identity(status);
-        if (image == null || !sameFile(record.imageKey, image)) throw new IOException("隐藏图片已变化或原存储卷未连接");
+        if (image == null || !sameFile(record.imageKey, image)) throw new IOException("隐藏媒体已变化或原存储卷未连接");
         if (integration.hasSidecarWrite(record.hiddenSidecar, journals))
-            throw new IOException("隐藏图片有未完成的 XMP 写入，请先重试保存元数据");
+            throw new IOException("隐藏媒体有未完成的 XMP 写入，请先重试保存元数据");
         String xmp = HiddenStorage.identity(record.hiddenSidecar);
         HiddenStorage.verifyDirectory(directory);
         Entry entry = new Entry(media.id, record.volume, record.originalUri, original, record.originalSidecar,
@@ -218,8 +225,9 @@ final class HiddenEngine {
     }
 
     private static void verifyPaths(Entry e, File root) throws IOException {
-        if (!HiddenStorage.hiddenPath(root, e.id, ".asimg").equals(e.hidden)
-                || !HiddenStorage.hiddenPath(root, e.id, ".asxmp").equals(e.hiddenSidecar))
+        boolean mediaPath = HiddenStorage.hiddenPath(root, e.id, ".asimg").equals(e.hidden)
+                || HiddenStorage.hiddenPath(root, e.id, ".asvid").equals(e.hidden);
+        if (!mediaPath || !HiddenStorage.hiddenPath(root, e.id, ".asxmp").equals(e.hiddenSidecar))
             throw new IOException("隐藏路径不符合存储布局");
         HiddenStorage.inside(root, e.hidden);
         HiddenStorage.inside(root, e.hiddenSidecar);
@@ -247,7 +255,7 @@ final class HiddenEngine {
         String target = HiddenStorage.identity(entry.target());
         boolean atTarget = source == null && imageKey.equals(target);
         if (!atTarget && !(target == null && imageKey.equals(source)))
-            throw new IOException("图片两侧状态有冲突，已保留文件");
+            throw new IOException("媒体两侧状态有冲突，已保留文件");
         String sidecarKey = entry.sidecarKey;
         if (sidecarKey == null) return new Completed(row, atTarget, imageKey, null);
 
@@ -278,6 +286,7 @@ final class HiddenEngine {
         if (completed.isEmpty()) return 0;
         int success = 0;
         Runnable notify;
+        List<ThumbnailLoader.UriMove> cacheMoves = new ArrayList<>();
         sql.beginTransactionNonExclusive();
         try (HiddenMediaIntegration.IdentityUpdates ids = new HiddenMediaIntegration.IdentityUpdates(sql);
              SQLiteStatement remove = sql.compileStatement("DELETE FROM hidden_records WHERE media_id=?");
@@ -291,9 +300,13 @@ final class HiddenEngine {
                 if (row.atTarget) {
                     try {
                         File target = entry.target();
-                        ids.update(prepared.media, Uri.fromFile(target).toString(), target, entry.hiding(), prepared.root,
+                        Models.MediaItem media = prepared.media;
+                        String uri = Uri.fromFile(target).toString();
+                        ids.update(media, uri, target, entry.hiding(), prepared.root,
                                 entry.sidecarKey == null ? null : entry.sourceSidecar(),
                                 entry.sidecarKey == null ? null : entry.targetSidecar());
+                        if (!media.uri.equals(uri))
+                            cacheMoves.add(new ThumbnailLoader.UriMove(media.uri, uri, media.dateModified, media.size, media.video));
                         sync.bindLong(1, entry.id);
                         sync.bindString(2, entry.originalUri);
                         sync.bindString(3, (entry.hiding() ? entry.original : target).getPath());
@@ -321,6 +334,8 @@ final class HiddenEngine {
             sql.endTransaction();
             HiddenMediaIntegration.locationsChanged();
         }
+        try { ThumbnailLoader.relocateCache(library.appContext(), cacheMoves); }
+        catch (RuntimeException unavailable) { /* Cache relocation does not affect the committed move. */ }
         notify.run();
         return success;
     }
@@ -404,6 +419,6 @@ final class HiddenEngine {
     private static String path(File file) { return file == null ? null : file.getPath(); }
 
     private static String userMessage(Exception e) {
-        return e instanceof IOException && e.getMessage() != null ? e.getMessage() : "无法访问图片或原存储卷";
+        return e instanceof IOException && e.getMessage() != null ? e.getMessage() : "无法访问媒体或原存储卷";
     }
 }

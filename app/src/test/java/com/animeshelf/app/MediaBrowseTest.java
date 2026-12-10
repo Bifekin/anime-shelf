@@ -89,7 +89,7 @@ public class MediaBrowseTest {
     @Test public void compactMenuOffersVisibilityAndWorkingViewSubmenu(){
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=host.get();Button anchor=new Button(a);a.setContentView(anchor);int[] calls={0,0};PopupMenu menu=MediaBrowseUi.menu(a,anchor,new LibraryQuery(),()->calls[0]++,()->calls[1]++);
-            assertEquals(4,menu.getMenu().size());assertNull(menu.getMenu().findItem(6));String[] labels={"更改视图","切换文件名可见","设置自定义排序","显示已隐藏图片"};for(int i=0;i<labels.length;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertFalse(menu.getMenu().getItem(0).hasSubMenu());
+            assertEquals(4,menu.getMenu().size());assertNull(menu.getMenu().findItem(6));String[] labels={"更改视图","切换文件名可见","设置自定义排序","显示已隐藏媒体"};for(int i=0;i<labels.length;i++)assertEquals(labels[i],menu.getMenu().getItem(i).getTitle());assertFalse(menu.getMenu().getItem(0).hasSubMenu());
             menu.getMenu().performIdentifierAction(0,0);PopupWindow views=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();ActivitySmokeTest.text(views.getContentView(),"网格视图").performClick();PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();ActivitySmokeTest.text(columns.getContentView(),"2 列").performClick();assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));menu.getMenu().performIdentifierAction(1,0);assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));menu.getMenu().performIdentifierAction(2,0);assertNull(menu.getMenu().findItem(3));assertArrayEquals(new int[]{2,1},calls);menu.dismiss();
         }
     }

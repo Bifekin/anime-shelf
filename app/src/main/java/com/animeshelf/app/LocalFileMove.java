@@ -1,5 +1,7 @@
 package com.animeshelf.app;
 
+import android.system.ErrnoException;
+import android.system.Os;
 import android.system.OsConstants;
 
 import java.io.File;
@@ -36,6 +38,22 @@ public final class LocalFileMove {
     public static Outcome moveOutcome(File source, File target) throws IOException {
         if (!AVAILABLE) return Outcome.UNSUPPORTED_NO_REPLACE;
         return outcome(renameNoReplace(path(source), path(target)), target);
+    }
+
+    /** The caller holds the app file lock. POSIX rename can replace a file created by another process after the check. */
+    public static Outcome moveWhenVacant(File source, File target) throws IOException {
+        try {
+            Os.lstat(target.getPath());
+            throw new FileOperations.TargetConflict("目标已有同名文件，未覆盖：" + target.getName());
+        } catch (ErrnoException missing) {
+            if (missing.errno != OsConstants.ENOENT) throw new IOException("无法核对目标路径", missing);
+        }
+        try {
+            Os.rename(source.getPath(), target.getPath());
+            return Outcome.MOVED;
+        } catch (ErrnoException error) {
+            return outcome(error.errno, target);
+        }
     }
 
     static Outcome outcome(int error, File target) throws IOException {

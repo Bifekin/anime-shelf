@@ -353,7 +353,7 @@ final class TrashPurger {
         if(removed==null||removed.isEmpty())return;
         Set<String> uris=new HashSet<>();Set<Long> ids=new LinkedHashSet<>();
         for(Removed item:removed){
-            String[] remaining=item.hidden?item.bucket.list((dir,name)->name.equals(item.id+".asimg")||name.equals(item.id+".asxmp")):item.bucket.list();
+            String[] remaining=item.hidden?item.bucket.list((dir,name)->name.equals(item.id+".asimg")||name.equals(item.id+".asvid")||name.equals(item.id+".asxmp")):item.bucket.list();
             if(remaining==null||remaining.length!=0)throw new IOException("回收站目录仍有文件或不可读取，未移除图片记录");
             uris.addAll(item.uris);ids.add(item.id);
         }

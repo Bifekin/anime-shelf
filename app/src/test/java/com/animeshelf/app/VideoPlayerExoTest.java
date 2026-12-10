@@ -89,6 +89,31 @@ public class VideoPlayerExoTest {
         }
     }
 
+    @Test public void hiddenVideoOpensItsAsvidUriAndReleasesItBeforeMoving() throws Exception {
+        Models.MediaItem item = fixture.db.getMedia(fixture.first);
+        item.uri = "file:///Pictures/.AnimeShelfHidden/12/12.asvid";
+        item.video = true;
+        item.hidden = true;
+        item.mime = "video/mp4";
+        item.name = "movie.mp4";
+        long id = fixture.db.upsertMedia(item);
+
+        List<FakeMedia3Player> fakes = new ArrayList<>();
+        try (AutoCloseable ignored = FakeMedia3Player.install(fakes);
+             ActivityController<ViewerActivity> host = Robolectric.buildActivity(
+                     ViewerActivity.class,
+                     new Intent(fixture.c, ViewerActivity.class).putExtra("ids", new long[]{id})).setup()) {
+            VideoPlayer player = ReflectionHelpers.getField(host.get(), "videoPlayer");
+            FakeMedia3Player fake = FakeMedia3Player.last(fakes);
+            assertEquals(item.uri, fake.mediaItem.localConfiguration.uri.toString());
+            player.stopAndReleaseCurrent();
+            assertTrue(fake.released);
+            assertNull(fake.mediaItem);
+            player.onResume();
+            assertEquals(1, fakes.size());
+        }
+    }
+
     @Test public void loopToggleSwitchesMedia3RepeatModeAndPersists() throws Exception {
         Models.MediaItem item = fixture.db.getMedia(fixture.first);
         item.uri = "content://test/loop.mp4";
