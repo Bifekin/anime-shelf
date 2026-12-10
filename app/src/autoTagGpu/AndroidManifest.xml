@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application>
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
@@ -11,7 +12,19 @@
         <service android:name=".AutoTagScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".AssistScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".accel.AcceleratorService" android:exported="false" android:process=":accelerator" />
-        <activity android:name=".imagesearch.ImageSearchActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
+        <activity android:name=".imagesearch.ImageSearchActivity" android:exported="false" android:launchMode="singleTop" android:enabled="${imageSearchEnabled}" />
+        <activity-alias
+            android:name=".imagesearch.ImageSearchShareAlias"
+            android:targetActivity=".imagesearch.ImageSearchActivity"
+            android:label="@string/nav_dest_image_search"
+            android:exported="true"
+            android:enabled="${imageSearchEnabled}">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
         <activity android:name=".imagesearch.ImageSearchPickerActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
         <activity android:name=".imagesearch.SimilarImagesActivity" android:exported="false" android:enabled="${imageSearchEnabled}" />
         <service android:name=".imagesearch.ImageSearchService" android:exported="false" android:enabled="${imageSearchEnabled}" android:foregroundServiceType="dataSync" />

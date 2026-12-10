@@ -8,8 +8,12 @@ import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.VectorSimd;
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -53,11 +57,15 @@ public final class ImageSearchVectorCache {
     private static final int DELTA_MAGIC = 0x444C5441; // "DLTA"
     private static final byte DELTA_OP_UPSERT = 1;
     private static final byte DELTA_OP_DELETE = 2;
+    private static final byte DELTA_OP_NOOP = 3;
 
     private static final String FILE_PREFIX = "image-search-vectors";
     private static final String FILE_SUFFIX = ".bin";
     private static final String DELTA_SUFFIX = ".delta";
     private static final String IVF_FILE_NAME = FILE_PREFIX + ".ivf";
+    private static final String META_FILE_NAME = FILE_PREFIX + ".meta";
+    private static final int META_MAGIC = 0x41534D31; // "ASM1"
+    private static final int META_FORMAT_VERSION = 1;
     private static final Object IVF_IO_LOCK = new Object();
     private static volatile int ivfThresholdOverride = -1;
 
@@ -432,6 +440,7 @@ public final class ImageSearchVectorCache {
 
     private static final AtomicLong version = new AtomicLong(1L);
     private static final AtomicLong fileGen = new AtomicLong(System.nanoTime());
+    private static final AtomicLong rebuildCount = new AtomicLong(0L);
     private static final AtomicBoolean compactScheduled = new AtomicBoolean(false);
     private static volatile long builtVersion = 0L;
     private static long builtEpoch = Long.MIN_VALUE;
@@ -448,6 +457,10 @@ public final class ImageSearchVectorCache {
     private static boolean deltaArraysDirty = false;
     private static final Object SYNC_LOCK = new Object();
 
+    private record MetaInfo(String mainFileName, String deltaFileName, String dbId,
+                            long baseRev, long currentRev, long epoch, int mainCount, long mainFileSize) {}
+    private record DeltaReplay(LinkedHashMap<Long, DeltaRecord> overlay, int opsCount, long finalRev) {}
+
     public static void markDirty() {
         version.incrementAndGet();
     }
@@ -458,6 +471,14 @@ public final class ImageSearchVectorCache {
 
     public static File ivfFile(Context context) {
         return new File(context.getNoBackupFilesDir(), IVF_FILE_NAME);
+    }
+
+    public static File metaFile(Context context) {
+        return new File(context.getNoBackupFilesDir(), META_FILE_NAME);
+    }
+
+    public static long rebuildCountForTest() {
+        return rebuildCount.get();
     }
 
     static int effectiveIvfThreshold() {
@@ -542,7 +563,7 @@ public final class ImageSearchVectorCache {
                 return false;
             }
             DeltaRecord rec = buildDeltaRecord(mediaId, features);
-            if (!appendDeltaRecordToDisk(activeDeltaFile, rec)) {
+            if (!appendDeltaRecordToDisk(activeDeltaFile, rec, revAfter)) {
                 markDirty();
                 return false;
             }
@@ -550,27 +571,111 @@ public final class ImageSearchVectorCache {
             deltaOpsCount++;
             deltaArraysDirty = true;
             builtRev = revAfter;
-            if (deltaOpsCount >= COMPACT_THRESHOLD && compactScheduled.compareAndSet(false, true)) {
-                final long scheduledVersion = version.get();
-                final String scheduledDbId = builtDbId;
-                Context appCtx = context.getApplicationContext();
-                COMPACT_POOL.execute(() -> {
-                    try {
-                        synchronized (SYNC_LOCK) {
-                            if (version.get() != scheduledVersion || cachedBuffer == null
-                                    || scheduledDbId == null || !scheduledDbId.equals(builtDbId)) {
-                                return;
-                            }
-                        }
-                        ImageSearchIndex idx = new ImageSearchIndex(com.animeshelf.app.AppDatabase.get(appCtx));
-                        compactNow(appCtx, idx);
-                    } catch (Throwable ignored) {
-                    } finally {
-                        compactScheduled.set(false);
-                    }
-                });
-            }
+            maybeScheduleCompactionLocked(context);
             return true;
+        }
+    }
+
+    /**
+     * Appends a batch of newly saved image features to the incremental Delta Log in a single
+     * synchronized disk write, avoiding full cache invalidation during incremental indexing.
+     * Falls back to marking dirty when delta volume exceeds {@code COMPACT_THRESHOLD * 2}.
+     */
+    public static boolean onBatchSaved(Context context, List<ImageSearchIndex.BatchSaveEntry> committedEntries,
+                                       String dbId, long revBefore, long revAfter) {
+        if (context == null || dbId == null || committedEntries == null || committedEntries.isEmpty()
+                || revBefore < 0L || revAfter < 0L) {
+            markDirty();
+            return false;
+        }
+        File dir = context.getNoBackupFilesDir();
+        String dirPath = dir.getAbsolutePath();
+        long currentEpoch = FileJobs.epoch(context);
+        synchronized (SYNC_LOCK) {
+            if (cachedBuffer == null
+                    || builtVersion != version.get()
+                    || builtEpoch != currentEpoch
+                    || !dbId.equals(builtDbId)
+                    || builtRev != revBefore
+                    || builtPath == null
+                    || !builtPath.startsWith(dirPath)
+                    || activeDeltaFile == null) {
+                markDirty();
+                return false;
+            }
+            int batchSize = committedEntries.size();
+            if (batchSize > COMPACT_THRESHOLD * 2 || deltaOpsCount + batchSize > COMPACT_THRESHOLD * 2) {
+                markDirty();
+                return false;
+            }
+            List<DeltaRecord> recs = new ArrayList<>(batchSize);
+            for (ImageSearchIndex.BatchSaveEntry entry : committedEntries) {
+                if (entry == null || entry.item() == null) continue;
+                recs.add(buildDeltaRecord(entry.item().id, entry.features()));
+            }
+            if (recs.isEmpty()) return true;
+            if (!appendDeltaRecordsToDisk(activeDeltaFile, recs, revAfter)) {
+                markDirty();
+                return false;
+            }
+            for (DeltaRecord rec : recs) {
+                deltaOverlay.put(rec.id, rec);
+            }
+            deltaOpsCount += recs.size();
+            deltaArraysDirty = true;
+            builtRev = revAfter;
+            maybeScheduleCompactionLocked(context);
+            return true;
+        }
+    }
+
+    /**
+     * Advances the cached revision without invalidating the mmap cache when only non-vector
+     * metadata (URI, mtime, dimensions) changed for an already-indexed media item.
+     */
+    public static boolean onMetadataRevAdvanced(String dbId, long revBefore, long revAfter) {
+        if (dbId == null || revBefore < 0L || revAfter < 0L) {
+            markDirty();
+            return false;
+        }
+        synchronized (SYNC_LOCK) {
+            if (cachedBuffer != null
+                    && builtVersion == version.get()
+                    && dbId.equals(builtDbId)
+                    && activeDeltaFile != null
+                    && builtRev == revBefore
+                    && revAfter >= builtRev) {
+                if (revAfter == builtRev) return true;
+                if (appendDeltaNoopToDisk(activeDeltaFile, revAfter)) {
+                    builtRev = revAfter;
+                    return true;
+                }
+            }
+            if (revAfter != revBefore) markDirty();
+            return false;
+        }
+    }
+
+    private static void maybeScheduleCompactionLocked(Context context) {
+        if (deltaOpsCount >= COMPACT_THRESHOLD && compactScheduled.compareAndSet(false, true)) {
+            final long scheduledVersion = version.get();
+            final String scheduledDbId = builtDbId;
+            Context appCtx = context.getApplicationContext();
+            COMPACT_POOL.execute(() -> {
+                try {
+                    synchronized (SYNC_LOCK) {
+                        if (version.get() != scheduledVersion || cachedBuffer == null
+                                || scheduledDbId == null || !scheduledDbId.equals(builtDbId)) {
+                            return;
+                        }
+                    }
+                    ImageSearchIndex idx = new ImageSearchIndex(com.animeshelf.app.AppDatabase.get(appCtx));
+                    compactNow(appCtx, idx);
+                } catch (Throwable ignored) {
+                } finally {
+                    compactScheduled.set(false);
+                }
+            });
         }
     }
 
@@ -618,9 +723,11 @@ public final class ImageSearchVectorCache {
                 return false;
             }
             int mainCount = mapped.getInt(4);
+            long mainFileSize = target.length();
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
+            writeMeta(dir, target.getName(), deltaFile.getName(), dbId, revBefore, revBefore, epoch, mainCount, mainFileSize);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
-            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, target.length(), mapped.getLong(16), false, () -> false);
+            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, mainFileSize, mapped.getLong(16), false, () -> false);
             builtVersion = targetVersion;
             builtEpoch = epoch;
             builtDbId = dbId;
@@ -646,11 +753,11 @@ public final class ImageSearchVectorCache {
     public static CacheSnapshot openSnapshot(Context context, ImageSearchIndex index, BooleanSupplier stop) {
         File dir = context.getNoBackupFilesDir();
         String dirPath = dir.getAbsolutePath();
-        long expectedEpoch = FileJobs.epoch(context);
-        String expectedDbId = index.databaseId();
-        long expectedRev = index.revisionNumber();
-        if (expectedDbId == null || expectedRev < 0L) return null;
         synchronized (SYNC_LOCK) {
+            long expectedEpoch = FileJobs.epoch(context);
+            String expectedDbId = index.databaseId();
+            long expectedRev = index.revisionNumber();
+            if (expectedDbId == null || expectedRev < 0L) return null;
             long targetVersion = version.get();
             boolean cacheHit = cachedBuffer != null
                     && builtVersion == targetVersion
@@ -665,6 +772,7 @@ public final class ImageSearchVectorCache {
                     return snapshotFromLockedState();
                 }
             }
+            boolean wasUnloaded = cachedBuffer == null;
             cachedBuffer = null;
             cachedIvf = null;
             builtDbId = null;
@@ -674,6 +782,22 @@ public final class ImageSearchVectorCache {
             cachedDeltaUpserts = new DeltaRecord[0];
             cachedSkipMainIds = new long[0];
             deltaArraysDirty = false;
+
+            if (wasUnloaded && tryRestoreFromDiskLocked(dir, expectedEpoch, expectedDbId, expectedRev, targetVersion, stop)) {
+                if (version.get() == targetVersion && expectedEpoch == FileJobs.epoch(context)
+                        && expectedDbId.equals(index.databaseId()) && expectedRev==index.revisionNumber()) {
+                    return snapshotFromLockedState();
+                }
+                cachedBuffer = null;
+                cachedIvf = null;
+                builtDbId = null;
+                builtRev = Long.MIN_VALUE;
+                deltaOverlay.clear();
+                deltaOpsCount = 0;
+                cachedDeltaUpserts = new DeltaRecord[0];
+                cachedSkipMainIds = new long[0];
+                deltaArraysDirty = false;
+            }
 
             long buildStartVersion = version.get();
             long buildEpoch = FileJobs.epoch(context);
@@ -700,9 +824,11 @@ public final class ImageSearchVectorCache {
                 return null;
             }
             int mainCount = mapped.getInt(4);
+            long mainFileSize = target.length();
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
+            writeMeta(dir, target.getName(), deltaFile.getName(), buildDbId, buildRev, buildRev, buildEpoch, mainCount, mainFileSize);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
-            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, target.length(), mapped.getLong(16), true, stop);
+            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, mainFileSize, mapped.getLong(16), true, stop);
             builtVersion = buildStartVersion;
             builtEpoch = buildEpoch;
             builtDbId = buildDbId;
@@ -712,6 +838,186 @@ public final class ImageSearchVectorCache {
             cachedBuffer = mapped;
             cachedIvf = ivf;
             return snapshotFromLockedState();
+        }
+    }
+
+    /**
+     * Cold-start fast path: validates persisted metadata sidecar + main ASV3 file + replays any
+     * committed Delta Log records (auto-truncating partial tail writes) so first search hits mmap
+     * directly in < 20ms without rebuilding from SQLite.
+     */
+    private static boolean tryRestoreFromDiskLocked(File dir, long expectedEpoch, String expectedDbId,
+                                                    long expectedRev, long targetVersion, BooleanSupplier stop) {
+        if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return false;
+        MetaInfo meta = readMeta(dir);
+        if (meta == null) return false;
+        if (meta.epoch != expectedEpoch || !expectedDbId.equals(meta.dbId)) return false;
+        if (meta.baseRev > expectedRev) return false;
+        File mainFile = new File(dir, meta.mainFileName);
+        if (!mainFile.isFile() || mainFile.length() != meta.mainFileSize) return false;
+        MappedByteBuffer mapped = mapIfValid(mainFile, expectedEpoch);
+        if (mapped == null || mapped.getInt(4) != meta.mainCount) return false;
+        File deltaFile = new File(dir, meta.deltaFileName);
+        DeltaReplay replay = replayDeltaFile(deltaFile, meta.baseRev);
+        if (replay == null || replay.finalRev != expectedRev) return false;
+        IvfIndex ivf = loadOrBuildIvf(dir, mapped, meta.mainCount, meta.mainFileSize, mapped.getLong(16), true, stop);
+        if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return false;
+        builtVersion = targetVersion;
+        builtEpoch = expectedEpoch;
+        builtDbId = expectedDbId;
+        builtRev = expectedRev;
+        builtPath = mainFile.getAbsolutePath();
+        activeDeltaFile = deltaFile;
+        cachedBuffer = mapped;
+        cachedIvf = ivf;
+        deltaOverlay.clear();
+        deltaOverlay.putAll(replay.overlay);
+        deltaOpsCount = replay.opsCount;
+        cachedDeltaUpserts = new DeltaRecord[0];
+        cachedSkipMainIds = new long[0];
+        deltaArraysDirty = !deltaOverlay.isEmpty();
+        return true;
+    }
+
+    private static void writeMeta(File dir, String mainFileName, String deltaFileName, String dbId,
+                                  long baseRev, long currentRev, long epoch, int mainCount, long mainFileSize) {
+        if (dir == null || mainFileName == null || deltaFileName == null || dbId == null) return;
+        File target = new File(dir, META_FILE_NAME);
+        File tmp = new File(dir, META_FILE_NAME + ".tmp");
+        try {
+            dir.mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(tmp);
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fos))) {
+                out.writeInt(META_MAGIC);
+                out.writeInt(META_FORMAT_VERSION);
+                out.writeUTF(mainFileName);
+                out.writeUTF(deltaFileName);
+                out.writeUTF(dbId);
+                out.writeLong(baseRev);
+                out.writeLong(currentRev);
+                out.writeLong(epoch);
+                out.writeInt(mainCount);
+                out.writeLong(mainFileSize);
+                out.flush();
+                fos.getFD().sync();
+            }
+            java.nio.file.Files.move(tmp.toPath(),target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception ignored) {
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    private static MetaInfo readMeta(File dir) {
+        File file = new File(dir, META_FILE_NAME);
+        if (!file.isFile() || file.length() < 32L || file.length() > 4096L) return null;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+            if (in.readInt() != META_MAGIC) return null;
+            if (in.readInt() != META_FORMAT_VERSION) return null;
+            String mainFileName = in.readUTF();
+            String deltaFileName = in.readUTF();
+            String dbId = in.readUTF();
+            long baseRev = in.readLong();
+            long currentRev = in.readLong();
+            long epoch = in.readLong();
+            int mainCount = in.readInt();
+            long mainFileSize = in.readLong();
+            if (in.read() != -1) return null;
+            if (mainFileName.isEmpty() || mainFileName.indexOf('/') >= 0 || mainFileName.indexOf('\\') >= 0
+                    || deltaFileName.isEmpty() || deltaFileName.indexOf('/') >= 0 || deltaFileName.indexOf('\\') >= 0
+                    || dbId.isEmpty() || baseRev < 0L || currentRev < baseRev
+                    || mainCount < 0 || mainFileSize < HEADER_BYTES) {
+                return null;
+            }
+            return new MetaInfo(mainFileName, deltaFileName, dbId, baseRev, currentRev, epoch, mainCount, mainFileSize);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static DeltaReplay replayDeltaFile(File deltaFile, long baseRev) {
+        LinkedHashMap<Long, DeltaRecord> overlay = new LinkedHashMap<>();
+        if (deltaFile == null || !deltaFile.isFile() || deltaFile.length() == 0L) {
+            return new DeltaReplay(overlay, 0, baseRev);
+        }
+        long fileLen = deltaFile.length();
+        if (fileLen > 128L * 1024L * 1024L) return null;
+        int opsCount = 0;
+        long validRev = baseRev;
+        long lastCommittedOffset = 0L;
+        List<DeltaRecord> pendingBatch = new ArrayList<>();
+        try (RandomAccessFile raf = new RandomAccessFile(deltaFile, "rw")) {
+            byte[] data = new byte[(int) fileLen];
+            raf.readFully(data);
+            ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+            while (bb.hasRemaining()) {
+                byte op = bb.get();
+                if (op == DELTA_OP_NOOP) {
+                    if (bb.remaining() < 12) break;
+                    long recRev = bb.getLong();
+                    int magic = bb.getInt();
+                    if (magic != DELTA_MAGIC || recRev < validRev || !pendingBatch.isEmpty()) break;
+                    validRev = recRev;
+                    lastCommittedOffset = bb.position();
+                    continue;
+                }
+                if (op == DELTA_OP_DELETE) {
+                    if (bb.remaining() < 8 + 8 + 4) break;
+                    long id = bb.getLong();
+                    long recRev = bb.getLong();
+                    int magic = bb.getInt();
+                    if (magic != DELTA_MAGIC) break;
+                    pendingBatch.add(new DeltaRecord(id, true, 0L, 0L, 0f, 0f, null, null, null));
+                    if (recRev >= 0L) {
+                        if (recRev < validRev) break;
+                        for (DeltaRecord r : pendingBatch) overlay.put(r.id, r);
+                        opsCount += pendingBatch.size();
+                        pendingBatch.clear();
+                        validRev = recRev;
+                        lastCommittedOffset = bb.position();
+                    }
+                    continue;
+                }
+                if (op == DELTA_OP_UPSERT) {
+                    if (bb.remaining() < RECORD_PREFIX_BYTES + 12) break;
+                    long id = bb.getLong();
+                    long digestHi = bb.getLong();
+                    long digestLo = bb.getLong();
+                    int summaryLen = bb.getInt();
+                    if (summaryLen < MIN_SUMMARY_BYTES || summaryLen > MAX_SUMMARY_BYTES
+                            || ((summaryLen - MIN_SUMMARY_BYTES) & 7) != 0) break;
+                    float dinoInv = bb.getFloat();
+                    float sscdInv = bb.getFloat();
+                    if (bb.remaining() < DINO_BYTES + SSCD_BYTES + summaryLen + 12) break;
+                    byte[] dino = new byte[DINO_BYTES];
+                    byte[] sscd = new byte[SSCD_BYTES];
+                    byte[] summary = new byte[summaryLen];
+                    bb.get(dino, 0, DINO_BYTES);
+                    bb.get(sscd, 0, SSCD_BYTES);
+                    bb.get(summary, 0, summaryLen);
+                    long recRev = bb.getLong();
+                    int magic = bb.getInt();
+                    if (magic != DELTA_MAGIC) break;
+                    pendingBatch.add(new DeltaRecord(id, false, digestHi, digestLo, dinoInv, sscdInv, dino, sscd, summary));
+                    if (recRev >= 0L) {
+                        if (recRev < validRev) break;
+                        for (DeltaRecord r : pendingBatch) overlay.put(r.id, r);
+                        opsCount += pendingBatch.size();
+                        pendingBatch.clear();
+                        validRev = recRev;
+                        lastCommittedOffset = bb.position();
+                    }
+                    continue;
+                }
+                break;
+            }
+            if (lastCommittedOffset < fileLen) {
+                raf.setLength(lastCommittedOffset);
+            }
+            return new DeltaReplay(overlay, opsCount, validRev);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -765,26 +1071,71 @@ public final class ImageSearchVectorCache {
                 summary.clone());
     }
 
-    private static boolean appendDeltaRecordToDisk(File deltaFile, DeltaRecord rec) {
+    private static int deltaRecordEncodedLength(DeltaRecord rec) {
+        return rec.deleted
+                ? (1 + 8 + 8 + 4)
+                : (1 + RECORD_PREFIX_BYTES + rec.summary.length + 8 + 4);
+    }
+
+    private static void encodeDeltaRecord(ByteBuffer bb, DeltaRecord rec, long revAfter) {
+        bb.put(rec.deleted ? DELTA_OP_DELETE : DELTA_OP_UPSERT);
+        bb.putLong(rec.id);
+        if (!rec.deleted) {
+            bb.putLong(rec.digestHi);
+            bb.putLong(rec.digestLo);
+            bb.putInt(rec.summary.length);
+            bb.putFloat(rec.dinoInvNorm);
+            bb.putFloat(rec.sscdInvNorm);
+            bb.put(rec.dino, 0, DINO_BYTES);
+            bb.put(rec.sscd, 0, SSCD_BYTES);
+            bb.put(rec.summary);
+        }
+        bb.putLong(revAfter);
+        bb.putInt(DELTA_MAGIC);
+    }
+
+    private static boolean appendDeltaRecordToDisk(File deltaFile, DeltaRecord rec, long revAfter) {
         try {
             File parent = deltaFile.getParentFile();
             if (parent != null) parent.mkdirs();
-            int len = rec.deleted
-                    ? (1 + 8 + 4)
-                    : (1 + RECORD_PREFIX_BYTES + rec.summary.length + 4);
-            ByteBuffer bb = ByteBuffer.allocate(len).order(ByteOrder.LITTLE_ENDIAN);
-            bb.put(rec.deleted ? DELTA_OP_DELETE : DELTA_OP_UPSERT);
-            bb.putLong(rec.id);
-            if (!rec.deleted) {
-                bb.putLong(rec.digestHi);
-                bb.putLong(rec.digestLo);
-                bb.putInt(rec.summary.length);
-                bb.putFloat(rec.dinoInvNorm);
-                bb.putFloat(rec.sscdInvNorm);
-                bb.put(rec.dino, 0, DINO_BYTES);
-                bb.put(rec.sscd, 0, SSCD_BYTES);
-                bb.put(rec.summary);
+            ByteBuffer bb = ByteBuffer.allocate(deltaRecordEncodedLength(rec)).order(ByteOrder.LITTLE_ENDIAN);
+            encodeDeltaRecord(bb, rec, revAfter);
+            try (FileOutputStream fos = new FileOutputStream(deltaFile, true)) {
+                fos.write(bb.array());
             }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean appendDeltaRecordsToDisk(File deltaFile, List<DeltaRecord> recs, long revAfter) {
+        try {
+            File parent = deltaFile.getParentFile();
+            if (parent != null) parent.mkdirs();
+            int totalLen = 0;
+            for (DeltaRecord rec : recs) totalLen += deltaRecordEncodedLength(rec);
+            ByteBuffer bb = ByteBuffer.allocate(totalLen).order(ByteOrder.LITTLE_ENDIAN);
+            int lastIdx = recs.size() - 1;
+            for (int i = 0; i <= lastIdx; i++) {
+                encodeDeltaRecord(bb, recs.get(i), i == lastIdx ? revAfter : -1L);
+            }
+            try (FileOutputStream fos = new FileOutputStream(deltaFile, true)) {
+                fos.write(bb.array());
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean appendDeltaNoopToDisk(File deltaFile, long revAfter) {
+        try {
+            File parent = deltaFile.getParentFile();
+            if (parent != null) parent.mkdirs();
+            ByteBuffer bb = ByteBuffer.allocate(1 + 8 + 4).order(ByteOrder.LITTLE_ENDIAN);
+            bb.put(DELTA_OP_NOOP);
+            bb.putLong(revAfter);
             bb.putInt(DELTA_MAGIC);
             try (FileOutputStream fos = new FileOutputStream(deltaFile, true)) {
                 fos.write(bb.array());
@@ -799,10 +1150,12 @@ public final class ImageSearchVectorCache {
         File[] files = dir.listFiles();
         if (files == null) return;
         String keepIvfTmp = IVF_FILE_NAME + ".tmp";
+        String keepMetaTmp = META_FILE_NAME + ".tmp";
         for (File f : files) {
             String name = f.getName();
             if (name.startsWith(FILE_PREFIX) && !name.equals(keepMain) && !name.equals(keepDelta)
-                    && !name.equals(IVF_FILE_NAME) && !name.equals(keepIvfTmp)) {
+                    && !name.equals(IVF_FILE_NAME) && !name.equals(keepIvfTmp)
+                    && !name.equals(META_FILE_NAME) && !name.equals(keepMetaTmp)) {
                 f.delete();
             }
         }
@@ -835,6 +1188,7 @@ public final class ImageSearchVectorCache {
 
     private static boolean rebuild(ImageSearchIndex index, File target, BooleanSupplier stop,
                                    long buildStartVersion, long epoch) {
+        rebuildCount.incrementAndGet();
         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
         try {
             File parent = target.getParentFile();

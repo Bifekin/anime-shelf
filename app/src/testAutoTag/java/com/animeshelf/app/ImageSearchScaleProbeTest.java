@@ -57,6 +57,15 @@ public class ImageSearchScaleProbeTest {
             System.out.println("search crop="+crop+" p50_ms="+((ms[4]+ms[5])/2)+" p95_ms="+ms[9]
                     +" timings_ms="+Arrays.toString(ms));
         }
+        String builtPath=ImageSearchVectorCache.currentBuiltPathForTest();
+        ImageSearchVectorCache.awaitIvfPersistForTest();
+        ImageSearchVectorCache.resetInMemoryForTest();
+        long restoredAt=System.nanoTime();
+        var restored=ImageSearchVectorCache.openSnapshot(context,engine.index,()->false);
+        long restoredMs=(System.nanoTime()-restoredAt)/1_000_000;
+        assertTrue(restored!=null&&restored.mainCount==100000);
+        assertEquals(builtPath,ImageSearchVectorCache.currentBuiltPathForTest());
+        System.out.println("cold_mmap_restore_ms="+restoredMs);
         System.out.println("summary="+summary.length+" local="+local.length+" dino="+dino.length+" sscd="+sscd.length);
         System.out.println("database_bytes="+context.getDatabasePath("anime_shelf.db").length()
                 +" wal_bytes="+context.getDatabasePath("anime_shelf.db-wal").length());

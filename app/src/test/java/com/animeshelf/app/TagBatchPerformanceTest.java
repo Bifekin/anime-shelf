@@ -298,12 +298,15 @@ public class TagBatchPerformanceTest {
     }
 
     @Test
-    public void schemaV25InstallsGuardedTriggers() {
+    public void currentSchemaInstallsGuardedTriggers() {
         SQLiteDatabase sql = fixture.db.getWritableDatabase();
         AutoTagStore.install(sql);
         AssistRecommendationCache.install(sql);
 
-        assertEquals(25, AppDatabase.DB_VERSION);
+        assertEquals(AppDatabase.DB_VERSION, sql.getVersion());
+        try (Cursor revision=sql.rawQuery("SELECT media_stamp_rev FROM assist_rank_revision WHERE id=1",null)) {
+            assertTrue(revision.moveToFirst());
+        }
         String dirtyTagNameSql = scalarString(sql,
                 "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='dirty_tag_name'");
         assertNotNull(dirtyTagNameSql);

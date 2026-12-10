@@ -10,6 +10,7 @@ import android.net.Uri;
 import com.animeshelf.app.VisualFingerprint;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 public final class ImageSearchPixels {
     public static final class Animated extends IOException {
@@ -20,6 +21,14 @@ public final class ImageSearchPixels {
         ImageDecoder.Source source = "file".equals(uri.getScheme())
                 ? ImageDecoder.createSource(new File(uri.getPath()))
                 : ImageDecoder.createSource(context.getContentResolver(), uri);
+        return decodeSource(source, edge, region);
+    }
+
+    public static Bitmap decode(byte[] data, int edge, RectF region) throws IOException {
+        return decodeSource(ImageDecoder.createSource(ByteBuffer.wrap(data)), edge, region);
+    }
+
+    private static Bitmap decodeSource(ImageDecoder.Source source, int edge, RectF region) throws IOException {
         // ImageDecoder applies EXIF orientation before reporting the source dimensions.
         try {
             return ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {

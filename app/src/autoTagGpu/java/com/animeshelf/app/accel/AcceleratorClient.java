@@ -41,9 +41,14 @@ final class AcceleratorClient implements AutoCloseable {
         }catch(Exception|LinkageError error){close();throw error;}
     }
     byte[] infer(Uri uri,BooleanSupplier stopped)throws Exception{
+        return inferResult(uri,stopped).scores();
+    }
+    com.animeshelf.app.TagInference.Result inferResult(Uri uri,BooleanSupplier stopped)throws Exception{
         Bundle args=new Bundle();args.putString("uri",uri.toString());
-        byte[] scores=request(AcceleratorService.INFER,args,45_000,stopped).getByteArray("scores");
-        if(scores==null)throw new IOException("加速模型未返回识别结果");return scores;
+        Bundle reply=request(AcceleratorService.INFER,args,45_000,stopped);
+        byte[] scores=reply.getByteArray("scores");
+        if(scores==null)throw new IOException("加速模型未返回识别结果");
+        return new com.animeshelf.app.TagInference.Result(scores,reply.getByteArray("candidate"));
     }
     private Bundle request(int what,Bundle data,long timeout,BooleanSupplier stopped)throws Exception{
         check(stopped);Messenger target=remote;if(target==null)throw new IOException("加速进程已退出");

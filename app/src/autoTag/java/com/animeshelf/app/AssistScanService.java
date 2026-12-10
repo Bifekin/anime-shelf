@@ -62,19 +62,44 @@ public final class AssistScanService extends Service {
     private void report(String text){
         TaskFeedback.post(this,null,NOTICE,notice(text,true));
     }
+    private static final int BATCH_COMMIT=12;
+    private static final int INLINE_HASH_DECODE_MAX_BYTES=20*1024*1024;
+    private static final long RACY_MTIME_WINDOW_MS=2_000L;
+
+    private static final class PreparedAssist {
+        final Models.MediaItem item;
+        final Uri uri;
+        final String digest;
+        final AssistStore.DigestCache cached;
+        final int[] colors;
+        final Exception error;
+        final boolean poison;
+
+        PreparedAssist(Models.MediaItem item,Uri uri,String digest,AssistStore.DigestCache cached,int[] colors,Exception error,boolean poison){
+            this.item=item;this.uri=uri;this.digest=digest;this.cached=cached;this.colors=colors;this.error=error;this.poison=poison;
+        }
+        static final PreparedAssist POISON=new PreparedAssist(null,null,null,null,null,null,true);
+    }
+
     private void scan(String token,String spec,Uri uri,boolean mirror){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String state="PAUSED",message="已暂停；已识别的图片会保留";
         boolean[] newScores={false};
         ModelTasks tasks=new ModelTasks(store.library);
-        long[] checked={-1000};boolean[] invalid={false};
+        java.util.concurrent.atomic.AtomicLong checked=new java.util.concurrent.atomic.AtomicLong(-500L);
+        java.util.concurrent.atomic.AtomicBoolean invalid=new java.util.concurrent.atomic.AtomicBoolean();
         BooleanSupplier stopped=()->{
             if(pausing||Thread.currentThread().isInterrupted())return true;
             long now=SystemClock.elapsedRealtime();
-            if(now-checked[0]>=500){AutoTagStore.Scan s=store.attempt(token);invalid[0]=s==null||!"RUNNING".equals(s.state);checked[0]=now;}
-            return invalid[0];
+            long previous=checked.get();
+            if(now-previous>=500&&checked.compareAndSet(previous,now)){
+                AutoTagStore.Scan task=store.attempt(token);
+                if(task==null||!"RUNNING".equals(task.state))invalid.set(true);
+            }
+            return invalid.get();
         };
+        ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"AssistScan");
         try{
             store.start(token,spec);AutoTagScanService.changed(this,ModelTasks.ASSIST);
             String payload=AssistEngine.payload(spec);
@@ -83,13 +108,14 @@ public final class AssistScanService extends Service {
             if(!AssistModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
                 tasks.preparing(token,p);report((uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%");
             }})||stopped.getAsBoolean())return;
-            int[] result=process(store,spec,token,stopped,newScores);
+            int[] result=process(store,spec,token,stopped,newScores,wakeLock);
             if(!stopped.getAsBoolean()){
                 state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
             }
         }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
         catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，请释放内存或切换到 Haruka Base 448";}
         finally{
+            wakeLock.release();
             if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{
                 String summary=message,feedback=TaskFeedback.modelOutcome("识别",state);
@@ -104,7 +130,77 @@ public final class AssistScanService extends Service {
             }
         }
     }
-    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,boolean[] newScores)throws Exception{
+
+    private boolean canReuseStoredHash(Models.MediaItem item,Uri uri){
+        if(item==null||item.hash==null||item.hash.length()!=64||item.size<=0||item.dateModified<=0)return false;
+        for(int i=0;i<64;i++){
+            char c=item.hash.charAt(i);
+            if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+        }
+        try{
+            android.system.StructStat st;
+            if("file".equals(uri.getScheme())){
+                st=android.system.Os.stat(uri.getPath());
+            }else{
+                try(ParcelFileDescriptor pfd=getContentResolver().openFileDescriptor(uri,"r")){
+                    if(pfd==null)return false;
+                    st=android.system.Os.fstat(pfd.getFileDescriptor());
+                }
+            }
+            if(!android.system.OsConstants.S_ISREG(st.st_mode)||st.st_size!=item.size)return false;
+            long mtimeMs=st.st_mtim.tv_sec*1000L+st.st_mtim.tv_nsec/1_000_000L;
+            boolean mtimeMatches=(mtimeMs==item.dateModified)
+                    ||(item.dateModified%1000L==0L&&st.st_mtim.tv_sec*1000L==item.dateModified);
+            return mtimeMatches&&Math.abs(System.currentTimeMillis()-mtimeMs)>RACY_MTIME_WINDOW_MS;
+        }catch(Exception ignored){return false;}
+    }
+
+    private PreparedAssist prepareItem(AssistStore store,Models.MediaItem m,byte[] buffer,
+                                       AssistModel.PixaiScratch scratch,boolean prefetchPixels,BooleanSupplier stop){
+        try{
+            if(stop.getAsBoolean())return null;
+            Uri input=Uri.parse(m.uri);
+            String digest;
+            byte[] rawBytes=null;
+            if(canReuseStoredHash(m,input)){
+                digest=m.hash;
+            }else{
+                int maxInline=(prefetchPixels&&(m.size<=0||m.size<=INLINE_HASH_DECODE_MAX_BYTES))
+                        ?INLINE_HASH_DECODE_MAX_BYTES:0;
+                StorageAccess.HashedBytes hashed=StorageAccess.readAndHash(this,input,maxInline,stop,buffer);
+                if(hashed==null||stop.getAsBoolean())return null;
+                digest=hashed.digest();
+                rawBytes=hashed.bytes();
+            }
+            AssistStore.DigestCache hit=store.digestWithCandidate(digest);
+            if(hit!=null){
+                return new PreparedAssist(m,input,digest,hit,null,null,false);
+            }
+            int[] colors=null;
+            if(prefetchPixels&&!stop.getAsBoolean()){
+                colors=AssistModel.decodePixels(this,input,rawBytes,store.engine,scratch);
+            }
+            return new PreparedAssist(m,input,digest,null,colors,null,false);
+        }catch(Exception e){
+            return new PreparedAssist(m,Uri.parse(m.uri),null,null,null,e,false);
+        }
+    }
+
+    private int[] flushBatch(AssistStore store,List<AssistStore.CacheEntry> batch,String token,
+                             BooleanSupplier stop,boolean[] newScores){
+        if(batch.isEmpty())return new int[]{0,0};
+        boolean[] saved=store.cacheBatch(batch,token);
+        batch.clear();
+        int ok=0,fail=0;
+        for(boolean s:saved){
+            if(s){ok++;newScores[0]=true;}
+            else if(!stop.getAsBoolean())fail++;
+        }
+        return new int[]{ok,fail};
+    }
+
+    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,
+                          boolean[] newScores,ScanWakeLock wakeLock)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
         LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
@@ -119,39 +215,142 @@ public final class AssistScanService extends Service {
                 ||power.getCurrentThermalStatus()>=android.os.PowerManager.THERMAL_STATUS_MODERATE);
         int threads=cpuThreads(total-cached,Runtime.getRuntime().availableProcessors(),conserve);
         store.progress(token,cached,0,total);
-        long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0;
-        byte[] buffer=new byte[128*1024];TagInference model=null;
+        long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0,lastFlushAt=SystemClock.elapsedRealtime();
+        int batchesCommitted=0;
+        int producerCount=(conserve||store.engine==AssistEngine.PIXAI)?1:Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()/4));
+        int queueCap=store.engine==AssistEngine.PIXAI?3:6;
+        ExecutorService producers=Executors.newFixedThreadPool(producerCount,r->{
+            Thread t=new Thread(r,"AssistScan-Prefetch");
+            t.setDaemon(true);
+            return t;
+        });
+        java.util.concurrent.atomic.AtomicBoolean prefetchPixels=new java.util.concurrent.atomic.AtomicBoolean(false);
+        List<AssistStore.CacheEntry> pendingBatch=new ArrayList<>(BATCH_COMMIT);
+        TagInference model=null;
         try{
             for(int start=0;!stop.getAsBoolean()&&(ids==null||start<ids.size());start+=BulkMetadataEdit.PAGE){
                 List<Models.MediaItem> page=ids==null?store.missing(query,last,ceiling):
                         store.missing(ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size())));
                 if(ids==null&&page.isEmpty())break;
-                for(Models.MediaItem m:page){
-                    last=m.id;if(stop.getAsBoolean())break;
-
-                    if(!AutoTagScanService.waitForIdle(this,stop))break;
-                    Uri input=Uri.parse(m.uri);String digest;
-                    try{digest=AutoTagModel.digest(this,input,stop,buffer);}
-                    catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
-                    if(digest==null||stop.getAsBoolean())break;
-                    byte[] scores=store.digest(digest);
-                    if(scores==null){
-                        if(model==null){model=TagInference.open(this,store.engine,threads,total-cached,text->{
-                            tasksMessage(store,token,text);report(text);
-                        });activeModel=model;}
-                        try{scores=model.infer(this,input,stop);}catch(Exception e){if(stop.getAsBoolean())break;store.progress(token,cached+done,++failed,total);continue;}
+                if(page.isEmpty())continue;
+                last=page.get(page.size()-1).id;
+                ArrayBlockingQueue<PreparedAssist> queue=new ArrayBlockingQueue<>(queueCap);
+                java.util.concurrent.atomic.AtomicInteger nextIdx=new java.util.concurrent.atomic.AtomicInteger(0);
+                java.util.concurrent.atomic.AtomicInteger activeProducers=new java.util.concurrent.atomic.AtomicInteger(producerCount);
+                List<Future<?>> futures=new ArrayList<>(producerCount);
+                for(int w=0;w<producerCount;w++){
+                    futures.add(producers.submit(()->{
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                        byte[] buf=new byte[128*1024];
+                        try(AssistModel.PixaiScratch scratch=store.engine==AssistEngine.PIXAI?new AssistModel.PixaiScratch():null){
+                            while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
+                                int idx=nextIdx.getAndIncrement();
+                                if(idx>=page.size())break;
+                                PreparedAssist prep=prepareItem(store,page.get(idx),buf,scratch,prefetchPixels.get(),stop);
+                                if(prep==null||stop.getAsBoolean())break;
+                                while(!stop.getAsBoolean()){
+                                    if(queue.offer(prep,200,TimeUnit.MILLISECONDS))break;
+                                }
+                            }
+                        }catch(InterruptedException ignored){
+                            Thread.currentThread().interrupt();
+                        }finally{
+                            if(activeProducers.decrementAndGet()==0){
+                                try{
+                                    while(!stop.getAsBoolean()&&!queue.offer(PreparedAssist.POISON,200,TimeUnit.MILLISECONDS)){
+                                        // A full queue already holds work for the consumer.
+                                    }
+                                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                            }
+                        }
+                    }));
+                }
+                try{
+                    while(!stop.getAsBoolean()){
+                        PreparedAssist prep=queue.poll(200,TimeUnit.MILLISECONDS);
+                        if(prep==null){
+                            if(activeProducers.get()==0&&queue.isEmpty())break;
+                            continue;
+                        }
+                        if(prep.poison)break;
+                        if(!AutoTagScanService.waitForIdle(this,stop))break;
+                        if(prep.error!=null){
+                            if(stop.getAsBoolean())break;
+                            failed++;
+                            store.progress(token,cached+done,failed,total);
+                            continue;
+                        }
+                        byte[] scores;
+                        byte[] candidate;
+                        if(prep.cached!=null){
+                            scores=prep.cached.scores();
+                            candidate=prep.cached.candidate();
+                        }else{
+                            if(model==null){
+                                model=TagInference.open(this,store.engine,threads,total-cached,text->{
+                                    tasksMessage(store,token,text);report(text);
+                                });
+                                activeModel=model;
+                            }
+                            prefetchPixels.set(model.prefersPrefetchedPixels());
+                            TagInference.Result inferred;
+                            try{
+                                inferred=prep.colors!=null
+                                        ?model.inferPrepared(this,prep.colors,prep.uri,stop)
+                                        :model.inferResult(this,prep.uri,stop);
+                                prefetchPixels.set(model.prefersPrefetchedPixels());
+                            }catch(Exception e){
+                                if(stop.getAsBoolean())break;
+                                failed++;
+                                store.progress(token,cached+done,failed,total);
+                                continue;
+                            }
+                            if(inferred==null||inferred.scores()==null)break;
+                            scores=inferred.scores();
+                            candidate=inferred.candidate();
+                        }
+                        if(!stop.getAsBoolean()){
+                            pendingBatch.add(new AssistStore.CacheEntry(prep.item,prep.digest,scores,candidate));
+                            long now=SystemClock.elapsedRealtime();
+                            if(pendingBatch.size()>=BATCH_COMMIT||now-lastFlushAt>=1000L){
+                                int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
+                                done+=flushed[0];failed+=flushed[1];
+                                lastFlushAt=now;
+                                batchesCommitted++;
+                                if(batchesCommitted%10==0){
+                                    wakeLock.renewIfNeeded();
+                                    long cooldown=ScanWakeLock.thermalCooldownMs(this);
+                                    if(cooldown>0)ScanWakeLock.sleepInterruptible(cooldown,stop);
+                                }
+                            }
+                            if(now-reportAt>1250){
+                                reportAt=now;
+                                store.progress(token,cached+done,failed,total);
+                                report("已识别 "+(cached+done)+" / "+total+" 张");
+                            }
+                        }
                     }
-                    if(scores==null)break;
-                    if(!stop.getAsBoolean()){
-                        if(store.cache(m,digest,scores,token)){done++;newScores[0]=true;}
-                        else if(!stop.getAsBoolean())failed++;
-                    }
-                    long now=SystemClock.elapsedRealtime();
-                    if(now-reportAt>1250){reportAt=now;store.progress(token,cached+done,failed,total);report("已识别 "+(cached+done)+" / "+total+" 张");}
-                    Thread.sleep(20);
+                }finally{
+                    for(Future<?> f:futures)f.cancel(true);
+                    queue.clear();
+                }
+                if(!pendingBatch.isEmpty()){
+                    int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
+                    done+=flushed[0];failed+=flushed[1];
+                    lastFlushAt=SystemClock.elapsedRealtime();
                 }
             }
-        }finally{activeModel=null;if(model!=null)model.close();}
+        }finally{
+            if(!pendingBatch.isEmpty()){
+                try{
+                    int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
+                    done+=flushed[0];failed+=flushed[1];
+                }catch(Exception ignored){}
+            }
+            producers.shutdownNow();
+            activeModel=null;
+            if(model!=null)model.close();
+        }
         if(model==null&&failed==0&&cached+done>0&&!stop.getAsBoolean())tasksMessage(store,token,"已读取本地识别缓存，无需重新推理");
         store.progress(token,cached+done,failed,total);return new int[]{done,failed};
     }

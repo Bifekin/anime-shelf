@@ -6,7 +6,16 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 public interface TagInference extends AutoCloseable {
+    record Result(byte[] scores,byte[] candidate) {}
     byte[] infer(Context context,Uri uri,BooleanSupplier stopped)throws Exception;
+    default Result inferResult(Context context,Uri uri,BooleanSupplier stopped)throws Exception{
+        byte[] scores=infer(context,uri,stopped);
+        return scores==null?null:new Result(scores,null);
+    }
+    default Result inferPrepared(Context context,int[] preparedColors,Uri uri,BooleanSupplier stopped)throws Exception{
+        return inferResult(context,uri,stopped);
+    }
+    default boolean prefersPrefetchedPixels(){return false;}
     void cancel();
     @Override void close()throws Exception;
     static TagInference open(Context context,AssistEngine engine,int threads,int remaining,Consumer<String> status)throws Exception{

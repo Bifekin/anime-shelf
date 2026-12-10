@@ -353,7 +353,7 @@ public class ImageSearchFlowTest {
             assertArrayEquals(new long[]{result.id},directViewer.getLongArrayExtra("ids"));
             assertEquals(0,directViewer.getIntExtra("index",-1));
             assertNull(ReflectionHelpers.getField(activity,"comparisonDialog"));
-            ExecutorService searchWorker=ReflectionHelpers.getField(activity,"worker");
+            ExecutorService searchWorker=ReflectionHelpers.getField(activity,"searchWorker");
             searchWorker.submit(()->{
                 blocked.countDown();
                 release.await();
@@ -542,13 +542,17 @@ public class ImageSearchFlowTest {
             android.widget.TextView filename=tile.findViewById(R.id.mediaFilename);
             assertNotNull(filename);
             assertEquals(View.GONE,filename.getVisibility());
+            android.widget.TextView badge=tile.findViewById(R.id.imageSearchOriginalBadge);
+            assertEquals(View.VISIBLE,badge.getVisibility());
+            assertEquals("相同",badge.getText().toString());
 
             View more=ReflectionHelpers.getField(activity,"moreButton");
             assertNotNull(more);
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
-            assertEquals(3,popup.getMenu().size());
+            assertEquals(4,popup.getMenu().size());
+            assertTrue(AssistNavigationTest.item(popup.getMenu(),"在图库中打开当前结果").isEnabled());
             assertEquals("补齐索引",popup.getMenu().getItem(0).getTitle().toString());
             assertNotNull(AssistNavigationTest.item(popup.getMenu(),"设置相似度"));
             var toggle=AssistNavigationTest.item(popup.getMenu(),"切换文件名可见");
@@ -733,7 +737,7 @@ public class ImageSearchFlowTest {
         db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{video.id});
         try (ActivityController<ImageSearchActivity> host=Robolectric.buildActivity(ImageSearchActivity.class).setup()) {
             ImageSearchActivity activity=host.get();
-            View choose=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"从文件夹选图");
+            View choose=ActivitySmokeTest.text(activity.getWindow().getDecorView(),"选图");
             assertNotNull(choose);
             choose.performClick();
             var request=Shadows.shadowOf(activity).getNextStartedActivityForResult();
@@ -764,7 +768,7 @@ public class ImageSearchFlowTest {
                 assertEquals(query.id,returned.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0));
                 activity.onActivityResult(request.requestCode,android.app.Activity.RESULT_OK,returned);
                 settleSearch(activity);
-                assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"更换查询图"));
+                assertNotNull(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"选图"));
             }
         }
     }
@@ -929,9 +933,12 @@ public class ImageSearchFlowTest {
     }
 
     private static void settleSearch(ImageSearchActivity activity) throws Exception {
-        ExecutorService worker=ReflectionHelpers.getField(activity,"worker");
+        ExecutorService meta=ReflectionHelpers.getField(activity,"metaWorker");
+        ExecutorService search=ReflectionHelpers.getField(activity,"searchWorker");
         for (int i=0;i<3;i++) {
-            worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+            meta.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            search.submit(()->{}).get(10,TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
@@ -954,18 +961,17 @@ public class ImageSearchFlowTest {
         }
     }
 
-    @Test public void entryAlwaysUsesFullLibraryIncludingAfterRestore() {
+    @Test public void explicitScopeIsNormalizedAndRestored() {
         LibraryQuery scope=new LibraryQuery();scope.mode="folder";scope.descendants=true;scope.folder="primary|Pictures/A";
         Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchScope",scope.json());
         try (ActivityController<ImageSearchActivity> controller=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()) {
             LibraryQuery activeScope=ReflectionHelpers.getField(controller.get(),"scope");
-            assertEquals(new LibraryQuery().json(),activeScope.json());
+            assertEquals(ImageSearchIndex.searchScope(scope).json(),activeScope.json());
             Bundle saved=new Bundle();
             controller.get().onSaveInstanceState(saved);
-            saved.putString("scope",scope.json());
             try (ActivityController<ImageSearchActivity> restored=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup(saved)) {
                 activeScope=ReflectionHelpers.getField(restored.get(),"scope");
-                assertEquals(new LibraryQuery().json(),activeScope.json());
+                assertEquals(ImageSearchIndex.searchScope(scope).json(),activeScope.json());
             }
         }
     }

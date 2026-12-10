@@ -16,6 +16,8 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -51,6 +53,7 @@ import com.animeshelf.app.ToolbarIcons;
 import com.animeshelf.app.Ui;
 import com.animeshelf.app.ViewerActivity;
 import com.animeshelf.app.VisualAlignment;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -60,20 +63,26 @@ import java.util.function.Consumer;
 
 public final class ImageSearchActivity extends BaseGalleryActivity {
     private static final int PICK=311, IMPORT_DINO=312, IMPORT_SSCD=313;
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService searchWorker=Executors.newSingleThreadExecutor();
+    private final ExecutorService metaWorker=Executors.newSingleThreadExecutor();
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final Runnable refreshCoverage=this::updateCoverage;
+    private boolean coverageRunning,coveragePending;
     private final ExecutorService comparisonWorker=Executors.newSingleThreadExecutor();
     private ImageSearchEngine engine;
     private long sourceId;
     private Uri source;
     private Models.MediaItem sourceMedia;
-    private final LibraryQuery scope=new LibraryQuery();
+    private LibraryQuery scope=new LibraryQuery();
+    private String scopeName;
+    private Uri pendingShare;
     private boolean importingModel;
     private RectF crop;
     private Bitmap preview;
     private ImageSearchGrid grid;
     private ImageSearchPreview queryPreview;
     private ImageButton moreButton;
-    private Button pickButton,resetCrop,similarButton,copiesButton;
+    private Button scopeButton,resetCrop,similarButton,copiesButton;
     private ImageSearchEngine.SimilarityLevel similarity;
     private TextView indexStatus,indexProgress;
     private boolean canScan;
@@ -87,10 +96,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private long[] restoreAnchor;
     private Future<?> searchWork;
     private AlertDialog comparisonDialog;
+    private android.app.Dialog sharedPreviewDialog;
     private String searchStatus;
-    private int generation,previewGeneration;
+    private int generation;
+    private volatile int previewGeneration;
     private final BroadcastReceiver changes=new BroadcastReceiver() {
-        @Override public void onReceive(Context context,Intent intent) { updateCoverage(); }
+        @Override public void onReceive(Context context,Intent intent) {
+            if (!main.hasCallbacks(refreshCoverage)) main.postDelayed(refreshCoverage,180);
+        }
     };
 
     @Override protected void onCreate(Bundle saved) {
@@ -102,8 +115,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         similarity=ImageSearchEngine.SimilarityLevel.MEDIUM;
         for (ImageSearchEngine.SimilarityLevel level:ImageSearchEngine.SimilarityLevel.values())
             if (level.name().equals(savedLevel)) similarity=level;
-        sourceId=saved==null?getIntent().getLongExtra("imageSearchSource",0):saved.getLong("sourceId");
+        Intent intent=getIntent();
+        boolean shared=Intent.ACTION_SEND.equals(intent.getAction());
+        if (!shared && isShareAlias(intent)) { finish(); return; }
+        sourceId=saved==null?(shared?0:intent.getLongExtra("imageSearchSource",0)):saved.getLong("sourceId");
         source=saved==null?null:saved.getParcelable("source");
+        setInitialScope(saved!=null?saved.getString("scope"):shared?null:intent.getStringExtra("imageSearchScope"));
+        pendingShare=saved==null?null:saved.getParcelable("pendingShare");
         crop=saved==null?null:saved.getParcelable("crop");
         if (saved!=null) {
             onlyCopies=saved.getBoolean("copies");
@@ -138,16 +156,19 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         Ui.bg(queryRow,getColor(R.color.surface),12);
         queryPreview=new ImageSearchPreview(this);
         queryPreview.setContentDescription(getString(R.string.image_search_open_original));
-        queryPreview.setOnClickListener(v->openOriginal(sourceId));
+        queryPreview.setOnClickListener(v->openQueryPreview());
         queryPreview.setFocusable(true);
         LinearLayout.LayoutParams thumb=new LinearLayout.LayoutParams(dp(82),dp(82));
         thumb.setMarginEnd(dp(10));
         queryRow.addView(queryPreview,thumb);
         LinearLayout actions=TagUi.column(this);
         queryRow.addView(actions,new LinearLayout.LayoutParams(0,-2,1));
-        pickButton=button("从文件夹选图",this::pick);
+        LinearLayout primaryActions=new LinearLayout(this);
+        Button pickButton=addButton(primaryActions,"选图",this::pick);
         styleButton(pickButton,R.color.accent,R.color.ink);
-        actions.addView(pickButton,new LinearLayout.LayoutParams(-1,-2));
+        scopeButton=addButton(primaryActions,"",this::chooseScope);
+        updateScopeButton();
+        actions.addView(primaryActions,new LinearLayout.LayoutParams(-1,-2));
         queryActions=new LinearLayout(this);
         addButton(queryActions,"框选区域",this::editCrop);
         resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();search(false);});
@@ -181,7 +202,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         SettingsUi.chrome(this,root);
         showPreview();
         render(null);
-        loadPreview();
+        if (pendingShare!=null) importShare(pendingShare);
+        else if (source==null && sourceId==0 && shared && saved==null) receiveShare(intent);
+        else loadPreview();
     }
 
     private int dp(int value) { return Ui.dp(this,value); }
@@ -238,6 +261,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             chooseSimilarity();
             return true;
         });
+        items.add(2,4,9,R.string.image_search_open_results_gallery).setEnabled(!visible.isEmpty())
+                .setOnMenuItemClickListener(item->{ openResultsInGallery(onlyCopies); return true; });
         var display=getSharedPreferences("display",0);
         items.add(2,1,10,getString(R.string.image_search_show_filenames))
                 .setOnMenuItemClickListener(item->{
@@ -289,8 +314,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (engine==null) return;
         active=true;
         IntentFilter filter=new IntentFilter(getPackageName()+ModelTasks.CHANGED);
-        if (Build.VERSION.SDK_INT>=33) registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(changes,filter);
+        String permission=getPackageName()+".permission.LIBRARY_EVENTS";
+        if (Build.VERSION.SDK_INT>=33) registerReceiver(changes,filter,permission,null,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(changes,filter,permission,null);
         updateCoverage();
         validateResults();
         restoreComparison();
@@ -300,6 +326,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     @Override protected void onStop() {
         if (active) unregisterReceiver(changes);
         active=false;
+        main.removeCallbacks(refreshCoverage);
         super.onStop();
     }
 
@@ -307,8 +334,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         generation++;
         previewGeneration++;
         if (comparisonDialog!=null) comparisonDialog.dismiss();
+        if (sharedPreviewDialog!=null) sharedPreviewDialog.dismiss();
         comparisonWorker.shutdownNow();
-        worker.shutdownNow();
+        main.removeCallbacksAndMessages(null);
+        searchWorker.shutdownNow();
+        metaWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -317,6 +347,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (engine==null) return;
         out.putLong("sourceId",sourceId);
         out.putParcelable("source",source);
+        out.putParcelable("pendingShare",pendingShare);
+        out.putString("scope",scope.json());
         out.putParcelable("crop",crop);
         out.putBoolean("copies",onlyCopies);
         out.putLong("comparisonId",comparisonDialog!=null&&comparisonDialog.isShowing()?comparisonId:restoreComparisonId);
@@ -326,7 +358,171 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     @Override protected void onFilesChanged() {
         updateCoverage();
+        if (pendingShare!=null) return;
         if (sourceId>0) loadPreview(); else search(true);
+    }
+
+    private static boolean isShareAlias(Intent intent) {
+        return intent.getComponent()!=null && intent.getComponent().getClassName().endsWith(".ImageSearchShareAlias");
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (engine!=null && Intent.ACTION_SEND.equals(intent.getAction())) receiveShare(intent);
+    }
+
+    private void receiveShare(Intent intent) {
+        Uri shared=ImageSearchSharedQuery.incoming(intent);
+        if (shared==null) {
+            Ui.toast(this,getString(R.string.image_search_share_failed));
+            return;
+        }
+        importShare(shared);
+    }
+
+    private void importShare(Uri shared) {
+        pendingShare=shared;
+        int request=++previewGeneration;
+        if (searchWork!=null) searchWork.cancel(true);
+        generation++;
+        metaWorker.execute(()->{
+            if (request!=previewGeneration) return;
+            Uri saved=null;
+            try {
+                saved=ImageSearchSharedQuery.persist(this,shared);
+                Bitmap decoded=ImageSearchPixels.decode(this,saved,com.animeshelf.app.VisualFingerprint.EDGE,null);
+                Uri local=saved;
+                runOnUiThread(()->{
+                    if (request!=previewGeneration || isDestroyed()) {
+                        decoded.recycle();
+                        new File(local.getPath()).delete();
+                        return;
+                    }
+                    if (comparisonDialog!=null) comparisonDialog.dismiss();
+                    if (sharedPreviewDialog!=null) sharedPreviewDialog.dismiss();
+                    pendingShare=null;
+                    sourceId=0;
+                    source=local;
+                    sourceMedia=null;
+                    crop=null;
+                    preview=decoded;
+                    restoreAnchor=null;
+                    restoreComparisonId=0;
+                    showPreview();
+                    search(false);
+                });
+            } catch (Exception error) {
+                if (saved!=null) new File(saved.getPath()).delete();
+                runOnUiThread(()->{
+                    if (request!=previewGeneration || isDestroyed()) return;
+                    pendingShare=null;
+                    Ui.toast(this,getString(R.string.image_search_share_failed));
+                    search(true);
+                });
+            }
+        });
+    }
+
+    private void setInitialScope(String saved) {
+        try { scope=ImageSearchIndex.searchScope(LibraryQuery.parse(saved)); }
+        catch (IllegalArgumentException invalid) { scope=new LibraryQuery(); }
+    }
+
+    private void updateScopeButton() {
+        boolean global="filter".equals(scope.mode);
+        String label=scopeName;
+        if (label==null && "folder".equals(scope.mode))
+            label=ImageSearchIndex.scopeLabel(engine.index.library,scope);
+        if (label==null) label=getString(global?R.string.image_search_scope_full_library:R.string.image_search_scope_title);
+        String shortName=label.substring(label.lastIndexOf('/')+1);
+        scopeButton.setText(global?getString(R.string.image_search_scope_all):shortName+" ▾");
+        scopeButton.setContentDescription(getString(R.string.image_search_scope_title)+" · "+label);
+        styleButton(scopeButton,global?R.color.surface2:R.color.nav_pill_active,global?R.color.text:R.color.dialog_action);
+    }
+
+    private static LibraryQuery folderScope(String key,boolean descendants) {
+        LibraryQuery next=new LibraryQuery();
+        next.mode="folder";
+        next.folder=key;
+        next.descendants=descendants;
+        return next;
+    }
+
+    private void chooseScope() {
+        List<String> labels=new ArrayList<>();
+        List<Runnable> actions=new ArrayList<>();
+        labels.add(getString(R.string.image_search_scope_full_library));
+        actions.add(()->changeScope(new LibraryQuery(),null));
+        Models.MediaItem item=sourceMedia;
+        if (item!=null && item.volume!=null) {
+            labels.add(getString(R.string.image_search_scope_source_folder));
+            actions.add(()->changeScope(folderScope(item.volume+"|"+
+                    (TextUtils.isEmpty(item.relativePath)?"":com.animeshelf.app.FolderUtils.normalize(item.relativePath)),false),null));
+        }
+        labels.add(getString(R.string.image_search_scope_pick_folder));
+        actions.add(()->chooseScopeItem(true));
+        labels.add(getString(R.string.image_search_scope_pick_album));
+        actions.add(()->chooseScopeItem(false));
+        new AlertDialog.Builder(this).setTitle(scopeButton.getContentDescription())
+                .setItems(labels.toArray(String[]::new),(dialog,position)->actions.get(position).run())
+                .setNegativeButton(android.R.string.cancel,null).show();
+    }
+
+    private void chooseScopeItem(boolean folders) {
+        LibraryQuery requested=scope;
+        metaWorker.execute(()->{
+            List<String> labels=new ArrayList<>();
+            List<LibraryQuery> choices=new ArrayList<>();
+            try {
+                if (folders) {
+                    java.util.ArrayDeque<Models.FolderNode> nodes=new java.util.ArrayDeque<>(engine.index.library.getFolderTreeDefinitions());
+                    while (!nodes.isEmpty()) {
+                        Models.FolderNode node=nodes.removeFirst();
+                        nodes.addAll(node.children);
+                        LibraryQuery choice=folderScope(node.path,true);
+                        choices.add(choice);
+                        labels.add(ImageSearchIndex.scopeLabel(engine.index.library,choice));
+                    }
+                } else {
+                    for (Models.Album album:engine.index.library.getAlbumDefinitions(true)) {
+                        LibraryQuery choice=new LibraryQuery();
+                        choice.mode=album.smart?"smart":"album";
+                        choice.id=album.id;
+                        choice.rule=album.ruleJson==null?"":album.ruleJson;
+                        choices.add(choice);
+                        labels.add(album.smart?album.name+" · 智能相册":album.name);
+                    }
+                }
+                runOnUiThread(()->{
+                    if (!active || isFinishing() || isDestroyed() || requested!=scope) return;
+                    if (choices.isEmpty()) {
+                        Ui.toast(this,getString(folders?R.string.image_search_scope_no_folders:R.string.image_search_scope_no_albums));
+                        return;
+                    }
+                    new AlertDialog.Builder(this).setTitle(folders?R.string.image_search_scope_pick_folder:R.string.image_search_scope_pick_album)
+                            .setItems(labels.toArray(String[]::new),(dialog,position)->changeScope(choices.get(position),labels.get(position)))
+                            .setNegativeButton(android.R.string.cancel,null).show();
+                });
+            } catch (RuntimeException error) {
+                runOnUiThread(()->{ if (active && !isDestroyed()) Ui.toast(this,SidecarManager.message(error)); });
+            }
+        });
+    }
+
+    private void changeScope(LibraryQuery next,String label) {
+        if (scope.json().equals(next.json())) return;
+        scope=next;
+        scopeName=label;
+        lastReady=lastTotal=-1;
+        canScan=wasIndexing=false;
+        indexProgress.setVisibility(View.GONE);
+        indexStatus.setVisibility(View.VISIBLE);
+        indexStatus.setText(R.string.image_search_index);
+        restoreAnchor=null;
+        restoreComparisonId=0;
+        updateScopeButton();
+        updateCoverage();
+        search(false);
     }
 
     private void pick() {
@@ -344,6 +540,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         } else if (request==PICK && result==RESULT_OK && data!=null) {
             long picked=data.getLongExtra(ImageSearchPickerActivity.IMAGE_ID,0);
             if (picked<=0) return;
+            pendingShare=null;
             sourceId=picked;
             source=null;
             sourceMedia=null;
@@ -365,12 +562,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         ++generation;
         allMatches=java.util.Collections.emptyList();
         int request=++previewGeneration;
-        worker.execute(()->{
+        metaWorker.execute(()->{
+            if (request!=previewGeneration || Thread.currentThread().isInterrupted()) return;
             try {
                 Models.MediaItem item=id>0?engine.index.media(id):null;
                 if (id>0 && item==null) throw new IllegalStateException("查询图已移出普通图库");
                 Uri uri=item==null?external:Uri.parse(item.uri);
-                Bitmap image=ImageSearchPixels.decode(this,uri,640,null);
+                Bitmap image=ImageSearchPixels.decode(this,uri,com.animeshelf.app.VisualFingerprint.EDGE,null);
                 runOnUiThread(()->{
                     if (request!=previewGeneration || isDestroyed()) { image.recycle(); return; }
                     preview=image;
@@ -400,7 +598,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryActions.setVisibility(hasImage?View.VISIBLE:View.GONE);
 
         resetCrop.setVisibility(crop==null?View.GONE:View.VISIBLE);
-        pickButton.setText(hasImage?"更换查询图":"从文件夹选图");
+        queryPreview.setContentDescription(getString(sourceId>0?R.string.image_search_open_original
+                :R.string.image_search_share_preview_title));
     }
 
     private void editCrop() {
@@ -443,12 +642,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void validateResults() {
         if (allMatches.isEmpty()) return;
         List<ImageSearchEngine.Hit> displayed=allMatches;
-        worker.execute(()->{
+        LibraryQuery requested=scope;
+        metaWorker.execute(()->{
             try {
                 List<Long> ids=new ArrayList<>();
                 for (ImageSearchEngine.Hit hit:displayed) ids.add(hit.media().id);
                 java.util.Map<Long,Models.MediaItem> current=new java.util.HashMap<>();
-                for (Models.MediaItem media:engine.index.media(scope,ids)) current.put(media.id,media);
+                for (Models.MediaItem media:engine.index.media(requested,ids)) current.put(media.id,media);
                 List<ImageSearchEngine.Hit> valid=new ArrayList<>();
                 for (ImageSearchEngine.Hit hit:displayed)
                     if (AutoTagStore.same(hit.media(),current.get(hit.media().id))) valid.add(hit);
@@ -460,21 +660,31 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     render(anchor);
                 });
             } catch (RuntimeException error) {
-                runOnUiThread(()->{if (!isDestroyed()) search(true);});
+                runOnUiThread(()->{if (!isDestroyed() && requested==scope && displayed==allMatches) search(true);});
             }
         });
     }
 
     private void updateCoverage() {
-        worker.execute(()->{
+        if (!active || isDestroyed()) return;
+        if (coverageRunning) { coveragePending=true; return; }
+        coverageRunning=true;
+        LibraryQuery requested=scope;
+        metaWorker.execute(()->{
             try {
+                String label=ImageSearchIndex.scopeLabel(engine.index.library,requested);
                 ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
-                AutoTagStore.Scan task=new ModelTasks(engine.index.library).latest(ModelTasks.IMAGE_SEARCH,scope.json());
+                AutoTagStore.Scan task=new ModelTasks(engine.index.library).latest(ModelTasks.IMAGE_SEARCH,requested.json());
                 ImageSearchService.Progress snapshot=ImageSearchService.progress();
                 boolean tracked=task!=null&&snapshot!=null&&task.token.equals(snapshot.token());
-                ImageSearchIndex.Coverage count=tracked?snapshot.coverage():engine.index.coverage(scope);
+                ImageSearchIndex.Coverage count=tracked?snapshot.coverage():engine.index.coverage(requested);
                 runOnUiThread(()->{
-                    if (isDestroyed()) return;
+                    coverageComplete();
+                    if (isDestroyed() || !active || requested!=scope) return;
+                    if (!label.equals(scopeName)) {
+                        scopeName=label;
+                        updateScopeButton();
+                    }
                     boolean running=task!=null&&task.token.equals(ImageSearchService.liveToken);
                     boolean finished=!running&&(wasIndexing||lastReady>=0&&(lastReady!=count.ready()||needsModels&&missing==null));
                     wasIndexing=running;
@@ -505,7 +715,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 });
             } catch (Exception error) {
                 runOnUiThread(()->{
-                    if (isDestroyed()) return;
+                    coverageComplete();
+                    if (isDestroyed() || !active || requested!=scope) return;
                     canScan=false;
                     indexProgress.setVisibility(View.GONE);
                     indexStatus.setVisibility(View.VISIBLE);
@@ -514,6 +725,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 });
             }
         });
+    }
+
+    private void coverageComplete() {
+        coverageRunning=false;
+        if (coveragePending) {
+            coveragePending=false;
+            updateCoverage();
+        }
     }
 
     private void chooseSimilarity() {
@@ -570,7 +789,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         LibraryQuery requested=scope;
         RectF selected=crop==null?null:new RectF(crop);
         long[] anchor=restoreAnchor!=null?restoreAnchor:keepAnchor?grid.scrollAnchor():null;
-        boolean ready=uri!=null&&preview!=null;
+        Bitmap queryBitmap=preview;
+        boolean ready=uri!=null&&queryBitmap!=null;
         searchStatus=ready?"正在查找…":null;
         if (!keepAnchor) {
             results=new ArrayList<>();
@@ -578,10 +798,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
         updateSearchStatus();
         if (!ready) return;
-        searchWork=worker.submit(()->{
+        searchWork=searchWorker.submit(()->{
             try {
                 ImageSearchIndex.Coverage count=engine.index.coverage(requested);
-                List<ImageSearchEngine.Hit> found=engine.searchAll(uri,id,selected,requested,count,Thread.currentThread()::isInterrupted);
+                List<ImageSearchEngine.Hit> found=engine.searchAll(uri,id,selected,requested,count,selected==null?queryBitmap:null,
+                        Thread.currentThread()::isInterrupted);
                 runOnUiThread(()->{
                     if (request!=generation||isDestroyed()) return;
                     restoreAnchor=null;
@@ -617,12 +838,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void render(long[] anchor) {
         visible=new ArrayList<>();
         List<Models.MediaItem> items=new ArrayList<>();
+        java.util.Map<Long,String> badges=new java.util.HashMap<>();
         int copies=0;
         for (ImageSearchEngine.Hit result:results) {
             if (result.same()) copies++;
             if (onlyCopies&&!result.same()) continue;
             visible.add(result);
             items.add(result.media());
+            badges.put(result.media().id,result.badgeLabel());
         }
         similarButton.setText(getString(R.string.image_search_similar,results.size()));
         copiesButton.setText(getString(R.string.image_search_copies,copies));
@@ -631,6 +854,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         styleButton(similarButton,onlyCopies?R.color.surface2:R.color.accent,onlyCopies?R.color.text:R.color.ink);
         styleButton(copiesButton,onlyCopies?R.color.accent:R.color.surface2,onlyCopies?R.color.ink:R.color.text);
         tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
+        grid.images.setBadgeLabels(badges);
         grid.images.setItems(items);
         grid.restoreAnchor(anchor);
         updateSearchStatus();
@@ -671,6 +895,36 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
     }
 
+    private void openQueryPreview() {
+        if (sourceId>0) { openOriginal(sourceId); return; }
+        if (source==null || preview==null || sharedPreviewDialog!=null) return;
+        Uri requested=source;
+        android.app.Dialog dialog=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        sharedPreviewDialog=dialog;
+        android.widget.ImageView image=new android.widget.ImageView(this);
+        image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        image.setBackgroundColor(Color.BLACK);
+        image.setContentDescription(getString(R.string.image_search_share_preview_title));
+        image.setImageBitmap(preview);
+        image.setOnClickListener(v->dialog.dismiss());
+        dialog.setContentView(image);
+        dialog.show();
+        if (dialog.getWindow()!=null) dialog.getWindow().setLayout(-1,-1);
+        Future<?> loading=metaWorker.submit(()->{
+            try {
+                Bitmap larger=ImageSearchPixels.decode(this,requested,1600,null);
+                runOnUiThread(()->{
+                    if (!isDestroyed() && dialog.isShowing()) image.setImageBitmap(larger);
+                    else larger.recycle();
+                });
+            } catch (Exception ignored) {}
+        });
+        dialog.setOnDismissListener(ignored->{
+            loading.cancel(true);
+            if (sharedPreviewDialog==dialog) sharedPreviewDialog=null;
+        });
+    }
+
     private void openOriginal(long mediaId) {
         if (mediaId<=0) {
             Ui.toast(this,getString(R.string.image_search_query_not_in_library));
@@ -695,7 +949,6 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         Models.MediaItem media=hit.media();
         Uri uri=source;
         Uri resultUri=Uri.parse(media.uri);
-        long queryMediaId=sourceId;
         RectF selected=crop==null?null:new RectF(crop);
         LibraryQuery requested=scope;
         long[] ids=resultIds();
@@ -738,7 +991,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         comparisonDialog=dialog;
         comparisonId=media.id;
 
-        query.frame.setOnClickListener(v->openOriginal(queryMediaId));
+        query.frame.setOnClickListener(v->openQueryPreview());
         result.frame.setEnabled(false);
         result.frame.setOnClickListener(v->openViewer(ids,position));
 

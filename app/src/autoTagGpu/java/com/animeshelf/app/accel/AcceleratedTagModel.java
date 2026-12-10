@@ -52,25 +52,37 @@ public final class AcceleratedTagModel implements TagInference {
         status.accept(engine.shortTitle()+" · 正在准备 "+backend+"，首次编译可能需要数分钟；可以离开页面或暂停");
         policy.begin(backend);AcceleratorClient client=new AcceleratorClient(context,engine,backend,threads,stop);remote=client;return client;
     }
+    @Override public boolean prefersPrefetchedPixels(){
+        return remote==null&&"CPU".equals(selected)&&decided;
+    }
     @Override public byte[] infer(Context c,Uri uri,BooleanSupplier stopped)throws Exception{
+        Result r=inferPrepared(c,null,uri,stopped);
+        return r==null?null:r.scores();
+    }
+    @Override public Result inferResult(Context c,Uri uri,BooleanSupplier stopped)throws Exception{
+        return inferPrepared(c,null,uri,stopped);
+    }
+    @Override public Result inferPrepared(Context c,int[] preparedColors,Uri uri,BooleanSupplier stopped)throws Exception{
         BooleanSupplier stop=()->cancelled||stopped.getAsBoolean();if(stop.getAsBoolean())return null;
         if(!"CPU".equals(selected)&&remote==null){
             try{open(selected,stop);decided=true;status.accept(usage(selected));}
             catch(Exception|LinkageError error){if(stop.getAsBoolean()){policy.clearPending();return null;}fallback(selected,error);}
         }
         if(remote!=null){
-            try{byte[] scores=remote.infer(uri,stop);policy.clearPending();return scores;}
+            try{Result res=remote.inferResult(uri,stop);policy.clearPending();return res;}
             catch(Exception|LinkageError error){if(stop.getAsBoolean()){policy.clearPending();return null;}fallback(selected,error);}
         }
         if(cpu==null)cpu=cpuModel();
-        if(!decided&&!warmed){cpu.infer(context,uri,stop);warmed=true;}
-        long start=System.nanoTime();byte[] scores=cpu.infer(context,uri,stop);long elapsed=System.nanoTime()-start;
-        if(scores==null||stop.getAsBoolean())return null;
+        if(!decided&&!warmed){cpu.inferPrepared(context,preparedColors,uri,stop);warmed=true;}
+        long start=System.nanoTime();
+        Result res=cpu.inferPrepared(context,preparedColors,uri,stop);
+        long elapsed=System.nanoTime()-start;
+        if(res==null||res.scores()==null||stop.getAsBoolean())return null;
         if(!decided){
-            examples.add(uri);baseline.add(scores);cpuNs+=elapsed;
+            examples.add(uri);baseline.add(res.scores());cpuNs+=elapsed;
             if(examples.size()>=Math.min(2,remaining))compare(stop);
         }
-        return stop.getAsBoolean()?null:scores;
+        return stop.getAsBoolean()?null:res;
     }
     static String usage(String backend){return "本次使用 "+backend+("CPU".equals(backend)?"":"＋CPU");}
     private void compare(BooleanSupplier stop)throws Exception{

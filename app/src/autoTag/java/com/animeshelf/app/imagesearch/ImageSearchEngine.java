@@ -34,7 +34,8 @@ import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
 public final class ImageSearchEngine {
-    private static final int LIMIT=60, ALIGN_LIMIT=24, EXACT_SIZE_SCAN_LIMIT=256;
+    private static final int LIMIT=60, ALIGN_LIMIT=24, EXACT_SIZE_SCAN_LIMIT=256, CROP_COARSE_LIMIT=300;
+    private static final int INLINE_HASH_DECODE_MAX_BYTES=20*1024*1024;
     private static final int ALIGN_THUMB_MIN_EDGE=320;
     private static final long RACY_MTIME_WINDOW_MS=2_000L;
     static final float WHOLE_MIN_SEMANTIC=.61f, WHOLE_MIN_COPY=.38f;
@@ -52,11 +53,25 @@ public final class ImageSearchEngine {
         return t;
     });
     private record RawRow(long id,String digest,byte[] summary,byte[] dino,byte[] sscd) {}
+    private record ExtractedQuery(ImageSearchIndex.Features features,VisualFingerprint.Frame frame) {}
     private final Context context;
     public final ImageSearchIndex index;
 
     public record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
-                      VisualAlignment.Box matchBox, float rank, SimilarityLevel strictestLevel) {}
+                      VisualAlignment.Box matchBox, float rank, SimilarityLevel strictestLevel, int matchPercent) {
+        public Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
+                   VisualAlignment.Box matchBox, float rank, SimilarityLevel strictestLevel) {
+            this(media,same,evidence,queryBox,matchBox,rank,strictestLevel,
+                    same?100:Math.max(1,Math.min(99,Math.round(rank*75f))));
+        }
+
+        public String badgeLabel() {
+            if ("文件内容一致".equals(evidence) || "画面完全一致".equals(evidence)) return "相同";
+            if (same) return "同图";
+            int pct=matchPercent>0?matchPercent:Math.max(1,Math.min(99,Math.round(rank*75f)));
+            return pct+"%";
+        }
+    }
     public record Candidate(long id, VisualFingerprint.Similarity fingerprint, boolean exact, float semantic,
                             float copy, float rank) {}
     public enum SimilarityLevel { HIGH, MEDIUM, LOW }
@@ -163,7 +178,19 @@ public final class ImageSearchEngine {
             if (before!=null && item.size>0 && item.size!=before.bytes) {
                 return new PreparedImage(item,before,null,null,null,null,false,new IOException("文件已变化，请先刷新图库"));
             }
-            String digest=resolveBuildDigest(item,uri,before,buffer,stop);
+            String digest;
+            byte[] rawBytes=null;
+            if (canReuseStoredHash(item, before)) {
+                digest=item.hash;
+            } else {
+                int maxInline=(before!=null && before.bytes>INLINE_HASH_DECODE_MAX_BYTES)
+                        ? 0 : INLINE_HASH_DECODE_MAX_BYTES;
+                StorageAccess.HashedBytes hashed=StorageAccess.readAndHash(context,uri,maxInline,stop,buffer);
+                check(stop);
+                if (hashed==null) throw new InterruptedException();
+                digest=hashed.digest();
+                rawBytes=hashed.bytes();
+            }
             check(stop);
             ImageSearchIndex.Features features=index.previous(item.id,digest);
             if (features==null) features=index.byDigest(digest);
@@ -171,7 +198,9 @@ public final class ImageSearchEngine {
                 return new PreparedImage(item,before,digest,features,null,null,false,null);
             }
             try {
-                bitmap=ImageSearchPixels.decode(context,uri,VisualFingerprint.EDGE,null);
+                bitmap=rawBytes!=null
+                        ? ImageSearchPixels.decode(rawBytes,VisualFingerprint.EDGE,null)
+                        : ImageSearchPixels.decode(context,uri,VisualFingerprint.EDGE,null);
                 check(stop);
                 VisualFingerprint fingerprint=new VisualFingerprint(ImageSearchPixels.frame(bitmap));
                 Bitmap handoff=bitmap;
@@ -246,7 +275,7 @@ public final class ImageSearchEngine {
         ImageSearchIndex.Features features=index.previous(item.id,digest);
         if (features==null) features=index.byDigest(digest);
         if (features==null) {
-            try { features=extract(uri,null,digest,model,false); }
+            try { features=extract(uri,null,digest,model,false).features(); }
             catch (ImageSearchPixels.Animated ignore) {
                 check(stop);
                 return stable(uri,before) && index.save(item,null,taskToken) ? BuildResult.SKIPPED : BuildResult.STALE;
@@ -260,22 +289,33 @@ public final class ImageSearchEngine {
         return before==null || before.equals(stamp(uri));
     }
 
-    private ImageSearchIndex.Features extract(Uri source, RectF region, String digest, ImageSearchModel model,
-                                               boolean extraCopyRegions) throws Exception {
-        Bitmap bitmap=ImageSearchPixels.decode(context,source,VisualFingerprint.EDGE,region);
-        try {
-            VisualFingerprint fingerprint=new VisualFingerprint(ImageSearchPixels.frame(bitmap));
-            ImageSearchModel.Vectors vectors=model.encode(bitmap,extraCopyRegions);
-            return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),vectors.dino(),vectors.sscd());
-        } finally { bitmap.recycle(); }
+    private ExtractedQuery extract(Uri source, RectF region, String digest, ImageSearchModel model,
+                                   boolean extraCopyRegions) throws Exception {
+        return extract(source,region,digest,model,extraCopyRegions,null);
     }
 
-    private ImageSearchIndex.Features extractFingerprintOnly(Uri source, RectF region, String digest) throws Exception {
-        Bitmap bitmap=ImageSearchPixels.decode(context,source,VisualFingerprint.EDGE,region);
+    private ExtractedQuery extract(Uri source, RectF region, String digest, ImageSearchModel model,
+                                   boolean extraCopyRegions, Bitmap decoded) throws Exception {
+        Bitmap bitmap=decoded!=null?decoded:ImageSearchPixels.decode(context,source,VisualFingerprint.EDGE,region);
         try {
-            VisualFingerprint fingerprint=new VisualFingerprint(ImageSearchPixels.frame(bitmap));
-            return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),null,null);
-        } finally { bitmap.recycle(); }
+            VisualFingerprint.Frame decodedFrame=ImageSearchPixels.frame(bitmap);
+            VisualFingerprint fingerprint=new VisualFingerprint(decodedFrame);
+            ImageSearchModel.Vectors vectors=model.encode(bitmap,extraCopyRegions);
+            return new ExtractedQuery(
+                    new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),vectors.dino(),vectors.sscd()),
+                    decodedFrame);
+        } finally { if (decoded==null) bitmap.recycle(); }
+    }
+
+    private ExtractedQuery extractFingerprintOnly(Uri source, RectF region, String digest, Bitmap decoded) throws Exception {
+        Bitmap bitmap=decoded!=null?decoded:ImageSearchPixels.decode(context,source,VisualFingerprint.EDGE,region);
+        try {
+            VisualFingerprint.Frame decodedFrame=ImageSearchPixels.frame(bitmap);
+            VisualFingerprint fingerprint=new VisualFingerprint(decodedFrame);
+            return new ExtractedQuery(
+                    new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),null,null),
+                    decodedFrame);
+        } finally { if (decoded==null) bitmap.recycle(); }
     }
 
     private String hashItemOrUri(Models.MediaItem item, Uri uri, BooleanSupplier stop, byte[] buffer) {
@@ -415,6 +455,11 @@ public final class ImageSearchEngine {
 
     List<Hit> searchAll(Uri source,long sourceId,RectF region,LibraryQuery scope,
                         ImageSearchIndex.Coverage coverage,BooleanSupplier stop) throws Exception {
+        return searchAll(source,sourceId,region,scope,coverage,null,stop);
+    }
+
+    List<Hit> searchAll(Uri source,long sourceId,RectF region,LibraryQuery scope,
+                        ImageSearchIndex.Coverage coverage,Bitmap decoded,BooleanSupplier stop) throws Exception {
         Models.MediaItem sourceItem=sourceId==0?null:index.media(sourceId);
         if (sourceId!=0 && sourceItem==null) throw new IOException("查询图已移出普通图库");
         ImageSearchIndex.Features query=sourceId>0&&region==null?index.cached(sourceId):null;
@@ -432,6 +477,7 @@ public final class ImageSearchEngine {
 
         // Phase 2: Visual & semantic matching across indexed images in scope.
         boolean hasModels=true;
+        VisualFingerprint.Frame cachedQueryFrame=null;
         if (coverage.ready()==0) {
             List<Hit> directOnly=new ArrayList<>(exactHits.values());
             directOnly.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
@@ -441,12 +487,16 @@ public final class ImageSearchEngine {
             ImageSearchModel.Kind missing=ImageSearchModel.missing(context);
             if (missing==null) {
                 try (ImageSearchModel model=new ImageSearchModel(context)) {
-                    query=extract(source,region,sourceDigest,model,region==null);
+                    ExtractedQuery extracted=extract(source,region,sourceDigest,model,region==null,decoded);
+                    query=extracted.features();
+                    cachedQueryFrame=extracted.frame();
                 }
             } else {
                 hasModels=false;
                 try {
-                    query=extractFingerprintOnly(source,region,sourceDigest);
+                    ExtractedQuery extracted=extractFingerprintOnly(source,region,sourceDigest,decoded);
+                    query=extracted.features();
+                    cachedQueryFrame=extracted.frame();
                 } catch (Exception error) {
                     if (!exactHits.isEmpty()) {
                         return new ArrayList<>(exactHits.values());
@@ -486,9 +536,11 @@ public final class ImageSearchEngine {
         Map<Long,VisualAlignment.Evidence> alignedEvidence=new HashMap<>();
         if (!alignCandidates.isEmpty()) {
             check(stop);
-            VisualFingerprint.Frame qFrame=null;
-            try { qFrame=frame(source,region); }
-            catch (IOException | RuntimeException ignored) {}
+            VisualFingerprint.Frame qFrame=cachedQueryFrame;
+            if (qFrame==null) {
+                try { qFrame=decoded==null?frame(source,region):ImageSearchPixels.frame(decoded); }
+                catch (IOException | RuntimeException ignored) {}
+            }
             if (qFrame!=null) {
                 Map<Long,byte[]> locals=index.cachedLocals(alignIds);
                 final VisualFingerprint.Frame queryFrame=qFrame;
@@ -548,12 +600,12 @@ public final class ImageSearchEngine {
             Models.MediaItem item=items.get(candidate.id);
             if (item==null) continue;
             if (candidate.exact) {
-                hits.add(new Hit(item,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
+                hits.add(new Hit(item,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH,100));
                 continue;
             }
             VisualFingerprint.Similarity f=candidate.fingerprint;
             if (region==null && f!=null && f.identical() && (!hasModels || candidate.copy>=.75f)) {
-                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f,SimilarityLevel.HIGH));
+                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f,SimilarityLevel.HIGH,100));
                 continue;
             }
             VisualAlignment.Evidence evidence=alignedEvidence.get(item.id);
@@ -570,7 +622,11 @@ public final class ImageSearchEngine {
                 rank+=.55f+.65f*evidence.agreement()+.35f*evidence.coverage();
             } else if (candidate.copy>=.69f || same) explanation="画面高度相近";
             if (same) rank+=1.15f;
-            hits.add(new Hit(item,same,explanation,queryBox,matchBox,rank,strictest));
+            float sim=Math.max(candidate.semantic,candidate.copy);
+            if (evidence!=null) sim=Math.max(sim,evidence.agreement());
+            if (!hasModels && f!=null) sim=Math.max(sim,Math.max(0f,1f-f.wholeDistance()/32f));
+            int matchPercent=same?100:Math.max(1,Math.min(99,Math.round(sim*100f)));
+            hits.add(new Hit(item,same,explanation,queryBox,matchBox,rank,strictest,matchPercent));
         }
         hits.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
         return hits;
@@ -633,9 +689,9 @@ public final class ImageSearchEngine {
 
     public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
                                      long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
-        if (!crop && ImageSearchVectorCache.isFullLibraryScope(scope)) {
+        if (ImageSearchVectorCache.isFullLibraryScope(scope)) {
             ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
-            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,stop);
+            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,stop);
         }
         return shortlistDirect(query,fingerprint,scope,sourceId,crop,stop);
     }
@@ -682,7 +738,7 @@ public final class ImageSearchEngine {
     }
 
     private List<Candidate> shortlistMapped(ImageSearchVectorCache.CacheSnapshot snap,ImageSearchIndex.Features query,
-                                            VisualFingerprint fingerprint,long sourceId,BooleanSupplier stop) throws InterruptedException {
+                                            VisualFingerprint fingerprint,long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         byte[] qDino=query.dino();
         float qDinoInv=qDino!=null&&qDino.length>=ImageSearchVectorCache.DINO_BYTES
                 ?VectorSimd.inverseL2Norm(qDino,0,ImageSearchVectorCache.DINO_BYTES):0f;
@@ -693,12 +749,14 @@ public final class ImageSearchEngine {
             qSscdInv[r]=VectorSimd.inverseL2Norm(qSscd,r*ImageSearchVectorCache.SSCD_BYTES,ImageSearchVectorCache.SSCD_BYTES);
         }
 
-        int[] candidateIndices=snap.ivf!=null
+        // For crop queries, bypass IVF so global DINO quantization never drops a local crop match;
+        // NEON SIMD scans all ASV3 records directly in milliseconds, then Stage 2 re-scores full 6-block DINO.
+        int[] candidateIndices=(!crop && snap.ivf!=null)
                 ?snap.ivf.selectCandidates(qDino,qDinoInv,ImageSearchVectorCache.IVF_PROBE_BUCKETS)
                 :null;
         int total=candidateIndices!=null?candidateIndices.length:snap.mainCount;
-        long queryDigestHi=ImageSearchVectorCache.digestHash1(query.digest());
-        long queryDigestLo=ImageSearchVectorCache.digestHash2(query.digest());
+        long queryDigestHi=crop?0L:ImageSearchVectorCache.digestHash1(query.digest());
+        long queryDigestLo=crop?0L:ImageSearchVectorCache.digestHash2(query.digest());
         VisualFingerprint.Lookup lookup=fingerprint.new Lookup();
         byte[] qPixels=fingerprint.queryPixels();
         long[] qHashes=fingerprint.queryHashes();
@@ -709,6 +767,7 @@ public final class ImageSearchEngine {
         List<Candidate> identical=new ArrayList<>();
         List<Candidate> pixelIdentical=new ArrayList<>();
         Queue semantic=new Queue(LIMIT), local=new Queue(18), copies=new Queue(14), hash=new Queue(12);
+        Map<Long,Candidate> coarsePool=crop?new HashMap<>():null;
 
         if (total>0) {
             int workers=total<128?1:Math.min(SEARCH_THREADS,4);
@@ -765,7 +824,7 @@ public final class ImageSearchEngine {
                 for (int i=0;i<n;i++) {
                     long id=wIds[w][i];
                     int meta=wMeta[w][i];
-                    if ((meta & VectorSimd.META_EXACT_DIGEST)!=0) {
+                    if (!crop && (meta & VectorSimd.META_EXACT_DIGEST)!=0) {
                         if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,5));
                         continue;
                     }
@@ -776,14 +835,22 @@ public final class ImageSearchEngine {
                             pixIdent,wholeDist,regionDist,wColors[w][i],wCorners[w][i]);
                     float visual=wVisual[w][i];
                     float copy=wCopy[w][i];
-                    float rank=wRank[w][i];
                     float shape=Math.max(1f-wholeDist/32f,0.85f-regionDist/32f);
-                    Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
-                    if (pixIdent && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
-                    semantic.add(candidate,visual);
-                    local.add(candidate,f.corners());
-                    copies.add(candidate,copy);
-                    hash.add(candidate,shape);
+                    if (crop) {
+                        float coarseRank=Math.max(0f,visual)*0.45f+Math.max(0f,copy)*0.60f+Math.max(0f,shape)*0.18f
+                                +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(pixIdent?0.3f:0f);
+                        Candidate c=new Candidate(id,f,false,visual,copy,coarseRank);
+                        Candidate prev=coarsePool.get(id);
+                        if (prev==null || coarseRank>prev.rank) coarsePool.put(id,c);
+                    } else {
+                        float rank=wRank[w][i];
+                        Candidate candidate=new Candidate(id,f,false,visual,copy,rank);
+                        if (pixIdent && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
+                        semantic.add(candidate,visual);
+                        local.add(candidate,f.corners());
+                        copies.add(candidate,copy);
+                        hash.add(candidate,shape);
+                    }
                 }
             }
         }
@@ -792,7 +859,7 @@ public final class ImageSearchEngine {
         for (ImageSearchVectorCache.DeltaRecord rec:snap.deltaUpserts) {
             check(stop);
             if (rec.id==sourceId) continue;
-            if (queryDigestHi!=0L && rec.digestHi==queryDigestHi && rec.digestLo==queryDigestLo) {
+            if (!crop && queryDigestHi!=0L && rec.digestHi==queryDigestHi && rec.digestLo==queryDigestLo) {
                 if (identical.size()<LIMIT) identical.add(new Candidate(rec.id,null,true,1,1,5));
                 continue;
             }
@@ -813,14 +880,49 @@ public final class ImageSearchEngine {
                 }
             }
             float shape=Math.max(1f-f.wholeDistance()/32f,0.85f-f.regionDistance()/32f);
-            float rank=Math.max(0f,visual)*0.65f+Math.max(0f,copy)*0.32f+Math.max(0f,shape)*0.18f
-                    +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(f.identical()?0.3f:0f);
-            Candidate candidate=new Candidate(rec.id,f,false,visual,copy,rank);
-            if (f.identical() && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
-            semantic.add(candidate,visual);
-            local.add(candidate,f.corners());
-            copies.add(candidate,copy);
-            hash.add(candidate,shape);
+            if (crop) {
+                float coarseRank=Math.max(0f,visual)*0.45f+Math.max(0f,copy)*0.60f+Math.max(0f,shape)*0.18f
+                        +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(f.identical()?0.3f:0f);
+                Candidate c=new Candidate(rec.id,f,false,visual,copy,coarseRank);
+                Candidate prev=coarsePool.get(rec.id);
+                if (prev==null || coarseRank>prev.rank) coarsePool.put(rec.id,c);
+            } else {
+                float rank=Math.max(0f,visual)*0.65f+Math.max(0f,copy)*0.32f+Math.max(0f,shape)*0.18f
+                        +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(f.identical()?0.3f:0f);
+                Candidate candidate=new Candidate(rec.id,f,false,visual,copy,rank);
+                if (f.identical() && pixelIdentical.size()<LIMIT) pixelIdentical.add(candidate);
+                semantic.add(candidate,visual);
+                local.add(candidate,f.corners());
+                copies.add(candidate,copy);
+                hash.add(candidate,shape);
+            }
+        }
+
+        if (crop) {
+            List<Candidate> coarseList=new ArrayList<>(coarsePool.values());
+            if (coarseList.size()>CROP_COARSE_LIMIT) {
+                coarseList.sort(Comparator.comparingDouble(Candidate::rank).reversed().thenComparingLong(Candidate::id));
+                coarseList=new ArrayList<>(coarseList.subList(0,CROP_COARSE_LIMIT));
+            }
+            List<Long> coarseIds=new ArrayList<>(coarseList.size());
+            for (Candidate c:coarseList) coarseIds.add(c.id);
+            check(stop);
+            Map<Long,byte[]> fullDinos=index.cachedDinoBlocks(coarseIds);
+            check(stop);
+            for (Candidate coarse:coarseList) {
+                VisualFingerprint.Similarity f=coarse.fingerprint;
+                byte[] fullDino=fullDinos.get(coarse.id);
+                float visual=fullDino!=null?dino(qDino,fullDino,true):coarse.semantic;
+                float copy=coarse.copy;
+                float shape=Math.max(1f-f.wholeDistance()/32f,0.85f-f.regionDistance()/32f);
+                float rank=Math.max(0f,visual)*0.45f+Math.max(0f,copy)*0.60f+Math.max(0f,shape)*0.18f
+                        +Math.min(0.9f,f.corners())*0.24f+f.colors()*0.05f+(f.identical()?0.3f:0f);
+                Candidate fine=new Candidate(coarse.id,f,false,visual,copy,rank);
+                semantic.add(fine,visual);
+                local.add(fine,f.corners());
+                copies.add(fine,copy);
+                hash.add(fine,shape);
+            }
         }
 
         Set<Long> seen=new HashSet<>();

@@ -675,9 +675,11 @@ public class FileOperations {
                     values.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));values.put("offline",0);
                     values.put("date_modified",keepModified);values.put("size",verifiedSize);
                     values.put("deleted",targetState);values.put("trashed_at",targetState==1?System.currentTimeMillis():0);
+                    long imageRev=BuildConfig.IMAGE_SEARCH&&targetState==0&&!archive&&!m.video&&!m.offline
+                            ?ImageSearchIndex.revisionNumber(sql):-1L;
                     sql.update("media",values,"id=?",new String[]{""+m.id});
                     if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
-                        ImageSearchIndex.relocateFeatures(sql,m,next,true,keepModified,verifiedSize);
+                        ImageSearchIndex.relocateFeatures(sql,m,next,true,keepModified,verifiedSize,imageRev);
                     if(BuildConfig.AUTO_TAG&&archive&&!m.video)
                         AssistStore.relocateTrashScores(sql,m,next,sourceModified,scoreDigest,legacyTrashUri);
                 }else{
