@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import com.animeshelf.app.hidden.HiddenStorage;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -53,6 +55,60 @@ public class FileTransfer99Test {
         assertEquals(LocalFileMove.Outcome.ACCESS_DENIED,LocalFileMove.outcome(android.system.OsConstants.EACCES,target));
         assertEquals(LocalFileMove.Outcome.ACCESS_DENIED,LocalFileMove.outcome(android.system.OsConstants.EROFS,target));
         assertThrows(FileOperations.TargetConflict.class,()->LocalFileMove.outcome(android.system.OsConstants.EEXIST,target));
+    }
+
+    @Test public void rejectsHiddenTargetsForMoveCopyAndOldQueuedJobs() throws Exception {
+        Models.MediaItem item=media("protected.jpg");
+        File xmp=new File(source,"protected.xmp");
+        db.addTagToMedia(item.id,"保留的标签","MANUAL",1);
+        assertTrue(new SidecarManager(context,db).exportById(item.id));
+        byte[] originalXmp=Files.readAllBytes(xmp.toPath());
+        File bucket=new File(destination,HiddenStorage.DIRECTORY+"/00");
+        assertTrue(bucket.mkdirs());
+        StorageAccess.Ref local=new StorageAccess.Ref(null,bucket);
+        Uri tree=DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents","primary:");
+        StorageAccess.Ref saf=new StorageAccess.Ref(
+                DocumentsContract.buildDocumentUriUsingTree(tree,"primary:.animeshelfhidden/00"),null);
+        FileOperations files=new FileOperations(context);
+        for(StorageAccess.Ref target:java.util.List.of(local,saf))
+            for(boolean move:new boolean[]{true,false}){
+                IOException denied=assertThrows(IOException.class,()->files.transfer(item,target,item.name,move,false,null));
+                assertEquals("不能将文件移动或复制到隐藏媒体内部目录",denied.getMessage());
+            }
+        assertThrows(IOException.class,()->files.directory(local,"new"));
+        assertThrows(IOException.class,()->files.directory(new StorageAccess.Ref(null,destination)," .ANIMESHELFHIDDEN "));
+        assertFalse(new File(bucket,"new").exists());
+
+        try (FileJobs jobs=new FileJobs(context)) {
+            String queued=jobs.create("MOVE",java.util.List.of(item.id),local);
+            jobs.run(queued,ignored->{});
+            FileJobs.Item failed=jobs.items(queued).get(0);
+            assertEquals("FAILED",failed.status);
+            assertEquals("不能将文件移动或复制到隐藏媒体内部目录",failed.error);
+        }
+        assertFalse(new File(bucket,item.name).exists());
+        assertFalse(new File(bucket,xmp.getName()).exists());
+        assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(item.path).toPath()));
+        assertArrayEquals(originalXmp,Files.readAllBytes(xmp.toPath()));
+        assertEquals(item.uri,db.getMedia(item.id).uri);
+        assertFalse(db.getMedia(item.id).hidden);
+    }
+
+    @Test public void recoveryDoesNotRemoveOriginalsForPreviouslyCommittedHiddenTargets() throws Exception {
+        Models.MediaItem item=media("committed.jpg");
+        File bucket=new File(destination,HiddenStorage.DIRECTORY+"/00");
+        assertTrue(bucket.mkdirs());
+        File misplaced=new File(bucket,item.name);
+        Files.write(misplaced.toPath(),ORIGINAL);
+        String payload=new org.json.JSONObject().put("destImage",misplaced.toURI().toASCIIString()).toString();
+        db.getWritableDatabase().execSQL("INSERT INTO file_journal(media_id,operation,status,payload) VALUES(?,?,?,?)",
+                new Object[]{item.id,"MOVE","COMMITTED",payload});
+        FileOperations files=new FileOperations(context);
+        assertThrows(IOException.class,()->files.recoverFor(item.id,null));
+        assertEquals(0,files.recover(null));
+        assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(item.path).toPath()));
+        assertArrayEquals(ORIGINAL,Files.readAllBytes(misplaced.toPath()));
+        assertEquals(1,FileOperations.recoverableCount(context));
     }
 
     private Models.MediaItem media(String name) throws Exception {

@@ -1,4 +1,6 @@
 package com.animeshelf.app;
+
+import com.animeshelf.app.hidden.HiddenStorage;
 import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
@@ -15,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** File pairs and their library records advance through one durable journal. */
 public class FileOperations {
     static final String RECOVERABLE="status IN('STAGING','COMMITTED','PURGING') AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
+    private static final String HIDDEN_TRANSFER_TARGET = "不能将文件移动或复制到隐藏媒体内部目录";
     static long journalGeneration;
     final Context context;public final AppDatabase db;public final StorageAccess storage;
     final TransferDirectories directories;
@@ -41,7 +44,8 @@ public class FileOperations {
         if(mediaChanges.size()>=128)flushMediaChanges();
     }
     private void recordMediaChange(String path){
-        if(path.startsWith("/storage/")&&!path.contains("/Android/data/")&&!path.contains("/.AnimeShelfHidden/"))mediaChanges.add(path);
+        if(path.startsWith("/storage/")&&!path.contains("/Android/data/")&&!HiddenStorage.isHiddenRelativePath(path))
+            mediaChanges.add(path);
     }
     public void flushMediaChanges(){
         if(mediaChanges.isEmpty())return;
@@ -440,6 +444,9 @@ public class FileOperations {
         if(sourceState==1&&!"RESTORE".equals(operation))throw new IOException("请先从回收站恢复所选媒体");
         if(com.animeshelf.app.hidden.HiddenStore.protects(db.getReadableDatabase(),m.id))
             throw new IOException("图片有未完成的隐藏操作，请在隐藏媒体中重试");
+        boolean hiddenRename = m.hidden && move && "RENAME".equals(operation);
+        if (targetState == 0 && !hiddenRename)
+            dest = storage.requireOrdinaryLocation(dest, HIDDEN_TRANSFER_TARGET);
         if(m.hidden&&move){
             com.animeshelf.app.hidden.HiddenRepository hidden=new com.animeshelf.app.hidden.HiddenRepository(db);
             if(targetState==1){archiveHidden(m,true,p);return m.id;}
@@ -447,8 +454,8 @@ public class FileOperations {
             if(p!=null)p.check();
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransactionNonExclusive();
             try{
-                if("RENAME".equals(operation))hidden.renameHiddenMedia(m,name);
-                else hidden.relocateHiddenMedia(m,storage.resolved(dest).file,name);
+                if(hiddenRename)hidden.renameHiddenMedia(m,name);
+                else hidden.relocateHiddenMedia(m,dest.file,name);
                 finishHiddenTask(m,operation);
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
@@ -456,7 +463,7 @@ public class FileOperations {
         }
         boolean archive=targetState!=0||sourceState==1;
         StorageAccess.Ref source=storage.resolved(storage.directory(m));
-        dest=storage.resolved(dest);
+        if (targetState != 0) dest=storage.resolved(dest);
         StorageAccess.Ref capabilityDir=dest;
         if(targetState==1&&dest.file!=null&&TrashPurger.root(context).equals(dest.file.getParentFile()))
             capabilityDir=new StorageAccess.Ref(null,dest.file.getParentFile());
@@ -859,8 +866,12 @@ public class FileOperations {
         }return m;
     }
     StorageAccess.Ref directory(StorageAccess.Ref parent,String name)throws Exception{
-        StorageAccess.Ref old=StorageAccess.named(storage.list(parent),name);if(old!=null)return old;
-        return storage.create(parent,name,DocumentsContract.Document.MIME_TYPE_DIR);
+        String message = "不能在隐藏媒体内部目录新建文件夹";
+        if (HiddenStorage.isHiddenDirectoryName(name.trim())) throw new StorageAccess.HiddenDestination(message);
+        StorageAccess.Ref directory = storage.requireOrdinaryLocation(parent, message);
+        StorageAccess.Ref old = StorageAccess.named(storage.list(directory), name);
+        if (old != null) return storage.requireOrdinaryLocation(old, message);
+        return storage.create(directory, name, DocumentsContract.Document.MIME_TYPE_DIR);
     }
     private void archiveHidden(Models.MediaItem m,boolean trash,TaskUi.Progress p)throws Exception{
         if(p!=null)p.check();
@@ -1016,6 +1027,16 @@ public class FileOperations {
                 rollback(data);
                 state((Long)row[0],"ROLLED_BACK");
             }else{
+                // An older build could publish a normal file into the reserved hidden directory.
+                // Leave that job for manual recovery and preserve any originals still present.
+                if (!"TRASH".equals(operation)) {
+                    try {
+                        storage.requireOrdinaryLocation(storage.fromToken(data.getString("destImage")), HIDDEN_TRANSFER_TARGET);
+                    } catch (StorageAccess.HiddenDestination blocked) {
+                        if (mediaId != 0) throw blocked;
+                        continue;
+                    }
+                }
                 // Only remove originals when both verified destination members still exist.
                 verifyCommitted(data,"destImage","imageHash");
                 if(!data.optBoolean("xmpAbsent",false))

@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
+import com.animeshelf.app.hidden.HiddenStorage;
 import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -87,6 +88,17 @@ public final class StorageAccess {
         if(Build.VERSION.SDK_INT<30)return false;
         try{return Environment.isExternalStorageManager();}catch(RuntimeException unavailable){return false;}
     }
+    static final class HiddenDestination extends IOException {
+        HiddenDestination(String message) { super(message); }
+    }
+
+    Ref requireOrdinaryLocation(Ref ref, String message) throws Exception {
+        if (HiddenStorage.isHiddenLocation(ref)) throw new HiddenDestination(message);
+        Ref resolved = resolved(ref);
+        if (resolved != ref && HiddenStorage.isHiddenLocation(resolved)) throw new HiddenDestination(message);
+        return resolved;
+    }
+
     Ref resolved(Ref ref)throws Exception{
         if(ref.file!=null||!allFilesAccess()||!"content".equals(ref.uri.getScheme())||!"com.android.externalstorage.documents".equals(ref.uri.getAuthority()))return ref;
         // The authority is fixed; parse the document path without depending on

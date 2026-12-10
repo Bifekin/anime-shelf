@@ -3,6 +3,8 @@ import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import com.animeshelf.app.hidden.HiddenStorage;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -65,6 +67,73 @@ public class DestinationPicker50Test {
   assertEquals(item.uri,actual.get(0).cover);
  }
  @Test public void catalogUsesLibraryFoldersButNestedModeCanShowEmptyDirectories()throws Exception{DestinationFolders f=new DestinationFolders(c);assertEquals(2,f.flat(Collections.emptyList()).size());List<DestinationFolders.Entry> all=f.children(f.entry(new StorageAccess.Ref(null,pictures)),false,Collections.emptyList());assertEquals(2,all.size());assertEquals(1,f.children(f.entry(new StorageAccess.Ref(null,pictures)),true,Collections.emptyList()).size());assertEquals("A",f.children(f.entry(new StorageAccess.Ref(null,pictures)),true,Collections.emptyList()).get(0).name);}
+ @Test public void hiddenMediaCannotSupplyPickerPathsCountsOrCovers()throws Exception{
+  long mixed=photo(a,"hidden-cover.jpg");
+  CategoryCovers.folder(db,db.getMedia(mixed).volume+"|"+FolderUtils.normalize(db.getMedia(mixed).relativePath),mixed);
+  File hiddenOnly=new File(pictures,"Hidden only");
+  assertTrue(hiddenOnly.mkdir());
+  long only=photo(hiddenOnly,"only.jpg");
+  File bucket=new File(root,HiddenStorage.DIRECTORY+"/00");
+  assertTrue(bucket.mkdirs());
+  for(long id:List.of(mixed,only)){
+   Models.MediaItem item=db.getMedia(id);
+   File blob=new File(bucket,id+".asimg");
+   Files.move(new File(item.path).toPath(),blob.toPath());
+   db.getWritableDatabase().execSQL("UPDATE media SET hidden=1,path=?,uri=? WHERE id=?",
+           new Object[]{blob.getPath(),Uri.fromFile(blob).toString(),id});
+  }
+  File similarlyNamed=new File(root,HiddenStorage.DIRECTORY+"-backup");
+  assertTrue(similarlyNamed.mkdir());
+
+  DestinationFolders f=new DestinationFolders(c);
+  List<DestinationFolders.Entry> rows=f.flat(List.of(token(bucket)));
+  DestinationFolders.Entry row=rows.stream().filter(item->"A".equals(item.name)).findFirst().orElseThrow();
+  assertEquals(token(a),row.token);
+  assertEquals(1,row.direct);
+  assertEquals(Uri.fromFile(new File(a,"second.jpg")).toString(),row.cover);
+  assertTrue(rows.stream().noneMatch(item->"Hidden only".equals(item.name)));
+  DestinationFolders.Entry rootRow=f.entry(new StorageAccess.Ref(null,root));
+  List<DestinationFolders.Entry> children=f.children(rootRow,false,List.of());
+  assertTrue(children.stream().noneMatch(item->HiddenStorage.DIRECTORY.equals(item.name)));
+  assertTrue(children.stream().anyMatch(item->similarlyNamed.getName().equals(item.name)));
+
+  DestinationFolders.Entry stale=new DestinationFolders.Entry();
+  stale.ref=new StorageAccess.Ref(null,bucket);
+  assertThrows(IOException.class,()->f.validate(stale));
+  assertThrows(IOException.class,()->f.create(stale,"new"));
+  assertThrows(IOException.class,()->f.create(rootRow," .animeshelfhidden "));
+  assertFalse(new File(bucket,"new").exists());
+ }
+
+ @Test public void blockedMoveAndCopyMemoriesAreClearedAndCannotBeConfirmed()throws Exception{
+  File bucket=new File(root,HiddenStorage.DIRECTORY+"/00");
+  assertTrue(bucket.mkdirs());
+  String oldMove=token(bucket);
+  Uri tree=DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents","primary:");
+  String oldCopy=DocumentsContract.buildDocumentUriUsingTree(tree,"primary:.AnimeShelfHidden/00").toString();
+  SharedPreferences prefs=c.getSharedPreferences("display",0);
+  prefs.edit().putBoolean("destinationNested",true)
+          .putString("lastMoveDirectory",oldMove).putString("lastCopyDirectory",oldCopy).commit();
+  try(ActivityController<DestinationPickerActivity> host=open("move")){
+   DestinationPickerActivity picker=host.get();settle(picker);
+   assertFalse(prefs.contains("lastMoveDirectory"));
+   assertEquals(oldCopy,prefs.getString("lastCopyDirectory",null));
+   assertEquals(token(root),picker.current().token);
+   picker.enter(oldMove);settle(picker);
+   assertEquals(token(root),picker.current().token);
+  }
+  try(ActivityController<DestinationPickerActivity> host=open("copy")){
+   DestinationPickerActivity picker=host.get();settle(picker);
+   assertFalse(prefs.contains("lastCopyDirectory"));
+   assertEquals(token(root),picker.current().token);
+   picker.toggleView();settle(picker);
+   picker.selected=oldCopy;
+   picker.confirm();
+   assertFalse(picker.isFinishing());
+   assertFalse(prefs.contains("lastCopyDirectory"));
+  }
+ }
+
  @Test public void flatConfirmationRequiresSelectionAndReturnsOnlyTheDestination()throws Exception{try(ActivityController<DestinationPickerActivity> h=open()){DestinationPickerActivity p=h.get();settle(p);p.confirm();assertFalse(p.isFinishing());assertEquals("请选择一个文件夹",ShadowToast.getTextOfLatestToast());p.selected=token(pictures);p.confirm();settle(p);assertTrue(p.isFinishing());assertEquals(Activity.RESULT_OK,Shadows.shadowOf(p).getResultCode());assertEquals(token(pictures),Shadows.shadowOf(p).getResultIntent().getStringExtra("directory"));assertTrue(FileJobs.get(c).list().isEmpty());}}
  @Test public void breadcrumbsRetainDeepestTrailButConfirmUsesHighlightedAncestor()throws Exception{try(ActivityController<DestinationPickerActivity> h=open()){DestinationPickerActivity p=h.get();settle(p);p.selected=token(pictures);p.toggleView();settle(p);assertEquals(token(pictures),p.trail.get(p.current));p.enter(token(a));settle(p);int deepest=p.current;p.jump(deepest-1);settle(p);assertEquals(token(a),p.trail.get(deepest));assertEquals(token(pictures),p.trail.get(p.current));assertEquals(android.graphics.Color.WHITE,((TextView)p.crumbs.getChildAt(p.current+1)).getCurrentTextColor());p.confirm();settle(p);assertEquals(token(pictures),Shadows.shadowOf(p).getResultIntent().getStringExtra("directory"));}}
  @Test public void createdEmptyFolderIsOnlyTemporarilyListedAndNeverBecomesAGalleryFolder()throws Exception{DestinationFolders f=new DestinationFolders(c);DestinationFolders.Entry made=f.create(f.entry(new StorageAccess.Ref(null,pictures)),"New folder");assertEquals(3,f.flat(Collections.singletonList(made.token)).size());assertEquals(2,new DestinationFolders(c).flat(Collections.emptyList()).size());assertEquals(2,FolderBrowser.flat(db.getFolderTree()).size());assertTrue(new File(pictures,"New folder").isDirectory());try{f.create(f.entry(new StorageAccess.Ref(null,pictures)),"New folder");fail();}catch(IOException expected){}try{f.create(f.entry(new StorageAccess.Ref(null,pictures)),"../outside");fail();}catch(IOException expected){}assertFalse(new File(root,"outside").exists());}

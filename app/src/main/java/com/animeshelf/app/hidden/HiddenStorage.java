@@ -1,5 +1,7 @@
 package com.animeshelf.app.hidden;
 
+import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -7,16 +9,62 @@ import android.system.StructStat;
 
 import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.LocalFileMove;
+import com.animeshelf.app.StorageAccess;
 import com.animeshelf.app.StoragePaths;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
 
-final class HiddenStorage {
-    static final String DIRECTORY = ".AnimeShelfHidden";
+public final class HiddenStorage {
+    public static final String DIRECTORY = ".AnimeShelfHidden";
 
     private HiddenStorage() {}
+
+    public static boolean isHiddenDirectoryName(String name) {
+        return DIRECTORY.equalsIgnoreCase(name);
+    }
+
+    public static boolean isHiddenPath(File file) throws IOException {
+        if (file == null) return false;
+        return hasHiddenAncestor(file.getAbsoluteFile()) || hasHiddenAncestor(file.getCanonicalFile());
+    }
+
+    private static boolean hasHiddenAncestor(File file) {
+        for (File current = file; current != null; current = current.getParentFile()) {
+            if (isHiddenDirectoryName(current.getName())) return true;
+        }
+        return false;
+    }
+
+    public static boolean isHiddenRelativePath(String path) {
+        if (path == null || path.isEmpty()) return false;
+        String normalized = path.replace('\\', '/');
+        int colon = normalized.indexOf(':'), slash = normalized.indexOf('/');
+        if (colon >= 0 && (slash < 0 || colon < slash)) normalized = normalized.substring(colon + 1);
+        for (String segment : normalized.split("/")) {
+            if (isHiddenDirectoryName(segment)) return true;
+        }
+        return false;
+    }
+
+    public static boolean isHiddenLocation(StorageAccess.Ref ref) throws IOException {
+        if (ref == null) return false;
+        if (ref.file != null) return isHiddenPath(ref.file);
+        Uri uri = ref.uri;
+        if (uri == null) return false;
+        if ("file".equals(uri.getScheme())) return isHiddenRelativePath(uri.getSchemeSpecificPart());
+        if (DocumentsContract.isTreeUri(uri)
+                && isHiddenRelativePath(DocumentsContract.getTreeDocumentId(uri))) return true;
+        try {
+            String id = DocumentsContract.getDocumentId(uri);
+            if (isHiddenRelativePath(id)) return true;
+            // Downloads can expose directly addressable local paths under a raw document ID.
+            return id.startsWith("raw:") && isHiddenPath(new File(id.substring(4)));
+        } catch (IllegalArgumentException notDocument) {
+            return false;
+        }
+    }
 
     private static final String[] BUCKET_NAMES = new String[256];
 

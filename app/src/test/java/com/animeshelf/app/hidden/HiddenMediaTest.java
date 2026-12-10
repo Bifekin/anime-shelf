@@ -185,6 +185,47 @@ public class HiddenMediaTest {
         assertTrue(new File(target,"renamed.jpg").isFile());
     }
 
+    @Test public void rejectedHiddenMoveThenUnhideAndOrdinaryMoveKeepsThePairVisible() throws Exception {
+        root=Files.createTempDirectory(library.appContext().getFilesDir().toPath(),"hidden-move-").toFile().getCanonicalFile();
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        pictures=new File(root,"Pictures");
+        File movedTo=new File(root,"Moved");
+        assertTrue(pictures.mkdir());
+        assertTrue(movedTo.mkdir());
+        Models.MediaItem original=image("pic.jpg",41);
+        long id=original.id;
+        library.addTagToMedia(id,"需保留的标签","MANUAL",1);
+        assertTrue(new SidecarManager(library.appContext(),library).exportById(id));
+        byte[] originalXmp=Files.readAllBytes(new File(pictures,"pic.xmp").toPath());
+
+        HiddenRepository hidden=new HiddenRepository(library);
+        FileOperations files=new FileOperations(library.appContext());
+        assertEquals(1,hidden.hideMedia(List.of(id),null,()->false).succeeded());
+        Models.MediaItem protectedItem=library.getMedia(id);
+        File bucket=java.util.Objects.requireNonNull(new File(protectedItem.path).getParentFile());
+        StorageAccess.Ref polluted=files.storage.fromToken(bucket.toURI().toASCIIString());
+        assertThrows(IOException.class,()->files.transfer(protectedItem,polluted,"pic.jpg",true,false,null));
+        assertTrue(library.getMedia(id).hidden);
+
+        assertEquals(1,hidden.unhideMedia(List.of(id),null,()->false).succeeded());
+        Models.MediaItem visible=library.getMedia(id);
+        assertFalse(visible.hidden);
+        assertThrows(IOException.class,()->files.transfer(visible,polluted,"pic.jpg",true,false,null));
+        assertThrows(IOException.class,()->files.transfer(visible,polluted,"pic.jpg",false,false,null));
+        StorageAccess.Ref normal=files.storage.fromToken(movedTo.toURI().toASCIIString());
+        Models.MediaItem moved=files.transfer(visible,normal,"pic.jpg",true,false,null);
+        assertFalse(moved.hidden);
+        assertEquals(new File(movedTo,"pic.jpg").getPath(),moved.path);
+        assertArrayEquals(new byte[]{41},Files.readAllBytes(new File(moved.path).toPath()));
+        assertArrayEquals(originalXmp,Files.readAllBytes(new File(movedTo,"pic.xmp").toPath()));
+        assertFalse(new File(bucket,"pic.jpg").exists());
+        assertFalse(new File(bucket,"pic.xmp").exists());
+        LibraryQuery query=new LibraryQuery();
+        query.mode="folder";
+        query.folder=moved.volume+"|"+com.animeshelf.app.FolderUtils.normalize(moved.relativePath);
+        assertEquals(1,query.count(library));
+    }
+
     @Test public void bucketDistributionAndSameVolumeGuard() throws Exception {
         assertEquals("00",HiddenStorage.bucket(256));
         assertEquals("ff",HiddenStorage.bucket(511));

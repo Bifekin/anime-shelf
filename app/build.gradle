@@ -13,8 +13,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 165
-        versionName '2.0.69'
+        versionCode 166
+        versionName '2.0.70'
         manifestPlaceholders = [galleryLabel: '@string/app_name', imageSearchEnabled: 'false']
     }
 
@@ -49,7 +49,7 @@ android {
             initWith debug
             matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.75'
+            versionNameSuffix '-autotag.76'
             ndk { abiFilters 'arm64-v8a' }
             manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
             signingConfig signingConfigs.debug
@@ -59,7 +59,7 @@ android {
             initWith autoTag
             matchingFallbacks = ['debug']
             applicationIdSuffix '.autotag.gpu'
-            versionNameSuffix '-autotag.75-gpu'
+            versionNameSuffix '-autotag.76-gpu'
             manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
             buildConfigField 'boolean', 'AUTO_TAG', 'true'
         }
@@ -67,7 +67,7 @@ android {
             initWith autoTagGpu
             matchingFallbacks = ['debug']
             applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.81'
+            versionNameSuffix '-image-search.82'
             manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
         }
         release {
@@ -128,13 +128,13 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(181) }
+    variant.outputs.each { it.versionCode.set(182) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(206) }
+    variant.outputs.each { it.versionCode.set(207) }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
-    variant.outputs.each { it.versionCode.set(181) }
+    variant.outputs.each { it.versionCode.set(182) }
 }
 acceleratedBuildTypes.each { buildType ->
     androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
