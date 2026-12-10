@@ -58,8 +58,9 @@ public final class HiddenRecovery {
                 if (entry.hiding() ? media.hidden || !entry.originalUri().equals(media.uri)
                         : !media.hidden || !entry.hidden().getPath().equals(media.path)) continue;
                 try {
-                    boolean moved = HiddenEngine.reconcile(entry, false);
-                    engine.commit(sql, List.of(new HiddenEngine.Completed(new HiddenEngine.Prepared(media, entry), moved)));
+                    File root = HiddenStorage.root(entry.volume());
+                    HiddenEngine.Prepared row = new HiddenEngine.Prepared(media, entry, root);
+                    engine.commit(sql, List.of(HiddenEngine.reconcile(row, entry.imageKey(), false)));
                 } catch (Exception unresolved) {
                     Log.w("AnimeShelf", "Hidden media pair still pending for id " + id);
                 }

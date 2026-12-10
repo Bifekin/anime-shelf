@@ -321,6 +321,10 @@ public class MainActivity extends BaseGalleryActivity {
         scheduleMetadataCount();if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);
     }
 
+    @Override protected void onModelStateChanged() {
+        if (!recoveringStartup && tab == 0 && photosPager != null) photosPager.refreshVisible(photosGrid);
+    }
+
     @Override public void onBackPressed(){
         if(recoveringStartup){super.onBackPressed();return;}
         if(folderBrowser!=null&&folderBrowser.selection!=null&&folderBrowser.selection.active())folderBrowser.selection.cancel();

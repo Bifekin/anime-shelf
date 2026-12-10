@@ -172,6 +172,10 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
         refreshGallery();
     }
+    @Override protected void onModelStateChanged() {
+        if (pager != null && !duplicateResults()) pager.refreshAt(pager.position());
+    }
+
     private void refreshGallery(){
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();

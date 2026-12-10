@@ -44,6 +44,17 @@ public class FileTransfer99Test {
         assertTrue(destination.mkdir());
     }
 
+    @Test public void nativeRenameDistinguishesUnsupportedCrossMountAndDenied() throws IOException {
+        File target=new File(destination,"item.jpg");
+        assertEquals(LocalFileMove.Outcome.MOVED,LocalFileMove.outcome(0,target));
+        assertEquals(LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE,LocalFileMove.outcome(android.system.OsConstants.EINVAL,target));
+        assertEquals(LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE,LocalFileMove.outcome(android.system.OsConstants.EPERM,target));
+        assertEquals(LocalFileMove.Outcome.CROSS_DEVICE,LocalFileMove.outcome(android.system.OsConstants.EXDEV,target));
+        assertEquals(LocalFileMove.Outcome.ACCESS_DENIED,LocalFileMove.outcome(android.system.OsConstants.EACCES,target));
+        assertEquals(LocalFileMove.Outcome.ACCESS_DENIED,LocalFileMove.outcome(android.system.OsConstants.EROFS,target));
+        assertThrows(FileOperations.TargetConflict.class,()->LocalFileMove.outcome(android.system.OsConstants.EEXIST,target));
+    }
+
     private Models.MediaItem media(String name) throws Exception {
         File file = new File(source, name);
         Files.write(file.toPath(), ORIGINAL);

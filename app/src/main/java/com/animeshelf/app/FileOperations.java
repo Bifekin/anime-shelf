@@ -399,8 +399,8 @@ public class FileOperations {
         return job;
     }
     void state(long id,String status){db.getWritableDatabase().execSQL("UPDATE file_journal SET status=? WHERE id=?",new Object[]{status,id});journalGeneration++;}
-    static final class TargetConflict extends IOException {
-        TargetConflict(String message){super(message);}
+    public static final class TargetConflict extends IOException {
+        public TargetConflict(String message){super(message);}
     }
     static final class SkipItemException extends IOException {
         SkipItemException(String message){super(message);}

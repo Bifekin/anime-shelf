@@ -12,6 +12,7 @@ import android.system.StructStat;
 
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.BuildConfig;
+import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.LocalFileMove;
 import com.animeshelf.app.Models;
@@ -76,8 +77,12 @@ public class HiddenMediaTest {
         ShadowEnvironment.setExternalStorageDirectory(root.toPath());
         FileStat.device=1;
         FileStat.otherVolume=null;
+        FileStat.virtualInodes=false;
+        FileStat.renameCalls=0;
+        FileStat.renameError=0;
         FileStat.directoryStats.clear();
         LocalRename.conflictingTarget=null;
+        LocalRename.forcedOutcome=null;
         pictures=new File(root,"Pictures");
         assertTrue(pictures.mkdir());
         library=AppDatabase.get(context);
@@ -191,15 +196,15 @@ public class HiddenMediaTest {
         assertEquals(root,run.root("primary"));
         assertSame(run.root("primary"),run.root("primary"));
         File bucket=java.util.Objects.requireNonNull(target.getParentFile());
-        assertEquals(1,run.bucketDevice(root,bucket));
-        assertEquals(1,run.bucketDevice(root,HiddenStorage.hiddenPath(root,298,".asimg").getParentFile()));
+        run.prepareBucket(root,bucket);
+        run.prepareBucket(root,HiddenStorage.hiddenPath(root,298,".asimg").getParentFile());
         assertEquals(Integer.valueOf(1),FileStat.directoryStats.get(bucket.getPath()));
         File marker=new File(root,".AnimeShelfHidden/.nomedia");
         assertTrue(marker.isFile());
         assertEquals(0,marker.length());
         Files.write(marker.toPath(),new byte[]{1});
         run.beginBatch();
-        assertThrows(IOException.class,()->run.bucketDevice(root,bucket));
+        assertThrows(IOException.class,()->run.prepareBucket(root,bucket));
     }
 
     @Test public void batchesSkipUnavailableMediaAndRecheckWriteJournalsBetweenBatches() throws Exception {
@@ -229,12 +234,13 @@ public class HiddenMediaTest {
 
     @Test public void rejectsDifferentDeviceAndRollsBackAnXmpTargetConflictWithoutReplacingFiles() throws Exception {
         Models.MediaItem crossing=image("crossing.jpg",3);
-        FileStat.otherVolume=HiddenStorage.hiddenPath(root,crossing.id,".asimg").getParentFile();
+        LocalRename.forcedOutcome=LocalFileMove.Outcome.CROSS_DEVICE;
         HiddenRepository repo=new HiddenRepository(library);
         assertEquals(0,repo.hideMedia(List.of(crossing.id),null,()->false).succeeded());
         assertTrue(new File(crossing.path).isFile());
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
-        FileStat.otherVolume=null;
+        assertEquals(0,FileStat.renameCalls);
+        LocalRename.forcedOutcome=null;
 
         Models.MediaItem pair=image("pair.jpg",4);
         File sidecar=new File(pictures,"pair.xmp");
@@ -247,6 +253,64 @@ public class HiddenMediaTest {
         assertArrayEquals(new byte[]{12},Files.readAllBytes(sidecar.toPath()));
         assertArrayEquals(new byte[]{99},Files.readAllBytes(target.toPath()));
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+    }
+
+    @Test public void fallbackRoundTripAcceptsVirtualDeviceAndInodeChanges() throws Exception {
+        Models.MediaItem item=image("virtual.jpg",52);
+        File original=new File(item.path);
+        File sidecar=new File(pictures,"virtual.xmp");
+        Files.write(sidecar.toPath(),new byte[]{31});
+        String originalKey=HiddenStorage.identity(original);
+        FileStat.otherVolume=HiddenStorage.hiddenPath(root,item.id,".asimg").getParentFile();
+        FileStat.virtualInodes=true;
+        LocalRename.forcedOutcome=LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE;
+
+        HiddenRepository repository=new HiddenRepository(library);
+        assertEquals(1,repository.hideMedia(List.of(item.id),null,()->false).succeeded());
+        assertFalse(original.exists());
+        assertFalse(sidecar.exists());
+        HiddenEngine.Entry record=java.util.Objects.requireNonNull(HiddenEngine.load(sql,item.id));
+        assertEquals(HiddenStorage.identity(record.hidden()),record.imageKey());
+        assertNotEquals(originalKey,record.imageKey());
+        assertEquals(HiddenStorage.identity(record.hiddenSidecar()),record.sidecarKey());
+        assertEquals(record.hidden(),repository.verifiedHiddenFile(library.getMedia(item.id)));
+
+        LocalRename.conflictingTarget=sidecar;
+        assertEquals(0,repository.unhideMedia(List.of(item.id),null,()->false).succeeded());
+        assertEquals(record.hidden(),repository.verifiedHiddenFile(library.getMedia(item.id)));
+        assertFalse(original.exists());
+        assertArrayEquals(new byte[]{99},Files.readAllBytes(sidecar.toPath()));
+        assertArrayEquals(new byte[]{31},Files.readAllBytes(record.hiddenSidecar().toPath()));
+
+        Files.delete(sidecar.toPath());
+        LocalRename.conflictingTarget=null;
+        assertEquals(1,repository.unhideMedia(List.of(item.id),null,()->false).succeeded());
+        assertArrayEquals(new byte[]{52},Files.readAllBytes(original.toPath()));
+        assertArrayEquals(new byte[]{31},Files.readAllBytes(sidecar.toPath()));
+        assertEquals(6,FileStat.renameCalls);
+        assertFalse(library.getMedia(item.id).hidden);
+    }
+
+    @Test public void fallbackChecksConflictsIdentityAndKernelCrossDeviceError() throws Exception {
+        File from=new File(image("original.jpg",1).path);
+        String proof=HiddenStorage.identity(from);
+        File to=new File(pictures,"existing.jpg");
+        Files.write(to.toPath(),new byte[]{3});
+        LocalRename.forcedOutcome=LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE;
+        assertThrows(FileOperations.TargetConflict.class,()->HiddenStorage.moveVerified(root,from,to,proof));
+        assertArrayEquals(new byte[]{3},Files.readAllBytes(to.toPath()));
+
+        File vacant=new File(pictures,"vacant.jpg");
+        Files.write(from.toPath(),new byte[]{8,9});
+        assertThrows(IOException.class,()->HiddenStorage.moveVerified(root,from,vacant,proof));
+        assertEquals(0,FileStat.renameCalls);
+
+        String updated=HiddenStorage.identity(from);
+        FileStat.renameError=OsConstants.EXDEV;
+        assertThrows(IOException.class,()->HiddenStorage.moveVerified(root,from,vacant,updated));
+        assertFalse(vacant.exists());
+        assertArrayEquals(new byte[]{8,9},Files.readAllBytes(from.toPath()));
+        assertEquals(1,FileStat.renameCalls);
     }
 
     @Test public void mediaStoreCallbacksBatchDeletesAndKeepFailedOrSupersededRows() throws Exception {
@@ -323,10 +387,12 @@ public class HiddenMediaTest {
     @Implements(LocalFileMove.class)
     public static class LocalRename {
         static File conflictingTarget;
-        @Implementation protected static boolean move(File from,File to) throws IOException {
+        static LocalFileMove.Outcome forcedOutcome;
+        @Implementation protected static LocalFileMove.Outcome moveOutcome(File from,File to) throws IOException {
             if (to.equals(conflictingTarget)) Files.write(to.toPath(),new byte[]{99});
+            if (forcedOutcome != null) return forcedOutcome;
             Files.move(from.toPath(),to.toPath());
-            return true;
+            return LocalFileMove.Outcome.MOVED;
         }
     }
 
@@ -334,12 +400,26 @@ public class HiddenMediaTest {
     public static class FileStat {
         static long device=1;
         static File otherVolume;
+        static boolean virtualInodes;
+        static int renameCalls;
+        static int renameError;
         static final Map<String,Integer> directoryStats=new ConcurrentHashMap<>();
+
+        @Implementation protected static void rename(String from,String to) throws ErrnoException {
+            renameCalls++;
+            if(renameError!=0)throw new ErrnoException("rename",renameError);
+            try {
+                Files.move(new File(from).toPath(),new File(to).toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch(IOException failure) {
+                throw new ErrnoException("rename",OsConstants.EIO,failure);
+            }
+        }
         @Implementation protected static StructStat lstat(String path) throws ErrnoException {
             File file=new File(path);
             if(!file.exists())throw new ErrnoException("lstat",OsConstants.ENOENT);
             try{
                 long inode=file.isDirectory()?1:1L+Integer.toUnsignedLong(Arrays.hashCode(Files.readAllBytes(file.toPath())));
+                if(virtualInodes&&!file.isDirectory()&&path.contains(HiddenStorage.DIRECTORY))inode+=1L<<33;
                 int mode=file.isDirectory()?OsConstants.S_IFDIR:OsConstants.S_IFREG;
                 if(file.isDirectory())directoryStats.merge(path,1,Integer::sum);
                 long pathDevice=otherVolume!=null&&file.toPath().startsWith(otherVolume.toPath())?device+1:device;

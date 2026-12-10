@@ -45,15 +45,13 @@ final class HiddenEngine {
         File targetSidecar() { return hiding() ? hiddenSidecar : restoreSidecar; }
     }
 
-    record Prepared(Models.MediaItem media, Entry entry, File root, long targetDevice) {
-        Prepared(Models.MediaItem media, Entry entry) { this(media, entry, null, 0); }
-    }
-    record Completed(Prepared prepared, boolean atTarget) {}
+    record Prepared(Models.MediaItem media, Entry entry, File root) {}
+    record Completed(Prepared prepared, boolean atTarget, String imageKey, String sidecarKey) {}
 
     static final class RunContext {
         private final Map<String, File> roots = new HashMap<>();
         private final Set<File> checkedHiddenDirectories = new HashSet<>();
-        private final Map<File, Long> bucketDevices = new HashMap<>();
+        private final Set<File> preparedBuckets = new HashSet<>();
 
         File root(String volume) throws IOException {
             File root = roots.get(volume);
@@ -66,17 +64,15 @@ final class HiddenEngine {
 
         void beginBatch() { checkedHiddenDirectories.clear(); }
 
-        long bucketDevice(File root, File bucket) throws IOException {
+        void prepareBucket(File root, File bucket) throws IOException {
             if (!checkedHiddenDirectories.contains(root)) {
                 HiddenStorage.prepareHiddenDirectory(root);
                 checkedHiddenDirectories.add(root);
             }
-            Long device = bucketDevices.get(bucket);
-            if (device == null) {
-                device = HiddenStorage.prepareBucket(root, bucket);
-                bucketDevices.put(bucket, device);
+            if (!preparedBuckets.contains(bucket)) {
+                HiddenStorage.prepareBucket(root, bucket);
+                preparedBuckets.add(bucket);
             }
-            return device;
         }
     }
 
@@ -120,14 +116,18 @@ final class HiddenEngine {
                 }
                 if (!prepared.isEmpty()) writeIntents(sql, prepared, hide, rule);
                 List<Completed> completed = new ArrayList<>();
-                for (Prepared p : prepared) {
+                for (Prepared row : prepared) {
+                    Entry entry = row.entry;
+                    String image = entry.imageKey;
                     try {
-                        move(p);
-                        completed.add(new Completed(p, true));
+                        image = HiddenStorage.moveVerified(row.root, entry.source(), entry.target(), image);
+                        String sidecar = entry.sidecarKey == null ? null : HiddenStorage.moveVerified(
+                                row.root, entry.sourceSidecar(), entry.targetSidecar(), entry.sidecarKey);
+                        completed.add(new Completed(row, true, image, sidecar));
                     } catch (Exception failure) {
                         reason = userMessage(failure);
                         try {
-                            completed.add(new Completed(p, reconcile(p.entry, true)));
+                            completed.add(reconcile(row, image, true));
                         } catch (IOException retryOnStartup) {
                             reason = "有未完成的隐藏或恢复操作，已保留文件供重试";
                         }
@@ -157,15 +157,14 @@ final class HiddenEngine {
             throw new IOException("原图片已变化，请先刷新图库");
         File hidden = HiddenStorage.hiddenPath(root, media.id, ".asimg");
         File hiddenSidecar = HiddenStorage.hiddenPath(root, media.id, ".asxmp");
-        long device = context.bucketDevice(root, hidden.getParentFile());
-        if (status.st_dev != device) throw new IOException("此存储位置不支持同卷原子移动，已跳过");
+        context.prepareBucket(root, hidden.getParentFile());
         if (HiddenStorage.stat(hidden) != null || HiddenStorage.stat(hiddenSidecar) != null)
             throw new IOException("隐藏位置已有文件，已保留原文件");
         File sidecar = integration.sourceSidecar(source, journals);
         String sidecarKey = sidecar == null ? null : HiddenStorage.identity(HiddenStorage.inside(root, sidecar));
         Entry entry = new Entry(media.id, media.volume, media.uri, source, sidecar, hidden, hiddenSidecar,
                 identity, sidecarKey, null, null, PENDING_HIDE);
-        return new Prepared(media, entry, root, device);
+        return new Prepared(media, entry, root);
     }
 
     private Prepared prepareRestore(RunContext context, SQLiteDatabase sql, Models.MediaItem media, Entry record,
@@ -199,12 +198,11 @@ final class HiddenEngine {
         if (integration.hasSidecarWrite(record.hiddenSidecar, journals))
             throw new IOException("隐藏图片有未完成的 XMP 写入，请先重试保存元数据");
         String xmp = HiddenStorage.identity(record.hiddenSidecar);
-        long device = HiddenStorage.directoryDevice(directory);
-        if (status.st_dev != device) throw new IOException("此存储位置不支持同卷原子移动，已跳过");
+        HiddenStorage.verifyDirectory(directory);
         Entry entry = new Entry(media.id, record.volume, record.originalUri, original, record.originalSidecar,
                 record.hidden, record.hiddenSidecar, image, xmp, target,
                 HiddenMediaIntegration.canonicalSidecar(target), PENDING_RESTORE);
-        return new Prepared(media, entry, root, device);
+        return new Prepared(media, entry, root);
     }
 
     static boolean sameFile(String a, String b) {
@@ -240,41 +238,38 @@ final class HiddenEngine {
         }
     }
 
-    private static void move(Prepared row) throws IOException {
-        Entry e = row.entry;
-        HiddenStorage.moveVerified(row.root, e.source(), e.target(), e.imageKey, row.targetDevice);
-        if (e.sidecarKey != null)
-            HiddenStorage.moveVerified(row.root, e.sourceSidecar(), e.targetSidecar(), e.sidecarKey, row.targetDevice);
-    }
-
     /** The verified image location decides which side wins. Reconcile its XMP before publishing. */
-    static boolean reconcile(Entry e, boolean preferRollback) throws IOException {
-        verifyPaths(e);
-        String source = HiddenStorage.identity(e.source());
-        String target = HiddenStorage.identity(e.target());
-        boolean atTarget = source == null && e.imageKey.equals(target);
-        if (!atTarget && !(target == null && e.imageKey.equals(source)))
+    static Completed reconcile(Prepared row, String imageKey, boolean preferRollback) throws IOException {
+        Entry entry = row.entry;
+        File root = row.root;
+        verifyPaths(entry, root);
+        String source = HiddenStorage.identity(entry.source());
+        String target = HiddenStorage.identity(entry.target());
+        boolean atTarget = source == null && imageKey.equals(target);
+        if (!atTarget && !(target == null && imageKey.equals(source)))
             throw new IOException("图片两侧状态有冲突，已保留文件");
-        if (e.sidecarKey == null) return atTarget;
-        File from = atTarget ? e.sourceSidecar() : e.targetSidecar();
-        File to = atTarget ? e.targetSidecar() : e.sourceSidecar();
+        String sidecarKey = entry.sidecarKey;
+        if (sidecarKey == null) return new Completed(row, atTarget, imageKey, null);
+
+        File from = atTarget ? entry.sourceSidecar() : entry.targetSidecar();
+        File to = atTarget ? entry.targetSidecar() : entry.sourceSidecar();
         String other = HiddenStorage.identity(from);
         String expected = HiddenStorage.identity(to);
-        if (other == null && e.sidecarKey.equals(expected)) return atTarget;
-        if (expected == null && e.sidecarKey.equals(other)) {
+        if (other == null && sidecarKey.equals(expected)) return new Completed(row, atTarget, imageKey, sidecarKey);
+        if (expected == null && sidecarKey.equals(other)) {
             try {
-                HiddenStorage.move(from, to, e.sidecarKey);
-                return atTarget;
+                sidecarKey = HiddenStorage.moveVerified(root, from, to, sidecarKey);
+                return new Completed(row, atTarget, imageKey, sidecarKey);
             } catch (IOException failure) {
                 if (!preferRollback || !atTarget) throw failure;
-                HiddenStorage.move(e.target(), e.source(), e.imageKey);
-                return reconcile(e, false);
+                String rolledBack = HiddenStorage.moveVerified(root, entry.target(), entry.source(), imageKey);
+                return reconcile(row, rolledBack, false);
             }
         }
-        if (atTarget && preferRollback && e.sidecarKey.equals(other)) {
-            HiddenStorage.move(e.target(), e.source(), e.imageKey);
+        if (atTarget && preferRollback && sidecarKey.equals(other)) {
+            String rolledBack = HiddenStorage.moveVerified(root, entry.target(), entry.source(), imageKey);
             // The original pair is intact. An unrelated target XMP is preserved in place.
-            return false;
+            return new Completed(row, false, rolledBack, sidecarKey);
         }
         throw new IOException("XMP 两侧状态有冲突，已保留文件");
     }
@@ -287,7 +282,7 @@ final class HiddenEngine {
         try (HiddenMediaIntegration.IdentityUpdates ids = new HiddenMediaIntegration.IdentityUpdates(sql);
              SQLiteStatement remove = sql.compileStatement("DELETE FROM hidden_records WHERE media_id=?");
              SQLiteStatement steady = sql.compileStatement("UPDATE hidden_records SET state=1,restore_path=NULL,"
-                     + "restore_sidecar_path=NULL WHERE media_id=?");
+                     + "restore_sidecar_path=NULL,image_key=?,sidecar_key=? WHERE media_id=?");
              SQLiteStatement sync = sql.compileStatement("INSERT OR REPLACE INTO hidden_store_sync"
                      + "(media_id,old_uri,path,hide) VALUES(?,?,?,?)")) {
             for (Completed row : completed) {
@@ -295,9 +290,8 @@ final class HiddenEngine {
                 Entry entry = prepared.entry;
                 if (row.atTarget) {
                     try {
-                        File root = prepared.root == null ? HiddenStorage.root(entry.volume) : prepared.root;
                         File target = entry.target();
-                        ids.update(prepared.media, Uri.fromFile(target).toString(), target, entry.hiding(), root,
+                        ids.update(prepared.media, Uri.fromFile(target).toString(), target, entry.hiding(), prepared.root,
                                 entry.sidecarKey == null ? null : entry.sourceSidecar(),
                                 entry.sidecarKey == null ? null : entry.targetSidecar());
                         sync.bindLong(1, entry.id);
@@ -311,9 +305,15 @@ final class HiddenEngine {
                     }
                 }
                 boolean staysHidden = entry.hiding() ? row.atTarget : !row.atTarget;
-                SQLiteStatement state = staysHidden ? steady : remove;
-                state.bindLong(1, entry.id);
-                state.executeUpdateDelete();
+                if (staysHidden) {
+                    steady.bindString(1, row.imageKey);
+                    bindString(steady, 2, row.sidecarKey);
+                    steady.bindLong(3, entry.id);
+                    steady.executeUpdateDelete();
+                } else {
+                    remove.bindLong(1, entry.id);
+                    remove.executeUpdateDelete();
+                }
             }
             notify = ids.afterCommit();
             sql.setTransactionSuccessful();

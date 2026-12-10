@@ -30,7 +30,7 @@ import java.util.function.IntConsumer;
 /**
  * Commercial 120Hz RecyclerView + GridLayoutManager adapter with synchronous DiffUtil,
  * shared-pool-safe ViewHolder recycling, full-width prefix & group header spans,
- * zero-flicker async fade-in, and targeted PAYLOAD_SELECTION / PAYLOAD_DISPLAY partial updates.
+ * zero-flicker async fade-in, and targeted selection, display and badge updates.
  */
 public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     public static final int TYPE_HEADER = 0;
@@ -39,6 +39,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public static final Object PAYLOAD_SELECTION = new Object();
     public static final Object PAYLOAD_DISPLAY = new Object();
     public static final Object PAYLOAD_PREFIX = new Object();
+    private static final Object PAYLOAD_BADGES = new Object();
 
     public static final class Entry {
         public final boolean header;
@@ -111,6 +112,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
             return areEntriesSameContent(oldList.get(oldItemPosition), newList.get(newItemPosition));
         }
+
+        @Override
+        public Object getChangePayload(int oldItemPosition, int newItemPosition) {
+            return isBadgeOnlyChange(oldList.get(oldItemPosition), newList.get(newItemPosition))
+                    ? PAYLOAD_BADGES : null;
+        }
     }
 
     static boolean areEntriesSameItem(Entry a, Entry b) {
@@ -131,17 +138,34 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         if (a.header) {
             return a.count == b.count && Objects.equals(a.label, b.label);
         }
+        return sameMediaPresentation(a, b) && sameBadges(a.media, b.media);
+    }
+
+    static boolean isBadgeOnlyChange(Entry a, Entry b) {
+        return a.isMedia() && b.isMedia() && sameMediaPresentation(a, b) && !sameBadges(a.media, b.media);
+    }
+
+    private static boolean sameMediaPresentation(Entry a, Entry b) {
         Models.MediaItem x = a.media, y = b.media;
         return a.mediaIndex == b.mediaIndex
+                && x.id == y.id
                 && x.dateModified == y.dateModified
                 && x.size == y.size
-                && x.rating == y.rating
+                && x.width == y.width && x.height == y.height
+                && x.offline == y.offline && x.video == y.video
+                && Objects.equals(x.name, y.name)
+                && Objects.equals(x.uri, y.uri)
+                && Objects.equals(x.path, y.path)
+                && Objects.equals(x.relativePath, y.relativePath);
+    }
+
+    private static boolean sameBadges(Models.MediaItem x, Models.MediaItem y) {
+        return x.rating == y.rating
                 && x.favorite == y.favorite
                 && x.hasTags == y.hasTags
+                && x.modelRead == y.modelRead
                 && x.metadataPending == y.metadataPending
-                && x.offline == y.offline
-                && Objects.equals(x.name, y.name)
-                && Objects.equals(x.uri, y.uri);
+                && Objects.equals(x.metadataSaveState, y.metadataSaveState);
     }
 
     private final ThumbnailLoader loader;
@@ -269,7 +293,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             notifyItemRangeRemoved(0, oldSize);
             return;
         }
-        if (tryFastAppendOrHeaderUpdate(old, updated)) {
+        if (tryFastAppendOrContentUpdate(old, updated)) {
             lastSubmitFastPath = true;
             return;
         }
@@ -280,31 +304,41 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     /**
-     * Fast path for pagination appends (and identical-list refreshes): avoids full Myers DiffUtil
-     * when the existing prefix [0, oldSize) preserves exact item identity and only group headers
-     * (e.g. expanded count/label on the trailing group) and/or newly appended tail rows changed.
-     * Any sort change, grouping change, deletion, or mid-list mutation aborts immediately in O(1)
-     * at the first mismatch and falls back to full DiffUtil.
+     * Pagination and badge refreshes preserve the existing row identities in order.
+     * Group heading updates can travel with either kind of change.
      */
-    private boolean tryFastAppendOrHeaderUpdate(List<Entry> old, List<Entry> updated) {
+    private boolean tryFastAppendOrContentUpdate(List<Entry> old, List<Entry> updated) {
         int oldSize = old.size();
         int newSize = updated.size();
         if (newSize < oldSize) return false;
         List<Integer> changedHeaders = null;
+        BitSet changedBadges = null;
         for (int i = 0; i < oldSize; i++) {
             Entry a = old.get(i);
             Entry b = updated.get(i);
             if (!areEntriesSameItem(a, b)) return false;
-            if (!areEntriesSameContent(a, b)) {
-                if (!a.header || !b.header) return false;
+            if (areEntriesSameContent(a, b)) continue;
+            if (a.header) {
                 if (changedHeaders == null) changedHeaders = new ArrayList<>(2);
                 changedHeaders.add(i);
+            } else if (isBadgeOnlyChange(a, b)) {
+                if (changedBadges == null) changedBadges = new BitSet();
+                changedBadges.set(i);
+            } else {
+                return false;
             }
         }
         this.entries = updated;
         if (changedHeaders != null) {
             for (int pos : changedHeaders) {
                 notifyItemChanged(pos);
+            }
+        }
+        if (changedBadges != null) {
+            for (int start = changedBadges.nextSetBit(0); start >= 0; ) {
+                int end = changedBadges.nextClearBit(start);
+                notifyItemRangeChanged(start, end - start, PAYLOAD_BADGES);
+                start = changedBadges.nextSetBit(end);
             }
         }
         if (newSize > oldSize) {
@@ -534,25 +568,22 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                 MediaHolder mh = (MediaHolder) holder;
                 mh.owner = this;
                 mh.boundMediaIndex = e.mediaIndex;
-                boolean selectionOnly = true;
+                boolean selectionChanged = false;
                 boolean displayChanged = false;
+                boolean badgesChanged = false;
                 for (Object payload : payloads) {
-                    if (payload == PAYLOAD_DISPLAY) {
-                        displayChanged = true;
-                        selectionOnly = false;
-                    } else if (payload != PAYLOAD_SELECTION) {
-                        selectionOnly = false;
+                    if (payload == PAYLOAD_DISPLAY) displayChanged = true;
+                    else if (payload == PAYLOAD_BADGES) badgesChanged = true;
+                    else if (payload == PAYLOAD_SELECTION) selectionChanged = true;
+                    else {
+                        onBindViewHolder(holder, position);
+                        return;
                     }
                 }
-                if (selectionOnly) {
-                    mh.bindSelection(selectionMode && selected.contains(e.media.id));
-                    return;
-                }
-                if (displayChanged) {
-                    bindDisplayChrome(mh, e.media);
-                    mh.bindSelection(selectionMode && selected.contains(e.media.id));
-                    return;
-                }
+                if (displayChanged) bindDisplayChrome(mh, e.media);
+                else if (badgesChanged) bindBadges(mh, e.media);
+                if (selectionChanged || displayChanged) mh.bindSelection(selectionMode && selected.contains(e.media.id));
+                return;
             }
         }
         onBindViewHolder(holder, position);
@@ -659,7 +690,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         boolean naturalAspect = fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
         ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
-        ThumbnailDecorations.bind(mh.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
+        bindBadges(mh, item);
         if (showFilenames || showShortPaths) {
             String caption = item.name;
             if (showShortPaths) {
@@ -673,6 +704,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             mh.filename.setText(item.name);
             if (mh.filename.getVisibility() != View.GONE) mh.filename.setVisibility(View.GONE);
         }
+    }
+
+    private void bindBadges(MediaHolder holder, Models.MediaItem item) {
+        ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
     }
 
     public static final class PrefixHolder extends RecyclerView.ViewHolder {

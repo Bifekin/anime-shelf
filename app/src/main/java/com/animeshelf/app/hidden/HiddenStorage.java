@@ -5,6 +5,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
 
+import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.LocalFileMove;
 import com.animeshelf.app.StoragePaths;
 
@@ -53,18 +54,16 @@ final class HiddenStorage {
             throw new IOException("隐藏目录的 .nomedia 不可用");
     }
 
-    static long prepareBucket(File root, File directory) throws IOException {
+    static void prepareBucket(File root, File directory) throws IOException {
         inside(root, directory);
         mkdir(directory);
-        inside(root, directory);
-        return directoryDevice(directory);
+        verifyDirectory(inside(root, directory));
     }
 
-    static long directoryDevice(File directory) throws IOException {
+    static void verifyDirectory(File directory) throws IOException {
         StructStat status = stat(directory);
         if (status == null || !OsConstants.S_ISDIR(status.st_mode))
             throw new IOException("无法核对目标目录");
-        return status.st_dev;
     }
 
     static void mkdir(File directory) throws IOException {
@@ -89,29 +88,58 @@ final class HiddenStorage {
         if (stat == null) return null;
         if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_ino == 0)
             throw new IOException("只能隐藏可直接访问的本地普通文件");
-        // Linux assigns a new device ID when a volume is remounted. Persist the file proof
-        // within its validated volume and compare live device IDs only for the actual move.
+        // Device IDs can change after remounting or across FUSE views. The kernel checks
+        // mount boundaries during rename, while this proof identifies the planned file.
         return stat.st_ino + ":" + stat.st_size + ":" + stat.st_mtime;
     }
 
-    static void move(File from, File to, String identity) throws IOException {
-        moveChecked(from, to, identity, directoryDevice(to.getParentFile()));
-    }
-
-    static void moveVerified(File root, File from, File to, String identity, long targetDevice) throws IOException {
-        // Directory setup and the journal may precede the move. Recheck both live paths against
-        // external changes even though this entry's layout and target device were already verified.
+    /** Returns the proof of the observed destination, including any virtual inode reassignment. */
+    static String moveVerified(File root, File from, File to, String expected) throws IOException {
         inside(root, from);
         inside(root, to);
-        moveChecked(from, to, identity, targetDevice);
+        StructStat source = requireSource(from, expected);
+        LocalFileMove.Outcome outcome = LocalFileMove.moveOutcome(from, to);
+        boolean fallback = outcome == LocalFileMove.Outcome.UNSUPPORTED_NO_REPLACE;
+        if (fallback) {
+            inside(root, from);
+            inside(root, to);
+            source = requireSource(from, expected);
+            renameIfVacant(from, to);
+        } else if (outcome != LocalFileMove.Outcome.MOVED) {
+            throw new IOException("此存储位置不支持同卷原子移动，已跳过");
+        }
+
+        StructStat moved = stat(to);
+        String proof = identity(moved);
+        if (expected.equals(proof) && !fallback) return proof;
+        if (moved != null && source.st_size == moved.st_size && source.st_mtime == moved.st_mtime
+                && stat(from) == null) return proof;
+        throw new IOException("移动后无法核对文件");
     }
 
-    private static void moveChecked(File from, File to, String identity, long targetDevice) throws IOException {
+    private static StructStat requireSource(File from, String expected) throws IOException {
         StructStat source = stat(from);
-        if (identity == null || !identity.equals(identity(source)))
+        if (expected == null || !expected.equals(identity(source)))
             throw new IOException("原文件已变化，保留现有文件");
-        if (source.st_dev != targetDevice || !LocalFileMove.move(from, to))
-            throw new IOException("此存储位置不支持同卷原子移动，已跳过");
-        if (!identity.equals(identity(to))) throw new IOException("移动后无法核对文件");
+        return source;
+    }
+
+    private static void renameIfVacant(File from, File to) throws IOException {
+        // The caller holds the app file lock. POSIX rename cannot exclude an external writer
+        // between this live target check and the syscall.
+        if (stat(to) != null) throw targetConflict(to);
+        try {
+            Os.rename(from.getPath(), to.getPath());
+        } catch (ErrnoException error) {
+            if (error.errno == OsConstants.EEXIST || error.errno == OsConstants.ENOTEMPTY) throw targetConflict(to);
+            if (error.errno == OsConstants.EXDEV || error.errno == OsConstants.EACCES
+                    || error.errno == OsConstants.EROFS || error.errno == OsConstants.EPERM)
+                throw new IOException("此存储位置不支持同卷原子移动，已跳过", error);
+            throw new IOException("同卷移动失败（errno=" + error.errno + "）", error);
+        }
+    }
+
+    private static FileOperations.TargetConflict targetConflict(File target) {
+        return new FileOperations.TargetConflict("目标已有同名文件，未覆盖：" + target.getName());
     }
 }
