@@ -50,9 +50,9 @@ final class OfflineMedia {
  static int reconcile(Context c)throws Exception{return reconcile(c,m->available(c,m));}
  static int reconcile(Context c,Probe probe)throws Exception{
   AppDatabase db=AppDatabase.get(c);long after=0;int changed=0;
-  while(true){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("已停止核对");List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after});if(rows.isEmpty())break;
+  while(true){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("已停止核对");List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND deleted=0 AND excluded=0 AND hidden=0 AND offline=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) ORDER BY id LIMIT 128",new String[]{""+after});if(rows.isEmpty())break;
    for(Models.MediaItem m:rows){after=m.id;if(probe.available(m))continue;
-    synchronized(SidecarManager.LOCK){ContentValues v=new ContentValues();v.put("offline",1);changed+=db.getWritableDatabase().update("media",v,"id=? AND uri=? AND path=? AND date_modified=? AND deleted=0 AND offline=0 AND NOT EXISTS(SELECT 1 FROM file_journal j WHERE j.media_id=media.id AND j.status IN('STAGING','COMMITTED','PURGING'))",new String[]{""+m.id,m.uri,m.path,""+m.dateModified});}
+    synchronized(SidecarManager.LOCK){ContentValues v=new ContentValues();v.put("offline",1);changed+=db.getWritableDatabase().update("media",v,"id=? AND uri=? AND path=? AND date_modified=? AND deleted=0 AND hidden=0 AND offline=0 AND NOT EXISTS(SELECT 1 FROM hidden_records h WHERE h.media_id=media.id AND h.state<>1) AND NOT EXISTS(SELECT 1 FROM file_journal j WHERE j.media_id=media.id AND j.status IN('STAGING','COMMITTED','PURGING'))",new String[]{""+m.id,m.uri,m.path,""+m.dateModified});}
    }
   }return changed;
  }

@@ -41,7 +41,7 @@ public class FileOperations {
         if(mediaChanges.size()>=128)flushMediaChanges();
     }
     private void recordMediaChange(String path){
-        if(path.startsWith("/storage/")&&!path.contains("/Android/data/"))mediaChanges.add(path);
+        if(path.startsWith("/storage/")&&!path.contains("/Android/data/")&&!path.contains("/.AnimeShelfHidden/"))mediaChanges.add(path);
     }
     public void flushMediaChanges(){
         if(mediaChanges.isEmpty())return;
@@ -438,13 +438,29 @@ public class FileOperations {
         if(name.isEmpty()||name.contains("/")||name.contains("\\")||name.equals(".")||name.equals(".."))throw new IOException("文件名无效");
         int sourceState=db.mediaState(m.id);
         if(sourceState==1&&!"RESTORE".equals(operation))throw new IOException("请先从回收站恢复所选媒体");
+        if(com.animeshelf.app.hidden.HiddenStore.protects(db.getReadableDatabase(),m.id))
+            throw new IOException("图片有未完成的隐藏操作，请在隐藏媒体中重试");
+        if(m.hidden&&move){
+            com.animeshelf.app.hidden.HiddenRepository hidden=new com.animeshelf.app.hidden.HiddenRepository(db);
+            if(targetState==1){archiveHidden(m,true,p);return m.id;}
+            if(expectedSource!=null)requireSourceSnapshot(m,expectedSource);
+            if(p!=null)p.check();
+            SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransactionNonExclusive();
+            try{
+                if("RENAME".equals(operation))hidden.renameHiddenMedia(m,name);
+                else hidden.relocateHiddenMedia(m,storage.resolved(dest).file,name);
+                finishHiddenTask(m,operation);
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+            return m.id;
+        }
         boolean archive=targetState!=0||sourceState==1;
         StorageAccess.Ref source=storage.resolved(storage.directory(m));
         dest=storage.resolved(dest);
         StorageAccess.Ref capabilityDir=dest;
         if(targetState==1&&dest.file!=null&&TrashPurger.root(context).equals(dest.file.getParentFile()))
             capabilityDir=new StorageAccess.Ref(null,dest.file.getParentFile());
-        String sourceCanonical=SidecarManager.baseName(m.name)+".xmp",sourceFull=m.name+".xmp";
+        String sourceCanonical=SidecarManager.canonicalName(m),sourceFull=SidecarManager.legacyName(m);
         String canonicalName=SidecarManager.baseName(name)+".xmp",fullName=name+".xmp";
         TransferDirectories.Listing from=directories.get(source),to=directories.get(dest);
         File journalDir=storage.journalDir();
@@ -458,14 +474,15 @@ public class FileOperations {
         }
         StorageAccess.Ref existingDestImage=to.named(name);
         if(existingDestImage!=null){
-            if(!move&&targetState==0&&"COPY".equals(operation)
+            if(!m.hidden&&!move&&targetState==0&&"COPY".equals(operation)
                     &&!source.token().equals(dest.token())
                     &&isIdenticalExistingCopy(m,from,to,existingDestImage,sourceCanonical,sourceFull,canonicalName,fullName)){
                 throw new SkipItemException("目标已有相同文件");
             }
             throw new TargetConflict("目标已有同名图片："+name);
         }
-        StorageAccess.Ref image=from.named(m.name),canonical=from.named(sourceCanonical),full=from.named(sourceFull);
+        StorageAccess.Ref image=from.named(m.hidden?new File(m.path).getName():m.name);
+        StorageAccess.Ref canonical=from.named(sourceCanonical),full=sourceFull==null?null:from.named(sourceFull);
         StorageAccess.Ref xmp=SidecarManager.paired(storage,canonical,full);boolean legacy=full!=null&&xmp!=null&&xmp.token().equals(full.token());
         if(image==null)throw new IOException("图片或 XMP 不可读取");
         String targetXmp=legacy?fullName:canonicalName;
@@ -686,7 +703,7 @@ public class FileOperations {
                     // Clone the current library snapshot, including technical metadata,
                     // without re-importing an older or externally changed XMP.
                     ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");
-                    cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("tag_count",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
+                    cloned.put("hidden",0);cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("tag_count",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
                     try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
                     if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
                         ImageSearchIndex.relocateFeatures(sql,m,next,false,keepModified,verifiedSize);
@@ -845,11 +862,32 @@ public class FileOperations {
         StorageAccess.Ref old=StorageAccess.named(storage.list(parent),name);if(old!=null)return old;
         return storage.create(parent,name,DocumentsContract.Document.MIME_TYPE_DIR);
     }
+    private void archiveHidden(Models.MediaItem m,boolean trash,TaskUi.Progress p)throws Exception{
+        if(p!=null)p.check();
+        if(new SidecarManager(context,db).fileTaskPending(m.id))throw new IOException("图片有未完成的文件任务");
+        File image=new com.animeshelf.app.hidden.HiddenRepository(db).verifiedHiddenFile(m);
+        if(!image.isFile())throw new IOException("隐藏图片暂不可访问");
+        SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransactionNonExclusive();
+        try{
+            sql.execSQL("UPDATE media SET deleted=?,trashed_at=? WHERE id=? AND deleted=?",
+                    new Object[]{trash?1:0,trash?System.currentTimeMillis():0,m.id,trash?0:1});
+            finishHiddenTask(m,trash?"TRASH":"RESTORE");
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
+    private void finishHiddenTask(Models.MediaItem m,String operation)throws JSONException{
+        if(taskItem.isEmpty())return;
+        StorageAccess.Ref bucket=new StorageAccess.Ref(null,new File(m.path).getParentFile());
+        journal(m.id,operation,bucket,bucket,new JSONObject().put("taskItem",taskItem),"COMPLETE");
+    }
+
     public void trash(Models.MediaItem m,TaskUi.Progress p)throws Exception{
         synchronized(SidecarManager.LOCK){
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
         m=db.getMedia(m.id);if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(q.moveToFirst()&&q.getInt(0)!=0)throw new IOException("图片已在回收站中");}
+        if(m.hidden){archiveHidden(m,true,p);return;}
         File root=TrashPurger.root(context);
         if(java.nio.file.Files.isSymbolicLink(root.toPath()))
             throw new IOException("回收站目录是符号链接，原文件已保留");
@@ -925,6 +963,7 @@ public class FileOperations {
         if(m==null)throw new IOException("图片记录不存在");m=db.getMedia(m.id);if(m==null)throw new IOException("图片记录不存在");
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(!q.moveToFirst()||q.getInt(0)!=1)throw new IOException("图片已不在回收站中");}
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND operation='PURGE' AND status='PURGING'",new String[]{""+m.id})){if(q.moveToFirst())throw new IOException("此图片已开始永久清理，不能恢复；请继续清理剩余文件");}
+        if(m.hidden){archiveHidden(m,false,p);return;}
         TrashPurger.privateDirectory(context,m);
         // Finish a committed trash transfer before resolving its restore target.
         // Otherwise a source-delete failure could unhide only the DB record.

@@ -55,7 +55,8 @@ import java.util.zip.ZipOutputStream;
 public final class LibraryBackup {
     static final String[] TABLES={"folders","media","tags","albums","album_items","media_tags",
             "tag_aliases","tag_groups","tag_group_items","tag_usage","folder_rules",
-            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order"};
+            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules"};
+    private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules");
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
     private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
     static final String MANIFEST="manifest.json";
@@ -114,6 +115,21 @@ public final class LibraryBackup {
         }catch(Exception e){
             deleteDbFiles(file);
             throw new IllegalStateException("升级前备份失败，原数据库保持原状",e);
+        }
+    }
+
+    private static void validateHiddenRestore(SQLiteDatabase db,boolean restoresHidden)throws IOException{
+        if(restoresHidden){
+            try(Cursor c=db.rawQuery("SELECT 1 FROM restored.media m LEFT JOIN restored.hidden_records h ON h.media_id=m.id"
+                    +" WHERE m.hidden NOT IN(0,1) OR (m.hidden=1 AND (h.media_id IS NULL OR h.state<>1 OR h.hidden_path<>m.path))"
+                    +" OR (m.hidden=0 AND h.media_id IS NOT NULL) LIMIT 1",null)){
+                if(c.moveToFirst())throw new IOException("备份中的隐藏图片记录不完整");
+            }
+        }
+        String missing=restoresHidden?" WHERE NOT EXISTS(SELECT 1 FROM restored.hidden_records incoming"
+                +" WHERE incoming.media_id=live.media_id AND incoming.hidden_path=live.hidden_path AND incoming.image_key=live.image_key AND incoming.state=1)":"";
+        try(Cursor c=db.rawQuery("SELECT 1 FROM main.hidden_records live"+missing+" LIMIT 1",null)){
+            if(c.moveToFirst())throw new IOException("请先处理当前图库中的隐藏图片，此备份无法保留其恢复位置");
         }
     }
 
@@ -262,6 +278,11 @@ public final class LibraryBackup {
         try{
             Map<String,String> tableSql=tableDdls(db);
             boolean hasDeletedCol=hasColumn(db,"media","deleted");
+            if(tableSql.containsKey("hidden_records")){
+                try(Cursor c=db.rawQuery("SELECT 1 FROM hidden_records WHERE state<>1 LIMIT 1",null)){
+                    if(c.moveToFirst())throw new IOException("请先处理未完成的隐藏操作，再导出图库备份");
+                }
+            }
             Set<Long> unsupportedIds=new HashSet<>();
             if(hasDeletedCol){
                 try(Cursor hidden=db.rawQuery("SELECT id FROM media WHERE deleted<>0",null)){
@@ -936,13 +957,15 @@ public final class LibraryBackup {
                     }
                 }
             }
-            if(!presentTables.containsAll(Arrays.asList(TABLES)))throw new IOException("图库备份不完整");
+            for(String table:TABLES){
+                if(!presentTables.contains(table)&&!OPTIONAL_TABLES.contains(table))throw new IOException("图库备份不完整");
+            }
 
             // Validate every whitelisted table's column set is a valid subset of the live schema.
             SQLiteDatabase live=AppDatabase.get(context).getReadableDatabase();
             Map<String,String> liveDdls=tableDdls(live);
             for(String table:TABLES){
-                validateColumnsSubset(staged,live,table);
+                if(presentTables.contains(table))validateColumnsSubset(staged,live,table);
             }
             if(BuildConfig.AUTO_TAG){
                 for(String table:ASSIST_TABLES){
@@ -976,7 +999,7 @@ public final class LibraryBackup {
                 }
                 validateTrees(staged);
                 for(String table:TABLES){
-                    counts.put(table,queryCount(staged,table));
+                    if(presentTables.contains(table))counts.put(table,queryCount(staged,table));
                 }
                 staged.setTransactionSuccessful();
             }finally{
@@ -1121,6 +1144,14 @@ public final class LibraryBackup {
             db.execSQL("ATTACH DATABASE ? AS restored",new Object[]{target.getAbsolutePath()});
             try{
                 requireSupportedMediaStates(db,"restored.media",true);
+                boolean hasHidden=tableColumns(db,"restored","media").contains("hidden");
+                boolean restoresHidden=hasHidden&&!tableColumns(db,"restored","hidden_records").isEmpty();
+                if(hasHidden&&!restoresHidden){
+                    try(Cursor rows=db.rawQuery("SELECT 1 FROM restored.media WHERE hidden<>0 LIMIT 1",null)){
+                        if(rows.moveToFirst())throw new IOException("备份缺少隐藏图片的恢复记录");
+                    }
+                }
+                validateHiddenRestore(db,restoresHidden);
                 FileJobs.invalidateLibrary(c);
                 db.beginTransaction();
                 try{
@@ -1155,7 +1186,8 @@ public final class LibraryBackup {
                                 String col=cols.get(i);
                                 if("tag_count".equals(col))projected.append('0');
                                 else if("scan_token".equals(col))projected.append('0');
-                                else if("offline".equals(col))projected.append(offlineExpr);
+                                else if("offline".equals(col))projected.append(restoresHidden
+                                        ?"CASE WHEN hidden=1 THEN offline ELSE "+offlineExpr+" END":offlineExpr);
                                 else if("uri".equals(col)){
                                     projected.append("CASE WHEN (").append(offlineExpr)
                                             .append(")=1 AND uri LIKE 'content://media/%' THEN 'restored://media/'||id ELSE uri END");
@@ -1186,6 +1218,7 @@ public final class LibraryBackup {
                         }
                     }
 
+                    com.animeshelf.app.hidden.HiddenStore.install(db);
                     if(backup.optBoolean("restoreAssistSettings")){
                         for(String table:ASSIST_TABLES){
                             List<String> cols=commonColumns(db,"main","restored",table);

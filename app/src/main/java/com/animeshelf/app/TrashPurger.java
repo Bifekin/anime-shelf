@@ -40,6 +40,10 @@ final class TrashPurger {
         }
     }
     StorageAccess.Ref checkedDirectory(Models.MediaItem m)throws Exception{
+        if(m.hidden){
+            File image=new com.animeshelf.app.hidden.HiddenRepository(db).verifiedHiddenFile(m);
+            return new StorageAccess.Ref(null,image.getParentFile());
+        }
         return privateDirectory(context,m);
     }
     public void purge(long id,TaskUi.Progress progress)throws Exception{
@@ -231,8 +235,10 @@ final class TrashPurger {
         return prepare(m,dir,rows);
     }
     private JSONObject prepare(Models.MediaItem m,StorageAccess.Ref dir,List<JournalRow> historyRows)throws Exception{
-        Map<String,StorageAccess.Ref> members=storage.list(dir);JSONArray entries=new JSONArray();
-        Set<String> permitted=new HashSet<>(Arrays.asList(m.name,SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
+        Map<String,StorageAccess.Ref> members=members(m,dir);JSONArray entries=new JSONArray();
+        Set<String> permitted=new HashSet<>(Arrays.asList(m.hidden?new File(m.path).getName():m.name,
+                SidecarManager.canonicalName(m),SidecarManager.legacyName(m)));
+        permitted.remove(null);
         Set<String> uris=new LinkedHashSet<>();uris.add(m.uri);uris.add(Uri.fromFile(new File(m.path)).toString());JSONArray histories=new JSONArray();
         Map<String,JSONObject> verified=new HashMap<>();
         for(JournalRow row:historyRows){
@@ -270,11 +276,22 @@ final class TrashPurger {
         }
         return new JSONObject().put("directory",dir.token()).put("members",entries).put("uris",new JSONArray(uris)).put("histories",histories);
     }
+    private Map<String,StorageAccess.Ref> members(Models.MediaItem m,StorageAccess.Ref dir)throws Exception{
+        Map<String,StorageAccess.Ref> actual=storage.list(dir);
+        if(!m.hidden)return actual;
+        Map<String,StorageAccess.Ref> owned=new LinkedHashMap<>();
+        for(String name:Arrays.asList(new File(m.path).getName(),SidecarManager.canonicalName(m))){
+            StorageAccess.Ref ref=actual.get(name);
+            if(ref!=null)owned.put(name,ref);
+        }
+        return owned;
+    }
+
     private Removed finishFiles(Models.MediaItem m,StorageAccess.Ref dir,JSONObject manifest,TaskUi.Progress progress,boolean fresh)throws Exception{
         if(!manifest.getString("directory").equals(dir.token()))
             throw new IOException("回收站位置已变化，未继续删除");
         JSONArray expected=manifest.getJSONArray("members");
-        Map<String,StorageAccess.Ref> actual=storage.list(dir);
+        Map<String,StorageAccess.Ref> actual=members(m,dir);
         Map<String,JSONObject> members=new LinkedHashMap<>(),checked=new HashMap<>();
         for(int i=0;i<expected.length();i++){
             JSONObject member=expected.getJSONObject(i);
@@ -300,7 +317,8 @@ final class TrashPurger {
             }
         }
         // Recovery backups must not recreate deleted sidecars on the next queue run.
-        storage.forgetSidecarHistory(dir,Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
+        storage.forgetSidecarHistory(dir,m.hidden?Collections.singletonList(SidecarManager.canonicalName(m))
+                :Arrays.asList(SidecarManager.canonicalName(m),SidecarManager.legacyName(m)));
         if(m.documentParent!=null&&!m.documentParent.isEmpty())storage.forgetSidecarHistory(storage.fromToken(m.documentParent),Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
         JSONArray histories=manifest.optJSONArray("histories");if(histories!=null)for(int i=0;i<histories.length();i++){
             JSONObject entry=histories.getJSONObject(i);String name=entry.getString("name");
@@ -316,14 +334,15 @@ final class TrashPurger {
         if(progress!=null)progress.check();
         // Invalidate caches before removing the record, so failures remain retryable.
         List<String> uris=new ArrayList<>();JSONArray list=manifest.getJSONArray("uris");for(int i=0;i<list.length();i++)uris.add(list.getString(i));
-        return new Removed(m.id,dir.file,uris);
+        return new Removed(m.id,dir.file,uris,m.hidden);
     }
 
     static final class Removed {
         final long id;
         final File bucket;
         final List<String> uris;
-        Removed(long id,File bucket,List<String> uris){this.id=id;this.bucket=bucket;this.uris=uris;}
+        final boolean hidden;
+        Removed(long id,File bucket,List<String> uris,boolean hidden){this.id=id;this.bucket=bucket;this.uris=uris;this.hidden=hidden;}
     }
 
     void complete(Collection<Removed> removed)throws Exception{
@@ -334,7 +353,7 @@ final class TrashPurger {
         if(removed==null||removed.isEmpty())return;
         Set<String> uris=new HashSet<>();Set<Long> ids=new LinkedHashSet<>();
         for(Removed item:removed){
-            String[] remaining=item.bucket.list();
+            String[] remaining=item.hidden?item.bucket.list((dir,name)->name.equals(item.id+".asimg")||name.equals(item.id+".asxmp")):item.bucket.list();
             if(remaining==null||remaining.length!=0)throw new IOException("回收站目录仍有文件或不可读取，未移除图片记录");
             uris.addAll(item.uris);ids.add(item.id);
         }
@@ -364,7 +383,7 @@ final class TrashPurger {
         }finally{sql.endTransaction();}
         FileOperations.journalGeneration++;
         // Delete only an empty bucket, never recursively remove a directory.
-        for(Removed item:removed)try{item.bucket.delete();}catch(SecurityException ignored){}
+        for(Removed item:removed)try{if(!item.hidden)item.bucket.delete();}catch(SecurityException ignored){}
     }
 
     void flushViewPositions(Set<String> uris)throws IOException{

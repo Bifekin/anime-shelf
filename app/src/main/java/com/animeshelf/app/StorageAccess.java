@@ -101,6 +101,7 @@ public final class StorageAccess {
         return new Ref(null,target);
     }
     public Ref directory(Models.MediaItem m)throws Exception{
+        if(m.hidden)return new Ref(null,new File(m.path).getParentFile());
         // A SAF parent can outlive its grant. With unified access use the actual local
         // directory, rather than prompting once for every stale tree permission.
         if(allFilesAccess()&&m.uri!=null&&m.uri.startsWith("content://media/")&&m.relativePath!=null){
@@ -289,8 +290,9 @@ public final class StorageAccess {
     public synchronized int recover(){
         return recoverOnly(null);
     }
-    public synchronized int recoverFor(Ref directory,String name)throws Exception{return recoverOnly(hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
+    public synchronized int recoverFor(Ref directory,String name)throws Exception{if(name==null)return 0;return recoverOnly(hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
     boolean hasPendingWrite(Ref directory,String name)throws Exception{
+        if(name==null)return false;
         String id=hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return new File(journalDir(),id+".json").exists();
     }

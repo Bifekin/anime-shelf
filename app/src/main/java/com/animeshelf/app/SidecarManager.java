@@ -30,14 +30,14 @@ public final class SidecarManager {
                     if(ref!=null&&ref.file!=null&&ref.file.delete()){/* cleaned stale .xmp.part */}
                     continue;
                 }
-                if(key.toLowerCase(Locale.ROOT).endsWith(".xmp")){
+                if(key.toLowerCase(Locale.ROOT).endsWith(".xmp")||key.toLowerCase(Locale.ROOT).endsWith(".asxmp")){
                     if(put(key,entry.getValue())!=null)ambiguous.add(key);
                 }
             }
         }
         StorageAccess.Ref named(String name)throws java.io.IOException{if(ambiguous.contains(name))throw new java.io.IOException("存在多个大小写不同的元数据文件");return get(name);}
     }
-    static StorageAccess.Ref named(Map<String,StorageAccess.Ref> files,String name)throws java.io.IOException{return files instanceof IndexedSidecars?((IndexedSidecars)files).named(name):StorageAccess.named(files,name);}
+    static StorageAccess.Ref named(Map<String,StorageAccess.Ref> files,String name)throws java.io.IOException{if(name==null)return null;return files instanceof IndexedSidecars?((IndexedSidecars)files).named(name):StorageAccess.named(files,name);}
     static StorageAccess.Ref paired(StorageAccess.Ref canonical, StorageAccess.Ref fullName) throws Conflict {
         if (canonical != null && fullName != null) throw new Conflict("两种 XMP 命名同时存在，请先选择保留的数据");
         return canonical == null ? fullName : canonical;
@@ -69,7 +69,9 @@ public final class SidecarManager {
     public static String baseName(String name){
         if(name==null)return "image";int i=name.lastIndexOf('.');return i>0?name.substring(0,i):name;
     }
-    boolean fileTaskPending(long id){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED','PURGING') LIMIT 1",new String[]{""+id})){return c.moveToFirst();}}
+    boolean fileTaskPending(long id){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM hidden_records WHERE media_id=? AND state<>1 UNION ALL SELECT 1 FROM file_journal WHERE media_id=? AND status IN('STAGING','COMMITTED','PURGING') LIMIT 1",new String[]{""+id,""+id})){return c.moveToFirst();}}
+    static String canonicalName(Models.MediaItem media){return media.hidden?media.id+".asxmp":baseName(media.name)+".xmp";}
+    static String legacyName(Models.MediaItem media){return media.hidden?null:media.name+".xmp";}
     static final class Job {int revision;String status="SAVED",baseline;long fileModified,fileSize;}
     private final Map<Long,Job> scanJobs=new HashMap<>();
     private final Set<Long> scanPendingFileTasks=new HashSet<>();
@@ -111,7 +113,7 @@ public final class SidecarManager {
     private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m)throws Exception{
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
         if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){files=new IndexedSidecars(access.list(dir));directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());}
-        StorageAccess.Ref a=named(files,baseName(m.name)+".xmp"),b=named(files,m.name+".xmp");
+        StorageAccess.Ref a=named(files,canonicalName(m)),b=named(files,legacyName(m));
         return paired(access,a,b);
     }
     StorageAccess.Ref findSidecar(Models.MediaItem media)throws Exception{
@@ -134,7 +136,7 @@ public final class SidecarManager {
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
             StorageAccess.Ref dir=directory(media);
-            if(access.hasPendingWrite(dir,baseName(media.name)+".xmp")||access.hasPendingWrite(dir,media.name+".xmp"))
+            if(access.hasPendingWrite(dir,canonicalName(media))||access.hasPendingWrite(dir,legacyName(media)))
                 throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
             String token=dir.token();
             java.nio.file.Path localDirectory=!verifyComparison&&dir.file!=null?dir.file.toPath():null;
@@ -182,8 +184,8 @@ public final class SidecarManager {
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
             StorageAccess.Ref dir=directory(media);
-            String canonicalName=baseName(media.name)+".xmp";
-            String fullName=media.name+".xmp";
+            String canonicalName=canonicalName(media);
+            String fullName=legacyName(media);
             if(access.hasPendingWrite(dir,canonicalName)||access.hasPendingWrite(dir,fullName))
                 throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
             String token=dir.token();
@@ -230,8 +232,8 @@ public final class SidecarManager {
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
             StorageAccess.Ref dir=directory(media);
-            String canonicalName=baseName(media.name)+".xmp";
-            String fullName=media.name+".xmp";
+            String canonicalName=canonicalName(media);
+            String fullName=legacyName(media);
             if(access.hasPendingWrite(dir,canonicalName)||access.hasPendingWrite(dir,fullName))
                 throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
             String token=dir.token();
@@ -354,7 +356,7 @@ public final class SidecarManager {
                     if(fileTaskPending(m.id))return ScanImport.SKIPPED;
                     Job latest=job(m.id);
                     if(latest.baseline==null)return ScanImport.NO_FILE;
-                    if(access.hasPendingWrite(dir,baseName(m.name)+".xmp")||access.hasPendingWrite(dir,m.name+".xmp"))return ScanImport.SKIPPED;
+                    if(access.hasPendingWrite(dir,canonicalName(m))||access.hasPendingWrite(dir,legacyName(m)))return ScanImport.SKIPPED;
                     state(m.id,"CONFLICT","原有 XMP 已从外部删除，请核对图库标注");
                     return ScanImport.CONFLICT;
                 }
@@ -508,7 +510,7 @@ public final class SidecarManager {
                 Job latest=latestJobs.get(id);
                 if(latest==null||latest.baseline==null){counts.merge(ScanImport.NO_FILE,1,Integer::sum);continue;}
                 try{
-                    if(access.hasPendingWrite(mc.dir,baseName(mc.media.name)+".xmp")||access.hasPendingWrite(mc.dir,mc.media.name+".xmp")){
+                    if(access.hasPendingWrite(mc.dir,canonicalName(mc.media))||access.hasPendingWrite(mc.dir,legacyName(mc.media))){
                         counts.merge(ScanImport.SKIPPED,1,Integer::sum);continue;
                     }
                 }catch(Exception ignored){counts.merge(ScanImport.FAILED,1,Integer::sum);continue;}
@@ -658,7 +660,7 @@ public final class SidecarManager {
             try(Cursor flags=db.getReadableDatabase().rawQuery("SELECT deleted FROM media WHERE id=?",new String[]{""+m.id})){if(!flags.moveToFirst()||flags.getInt(0)!=0)return false;}
             try{
                 StorageAccess.Ref dir=directory(m),ref=existing(dir,m);if(ref==null)return true;
-                StorageAccess.Ref full=named(listing.get(dir.token()),m.name+".xmp");if(full==null||!full.token().equals(ref.token()))checkOwnership(m);
+                StorageAccess.Ref full=named(listing.get(dir.token()),legacyName(m));if(full==null||!full.token().equals(ref.token()))checkOwnership(m);
                 Job j=job(m.id);
                 long mod=ref.modified(),sz=ref.size();
                 if(!verifyContents&&!force&&j.baseline!=null&&"SAVED".equals(j.status)&&mod>0&&mod==j.fileModified&&sz==j.fileSize)return true;
@@ -804,11 +806,11 @@ public final class SidecarManager {
             Job j=item.job;
             checkOwnership(m);
             StorageAccess.Ref dir=directory(m);
-            if(access.recoverFor(dir,baseName(m.name)+".xmp")+access.recoverFor(dir,m.name+".xmp")>0)
+            if(access.recoverFor(dir,canonicalName(m))+access.recoverFor(dir,legacyName(m))>0)
                 throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
             StorageAccess.Ref ref=existing(dir,m);
-            StorageAccess.Ref fullRef=named(listing.get(dir.token()),m.name+".xmp");
-            String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?m.name+".xmp":baseName(m.name)+".xmp";
+            StorageAccess.Ref fullRef=named(listing.get(dir.token()),legacyName(m));
+            String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?legacyName(m):canonicalName(m);
             long origMod=ref!=null&&ref.file!=null?ref.modified():-1;
             byte[] original=ref==null?null:access.read(ref,16*1024*1024);
             long origSize=original==null?-1:original.length;
@@ -836,7 +838,7 @@ public final class SidecarManager {
             }
             byte[] data=XmpCodec.write(original,external,item.tagNames,m.rating,m.favorite);
             String hash=StorageAccess.hash(data);
-            String target=ref==null?dir.token()+"/"+baseName(m.name)+".xmp":ref.token();
+            String target=ref==null?dir.token()+"/"+canonicalName(m):ref.token();
             boolean fastNewLocal=ref==null&&dir.file!=null&&access.atomicMover!=null&&access.atomicMover.available();
             boolean needsReceipt=!fastNewLocal;
             return new StagedWrite(item,dir,ref,writeName,original,origMod,origSize,data,hash,target,needsReceipt,null);
@@ -857,6 +859,9 @@ public final class SidecarManager {
         if(staged.immediateOutcome!=null)return staged.immediateOutcome;
         long id=staged.item.mediaId;
         try{
+            Models.MediaItem current=db.getMedia(id);
+            if(current==null||db.mediaState(id)!=0||fileTaskPending(id)||!Objects.equals(current.uri,staged.item.media.uri))
+                throw new java.io.IOException("图片位置已变化，请重新保存");
             StorageAccess.Ref written=access.saveCheckedBulk(staged.dir,staged.writeName,staged.existingRef,
                     staged.data,staged.original,staged.origModified,staged.origSize);
             Map<String,StorageAccess.Ref> cached=listing.get(staged.dir.token());
@@ -875,7 +880,8 @@ public final class SidecarManager {
     }
 
     void refreshSharedSiblings(Models.MediaItem m,List<String> names){
-        List<Models.MediaItem> peers=db.rawMedia("SELECT * FROM media WHERE sidecar_key=? AND id<>? AND offline=0 AND deleted=0",
+        if(m.hidden)return;
+        List<Models.MediaItem> peers=db.rawMedia("SELECT * FROM media WHERE sidecar_key=? AND id<>? AND hidden=0 AND offline=0 AND deleted=0",
                 new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name),Long.toString(m.id)});
         if(peers.isEmpty())return;
         Set<String> writtenTags=new LinkedHashSet<>(names);
@@ -901,8 +907,8 @@ public final class SidecarManager {
             if(m.offline){state(id,"FAILED","文件暂不可访问，请授权并扫描后保存");return false;}
             try{
                 checkOwnership(m);StorageAccess.Ref dir=directory(m);
-                String canonicalName=baseName(m.name)+".xmp";
-                String fullName=m.name+".xmp";
+                String canonicalName=canonicalName(m);
+                String fullName=legacyName(m);
                 if(access.recoverFor(dir,canonicalName)+access.recoverFor(dir,fullName)>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
                 StorageAccess.Ref ref;
                 StorageAccess.Ref redundantLegacy=null;
@@ -986,7 +992,7 @@ public final class SidecarManager {
             String target=c.getString(2);boolean same=ref!=null&&target.equals(ref.token());
             // New-document SAF URIs are not known until allocation. The stable
             // parent/name key is checked against the current media directory too.
-            if(ref!=null&&!same){Models.MediaItem m=db.getMedia(id);same=target.equals(directory(m).token()+"/"+baseName(m.name)+".xmp");}
+            if(ref!=null&&!same){Models.MediaItem m=db.getMedia(id);same=target.equals(directory(m).token()+"/"+canonicalName(m));}
             boolean matched=same&&raw!=null&&c.getString(1).equals(StorageAccess.hash(raw));
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{
                 if(matched){saved(id,c.getInt(0),c.getString(1));sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",new Object[]{ref.file==null?0:ref.modified(),raw.length,id});}
@@ -999,11 +1005,11 @@ public final class SidecarManager {
             refreshLocations();
             if(m==null||fileTaskPending(m.id))throw new java.io.IOException("图片有未完成的文件任务，请先处理文件任务");
             checkOwnership(m);StorageAccess.Ref dir=directory(m);Map<String,StorageAccess.Ref> files=access.list(dir);
-            StorageAccess.Ref old=named(files,m.name+".xmp");
+            StorageAccess.Ref old=named(files,legacyName(m));
             if(old==null)throw new Exception("没有旧命名 XMP");
-            if(named(files,baseName(m.name)+".xmp")!=null)throw new Conflict("同名 XMP 已存在，不能覆盖");
+            if(named(files,canonicalName(m))!=null)throw new Conflict("同名 XMP 已存在，不能覆盖");
             byte[] data=access.read(old,16*1024*1024);XmpCodec.read(data);
-            access.save(dir,baseName(m.name)+".xmp",null,data);access.delete(old);listing.remove(dir.token());importSidecar(m,false);
+            access.save(dir,canonicalName(m),null,data);access.delete(old);listing.remove(dir.token());importSidecar(m,false);
         }
     }
     public static String message(Exception e){

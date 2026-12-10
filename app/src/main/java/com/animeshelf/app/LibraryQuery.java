@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 import android.database.Cursor;
+import com.animeshelf.app.hidden.HiddenSql;
 import android.database.sqlite.SQLiteDatabase;
 import org.json.*;
 import java.util.*;
@@ -37,6 +38,7 @@ public final class LibraryQuery {
 
     static String visibleMedia(String filter){
         if("trash".equals(filter))return "m.deleted=1";
+        if("hidden".equals(filter))return "m.deleted=0 AND m.offline=0";
         return "m.deleted=0 AND m.excluded="+("excluded".equals(filter)?"1":"0")
                 +("offline".equals(filter)?"":" AND m.offline=0");
     }
@@ -50,6 +52,7 @@ public final class LibraryQuery {
             if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
         }else if("globalSearch".equals(mode))w="m.deleted=0 AND m.excluded=0";
         else w=inheritState?"1=1":visibleMedia(filter);
+        w+=HiddenSql.visibilityClause("m",filter)+HiddenSql.notPending("m");
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
@@ -68,13 +71,14 @@ public final class LibraryQuery {
                     if("未分类".equals(path))w+=" AND COALESCE(m.relative_path,'')<>''";
                 }
                 break;
-            case "duplicates":w+=" AND "+DuplicateFiles.MATCH;if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
+            case "duplicates":w+=" AND "+DuplicateFiles.match();if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "similarClusters":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
                         +" AND g.leader IN(SELECT peers.leader FROM similar_image_members peers"
                         +" CROSS JOIN media m WHERE peers.run="+ImageSearchIndex.SIMILAR_RUN+" AND m.id=peers.media_id"
-                        +" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE+" GROUP BY peers.leader HAVING COUNT(*)>=2)";
+                        +" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
+                        +HiddenSql.visibilityClause("m",filter)+HiddenSql.notPending("m")+" GROUP BY peers.leader HAVING COUNT(*)>=2)";
                 break;
             case "similarImages":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}

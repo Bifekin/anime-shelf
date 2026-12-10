@@ -80,6 +80,7 @@
     <string name="nav_dest_model_tasks">モデルタスク</string>
     <string name="nav_dest_model_recommendations">AI 推奨タグ</string>
     <string name="nav_dest_image_search">類似画像検索</string>
+    <string name="nav_dest_hidden">非表示のメディア</string>
     <string name="nav_desc_count">%1$s、%2$s</string>
     <string name="nav_desc_pending_tasks">%1$s、未完了 %2$s 件</string>
 

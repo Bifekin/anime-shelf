@@ -31,7 +31,10 @@ public final class FileActionUi extends Fragment {
     static void submit(Activity a,List<Long> selection,String action,StorageAccess.Ref dir){
         if("directory".equals(action)){Ui.input(a,"新建文件夹","文件夹名","",name->TaskUi.notice(a,"新建文件夹",p->{new FileOperations(a).directory(dir,name);return "新建文件夹成功";},null));return;}
         List<Long> ids=new ArrayList<>(selection);boolean move="move".equals(action);Context app=a.getApplicationContext();
-        FileWorkUi.submit(a,move?"移动":"复制",()->FileJobs.get(app).create(move?"MOVE":"COPY",ids,dir),
+        Runnable submit=()->FileWorkUi.submit(a,move?"移动":"复制",()->FileJobs.get(app).create(move?"MOVE":"COPY",ids,dir),
                 ()->BaseGalleryActivity.clearSubmittedSelection(a,ids));
+        if(!move&&ids.stream().anyMatch(id->{Models.MediaItem m=AppDatabase.get(a).getMedia(id);return m!=null&&m.hidden;}))
+            Ui.confirm(a,"复制隐藏图片","新副本对外可见，原图保持隐藏。",submit);
+        else submit.run();
     }
 }

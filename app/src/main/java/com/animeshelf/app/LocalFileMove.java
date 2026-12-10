@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /** Uses the kernel's no-replace operation. The caller owns the durable journal. */
-final class LocalFileMove {
+public final class LocalFileMove {
     private static final boolean AVAILABLE = load();
 
     private LocalFileMove() {}
@@ -24,7 +24,7 @@ final class LocalFileMove {
 
     static boolean available() { return AVAILABLE; }
 
-    static boolean move(File source, File target) throws IOException {
+    public static boolean move(File source, File target) throws IOException {
         if (!AVAILABLE) return false;
         int error = renameNoReplace(path(source), path(target));
         if (error == 0) return true;

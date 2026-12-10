@@ -44,7 +44,9 @@ final class MetadataWriteBatch {
             android.content.ContentValues values=new android.content.ContentValues();values.put("status","READY");values.put("force_write",policy);values.put("epoch",FileJobs.epoch(context));values.put("updated_at",System.currentTimeMillis());
             long id=sql.insertOrThrow("metadata_save_runs",null,values);
             String base="INSERT OR IGNORE INTO metadata_save_items(run_id,media_id,volume,folder,saved_before) SELECT ?,m.id,COALESCE(m.volume,''),COALESCE(m.folder_key,''),COALESCE(j.saved_at,0) FROM media m ";
-            if(selection==null)sql.execSQL(base+"JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0 AND j.status"+(conflictsOnly?"='CONFLICT'":"<>'SAVED'"),new Object[]{id});
+            if(selection==null)sql.execSQL(base+"JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0"
+                    +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m")+" AND j.status"+(conflictsOnly?"='CONFLICT'":"<>'SAVED'"),new Object[]{id});
             else for(int start=0;start<selection.size();start+=PAGE){List<Long> part=selection.subList(start,Math.min(start+PAGE,selection.size()));List<String> marks=new ArrayList<>();List<Object> args=new ArrayList<>();args.add(id);for(long media:part){marks.add("?");args.add(media);}sql.execSQL(base+(conflictsOnly?"JOIN":"LEFT JOIN")+" sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0 "+(conflictsOnly?"AND j.status='CONFLICT' ":"")+"AND m.id IN("+String.join(",",marks)+")",args.toArray());}
             sql.execSQL("UPDATE metadata_save_runs SET total=(SELECT COUNT(*) FROM metadata_save_items WHERE run_id=?) WHERE id=?",new Object[]{id,id});
             Run run=get(id);
@@ -74,8 +76,8 @@ final class MetadataWriteBatch {
             try{
                 StorageAccess.Ref dir=manager.access.directory(m);
                 Map<String,StorageAccess.Ref> files=new SidecarManager.IndexedSidecars(manager.access.list(dir));
-                StorageAccess.Ref canonical=SidecarManager.named(files,SidecarManager.baseName(m.name)+".xmp");
-                StorageAccess.Ref full=SidecarManager.named(files,m.name+".xmp");
+                StorageAccess.Ref canonical=SidecarManager.named(files,SidecarManager.canonicalName(m));
+                StorageAccess.Ref full=SidecarManager.named(files,SidecarManager.legacyName(m));
                 if(canonical==null&&full==null){
                     preview.externalDeleted++;
                     preview.mergeable++;
@@ -342,7 +344,7 @@ final class MetadataWriteBatch {
         Set<String> sidecarKeys=new LinkedHashSet<>();
         for(Models.MediaItem m:db.rawMedia("SELECT * FROM media WHERE deleted=0 AND id IN("+marks+")",idArgs)){
             mediaMap.put(m.id,m);
-            sidecarKeys.add(LibrarySchema.key(m.volume,m.relativePath,m.name));
+            if(!m.hidden)sidecarKeys.add(LibrarySchema.key(m.volume,m.relativePath,m.name));
         }
 
         // 2. Prefetch sidecar_jobs + saved_before
@@ -377,6 +379,10 @@ final class MetadataWriteBatch {
             while(c.moveToNext())pendingFiles.add(c.getLong(0));
         }
 
+        try(Cursor c=sql.rawQuery("SELECT media_id FROM hidden_records WHERE media_id IN("+marks+") AND state<>1",idArgs)){
+            while(c.moveToNext())pendingFiles.add(c.getLong(0));
+        }
+
         // 4. Prefetch tag names per media
         Map<Long,List<String>> tagMap=new HashMap<>(n*2);
         try(Cursor c=sql.rawQuery("SELECT mt.media_id,t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id IN("+marks+") ORDER BY mt.media_id,t.id",idArgs)){
@@ -398,7 +404,7 @@ final class MetadataWriteBatch {
         Set<String> sharedKeys=new HashSet<>();
         if(!sidecarKeys.isEmpty()){
             String[] keyArgs=sidecarKeys.toArray(new String[0]);
-            try(Cursor c=sql.rawQuery("SELECT sidecar_key FROM media WHERE sidecar_key IN("+BulkMetadataEdit.marks(keyArgs.length)+") AND offline=0 AND deleted=0 GROUP BY sidecar_key HAVING COUNT(*)>1",keyArgs)){
+            try(Cursor c=sql.rawQuery("SELECT sidecar_key FROM media WHERE sidecar_key IN("+BulkMetadataEdit.marks(keyArgs.length)+") AND hidden=0 AND offline=0 AND deleted=0 GROUP BY sidecar_key HAVING COUNT(*)>1",keyArgs)){
                 while(c.moveToNext())sharedKeys.add(c.getString(0));
             }
         }
@@ -410,7 +416,7 @@ final class MetadataWriteBatch {
             if(j==null)j=new SidecarManager.Job();
             List<String> tags=tagMap.get(mid);
             if(tags==null)tags=Collections.emptyList();
-            boolean shared=m!=null&&sharedKeys.contains(LibrarySchema.key(m.volume,m.relativePath,m.name));
+            boolean shared=m!=null&&!m.hidden&&sharedKeys.contains(LibrarySchema.key(m.volume,m.relativePath,m.name));
             Long savedAt=savedAtMap.get(mid),savedBefore=savedBeforeMap.get(mid);
             result.add(new SidecarManager.BulkPrepared(
                     mid,m,m==null,j,savedAt==null?0L:savedAt,savedBefore==null?0L:savedBefore,

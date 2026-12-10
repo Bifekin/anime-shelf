@@ -9,7 +9,9 @@ import java.util.*;
 import java.util.concurrent.*;
 
 final class GlobalSearch {
-    private static final String LIVE="m.deleted=0 AND m.excluded=0";
+    private static String live(){return "m.deleted=0 AND m.excluded=0"
+            +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+            +com.animeshelf.app.hidden.HiddenSql.notPending("m");}
     private static final String LIKE=" LIKE ? ESCAPE '\\'";
     private static final String TAGS="SELECT mt.media_id FROM media_tags mt";
     private static final String FOLDERS="COALESCE(NULLIF(m.path,''),m.volume||'/'||COALESCE(m.relative_path,''))";
@@ -333,7 +335,7 @@ final class GlobalSearch {
                     SmartRule.Sql filter=predicate(sql,category,trimmed,pattern,ftsTerm,bigramTerm,child);
                     if(filter==null)return 0;
                     checkCanceled(child);
-                    try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
+                    try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+live()+" AND ("+filter.where+")",
                             filter.args.toArray(new String[0]),child)){
                         return c.moveToFirst()?c.getInt(0):0;
                     }
@@ -572,7 +574,7 @@ final class GlobalSearch {
     }
 
     private static void collectMatches(SQLiteDatabase sql,SmartRule.Sql filter,CancellationSignal cancellation,Set<Long> ids){
-        try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE "+LIVE+" AND ("+filter.where+")",
+        try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE "+live()+" AND ("+filter.where+")",
                 filter.args.toArray(new String[0]),cancellation)){
             int visited=0;
             while(c.moveToNext()){

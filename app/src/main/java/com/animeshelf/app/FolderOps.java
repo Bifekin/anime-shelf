@@ -44,6 +44,9 @@ final class FolderOps {
    try(Cursor q=db.rawQuery("SELECT 1 FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING') LIMIT 1",null)){
     if(q.moveToFirst())throw new IOException("请先完成未完成的文件操作");
    }
+   try(Cursor q=db.rawQuery("SELECT 1 FROM hidden_records WHERE state<>1 LIMIT 1",null)){
+    if(q.moveToFirst())throw new IOException("请先处理未完成的隐藏操作");
+   }
    if(new StorageAccess(c).recover()>0)throw new IOException("存在未恢复的 XMP 写入记录，请先在元数据任务中恢复后再重命名文件夹");
    MetadataWriteBatch.Run metaRun=new MetadataWriteBatch(c).latest();
    if(metaRun!=null&&metaRun.active())throw new IOException("请先暂停并结束当前元数据保存批次后再重命名文件夹");
@@ -95,7 +98,9 @@ final class FolderOps {
   }
  }
  static void recover(Context c)throws Exception{synchronized(SidecarManager.LOCK){SQLiteDatabase db=AppDatabase.get(c).getWritableDatabase();String json=null;try(Cursor q=db.rawQuery("SELECT value FROM library_settings WHERE key='folderRename'",null)){if(q.moveToFirst())json=q.getString(0);}if(json==null)return;JSONObject j=new JSONObject(json);String oldKey=j.getString("oldKey"),newKey=j.getString("newKey"),oldPath=j.getString("oldPath"),newPath=j.getString("newPath");File old=directory(oldKey),next=directory(newKey);if(!old.getAbsolutePath().equals(oldPath)||!next.getAbsolutePath().equals(newPath))throw new IOException("文件夹恢复记录无效");if(old.exists()&&!next.exists()){db.delete("library_settings","key='folderRename'",null);return;}if(old.exists()||!next.isDirectory())throw new IOException("文件夹重命名状态需要核对");String volume=oldKey.substring(0,oldKey.indexOf('|')),oldRel=oldKey.substring(oldKey.indexOf('|')+1),newRel=newKey.substring(newKey.indexOf('|')+1);db.beginTransaction();try{
- List<Models.MediaItem> media=AppDatabase.get(c).rawMedia("SELECT * FROM media WHERE volume=? COLLATE NOCASE AND COALESCE(relative_path,'')<>'' AND (folder_key=? OR instr(folder_key,?)=1)",new String[]{volume,oldRel,oldRel+"/"},false);for(Models.MediaItem m:media){String path=prefix(m.path,oldPath,newPath),rel=prefix(FolderUtils.normalize(m.relativePath),oldRel,newRel);ContentValues v=new ContentValues();v.put("path",path);v.put("relative_path",rel+"/");v.put("folder_key",rel);v.put("uri",Uri.fromFile(new File(path)).toString());v.put("document_parent","");v.put("sidecar_key",LibrarySchema.key(m.volume,rel,m.name));db.update("media",v,"id=?",new String[]{""+m.id});}
+ List<Models.MediaItem> media=AppDatabase.get(c).rawMedia("SELECT * FROM media WHERE volume=? COLLATE NOCASE AND COALESCE(relative_path,'')<>'' AND (folder_key=? OR instr(folder_key,?)=1)",new String[]{volume,oldRel,oldRel+"/"},false);for(Models.MediaItem m:media){String path=prefix(m.path,oldPath,newPath),rel=prefix(FolderUtils.normalize(m.relativePath),oldRel,newRel);ContentValues v=new ContentValues();v.put("path",path);v.put("relative_path",rel+"/");v.put("folder_key",rel);if(!m.hidden)v.put("uri",Uri.fromFile(new File(path)).toString());v.put("document_parent","");v.put("sidecar_key",LibrarySchema.key(m.volume,rel,m.name));db.update("media",v,"id=?",new String[]{""+m.id});}
+ for(String col:new String[]{"orig_path","orig_dir","orig_sidecar_path"})rewrite(db,"hidden_records",col,oldPath,newPath,false);
+ rewrite(db,"hidden_records","orig_uri","file:"+oldPath,"file:"+newPath,false);
  // Rewrite only path-bearing values, never tag text or display names.
  rewrite(db,"folder_covers","folder",oldKey,newKey,false);rewrite(db,"library_settings","key","folderPin:"+oldKey,"folderPin:"+newKey,false);CategoryOrderEditor.renameFolder(db,oldKey,newKey);
  try(Cursor q=db.rawQuery("SELECT id,path FROM folder_rules WHERE volume=? COLLATE NOCASE",new String[]{volume})){while(q.moveToNext())db.execSQL("UPDATE folder_rules SET path=? WHERE id=?",new Object[]{prefix(q.getString(1),oldRel,newRel),q.getLong(0)});}

@@ -39,7 +39,7 @@ public final class AssistStore {
     }
 
     /** Called inside the verified trash/restore commit. No model work or score blob reads. */
-    static void relocateTrashScores(SQLiteDatabase db,Models.MediaItem from,Models.MediaItem to,
+    public static void relocateTrashScores(SQLiteDatabase db,Models.MediaItem from,Models.MediaItem to,
                                     long sourceModified,String digest,String legacyUri){
         for(AssistEngine engine:AssistEngine.values()){
             if(legacyUri!=null&&!legacyUri.equals(from.uri)&&legacyUri.equals(to.uri)){
@@ -424,7 +424,7 @@ public final class AssistStore {
             for(Models.MediaItem image:page)args.add(Long.toString(image.id));
             Set<Long> accepted=new HashSet<>();
             try(Cursor rows=db().rawQuery("SELECT m.id,EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)"
-                    +" FROM media m WHERE "+AutoTagStore.LIVE
+                    +" FROM media m WHERE "+AutoTagStore.visible()
                     +" AND NOT EXISTS(SELECT 1 FROM autotag_excluded e WHERE e.media_id=m.id AND e.tag_id=?)"
                     +reject+" AND m.id IN("+BulkMetadataEdit.marks(page.size())+")",args.toArray(new String[0]))){
                 while(rows.moveToNext()){

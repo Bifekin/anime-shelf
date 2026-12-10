@@ -691,7 +691,7 @@ public final class ImageSearchEngine {
                                      long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         if (ImageSearchVectorCache.isFullLibraryScope(scope)) {
             ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
-            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,stop);
+            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,index.hiddenSearchIds(),stop);
         }
         return shortlistDirect(query,fingerprint,scope,sourceId,crop,stop);
     }
@@ -738,7 +738,10 @@ public final class ImageSearchEngine {
     }
 
     private List<Candidate> shortlistMapped(ImageSearchVectorCache.CacheSnapshot snap,ImageSearchIndex.Features query,
-                                            VisualFingerprint fingerprint,long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
+                                            VisualFingerprint fingerprint,long sourceId,boolean crop,long[] hiddenIds,
+                                            BooleanSupplier stop) throws InterruptedException {
+        long[] skipMain=hiddenIds.length==0?snap.skipMainIds:java.util.stream.LongStream.concat(
+                java.util.Arrays.stream(snap.skipMainIds),java.util.Arrays.stream(hiddenIds)).sorted().toArray();
         byte[] qDino=query.dino();
         float qDinoInv=qDino!=null&&qDino.length>=ImageSearchVectorCache.DINO_BYTES
                 ?VectorSimd.inverseL2Norm(qDino,0,ImageSearchVectorCache.DINO_BYTES):0f;
@@ -795,7 +798,7 @@ public final class ImageSearchEngine {
                     if (workers==1) {
                         counts[wi]=VectorSimd.scanAsv2Batch(
                                 snap.mapped,from,to,candidateIndices,
-                                sourceId,snap.skipMainIds,queryDigestHi,queryDigestLo,
+                                sourceId,skipMain,queryDigestHi,queryDigestLo,
                                 qDino,qDinoInv,qSscd,qSscdInv,
                                 qPixels,qHashes,qPalette,qBandsFlat,qPointCount,
                                 wIds[wi],wVisual[wi],wCopy[wi],wRank[wi],wColors[wi],wCorners[wi],wMeta[wi]);
@@ -804,7 +807,7 @@ public final class ImageSearchEngine {
                             if (stop.getAsBoolean()||Thread.currentThread().isInterrupted()) return;
                             counts[wi]=VectorSimd.scanAsv2Batch(
                                     snap.mapped,from,to,candidateIndices,
-                                    sourceId,snap.skipMainIds,queryDigestHi,queryDigestLo,
+                                    sourceId,skipMain,queryDigestHi,queryDigestLo,
                                     qDino,qDinoInv,qSscd,qSscdInv,
                                     qPixels,qHashes,qPalette,qBandsFlat,qPointCount,
                                     wIds[wi],wVisual[wi],wCopy[wi],wRank[wi],wColors[wi],wCorners[wi],wMeta[wi]);
@@ -858,7 +861,7 @@ public final class ImageSearchEngine {
         // Always scan incremental Delta Log records in full (zero staleness, guaranteed recall).
         for (ImageSearchVectorCache.DeltaRecord rec:snap.deltaUpserts) {
             check(stop);
-            if (rec.id==sourceId) continue;
+            if (rec.id==sourceId || java.util.Arrays.binarySearch(hiddenIds,rec.id)>=0) continue;
             if (!crop && queryDigestHi!=0L && rec.digestHi==queryDigestHi && rec.digestLo==queryDigestLo) {
                 if (identical.size()<LIMIT) identical.add(new Candidate(rec.id,null,true,1,1,5));
                 continue;

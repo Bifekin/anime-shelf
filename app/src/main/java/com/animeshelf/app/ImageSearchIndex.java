@@ -105,6 +105,15 @@ public final class ImageSearchIndex {
                 AutoTagStore.args(scope, after, ceiling));
     }
 
+    public long[] hiddenSearchIds() {
+        String predicate=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()?"state<>1":"1=1";
+        try(Cursor rows=db().rawQuery("SELECT media_id FROM hidden_records WHERE "+predicate+" ORDER BY media_id",null)){
+            long[] ids=new long[rows.getCount()];int i=0;
+            while(rows.moveToNext())ids[i++]=rows.getLong(0);
+            return ids;
+        }
+    }
+
     public Cursor candidates(LibraryQuery query, long exclude, boolean crop) {
         SmartRule.Sql scope = scope(query);
         return db().rawQuery("SELECT m.id,e.digest,e.summary,"+(crop?"e.dino":"e.dino_global")+",e.sscd FROM media m"+JOIN+
@@ -119,7 +128,9 @@ public final class ImageSearchIndex {
     }
 
     public Models.MediaItem media(long id) {
-        List<Models.MediaItem> rows = media(new LibraryQuery(), java.util.Collections.singletonList(id));
+        Models.MediaItem media=library.getMedia(id);
+        LibraryQuery source=new LibraryQuery();if(media!=null&&media.hidden)source.filter="hidden";
+        List<Models.MediaItem> rows = media(source, java.util.Collections.singletonList(id));
         return rows.isEmpty() ? null : rows.get(0);
     }
 

@@ -437,7 +437,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             data.run=new MetadataWriteBatch(this).latest();
             try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery(
                     "SELECT COUNT(*),COALESCE(SUM(j.status='CONFLICT'),0),COALESCE(SUM(j.status='FAILED'),0),COALESCE(SUM(j.status IN('PENDING','WAITING_FILE')),0)"
-                            +MetadataSave.PENDING_FROM,null)){
+                            +MetadataSave.pendingFrom(),null)){
                 q.moveToFirst();
                 data.total=q.getLong(0);
                 data.conflicts=q.getLong(1);

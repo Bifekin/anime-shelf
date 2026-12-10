@@ -278,6 +278,7 @@ public class MainActivity extends BaseGalleryActivity {
             catch(Exception error){android.util.Log.w("AnimeShelf","Cannot refresh pending metadata",error);}
         });
         if(!firstResume)onFilesChanged();
+        else com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
         firstResume=false;
         if(startupGallery!=null){
             Intent last=startupGallery;
@@ -749,6 +750,12 @@ public class MainActivity extends BaseGalleryActivity {
         if(BuildConfig.IMAGE_SEARCH&&index==NavigationMenu.IMAGE_SEARCH){startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity"));return;}
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_TASKS){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelTasksActivity"));return;}
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_RECOMMENDATIONS){showSection(6);return;}
+        if(index==NavigationMenu.HIDDEN){
+            LibraryQuery hidden=new LibraryQuery();hidden.filter="hidden";
+            startActivity(new Intent(this,GalleryActivity.class).putExtra("query",hidden.json())
+                    .putExtra("title",getString(R.string.nav_dest_hidden)));
+            return;
+        }
         if(index==NavigationMenu.PROTECTION){startActivity(new Intent(this,VaultActivity.class));return;}
         if(index==NavigationMenu.ALBUMS)showSection(1);else if(index==NavigationMenu.FOLDERS)showSection(3);else if(index==NavigationMenu.NESTED)showSection(4);else if(index==NavigationMenu.TAGS)showSection(2);else if(index==NavigationMenu.RATINGS)showSection(5);
         else if(index==NavigationMenu.SETTINGS)startActivity(new Intent(this,ToolsActivity.class));else if(index==NavigationMenu.IMPORT)importMedia();

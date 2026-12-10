@@ -7,7 +7,8 @@ import java.util.*;
 
 /** Explicit save-all covers the library, not the currently loaded thumbnail page. */
 final class MetadataSave {
-    static final String PENDING_FROM=" FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'";
+    static String pendingFrom(){return " FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND j.status<>'SAVED'"
+            +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")+com.animeshelf.app.hidden.HiddenSql.notPending("m");}
     static final class Row {long id;String name,status,error;}
 
     static List<Row> rows(Context c,int offset,int limit){
@@ -21,7 +22,7 @@ final class MetadataSave {
         else if("PENDING".equals(filter))extra=" AND j.status IN('PENDING','WAITING_FILE')";
         List<Row> rows=new ArrayList<>();
         try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery(
-                "SELECT m.id,m.name,j.status,j.error"+PENDING_FROM+extra+" ORDER BY m.id LIMIT ? OFFSET ?",
+                "SELECT m.id,m.name,j.status,j.error"+pendingFrom()+extra+" ORDER BY m.id LIMIT ? OFFSET ?",
                 new String[]{""+limit,""+offset})){
             while(q.moveToNext()){
                 Row r=new Row();
@@ -40,7 +41,7 @@ final class MetadataSave {
     static List<Long> conflictIds(Context c){
         List<Long> ids=new ArrayList<>();
         try(Cursor q=AppDatabase.get(c).getReadableDatabase().rawQuery(
-                "SELECT m.id"+PENDING_FROM+" AND j.status='CONFLICT' ORDER BY m.id",null)){
+                "SELECT m.id"+pendingFrom()+" AND j.status='CONFLICT' ORDER BY m.id",null)){
             while(q.moveToNext())ids.add(q.getLong(0));
         }
         return ids;

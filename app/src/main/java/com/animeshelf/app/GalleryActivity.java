@@ -105,6 +105,9 @@ public class GalleryActivity extends BaseGalleryActivity {
 
         LibraryQuery original=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
+        if("hidden".equals(filter))com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(()->{
+            if(!isFinishing()&&!isDestroyed()&&pager!=null)load();
+        }));
         MediaBrowseUi.saveAction(this,"pending".equals(filter));
         filename=savedInstanceState==null?original.filename:savedInstanceState.getString("filename",original.filename);
         filterExpanded=savedInstanceState==null?!filename.isEmpty():savedInstanceState.getBoolean("filterExpanded",false);
@@ -354,6 +357,14 @@ public class GalleryActivity extends BaseGalleryActivity {
         MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
             CustomOrder.show(this,pager.query,java.util.Collections.emptyList(),this::load);
         },menu->{
+            if("hidden".equals(pager.query.filter)){
+                menu.getMenu().add(2,38,19,"按规则隐藏").setOnMenuItemClickListener(item->{
+                    com.animeshelf.app.hidden.HiddenUi.rules(this);return true;
+                });
+                menu.getMenu().add(2,39,20,"重试未完成的隐藏操作").setOnMenuItemClickListener(item->{
+                    com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(this::load));return true;
+                });
+            }
             if(originalMediaId>0){
                 menu.getMenu().add(2,36,20,R.string.image_search_locate_query)
                         .setOnMenuItemClickListener(item->{

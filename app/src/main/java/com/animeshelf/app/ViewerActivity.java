@@ -473,7 +473,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void share() {
         if(readOnly())return;
-        if(media==null)return;
+        if(media==null||media.hidden)return;
         try {
             Intent it = new Intent(Intent.ACTION_SEND);
             String mime=media.mime;
@@ -534,10 +534,19 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(!media.offline)items.add(3,15,21,"修改时间");
         items.add(3,9,22,"在文件夹中显示");
         items.add(4,12,30,"幻灯片放映");
-        items.add(4,10,31,"分享");
-        if(!media.video&&!media.offline)items.add(4,13,32,"移入加密保险箱");
+        if(!media.hidden)items.add(4,10,31,"分享");
+        if(!media.video&&!media.offline){
+            if(!media.hidden)items.add(4,13,32,"移入加密保险箱");
+            items.add(4,media.hidden?17:16,33,media.hidden?"取消隐藏（恢复外部可见）":"隐藏此图片");
+        }
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
+            case 16:com.animeshelf.app.hidden.HiddenUi.viewer(this,media.id,()->{
+                if(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp())load();
+                else if(ids==null||ids.length==0)finish();
+                else {finishIfHiddenEmptiesViewer=true;refreshFiles(true);}
+            });break;
+            case 17:com.animeshelf.app.hidden.HiddenUi.gallery(this,current,false,()->refreshFiles(true));break;
             case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")
                     .putExtra("imageSearchSource",media.id));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
@@ -560,6 +569,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         super.onSaveInstanceState(out);
     }
+    private boolean finishIfHiddenEmptiesViewer;
+
     void advanceAfterDelete(){
         if(ids==null||ids.length==0){showEmptyViewer();return;}
         refreshFiles(true);
@@ -582,7 +593,8 @@ public class ViewerActivity extends BaseGalleryActivity {
                 LibraryQuery source=LibraryQuery.parse(query);
                 boolean scoped=tracksLibraryScope(source);
                 Models.MediaItem current=forcePrune?null:viewerItem(requestedId);
-                if(current!=null&&(scoped?source.contains(db,requestedId):db.mediaState(requestedId)==0)){
+                if(current!=null&&(scoped?source.contains(db,requestedId):db.mediaState(requestedId)==0
+                        &&(!current.hidden||com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()))){
                     runOnUiThread(()->{
                         if(!currentFileRefresh(token,snapshot))return;
                         if(media==null||media.id!=requestedId){onFilesChanged();return;}
@@ -605,7 +617,8 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void applyLiveSelection(int token,long[] snapshot,LibraryQuery scope){
-        SmartRule.Sql filter=scope==null?new SmartRule.Sql("m.deleted=0",java.util.Collections.emptyList()):scope.where(db);
+        SmartRule.Sql filter=scope==null?new SmartRule.Sql("m.deleted=0"+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                +com.animeshelf.app.hidden.HiddenSql.notPending("m"),java.util.Collections.emptyList()):scope.where(db);
         String from=scope==null?"media m":scope.from();
         java.util.Set<Long> live=new java.util.HashSet<>();
         try(android.database.Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from+" WHERE "+filter.where,
@@ -628,7 +641,10 @@ public class ViewerActivity extends BaseGalleryActivity {
             if(!currentFileRefresh(token,snapshot))return;
             index=Math.min(positions[index],visible.length-1);
             ids=visible;
+            boolean finishEmpty=finishIfHiddenEmptiesViewer;
+            finishIfHiddenEmptiesViewer=false;
             if(visible.length>0)load();
+            else if(finishEmpty)finish();
             else showEmptyViewer();
         });
     }
@@ -638,7 +654,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(reviewCheck!=null)reviewCheck.setVisibility(View.GONE);
         title.setText("");counter.setText("0 / 0");SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);progress.setVisibility(View.GONE);
     }
-    private boolean tracksLibraryScope(LibraryQuery query){return "smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter);}
+    private boolean tracksLibraryScope(LibraryQuery query){return "smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
     @Override protected void onResume(){
         super.onResume();
