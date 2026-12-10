@@ -35,7 +35,11 @@ public final class AcceleratorService extends Service {
                 }
                 else if(what==INFER){
                     if(model==null)throw new IOException("加速进程尚未准备完成");
-                    result.putByteArray("scores",model.infer(this,Uri.parse(args.getString("uri")),()->Thread.currentThread().isInterrupted()));
+                    com.animeshelf.app.TagInference.Result inferred=model.inferResult(this,Uri.parse(args.getString("uri")),()->Thread.currentThread().isInterrupted());
+                    if(inferred!=null){
+                        result.putByteArray("scores",inferred.scores());
+                        if(inferred.candidate()!=null)result.putByteArray("candidate",inferred.candidate());
+                    }
                     if(!profiled){
                         File trace=new File(model.endProfiling());
                         try(Reader reader=new FileReader(trace)){delegated=QnnProfile.used(reader);}finally{trace.delete();}

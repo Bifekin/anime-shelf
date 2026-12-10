@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 25;
+    static final int DB_VERSION = 26;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -339,6 +339,11 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.install(db);
             if(AssistRecommendationCache.isInstalled(db)){
                 AssistRecommendationCache.reinstallTagWatches(db);
+            }
+        }
+        if(oldVersion<26){
+            if(AssistRecommendationCache.isInstalled(db)){
+                AssistRecommendationCache.upgradeMediaStampRev(db);
             }
         }
     }

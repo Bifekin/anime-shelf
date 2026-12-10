@@ -155,11 +155,12 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
     static Card resolveEngineCard(AppDatabase db,AssistEngine engine){
         if(!BuildConfig.AUTO_TAG||engine==null)return new Card(engine,0,null);
         android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
-        String where=AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
+        String rev=AssistStore.revision(engine);
         int count=0;
         long latestId=0L;
         try(android.database.Cursor c=sql.rawQuery(
-                "SELECT COUNT(*),COALESCE(MAX(m.id),0) FROM media m WHERE "+where,null)){
+                "SELECT COUNT(*),COALESCE(MAX(m.id),0) FROM "+engine.table+" w"
+                        +" INNER JOIN media m ON "+rev+" WHERE "+AutoTagStore.LIVE,null)){
             if(c.moveToFirst()){
                 count=c.getInt(0);
                 latestId=c.getLong(1);
@@ -167,22 +168,16 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
         }
         if(count<=0)return new Card(engine,0,null);
         String manualKey=CategoryCovers.MODEL_COVER_PREFIX+engine.id;
-        try(android.database.Cursor manual=sql.rawQuery(
-                "SELECT m.uri FROM library_settings s JOIN media m ON CAST(s.value AS INTEGER)=m.id"
-                        +" WHERE s.key=? AND "+where+" LIMIT 1",
-                new String[]{manualKey})){
-            if(manual.moveToFirst()){
-                String uri=manual.getString(0);
-                if(uri!=null&&!uri.isEmpty())return new Card(engine,count,uri);
-            }
-        }
-        String key=MODEL_DEFAULT_COVER_PREFIX+engine.id;
-        try(android.database.Cursor sticky=sql.rawQuery(
-                "SELECT m.uri FROM library_settings s JOIN media m ON CAST(s.value AS INTEGER)=m.id"
-                        +" WHERE s.key=? AND "+where+" LIMIT 1",
-                new String[]{key})){
-            if(sticky.moveToFirst()){
-                String uri=sticky.getString(0);
+        String stickyKey=MODEL_DEFAULT_COVER_PREFIX+engine.id;
+        try(android.database.Cursor preferred=sql.rawQuery(
+                "SELECT m.uri FROM library_settings s"
+                        +" INNER JOIN media m ON CAST(s.value AS INTEGER)=m.id"
+                        +" INNER JOIN "+engine.table+" w ON "+rev
+                        +" WHERE s.key IN (?,?) AND "+AutoTagStore.LIVE
+                        +" ORDER BY (s.key=?) DESC LIMIT 1",
+                new String[]{manualKey,stickyKey,manualKey})){
+            if(preferred.moveToFirst()){
+                String uri=preferred.getString(0);
                 if(uri!=null&&!uri.isEmpty())return new Card(engine,count,uri);
             }
         }
@@ -202,7 +197,8 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
         }
         if(coverUri==null){
             try(android.database.Cursor c=sql.rawQuery(
-                    "SELECT m.id,m.uri FROM media m WHERE "+where+" ORDER BY m.id DESC LIMIT 1",null)){
+                    "SELECT m.id,m.uri FROM "+engine.table+" w INNER JOIN media m ON "+rev
+                            +" WHERE "+AutoTagStore.LIVE+" ORDER BY m.id DESC LIMIT 1",null)){
                 if(c.moveToFirst()){
                     coverId=c.getLong(0);
                     coverUri=c.getString(1);
@@ -214,7 +210,7 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
                 android.database.sqlite.SQLiteDatabase wdb=db.getWritableDatabase();
                 if(!wdb.isReadOnly()){
                     wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
-                            new Object[]{key,Long.toString(coverId)});
+                            new Object[]{stickyKey,Long.toString(coverId)});
                 }
             }catch(Exception ignored){}
         }

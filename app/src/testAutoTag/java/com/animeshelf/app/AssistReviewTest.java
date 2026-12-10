@@ -441,6 +441,51 @@ public class AssistReviewTest {
         }
     }
 
+    @Test public void largeRankMergesSlicesInTheSameOrderAsSerialPages()throws Exception{
+        db.createTag("蓝天");
+        List<AssistRank.Feature> features=AssistRank.load(context);
+        byte[] raw=new byte[store.engine.outputs];
+        Set<String> selected=Set.of("blue_sky","kimono","hatsune_miku","kantoku");
+        for(AssistRank.Feature feature:features)if(selected.contains(feature.key))raw[feature.id]=(byte)245;
+        byte[] packed=AssistStore.pack(raw),candidate=AssistRank.encodeCandidatesFromRaw(context,store.engine,raw);
+        List<Models.MediaItem> library=new ArrayList<>();
+        List<AssistStore.CacheEntry> entries=new ArrayList<>();
+        var sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            for(int n=0;n<1030;n++){
+                Models.MediaItem item=new Models.MediaItem();
+                item.name="rank-"+n;item.uri="content://rank/"+n;item.width=64;item.height=64;
+                item.size=100;item.dateModified=10;
+                item=db.getMedia(db.upsertMedia(item));
+                library.add(item);
+                entries.add(new AssistStore.CacheEntry(item,"rank-"+n,packed,candidate));
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        for(boolean stored:store.cacheBatch(entries,"fixtures"))assertTrue(stored);
+        AssistRank.Result left=AssistRank.recommend(store,features,library.subList(0,515),()->false);
+        AssistRank.Result right=AssistRank.recommend(store,features,library.subList(515,1030),()->false);
+        AssistRank.Result joined=AssistRank.recommend(store,features,library,()->false);
+        assertEquals(left.indexed+right.indexed,joined.indexed);
+        assertEquals(1030,joined.indexed);
+        var groups=List.of(joined.known,joined.novel,joined.characters,joined.artists);
+        var leftGroups=List.of(left.known,left.novel,left.characters,left.artists);
+        var rightGroups=List.of(right.known,right.novel,right.characters,right.artists);
+        assertTrue(groups.stream().mapToInt(List::size).sum()>=4);
+        for(int i=0;i<groups.size();i++){
+            List<AssistRank.Row> complete=groups.get(i),first=leftGroups.get(i),second=rightGroups.get(i);
+            List<String> keys=complete.stream().map(AssistRank.Row::key).toList();
+            assertEquals(keys,first.stream().map(AssistRank.Row::key).toList());
+            assertEquals(keys,second.stream().map(AssistRank.Row::key).toList());
+            for(int j=0;j<complete.size();j++){
+                List<Map.Entry<Long,Integer>> expected=new ArrayList<>(first.get(j).scores.entrySet());
+                expected.addAll(second.get(j).scores.entrySet());
+                assertEquals(expected,new ArrayList<>(complete.get(j).scores.entrySet()));
+            }
+        }
+    }
+
     @Test public void togglingOneThumbnailPublishesOnlyItsSelectionPayload()throws Exception{
         long sky=db.createTag("蓝天");
         store.link("blue_sky",sky);

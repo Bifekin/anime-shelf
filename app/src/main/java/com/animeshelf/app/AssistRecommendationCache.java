@@ -19,28 +19,24 @@ final class AssistRecommendationCache {
     private static final String BULK_TAG_GUARD="NOT EXISTS(SELECT 1 FROM library_settings WHERE [key]='assist_rank_bulk_tags')";
 
     static void install(SQLiteDatabase db){
-        db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)");
-        db.execSQL("INSERT OR IGNORE INTO assist_rank_revision(id,stamp) VALUES(1,lower(hex(randomblob(16))))");
-        reinstallTagWatches(db);
-        for(String table:List.of("autotag_excluded",
-                "assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features")){
-            watch(db,table,"INSERT","");
-            watch(db,table,"UPDATE","");
-            watch(db,table,"DELETE","");
-        }
-        installMediaTagWatch(db);
-        db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_media_stamp(media_id INTEGER PRIMARY KEY"
-                +" REFERENCES media(id) ON DELETE CASCADE, stamp TEXT NOT NULL)");
-        for(AssistEngine engine:AssistEngine.values()){
-            watchScore(db,engine.table,"INSERT","NEW");
-            watchScore(db,engine.table,"UPDATE","NEW");
-            watchScore(db,engine.table,"DELETE","OLD");
-        }
-        for(String op:List.of("INSERT","UPDATE","DELETE"))removeOldWatch(db,"media",op);
-        List<String> columns=List.of("uri","size","date_modified","width","height","deleted","excluded","offline","is_video");
-        String changed=String.join(" OR ",columns.stream().map(c->"OLD."+c+" IS NOT NEW."+c).toArray(String[]::new));
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_media_update AFTER UPDATE OF "
-                +String.join(",",columns)+" ON media WHEN "+changed+" BEGIN "+touchMedia("NEW.id","")+" END");
+        db.beginTransactionNonExclusive();
+        try{
+            db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_revision(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, media_stamp_rev INTEGER NOT NULL DEFAULT 0)");
+            ensureMediaStampRevColumn(db);
+            db.execSQL("INSERT OR IGNORE INTO assist_rank_revision(id,stamp,media_stamp_rev) VALUES(1,lower(hex(randomblob(16))),0)");
+            reinstallTagWatches(db);
+            for(String table:List.of("autotag_excluded",
+                    "assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features")){
+                watch(db,table,"INSERT","");
+                watch(db,table,"UPDATE","");
+                watch(db,table,"DELETE","");
+            }
+            installMediaTagWatch(db);
+            db.execSQL("CREATE TABLE IF NOT EXISTS assist_rank_media_stamp(media_id INTEGER PRIMARY KEY"
+                    +" REFERENCES media(id) ON DELETE CASCADE, stamp TEXT NOT NULL)");
+            reinstallScopeWatches(db);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
 
     static boolean isInstalled(SQLiteDatabase db){
@@ -48,6 +44,41 @@ final class AssistRecommendationCache {
         try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assist_rank_revision'",null)){
             return c.moveToFirst();
         }
+    }
+
+    private static boolean hasMediaStampRevColumn(SQLiteDatabase db){
+        try(Cursor c=db.rawQuery("PRAGMA table_info(assist_rank_revision)",null)){
+            while(c.moveToNext()){
+                if("media_stamp_rev".equals(c.getString(1)))return true;
+            }
+        }
+        return false;
+    }
+
+    private static void ensureMediaStampRevColumn(SQLiteDatabase db){
+        if(!hasMediaStampRevColumn(db)){
+            db.execSQL("ALTER TABLE assist_rank_revision ADD COLUMN media_stamp_rev INTEGER NOT NULL DEFAULT 0");
+        }
+    }
+
+    static void upgradeMediaStampRev(SQLiteDatabase db){
+        if(!isInstalled(db))return;
+        ensureMediaStampRevColumn(db);
+        reinstallScopeWatches(db);
+    }
+
+    private static void reinstallScopeWatches(SQLiteDatabase db){
+        for(AssistEngine engine:AssistEngine.values()){
+            watchScore(db,engine.table,"INSERT","NEW");
+            watchScore(db,engine.table,"UPDATE","NEW");
+            watchScore(db,engine.table,"DELETE","OLD");
+        }
+        for(String op:List.of("INSERT","UPDATE","DELETE"))removeOldWatch(db,"media",op);
+        db.execSQL("DROP TRIGGER IF EXISTS assist_rank_scope_media_update");
+        List<String> columns=List.of("uri","size","date_modified","width","height","deleted","excluded","offline","is_video");
+        String changed=String.join(" OR ",columns.stream().map(c->"OLD."+c+" IS NOT NEW."+c).toArray(String[]::new));
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_media_update AFTER UPDATE OF "
+                +String.join(",",columns)+" ON media WHEN "+changed+" BEGIN "+touchMedia("NEW.id","")+" END");
     }
 
     static void reinstallTagWatches(SQLiteDatabase db){
@@ -71,6 +102,7 @@ final class AssistRecommendationCache {
 
     private static void watchScore(SQLiteDatabase db,String table,String op,String row){
         removeOldWatch(db,table,op);
+        db.execSQL("DROP TRIGGER IF EXISTS assist_rank_scope_"+table+"_"+op);
         String old=op.equals("UPDATE")?touchMedia("OLD.media_id"," AND OLD.media_id<>NEW.media_id"):"";
         db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_"+table+"_"+op+" AFTER "+op+" ON "+table
                 +" BEGIN "+old+touchMedia(row+".media_id","")+" END");
@@ -81,6 +113,7 @@ final class AssistRecommendationCache {
                 +" INSERT INTO assist_rank_media_stamp(media_id,stamp)"
                 +" SELECT id,lower(hex(randomblob(16))) FROM media WHERE id="+id+condition
                 +" AND NOT EXISTS(SELECT 1 FROM assist_rank_media_stamp WHERE media_id="+id+");"
+                +" UPDATE assist_rank_revision SET media_stamp_rev=media_stamp_rev+1 WHERE id=1"+condition+";"
                 +" UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1"+condition
                 +" AND (EXISTS(SELECT 1 FROM media_tags WHERE media_id="+id+" AND confirmed=1)"
                 +" OR EXISTS(SELECT 1 FROM autotag_excluded WHERE media_id="+id+"));";
@@ -122,16 +155,26 @@ final class AssistRecommendationCache {
                 +" BEGIN UPDATE assist_rank_revision SET stamp=lower(hex(randomblob(16))) WHERE id=1; END");
     }
 
-    static String revision(SQLiteDatabase db){
-        try(Cursor row=db.rawQuery("SELECT stamp FROM assist_rank_revision WHERE id=1",null)){
+    private record RevisionState(String stamp,long mediaStampRev) {}
+
+    private static RevisionState revisionState(SQLiteDatabase db){
+        try(Cursor row=db.rawQuery("SELECT stamp,media_stamp_rev FROM assist_rank_revision WHERE id=1",null)){
             if(!row.moveToFirst())throw new IllegalStateException("Recommendation revision is missing");
-            return row.getString(0);
+            return new RevisionState(row.getString(0),row.getLong(1));
         }
     }
 
-    record Snapshot(List<Models.MediaItem> ordered,String stamp,String ids) {
+    static String revision(SQLiteDatabase db){
+        return revisionState(db).stamp();
+    }
+
+    static long mediaStampRevision(SQLiteDatabase db){
+        return revisionState(db).mediaStampRev();
+    }
+
+    record Snapshot(List<Models.MediaItem> ordered,String stamp,String ids,long mediaStampRev) {
         String key(){return stamp+"|"+ids;}
-        boolean current(AssistStore store){return unchanged(store,ordered,stamp,ids);}
+        boolean current(AssistStore store){return unchanged(store,ordered,stamp,ids,mediaStampRev);}
     }
     record Loaded(AssistRank.Result result,String key) {}
 
@@ -143,7 +186,12 @@ final class AssistRecommendationCache {
     static Snapshot sessionSnapshot(AssistStore store,List<Models.MediaItem> media){
         List<Models.MediaItem> ordered=new java.util.ArrayList<>(media);
         ordered.sort(java.util.Comparator.comparingLong(image->image.id));
-        return new Snapshot(ordered,revision(store.db()),selectionKey(store.db(),ordered));
+        SQLiteDatabase db=store.db();
+        RevisionState rev=revisionState(db);
+        String ids=selectionKey(db,ordered);
+        RevisionState after=revisionState(db);
+        long stableMediaRev=rev.mediaStampRev()==after.mediaStampRev()?rev.mediaStampRev():-1L;
+        return new Snapshot(ordered,after.stamp(),ids,stableMediaRev);
     }
 
     static AssistRank.Result recommend(Context context,AssistStore store,List<AssistRank.Feature> features,
@@ -181,9 +229,12 @@ final class AssistRecommendationCache {
         return new Loaded(result,stable?scope.key():null);
     }
 
-    private static boolean unchanged(AssistStore store,List<Models.MediaItem> media,String stamp,String ids){
+    private static boolean unchanged(AssistStore store,List<Models.MediaItem> media,String stamp,String ids,long mediaStampRev){
         SQLiteDatabase db=store.db();
-        return stamp.equals(revision(db))&&ids.equals(selectionKey(db,media))&&stamp.equals(revision(db));
+        RevisionState cur=revisionState(db);
+        if(!stamp.equals(cur.stamp()))return false;
+        if(mediaStampRev>=0L&&cur.mediaStampRev()==mediaStampRev)return true;
+        return ids.equals(selectionKey(db,media))&&stamp.equals(revision(db));
     }
 
     private static String selectionKey(SQLiteDatabase db,List<Models.MediaItem> media){

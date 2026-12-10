@@ -119,6 +119,9 @@ public final class SimilarImageClusters {
         int mainIdx=0, deltaIdx=0, compared=0;
         List<RawMappedItem> rawBatch=new ArrayList<>(BATCH);
         List<Membership> stagedBatch=new ArrayList<>(BATCH);
+        byte[][] dinoPool=new byte[BATCH][ImageSearchIndex.DINO_DIMS];
+        byte[][] sscdPool=new byte[BATCH][ImageSearchIndex.SSCD_DIMS];
+        byte[][] headerPool=new byte[BATCH][SimilarImageMatcher.HEADER];
 
         try(SimilarImageMatcher matcher=new SimilarImageMatcher(spool,snapshot.mapped)){
             while(true){
@@ -164,9 +167,10 @@ public final class SimilarImageClusters {
                         long dLo=slice.getLong(nextMainRecOff+16);
                         float dinoInv=slice.getFloat(nextMainRecOff+28);
                         float sscdInv=slice.getFloat(nextMainRecOff+32);
-                        byte[] dino=new byte[ImageSearchIndex.DINO_DIMS];
-                        byte[] sscd=new byte[ImageSearchIndex.SSCD_DIMS];
-                        byte[] header=new byte[SimilarImageMatcher.HEADER];
+                        int slot=rawBatch.size();
+                        byte[] dino=dinoPool[slot];
+                        byte[] sscd=sscdPool[slot];
+                        byte[] header=headerPool[slot];
                         slice.position(nextMainRecOff+36);
                         slice.get(dino,0,ImageSearchIndex.DINO_DIMS);
                         slice.get(sscd,0,ImageSearchIndex.SSCD_DIMS);
@@ -177,8 +181,9 @@ public final class SimilarImageClusters {
                         if(rec.summary==null||rec.summary.length<SimilarImageMatcher.HEADER
                                 ||rec.dino==null||rec.dino.length!=ImageSearchIndex.DINO_DIMS
                                 ||rec.sscd==null||rec.sscd.length!=ImageSearchIndex.SSCD_DIMS)continue;
-                        byte[] header=rec.summary.length==SimilarImageMatcher.HEADER
-                                ?rec.summary:Arrays.copyOf(rec.summary,SimilarImageMatcher.HEADER);
+                        int slot=rawBatch.size();
+                        byte[] header=headerPool[slot];
+                        System.arraycopy(rec.summary,0,header,0,SimilarImageMatcher.HEADER);
                         rawBatch.add(new RawMappedItem(rec.id,rec.digestHi,rec.digestLo,
                                 header,rec.dino,rec.sscd,rec.dinoInvNorm,rec.sscdInvNorm,-1));
                     }

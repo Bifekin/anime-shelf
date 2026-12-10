@@ -198,6 +198,17 @@
     <string name="image_search_empty_no_match">没有相似图片</string>
     <string name="image_search_empty_no_copies">未找到可确认的同图版本</string>
     <string name="image_search_partial_exact_hint">已匹配完全一致的图片 · 可点「更多选项 → 补齐索引」搜更多相似图</string>
+    <string name="image_search_scope_all">范围：全库 ▾</string>
+    <string name="image_search_scope_title">搜索范围</string>
+    <string name="image_search_scope_full_library">全库</string>
+    <string name="image_search_scope_source_folder">当前来源图所在目录</string>
+    <string name="image_search_scope_pick_folder">选择文件夹…</string>
+    <string name="image_search_scope_pick_album">选择相册…</string>
+    <string name="image_search_scope_no_folders">图库中暂无文件夹</string>
+    <string name="image_search_scope_no_albums">图库中暂无相册</string>
+    <string name="image_search_open_results_gallery">在图库中打开当前结果</string>
+    <string name="image_search_share_preview_title">外部查询图预览</string>
+    <string name="image_search_share_failed">无法读取分享的图片</string>
     <string name="rename_preview_filter_changed">将修改 %1$d</string>
     <string name="rename_preview_filter_unchanged">不变 %1$d</string>
     <string name="rename_preview_filter_all">全部 %1$d</string>

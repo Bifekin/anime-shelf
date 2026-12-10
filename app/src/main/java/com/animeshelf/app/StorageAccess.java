@@ -20,17 +20,35 @@ public final class StorageAccess {
     public static String hash(byte[] data)throws Exception{
         return hex(MessageDigest.getInstance("SHA-256").digest(data));
     }
-    public static String hash(Context context,Uri uri,java.util.function.BooleanSupplier stopped,byte[] buffer)throws Exception{
+    public record HashedBytes(String digest,byte[] bytes) {}
+    public static HashedBytes readAndHash(Context context,Uri uri,int maxBytes,
+                                          java.util.function.BooleanSupplier stopped,byte[] buffer)throws Exception{
         MessageDigest sha=MessageDigest.getInstance("SHA-256");
+        ByteArrayOutputStream out=maxBytes>0?new ByteArrayOutputStream(Math.min(maxBytes,262144)):null;
+        boolean keep=out!=null;
         try(InputStream in="file".equals(uri.getScheme())?new FileInputStream(new File(Objects.requireNonNull(uri.getPath())))
                 :context.getContentResolver().openInputStream(uri)){
             if(in==null)throw new IOException("无法读取图片");
+            int total=0;
             for(int length;(length=in.read(buffer))!=-1;){
                 if(stopped.getAsBoolean())return null;
                 sha.update(buffer,0,length);
+                if(keep){
+                    total+=length;
+                    if(total<=maxBytes){
+                        out.write(buffer,0,length);
+                    }else{
+                        keep=false;
+                        out=null;
+                    }
+                }
             }
         }
-        return hex(sha.digest());
+        return new HashedBytes(hex(sha.digest()),keep&&out!=null?out.toByteArray():null);
+    }
+    public static String hash(Context context,Uri uri,java.util.function.BooleanSupplier stopped,byte[] buffer)throws Exception{
+        HashedBytes hashed=readAndHash(context,uri,0,stopped,buffer);
+        return hashed==null?null:hashed.digest();
     }
     public static String hex(byte[] h){
         char[] hex=new char[h.length*2];final char[] digits="0123456789abcdef".toCharArray();for(int i=0;i<h.length;i++){hex[i*2]=digits[(h[i]&255)>>>4];hex[i*2+1]=digits[h[i]&15];}return new String(hex);

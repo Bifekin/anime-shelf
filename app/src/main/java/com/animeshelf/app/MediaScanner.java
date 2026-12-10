@@ -812,6 +812,9 @@ public final class MediaScanner {
         }
         boolean gpsApplied=false;
         if(r.exifValues!=null){
+            boolean dimensions=BuildConfig.IMAGE_SEARCH&&!m.video
+                    &&r.exifValues.containsKey("width")&&r.exifValues.containsKey("height");
+            long imageRev=dimensions?ImageSearchIndex.revisionNumber(sql):-1L;
             boolean mergedGps=r.gpsPresent!=null;
             int updated;
             if(mergedGps){
@@ -831,8 +834,8 @@ public final class MediaScanner {
             if(updated>0){
                 Integer done=r.exifValues.getAsInteger("metadata_done");
                 m.metadataRead=done!=null&&done==1;
-                if(BuildConfig.IMAGE_SEARCH&&!m.video&&r.exifValues.containsKey("width")&&r.exifValues.containsKey("height")){
-                    ImageSearchIndex.syncDimensions(sql,m,r.exifValues.getAsInteger("width"),r.exifValues.getAsInteger("height"));
+                if(dimensions){
+                    ImageSearchIndex.syncDimensions(sql,m,r.exifValues.getAsInteger("width"),r.exifValues.getAsInteger("height"),imageRev);
                 }
                 if(r.embedded!=null&&(r.embedded.tagsPresent||r.embedded.rating!=null||r.embedded.favorite!=null)){
                     embeddedBatch.put(m,r.embedded);

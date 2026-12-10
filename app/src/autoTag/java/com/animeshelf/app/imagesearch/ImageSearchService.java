@@ -22,6 +22,7 @@ import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
+import com.animeshelf.app.ScanWakeLock;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.TaskFeedback;
 import com.animeshelf.app.TaskUi;
@@ -46,6 +47,8 @@ public final class ImageSearchService extends Service {
     private static final int PREP_THREADS=2;
     private static final int PREP_QUEUE_CAPACITY=4;
     private static final int SAVE_BATCH_SIZE=16;
+    private static final int COVERAGE_CALIBRATE_BATCHES=20;
+    private static final int THERMAL_CHECK_BATCHES=10;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     public static volatile String liveToken;
     public static volatile boolean pausing;
@@ -130,17 +133,17 @@ public final class ImageSearchService extends Service {
         String state="PAUSED", message="已暂停，可继续扫描";
         String modelFeedback=null;
         int done=0, failed=0, total=0;
-        long[] lastCheck={0};
-        boolean[] interrupted={false};
+        java.util.concurrent.atomic.AtomicLong lastCheck=new java.util.concurrent.atomic.AtomicLong(-400L);
+        AtomicBoolean interrupted=new AtomicBoolean();
         BooleanSupplier stop=()->{
             if (pausing || Thread.currentThread().isInterrupted()) return true;
             long now=SystemClock.elapsedRealtime();
-            if (now-lastCheck[0]>=400) {
+            long checked=lastCheck.get();
+            if (now-checked>=400 && lastCheck.compareAndSet(checked,now)) {
                 AutoTagStore.Scan attempt=tasks.attempt(ModelTasks.IMAGE_SEARCH,token);
-                interrupted[0]=attempt==null || !"RUNNING".equals(attempt.state);
-                lastCheck[0]=now;
+                if (attempt==null || !"RUNNING".equals(attempt.state)) interrupted.set(true);
             }
-            return interrupted[0];
+            return interrupted.get();
         };
         ExecutorService prepPool=Executors.newFixedThreadPool(PREP_THREADS,r->{
             Thread t=new Thread(()->{
@@ -150,11 +153,14 @@ public final class ImageSearchService extends Service {
             t.setDaemon(true);
             return t;
         });
+        ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"ImageSearchIndex");
         try {
             tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
             LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
             ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
             total=coverage.total();
+            int readyCount=coverage.ready();
+            int batchesCommitted=0, batchesSinceCalibrate=0, lastThermalBatch=0;
             if (setup==null) tasks.progress(token,done,failed,total);
             liveProgress=new Progress(token,scope,coverage,done,failed);
             AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
@@ -181,7 +187,7 @@ public final class ImageSearchService extends Service {
             }
             long ceiling=engine.index.ceiling(), after=0, reported=0;
             List<ImageSearchEngine.PendingSave> pendingSaves=new ArrayList<>(SAVE_BATCH_SIZE);
-            try (ImageSearchModel model=new ImageSearchModel(this)) {
+            try (ImageSearchModel model=new ImageSearchModel(this,true)) {
                 while (!stop.getAsBoolean()) {
                     if (!AutoTagScanService.waitForIdle(this,stop)) break;
                     List<Models.MediaItem> items=engine.index.pending(query,after,ceiling);
@@ -245,7 +251,10 @@ public final class ImageSearchService extends Service {
                                 int[] counts=engine.saveBatch(pendingSaves,token,stop);
                                 pendingSaves.clear();
                                 done+=counts[0];
+                                readyCount=Math.min(total,readyCount+counts[0]);
                                 if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                                batchesCommitted++;
+                                batchesSinceCalibrate++;
                             }
                             long now=SystemClock.elapsedRealtime();
                             if (now-reported>=1000) {
@@ -253,10 +262,19 @@ public final class ImageSearchService extends Service {
                                     int[] counts=engine.saveBatch(pendingSaves,token,stop);
                                     pendingSaves.clear();
                                     done+=counts[0];
+                                    readyCount=Math.min(total,readyCount+counts[0]);
                                     if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                                    batchesCommitted++;
+                                    batchesSinceCalibrate++;
                                 }
-                                coverage=engine.index.coverage(query);
-                                total=coverage.total();
+                                if (batchesSinceCalibrate>=COVERAGE_CALIBRATE_BATCHES) {
+                                    coverage=engine.index.coverage(query);
+                                    total=coverage.total();
+                                    readyCount=coverage.ready();
+                                    batchesSinceCalibrate=0;
+                                } else {
+                                    coverage=new ImageSearchIndex.Coverage(total,readyCount);
+                                }
                                 Progress snapshot=new Progress(token,scope,coverage,done,failed);
                                 tasks.progress(token,done,failed,total);
                                 liveProgress=snapshot;
@@ -264,6 +282,11 @@ public final class ImageSearchService extends Service {
                                 TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
                                         +(failed==0?"":" · 失败 "+failed+" 张"),true));
                                 reported=now;
+                                wakeLock.renewIfNeeded();
+                            }
+                            if (batchesCommitted-lastThermalBatch>=THERMAL_CHECK_BATCHES) {
+                                lastThermalBatch=batchesCommitted;
+                                ScanWakeLock.sleepInterruptible(ScanWakeLock.thermalCooldownMs(this),stop);
                             }
                         }
                     } finally {
@@ -284,7 +307,9 @@ public final class ImageSearchService extends Service {
                             try {
                                 int[] counts=engine.saveBatch(pendingSaves,token,()->false);
                                 done+=counts[0];
+                                readyCount=Math.min(total,readyCount+counts[0]);
                                 if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                                batchesSinceCalibrate++;
                             } catch (Exception ignored) {}
                             pendingSaves.clear();
                         }
@@ -304,6 +329,7 @@ public final class ImageSearchService extends Service {
         } catch (OutOfMemoryError | LinkageError error) {
             state="ERROR"; message="设备无法运行图像搜索模型";
         } finally {
+            wakeLock.release();
             prepPool.shutdownNow();
             try {
                 tasks.progress(token,done,failed,total);

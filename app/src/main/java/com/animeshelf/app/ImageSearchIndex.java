@@ -147,6 +147,26 @@ public final class ImageSearchIndex {
         return out;
     }
 
+    /** Batch-fetches 6-block DINO descriptors (e.dino) for crop re-ranking. */
+    public java.util.Map<Long, byte[]> cachedDinoBlocks(List<Long> ids) {
+        java.util.Map<Long, byte[]> out = new java.util.HashMap<>();
+        if (ids == null || ids.isEmpty()) return out;
+        for (int offset = 0; offset < ids.size(); offset += 500) {
+            List<Long> part = ids.subList(offset, Math.min(offset + 500, ids.size()));
+            String[] args = new String[part.size()];
+            for (int i = 0; i < part.size(); i++) args[i] = Long.toString(part.get(i));
+            try (Cursor rows = db().rawQuery("SELECT m.id,e.dino FROM media m"+JOIN
+                    +" WHERE e.summary IS NOT NULL AND "+AutoTagStore.LIVE
+                    +" AND m.id IN ("+BulkMetadataEdit.marks(part.size())+")", args)) {
+                while (rows.moveToNext()) {
+                    byte[] dino = rows.getBlob(1);
+                    if (dino != null) out.put(rows.getLong(0), dino);
+                }
+            }
+        }
+        return out;
+    }
+
     /** Backfills verified SHA-256 digests onto matching live media rows in one transaction. */
     public void backfillMediaHashes(List<HashUpdate> updates) {
         if (updates == null || updates.isEmpty()) return;
@@ -225,35 +245,7 @@ public final class ImageSearchIndex {
     }
 
     public boolean save(Models.MediaItem item, Features value, String taskToken) {
-        try (android.database.sqlite.SQLiteStatement statement = db().compileStatement(
-                "INSERT OR REPLACE INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
-                +" SELECT m.id,?,m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),?,?,?,?,?,?"
-                +" FROM media m WHERE "+AutoTagStore.LIVE+" AND m.id=? AND m.uri=? AND COALESCE(m.size,0)=?"
-                +" AND COALESCE(m.date_modified,0)=? AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=?"
-                +(taskToken==null?"":" AND EXISTS(SELECT 1 FROM model_tasks WHERE token=? AND state='RUNNING' AND kind='image_search')"))) {
-            statement.bindLong(1, VERSION);
-            if (value == null) {
-                for (int i=2;i<=7;i++) statement.bindNull(i);
-            } else {
-                statement.bindString(2, value.digest);
-                statement.bindBlob(3, value.summary);
-                statement.bindBlob(4, Arrays.copyOf(value.dino,DINO_DIMS));
-                if (value.sscd == null) statement.bindNull(5); else statement.bindBlob(5,value.sscd);
-                statement.bindBlob(6, value.dino);
-                statement.bindBlob(7, value.local);
-            }
-            statement.bindLong(8, item.id);
-            statement.bindString(9, item.uri);
-            statement.bindLong(10, item.size);
-            statement.bindLong(11, item.dateModified);
-            statement.bindLong(12, item.width);
-            statement.bindLong(13, item.height);
-            if (taskToken!=null) statement.bindString(14,taskToken);
-            long revBefore = revisionNumber();
-            boolean saved = statement.executeInsert() != -1;
-            if (saved) notifyVectorCacheUpsert(library.appContext(), item.id, value, revBefore, revisionNumber());
-            return saved;
-        }
+        return saveBatch(List.of(new BatchSaveEntry(item,value)),taskToken)[0];
     }
 
     /**
@@ -264,13 +256,11 @@ public final class ImageSearchIndex {
         int n = entries == null ? 0 : entries.size();
         boolean[] results = new boolean[n];
         if (n == 0) return results;
-        if (n == 1) {
-            BatchSaveEntry only = entries.get(0);
-            results[0] = save(only.item, only.features, taskToken);
-            return results;
-        }
         SQLiteDatabase sql = db();
-        int committed = 0;
+        long revBefore,revAfter;
+        String dbId;
+        boolean notifyAfterCommit=!sql.inTransaction();
+        List<BatchSaveEntry> committedEntries = new ArrayList<>(n);
         sql.beginTransactionNonExclusive();
         try (android.database.sqlite.SQLiteStatement statement = sql.compileStatement(
                 "INSERT OR REPLACE INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
@@ -278,6 +268,8 @@ public final class ImageSearchIndex {
                 +" FROM media m WHERE "+AutoTagStore.LIVE+" AND m.id=? AND m.uri=? AND COALESCE(m.size,0)=?"
                 +" AND COALESCE(m.date_modified,0)=? AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=?"
                 +(taskToken==null?"":" AND EXISTS(SELECT 1 FROM model_tasks WHERE token=? AND state='RUNNING' AND kind='image_search')"))) {
+            dbId=databaseId(sql);
+            revBefore=revisionNumber(sql);
             for (int idx = 0; idx < n; idx++) {
                 BatchSaveEntry entry = entries.get(idx);
                 Models.MediaItem item = entry.item;
@@ -303,26 +295,50 @@ public final class ImageSearchIndex {
                 if (taskToken != null) statement.bindString(14, taskToken);
                 if (statement.executeInsert() != -1) {
                     results[idx] = true;
-                    committed++;
+                    committedEntries.add(entry);
                 }
             }
+            revAfter=revisionNumber(sql);
             sql.setTransactionSuccessful();
         } finally {
             sql.endTransaction();
         }
-        if (committed > 0) notifyVectorCacheDirty();
+        if (!committedEntries.isEmpty()) {
+            if (notifyAfterCommit) notifyVectorCacheBatchUpsert(library.appContext(),committedEntries,dbId,revBefore,revAfter);
+            else notifyVectorCacheDirty();
+        }
         return results;
     }
 
     /** Preserves verified image-search features across byte-identical in-app copies, moves, and renames. */
     static void relocateFeatures(SQLiteDatabase sql, Models.MediaItem source, Models.MediaItem target,
                                  boolean move, long modified, long size) {
+        relocateFeatures(sql,source,target,move,modified,size,-1);
+    }
+
+    static void relocateFeatures(SQLiteDatabase sql, Models.MediaItem source, Models.MediaItem target,
+                                 boolean move, long modified, long size, long revBefore) {
         if (!BuildConfig.IMAGE_SEARCH || source == null || target == null || source.video) return;
         if (move) {
-            sql.execSQL("UPDATE image_search_features SET uri=?,bytes=?,modified=?"
-                    +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
-                    new Object[]{target.uri, size, modified, source.id, VERSION,
-                            source.uri, source.size, source.dateModified, source.width, source.height});
+            int updated;
+            try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
+                    "UPDATE image_search_features SET uri=?,bytes=?,modified=?"
+                    +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?")) {
+                stmt.bindString(1, target.uri);
+                stmt.bindLong(2, size);
+                stmt.bindLong(3, modified);
+                stmt.bindLong(4, source.id);
+                stmt.bindLong(5, VERSION);
+                stmt.bindString(6, source.uri);
+                stmt.bindLong(7, source.size);
+                stmt.bindLong(8, source.dateModified);
+                stmt.bindLong(9, source.width);
+                stmt.bindLong(10, source.height);
+                updated = stmt.executeUpdateDelete();
+            }
+            if (updated > 0) {
+                notifyVectorCacheRevAdvanced(databaseId(sql), revBefore, revisionNumber(sql));
+            }
         } else {
             sql.execSQL("INSERT OR REPLACE INTO image_search_features"
                     +"(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
@@ -331,17 +347,31 @@ public final class ImageSearchIndex {
                     +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
                     new Object[]{target.id, target.uri, size, modified, source.id, VERSION,
                             source.uri, source.size, source.dateModified, source.width, source.height});
+            notifyVectorCacheDirty();
         }
-        notifyVectorCacheDirty();
     }
 
     /** Keeps image-search feature rows valid when EXIF/bounds repair populates previously-zero dimensions. */
-    static void syncDimensions(SQLiteDatabase sql, Models.MediaItem item, int width, int height) {
+    static void syncDimensions(SQLiteDatabase sql, Models.MediaItem item, int width, int height, long revBefore) {
         if (!BuildConfig.IMAGE_SEARCH || item == null || item.video || width <= 0 || height <= 0) return;
-        sql.execSQL("UPDATE image_search_features SET width=?,height=?"
-                +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?",
-                new Object[]{width, height, item.id, VERSION, item.uri, item.size, item.dateModified, item.width, item.height});
-        notifyVectorCacheDirty();
+        int updated;
+        try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
+                "UPDATE image_search_features SET width=?,height=?"
+                +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?")) {
+            stmt.bindLong(1, width);
+            stmt.bindLong(2, height);
+            stmt.bindLong(3, item.id);
+            stmt.bindLong(4, VERSION);
+            stmt.bindString(5, item.uri);
+            stmt.bindLong(6, item.size);
+            stmt.bindLong(7, item.dateModified);
+            stmt.bindLong(8, item.width);
+            stmt.bindLong(9, item.height);
+            updated = stmt.executeUpdateDelete();
+        }
+        if (updated > 0) {
+            notifyVectorCacheRevAdvanced(databaseId(sql), revBefore, revisionNumber(sql));
+        }
     }
 
     static void notifyVectorCacheDirty() {
@@ -350,19 +380,34 @@ public final class ImageSearchIndex {
         catch (Throwable ignored) {}
     }
 
-    private static void notifyVectorCacheUpsert(android.content.Context context, long mediaId, Features value, long revBefore, long revAfter) {
+    private static void notifyVectorCacheBatchUpsert(android.content.Context context, List<BatchSaveEntry> entries, String dbId, long revBefore, long revAfter) {
         if (!BuildConfig.AUTO_TAG) return;
         try {
             Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache")
-                    .getDeclaredMethod("onRecordSaved", android.content.Context.class, long.class, Features.class, long.class, long.class)
-                    .invoke(null, context, mediaId, value, revBefore, revAfter);
+                    .getDeclaredMethod("onBatchSaved", android.content.Context.class, List.class, String.class, long.class, long.class)
+                    .invoke(null, context, entries, dbId, revBefore, revAfter);
+        } catch (Throwable ignored) {
+            notifyVectorCacheDirty();
+        }
+    }
+
+    private static void notifyVectorCacheRevAdvanced(String dbId, long revBefore, long revAfter) {
+        if (!BuildConfig.AUTO_TAG) return;
+        try {
+            Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache")
+                    .getDeclaredMethod("onMetadataRevAdvanced", String.class, long.class, long.class)
+                    .invoke(null, dbId, revBefore, revAfter);
         } catch (Throwable ignored) {
             notifyVectorCacheDirty();
         }
     }
 
     public long revisionNumber() {
-        try (Cursor rows = library.getReadableDatabase().rawQuery(
+        return revisionNumber(library.getReadableDatabase());
+    }
+
+    static long revisionNumber(SQLiteDatabase sql) {
+        try (Cursor rows = sql.rawQuery(
                 "SELECT value FROM library_settings WHERE key=?", new String[]{REV_KEY})) {
             if (rows.moveToFirst()) {
                 String val = rows.getString(0);
@@ -373,7 +418,11 @@ public final class ImageSearchIndex {
     }
 
     public String databaseId() {
-        try (Cursor rows = library.getReadableDatabase().rawQuery(
+        return databaseId(library.getReadableDatabase());
+    }
+
+    private static String databaseId(SQLiteDatabase sql) {
+        try (Cursor rows = sql.rawQuery(
                 "SELECT value FROM library_settings WHERE key=?", new String[]{DB_ID_KEY})) {
             if (rows.moveToFirst()) return rows.getString(0);
         } catch (Exception ignored) {}

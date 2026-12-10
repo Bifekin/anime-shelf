@@ -171,24 +171,79 @@ public final class AssistStore {
             return inflater.inflate(raw)==raw.length&&inflater.finished();
         }catch(DataFormatException error){return false;}
     }
+    record CacheEntry(Models.MediaItem item,String digest,byte[] packed,byte[] candidate) {}
+    record DigestCache(byte[] scores,byte[] candidate) {}
+
     boolean cache(Models.MediaItem item,String digest,byte[] packed,String token){
-        byte[] candidate=null;
-        try{candidate=AssistRank.encodeCandidates(library.appContext(),engine,packed);}
-        catch(java.io.IOException error){android.util.Log.w("AssistRecommendations","Could not prepare candidate vocabulary",error);}
+        return cache(item,digest,packed,null,token);
+    }
+
+    boolean cache(Models.MediaItem item,String digest,byte[] packed,byte[] candidate,String token){
+        boolean[] saved=cacheBatch(Collections.singletonList(new CacheEntry(item,digest,packed,candidate)),token);
+        return saved.length==1&&saved[0];
+    }
+
+    boolean[] cacheBatch(List<CacheEntry> entries,String token){
+        if(entries==null||entries.isEmpty())return new boolean[0];
+        boolean[] saved=new boolean[entries.size()];
+        byte[][] candidates=new byte[entries.size()][];
+        for(int i=0;i<entries.size();i++){
+            CacheEntry entry=entries.get(i);
+            byte[] cand=entry.candidate();
+            if(cand==null&&entry.packed()!=null){
+                try{cand=AssistRank.encodeCandidates(library.appContext(),engine,entry.packed());}
+                catch(java.io.IOException error){android.util.Log.w("AssistRecommendations","Could not prepare candidate vocabulary",error);}
+            }
+            candidates[i]=cand;
+        }
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
-            AutoTagStore.Scan scan=attempt(token);if(scan==null||!"RUNNING".equals(scan.state)||!index.current(item))return false;
-            ContentValues row=new ContentValues();row.put("media_id",item.id);row.put("model",engine.id);row.put("uri",item.uri);row.put("bytes",item.size);
-            row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);row.put("digest",digest);row.put("scores",packed);
-            sql.insertWithOnConflict(engine.table,null,row,SQLiteDatabase.CONFLICT_REPLACE);
-            if(candidate!=null)sql.execSQL("INSERT INTO "+candidateTable(engine)+"(media_id,format,payload) VALUES(?,?,?)",
-                    new Object[]{item.id,CANDIDATE_FORMAT,candidate});
-            sql.setTransactionSuccessful();return true;
+            AutoTagStore.Scan scan=attempt(token);
+            if(scan==null||!"RUNNING".equals(scan.state))return saved;
+            try(SQLiteStatement upsertScore=sql.compileStatement(
+                    "INSERT OR REPLACE INTO "+engine.table
+                            +"(media_id,model,uri,bytes,modified,width,height,digest,scores) VALUES(?,?,?,?,?,?,?,?,?)");
+                SQLiteStatement upsertCandidate=sql.compileStatement(
+                        "INSERT OR REPLACE INTO "+candidateTable(engine)+"(media_id,format,payload) VALUES(?,?,?)")){
+                for(int i=0;i<entries.size();i++){
+                    CacheEntry entry=entries.get(i);
+                    Models.MediaItem item=entry.item();
+                    if(item==null||entry.packed()==null||!index.current(item))continue;
+                    upsertScore.clearBindings();
+                    upsertScore.bindLong(1,item.id);
+                    upsertScore.bindString(2,engine.id);
+                    upsertScore.bindString(3,item.uri);
+                    upsertScore.bindLong(4,item.size);
+                    upsertScore.bindLong(5,item.dateModified);
+                    upsertScore.bindLong(6,item.width);
+                    upsertScore.bindLong(7,item.height);
+                    if(entry.digest()==null)upsertScore.bindNull(8);else upsertScore.bindString(8,entry.digest());
+                    upsertScore.bindBlob(9,entry.packed());
+                    upsertScore.executeInsert();
+                    if(candidates[i]!=null){
+                        upsertCandidate.clearBindings();
+                        upsertCandidate.bindLong(1,item.id);
+                        upsertCandidate.bindLong(2,CANDIDATE_FORMAT);
+                        upsertCandidate.bindBlob(3,candidates[i]);
+                        upsertCandidate.executeInsert();
+                    }
+                    saved[i]=true;
+                }
+            }
+            sql.setTransactionSuccessful();
+            return saved;
         }finally{sql.endTransaction();}
     }
+
     byte[] digest(String digest){
-        try(Cursor c=db().rawQuery("SELECT scores FROM "+engine.table+" WHERE model=? AND digest=? LIMIT 1",new String[]{engine.id,digest})){
-            return c.moveToFirst()?c.getBlob(0):null;
+        DigestCache hit=digestWithCandidate(digest);
+        return hit==null?null:hit.scores();
+    }
+
+    DigestCache digestWithCandidate(String digest){
+        try(Cursor c=db().rawQuery("SELECT w.scores,c.payload FROM "+engine.table+" w"
+                +candidateJoin()+" WHERE w.model=? AND w.digest=? LIMIT 1",new String[]{engine.id,digest})){
+            return c.moveToFirst()?new DigestCache(c.getBlob(0),c.isNull(1)?null:c.getBlob(1)):null;
         }
     }
     byte[] score(long id){

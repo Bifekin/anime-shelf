@@ -344,19 +344,19 @@ public class ImageSearchVectorCacheTest {
         Models.MediaItem orig = insertImage("cross_orig", "Pictures/FolderA/", fixture.file(), 100);
         Models.MediaItem copy = insertImage("cross_copy", "Pictures/FolderB/", copyFile, 200);
 
-        LibraryQuery folderA = new LibraryQuery();
-        folderA.mode = "folder";
-        folderA.folder = "primary|Pictures/FolderA";
         android.content.Intent intent = new android.content.Intent(context, ImageSearchActivity.class)
-                .putExtra("imageSearchSource", orig.id)
-                .putExtra("imageSearchScope", folderA.json());
+                .putExtra("imageSearchSource", orig.id);
         try (org.robolectric.android.controller.ActivityController<ImageSearchActivity> host =
                      org.robolectric.Robolectric.buildActivity(ImageSearchActivity.class, intent).setup()) {
             ImageSearchActivity activity = host.get();
-            java.util.concurrent.ExecutorService worker =
-                    org.robolectric.util.ReflectionHelpers.getField(activity, "worker");
+            java.util.concurrent.ExecutorService meta =
+                    org.robolectric.util.ReflectionHelpers.getField(activity, "metaWorker");
+            java.util.concurrent.ExecutorService search =
+                    org.robolectric.util.ReflectionHelpers.getField(activity, "searchWorker");
             for (int i = 0; i < 4; i++) {
-                worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+                meta.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                search.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             }
             ImageSearchGrid grid = org.robolectric.util.ReflectionHelpers.getField(activity, "grid");
@@ -411,6 +411,17 @@ public class ImageSearchVectorCacheTest {
         assertEquals(1, afterDelta.activeDeltaCount());
         assertTrue("Single-image delta update exceeded 50ms test budget (target < 5ms on device): " + updateMs + "ms",
                 updateMs < 50L);
+
+        File delta=new File(initialPath+".delta");
+        long validLength=delta.length();
+        try (FileOutputStream tail=new FileOutputStream(delta,true)) { tail.write(new byte[]{1,2,3}); }
+        ImageSearchVectorCache.resetInMemoryForTest();
+        ImageSearchVectorCache.CacheSnapshot cold=ImageSearchVectorCache.openSnapshot(context,index,()->false);
+        assertNotNull(cold);
+        assertEquals(initialPath,ImageSearchVectorCache.currentBuiltPathForTest());
+        assertEquals(1,cold.mainCount);
+        assertEquals(1,cold.activeDeltaCount());
+        assertEquals(validLength,delta.length());
 
         // Search must immediately find the new image from the Delta Overlay
         List<ImageSearchEngine.Hit> hits = engine.search(

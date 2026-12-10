@@ -79,10 +79,12 @@ public class MediaAdapter extends BaseAdapter {
         final ImageView image;
         final View overlay;
         final TextView filename;
+        final TextView badge;
         CellHolder(View v){
             image=v.findViewById(R.id.image);
             overlay=v.findViewById(R.id.selectionOverlay);
             filename=v.findViewById(R.id.mediaFilename);
+            badge=v.findViewById(R.id.imageSearchOriginalBadge);
         }
     }
 
@@ -94,6 +96,7 @@ public class MediaAdapter extends BaseAdapter {
     private boolean showShortPaths;
     private boolean fitCenter;
     private boolean showFilenames;
+    private java.util.Map<Long,String> badgeLabels;
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final Set<Long> selected = new java.util.LinkedHashSet<>();
     java.util.function.Function<Set<Long>,List<Long>> selectionOrder;
@@ -149,6 +152,10 @@ public class MediaAdapter extends BaseAdapter {
 
     public void showShortPaths(boolean enabled){
         showShortPaths=enabled;
+    }
+
+    public void setBadgeLabels(java.util.Map<Long,String> labels){
+        badgeLabels=labels;
     }
 
     public static String shortPath(Models.MediaItem item){
@@ -305,6 +312,15 @@ public class MediaAdapter extends BaseAdapter {
         } else {
             filename.setText(item.name);
             if (filename.getVisibility() != View.GONE) filename.setVisibility(View.GONE);
+        }
+        if (holder.badge != null && badgeLabels != null) {
+            String badgeText = badgeLabels.get(item.id);
+            if (badgeText != null && !badgeText.isEmpty()) {
+                holder.badge.setText(badgeText);
+                if (holder.badge.getVisibility() != View.VISIBLE) holder.badge.setVisibility(View.VISIBLE);
+            } else {
+                if (holder.badge.getVisibility() != View.GONE) holder.badge.setVisibility(View.GONE);
+            }
         }
         boolean sel = selectionMode && selected.contains(item.id);
         holder.overlay.setVisibility(sel ? View.VISIBLE : View.GONE);
