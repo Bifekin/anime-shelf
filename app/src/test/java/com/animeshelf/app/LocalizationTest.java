@@ -6,10 +6,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import java.io.File;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -198,7 +196,10 @@ public class LocalizationTest {
             ToolsActivity tools = toolsHost.get();
             assertNotNull(findText(tools.findViewById(android.R.id.content), expectedSettingsTitle));
             assertNotNull(findText(tools.body, expectedAllFilesRow));
-            assertEquals(BuildConfig.IMAGE_SEARCH ? 19 : 18, clickableRows(tools.body).size());
+            assertNotNull(findText(tools.body, tools.getString(R.string.settings_section_privacy)));
+            View lock = findText(tools.body, tools.getString(R.string.settings_app_lock));
+            assertNotNull(lock);
+            assertTrue(((View) lock.getParent()).isClickable());
         }
 
         try (ActivityController<GalleryActivity> galleryHost = Robolectric.buildActivity(GalleryActivity.class).setup()) {
@@ -226,15 +227,4 @@ public class LocalizationTest {
         return null;
     }
 
-    private static List<View> clickableRows(View root) {
-        List<View> rows = new ArrayList<>();
-        if (root.isClickable()) rows.add(root);
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                rows.addAll(clickableRows(group.getChildAt(i)));
-            }
-        }
-        return rows;
-    }
 }

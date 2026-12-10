@@ -20,6 +20,20 @@ public final class VaultCrypto {
     private static final int IO_BUFFER = 64 * 1024;
     private static final int GCM_TAG_BYTES = 16;
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final ThreadLocal<Buffers> BUFFERS=ThreadLocal.withInitial(Buffers::new);
+
+    private static final class Buffers {
+        final byte[] input=new byte[CHUNK+GCM_TAG_BYTES];
+        final byte[] output=new byte[CHUNK+GCM_TAG_BYTES];
+        boolean busy;
+    }
+
+    private static Buffers borrowBuffers(){
+        Buffers reusable=BUFFERS.get();
+        if(reusable.busy)reusable=new Buffers();
+        reusable.busy=true;
+        return reusable;
+    }
 
     public static byte[] random(int size) {
         byte[] bytes = new byte[size];
@@ -94,14 +108,14 @@ public final class VaultCrypto {
         byte[] aad = new byte[label.length + 12];
         System.arraycopy(label, 0, aad, 0, label.length);
         ByteBuffer aadBuf = ByteBuffer.wrap(aad);
-        byte[] inBuf = new byte[CHUNK];
-        byte[] outBuf = new byte[CHUNK + GCM_TAG_BYTES];
+        Buffers buffers=borrowBuffers();
+        byte[] inBuf=buffers.input, outBuf=buffers.output;
         long length = 0;
         try {
             for (long index = 0; ; index++) {
                 int used = 0;
-                while (used < inBuf.length) {
-                    int count = bufferedIn.read(inBuf, used, inBuf.length - used);
+                while (used < CHUNK) {
+                    int count = bufferedIn.read(inBuf, used, CHUNK - used);
                     if (count < 0) break;
                     used += count;
                 }
@@ -122,6 +136,7 @@ public final class VaultCrypto {
         } finally {
             Arrays.fill(inBuf, (byte) 0);
             Arrays.fill(outBuf, (byte) 0);
+            buffers.busy=false;
             Arrays.fill(nonce, (byte) 0);
             Arrays.fill(aad, (byte) 0);
             Arrays.fill(label, (byte) 0);
@@ -145,8 +160,8 @@ public final class VaultCrypto {
         byte[] aad = new byte[label.length + 12];
         System.arraycopy(label, 0, aad, 0, label.length);
         ByteBuffer aadBuf = ByteBuffer.wrap(aad);
-        byte[] inBuf = new byte[CHUNK + GCM_TAG_BYTES];
-        byte[] outBuf = new byte[CHUNK + GCM_TAG_BYTES];
+        Buffers buffers=borrowBuffers();
+        byte[] inBuf=buffers.input, outBuf=buffers.output;
         long length = 0;
         try {
             for (long index = 0; ; index++) {
@@ -172,6 +187,7 @@ public final class VaultCrypto {
         } finally {
             Arrays.fill(inBuf, (byte) 0);
             Arrays.fill(outBuf, (byte) 0);
+            buffers.busy=false;
             Arrays.fill(nonce, (byte) 0);
             Arrays.fill(aad, (byte) 0);
             Arrays.fill(label, (byte) 0);

@@ -98,6 +98,22 @@
     <!-- Settings / Tools -->
     <string name="settings_title">設定</string>
     <string name="settings_section_library">ライブラリとファイル</string>
+    <string name="settings_section_privacy">セキュリティとプライバシー</string>
+    <string name="settings_app_lock">アプリロック</string>
+    <string name="settings_app_lock_enabled">オン · タップしてオフ</string>
+    <string name="settings_app_lock_disabled">オフ · タップして PIN を設定</string>
+    <string name="settings_app_lock_change_pin">PIN を変更</string>
+    <string name="settings_app_lock_change_pin_hint">現在の PIN を確認してから新しい PIN を設定</string>
+    <string name="settings_app_lock_biometric">生体認証でロック解除</string>
+    <string name="settings_app_lock_biometric_enroll">先に端末の設定で生体認証を登録してください</string>
+    <string name="settings_app_lock_timeout">自動ロックまでの時間</string>
+    <string name="settings_app_lock_timeout_now">バックグラウンドに切り替えたらすぐ</string>
+    <string name="settings_app_lock_timeout_30s">バックグラウンドに切り替えてから 30 秒後</string>
+    <string name="settings_app_lock_timeout_1m">バックグラウンドに切り替えてから 1 分後</string>
+    <string name="settings_app_lock_timeout_5m">バックグラウンドに切り替えてから 5 分後</string>
+    <string name="settings_screen_protection">スクリーンショットと履歴プレビューを非表示</string>
+    <string name="settings_privacy_enabled">オン</string>
+    <string name="settings_privacy_disabled">オフ</string>
     <string name="settings_section_organize">ファイル整理</string>
     <string name="settings_section_ai">AI とモデル</string>
     <string name="settings_model_management">モデル管理</string>

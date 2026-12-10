@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import java.io.*;
 import java.security.MessageDigest;
+import java.security.DigestOutputStream;
+import android.net.Uri;
 import java.util.*;
 import com.animeshelf.app.security.VaultCrypto;
 import org.json.JSONObject;
@@ -51,50 +53,50 @@ final class VaultExport {
             return current;
         }
 
-        String write(JSONObject asset) throws Exception {
-            String id = asset.getString("id");
-            JSONObject primary = asset.getJSONObject("primary"), xmp = asset.optJSONObject("xmp");
-            // Authenticate the complete pair before creating any public documents.
-            vault.readObject(id, "primary", primary, null);
-            if (xmp != null) vault.readObject(id, "xmp", xmp, null);
-            String path = asset.getString("directory");
-            VaultFiles.Saf target = resolveDirectory(path);
-            Set<String> names = dirNames.get(path);
-            String name = asset.getString("name");
-            String base = SidecarManager.baseName(name), extension = name.substring(base.length());
-            String xmpName = xmp == null ? "" : xmp.getString("name");
-            String xmpExtension = xmp == null ? "" : xmpName.substring(xmpName.lastIndexOf('.'));
-            String stem = base;
-            for (int suffix = 1; occupied(names, stem, extension, xmpExtension); suffix++) {
-                if (suffix > 10000) throw new IOException("目标目录存在过多重名文件");
-                stem = base + " (" + suffix + ")";
+        private record Target(VaultFiles.Saf folder,String path,String imageName,String sidecarName){}
+
+        private synchronized Target reserve(JSONObject asset)throws Exception{
+            JSONObject xmp=asset.optJSONObject("xmp");
+            String path=asset.getString("directory");
+            VaultFiles.Saf folder=resolveDirectory(path);
+            Set<String> names=dirNames.get(path);
+            String name=asset.getString("name"),base=SidecarManager.baseName(name),extension=name.substring(base.length());
+            String xmpName=xmp==null?"":xmp.getString("name");
+            String xmpExtension=xmp==null?"":xmpName.substring(xmpName.lastIndexOf('.'));
+            String stem=base;
+            for(int suffix=1;occupied(names,stem,extension,xmpExtension);suffix++){
+                if(suffix>10000)throw new IOException("目标目录存在过多重名文件");
+                stem=base+" ("+suffix+")";
             }
-            String imageName = stem + extension, sidecarName = stem + xmpExtension;
-            VaultRepository.validateName(imageName);
-            if (xmp != null) VaultRepository.validateName(sidecarName);
-            try {
-                writeComponent(vault, target, id, "primary", primary, imageName);
-                names.add(imageName);
-                if (xmp != null) {
-                    writeComponent(vault, target, id, "xmp", xmp, sidecarName);
-                    names.add(sidecarName);
+            String media=stem+extension,sidecar=xmp==null?null:stem+xmpExtension;
+            VaultRepository.validateName(media);
+            if(sidecar!=null)VaultRepository.validateName(sidecar);
+            names.add(media);
+            if(sidecar!=null)names.add(sidecar);
+            return new Target(folder,path,media,sidecar);
+        }
+
+        String write(JSONObject asset)throws Exception{
+            String id=asset.getString("id");
+            Target target=reserve(asset);
+            List<Created> outputs=new ArrayList<>(2);
+            try{
+                writeComponent(vault,target.folder(),id,"primary",asset.getJSONObject("primary"),target.imageName(),outputs);
+                if(target.sidecarName()!=null)
+                    writeComponent(vault,target.folder(),id,"xmp",asset.getJSONObject("xmp"),target.sidecarName(),outputs);
+            }catch(Exception failure){
+                for(Created output:outputs){
+                    try{target.folder().discardCreated(output.uri(),output.name());}
+                    catch(Exception cleanup){failure.addSuppressed(cleanup);}
                 }
-            } catch (Exception error) {
-                names.add(imageName);
-                if (xmp != null) names.add(sidecarName);
-                throw new IOException("导出未全部完成，请核对目标目录中的 " + imageName
-                        + (xmp == null ? "" : " 和 " + sidecarName) + "。保险箱正本已保留。", error);
+                throw new IOException("另存副本未完成，请核对目标目录。保险箱正本已保留。",failure);
             }
-            return (path.isEmpty() ? "" : path + "/") + imageName;
+            return (target.path().isEmpty()?"":target.path()+"/")+target.imageName();
         }
     }
 
     static Session session(VaultRepository vault, VaultFiles.Saf root) throws Exception {
         return new Session(vault, root);
-    }
-
-    static String write(VaultRepository vault, JSONObject asset, VaultFiles.Saf root) throws Exception {
-        return new Session(vault, root).write(asset);
     }
 
     private static boolean occupied(Set<String> names, String stem, String extension, String xmpExtension) {
@@ -104,13 +106,20 @@ final class VaultExport {
         return false;
     }
 
-    private static void writeComponent(VaultRepository vault, VaultFiles target, String id, String role,
-                                       JSONObject ref, String name) throws Exception {
-        try (OutputStream out = target.create(name)) { vault.readObject(id, role, ref, out); }
-        try (InputStream in = target.read(name)) {
-            if (!MessageDigest.isEqual(VaultArchive.digest(in), VaultCrypto.decode(ref.getString("sha"), 32)))
-                throw new IOException("导出文件读回校验失败");
+    private record Created(Uri uri,String name){}
+
+    private static void writeComponent(VaultRepository vault,VaultFiles.Saf folder,String id,String role,
+                                       JSONObject ref,String name,List<Created> outputs)throws Exception{
+        Uri document=folder.createDocument(name);
+        outputs.add(new Created(document,name));
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        OutputStream target=folder.resolver.openOutputStream(document,"w");
+        if(target==null)throw new IOException("无法写入导出文件");
+        try(DigestOutputStream out=new DigestOutputStream(target,digest)){
+            vault.readObject(id,role,ref,out);
         }
+        if(!MessageDigest.isEqual(digest.digest(),VaultCrypto.decode(ref.getString("sha"),32)))
+            throw new IOException("导出内容摘要不匹配");
     }
 
     private VaultExport() {}

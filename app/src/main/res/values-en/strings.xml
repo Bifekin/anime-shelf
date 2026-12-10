@@ -98,6 +98,22 @@
     <!-- Settings / Tools -->
     <string name="settings_title">Settings</string>
     <string name="settings_section_library">Library &amp; Files</string>
+    <string name="settings_section_privacy">Security &amp; Privacy</string>
+    <string name="settings_app_lock">App lock</string>
+    <string name="settings_app_lock_enabled">On · Tap to turn off</string>
+    <string name="settings_app_lock_disabled">Off · Tap to set a PIN</string>
+    <string name="settings_app_lock_change_pin">Change PIN</string>
+    <string name="settings_app_lock_change_pin_hint">Verify your current PIN before setting a new one</string>
+    <string name="settings_app_lock_biometric">Biometric unlock</string>
+    <string name="settings_app_lock_biometric_enroll">Set up biometrics in system settings first</string>
+    <string name="settings_app_lock_timeout">Auto-lock delay</string>
+    <string name="settings_app_lock_timeout_now">Immediately in background</string>
+    <string name="settings_app_lock_timeout_30s">After 30 seconds in background</string>
+    <string name="settings_app_lock_timeout_1m">After 1 minute in background</string>
+    <string name="settings_app_lock_timeout_5m">After 5 minutes in background</string>
+    <string name="settings_screen_protection">Hide screenshots and recent app previews</string>
+    <string name="settings_privacy_enabled">On</string>
+    <string name="settings_privacy_disabled">Off</string>
     <string name="settings_section_organize">Organization</string>
     <string name="settings_section_ai">AI &amp; Models</string>
     <string name="settings_model_management">Model Management</string>

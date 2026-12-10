@@ -108,7 +108,7 @@ public class VaultTaskRegressionTest {
             assertArrayEquals(new byte[]{99},Files.readAllBytes(conflict.toPath()));
             assertEquals(modified,new File(originals,"photo-299.jpg").lastModified());
             assertArrayEquals(new byte[]{1,2,3},Files.readAllBytes(new File(originals,"photo-299.jpg").toPath()));
-            assertEquals(15,files.names().stream().filter(name->name.startsWith("c-")).count());
+            assertEquals(11,files.names().stream().filter(name->name.startsWith("c-")).count());
         }
         try(VaultRepository reopened=VaultRepository.open(files,recovery.toCharArray(),true)){
             assertEquals(1,reopened.assets().size());
@@ -134,7 +134,7 @@ public class VaultTaskRegressionTest {
             VaultActivity activity=host.get();
             ReflectionHelpers.setField(activity,"vault",vault);
             ReflectionHelpers.callInstanceMethod(activity,"refresh");
-            android.widget.ListView grid=ReflectionHelpers.getField(activity,"grid");
+            androidx.recyclerview.widget.RecyclerView grid=ReflectionHelpers.getField(activity,"grid");
             GalleryInteractionTest.layout(grid,640,1200);
             MediaGroupHeader header=(MediaGroupHeader)grid.getChildAt(0);
             assertEquals("A",((android.widget.TextView)header.getChildAt(0)).getText().toString());
@@ -142,11 +142,12 @@ public class VaultTaskRegressionTest {
             assertEquals(activity.getColor(R.color.toolbar),
                     ((android.graphics.drawable.ColorDrawable)header.getBackground()).getColor());
 
-            View first=((android.widget.LinearLayout)grid.getChildAt(1)).getChildAt(0);
-            View last=((android.widget.LinearLayout)grid.getChildAt(5)).getChildAt(0);
+            assertEquals(8,java.util.Objects.requireNonNull(grid.getAdapter()).getItemCount());
+            View first=vaultTile(grid,1);
             long time=android.os.SystemClock.uptimeMillis();
             touch(grid,time,android.view.MotionEvent.ACTION_DOWN,first);
             assertTrue(first.performLongClick());
+            View last=vaultTile(grid,7);
             touch(grid,time,android.view.MotionEvent.ACTION_MOVE,last);
             touch(grid,time,android.view.MotionEvent.ACTION_UP,last);
             android.widget.TextView title=ReflectionHelpers.getField(activity,"title");
@@ -154,9 +155,8 @@ public class VaultTaskRegressionTest {
             activity.onBackPressed();
             assertEquals("加密保险箱",title.getText().toString());
 
-            View second=((android.widget.LinearLayout)grid.getChildAt(3)).getChildAt(0);
-            assertTrue(first.performLongClick());
-            assertTrue(second.performLongClick());
+            assertTrue(vaultTile(grid,1).performLongClick());
+            assertTrue(vaultTile(grid,4).performLongClick());
             assertEquals("3 / 5 ▾",title.getText().toString());
 
             List<org.json.JSONObject> assets=vault.assets();
@@ -170,10 +170,23 @@ public class VaultTaskRegressionTest {
         }
     }
 
-    private static void touch(android.widget.ListView grid,long time,int action,View tile){
-        View row=(View)tile.getParent();
+    private static View vaultTile(androidx.recyclerview.widget.RecyclerView grid,int adapterPosition){
+        var holder=grid.findViewHolderForAdapterPosition(adapterPosition);
+        if(holder==null){
+            grid.scrollToPosition(adapterPosition);
+            int width=android.view.View.MeasureSpec.makeMeasureSpec(640,android.view.View.MeasureSpec.EXACTLY);
+            int height=android.view.View.MeasureSpec.makeMeasureSpec(1200,android.view.View.MeasureSpec.EXACTLY);
+            grid.measure(width,height);
+            grid.layout(0,0,640,1200);
+            holder=grid.findViewHolderForAdapterPosition(adapterPosition);
+        }
+        assertNotNull("Vault cell at adapter position "+adapterPosition,holder);
+        return holder.itemView;
+    }
+
+    private static void touch(androidx.recyclerview.widget.RecyclerView grid,long time,int action,View tile){
         android.view.MotionEvent event=android.view.MotionEvent.obtain(time,time,action,
-                row.getLeft()+tile.getLeft()+tile.getWidth()/2f,row.getTop()+tile.getTop()+tile.getHeight()/2f,0);
+                tile.getLeft()+tile.getWidth()/2f,tile.getTop()+tile.getHeight()/2f,0);
         try{grid.dispatchTouchEvent(event);}finally{event.recycle();}
     }
 

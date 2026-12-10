@@ -15,10 +15,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.TextView;
-import com.animeshelf.app.security.AppLockActivity;
-import com.animeshelf.app.security.AppLockManager;
 import com.animeshelf.app.security.VaultDeviceKey;
 import java.util.List;
 import java.util.TimeZone;
@@ -34,7 +31,7 @@ public final class VaultActivity extends BaseGalleryActivity {
     private VaultRepository vault;
     private LinearLayout page;
     private TextView title;
-    private ListView grid;
+    private VaultController.VaultGrid grid;
     private TextView moveStatus;
     private TextView progressNote;
     private MediaBrowseUi browse;
@@ -253,8 +250,7 @@ public final class VaultActivity extends BaseGalleryActivity {
                 dialogs.addButton(page, "使用恢复凭证解锁",
                         () -> dialogs.credentials("输入恢复凭证", (secret, code) -> transfer.open(tree, secret, code, false)));
             }
-            dialogs.addButton(page, AppLockManager.isEnabled(this) ? "应用锁与隐私保护（已开启）" : "应用锁与隐私保护",
-                    () -> AppLockActivity.showSettingsDialog(this));
+
             return;
         }
 

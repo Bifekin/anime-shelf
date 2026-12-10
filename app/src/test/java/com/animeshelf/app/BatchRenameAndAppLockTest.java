@@ -175,7 +175,7 @@ public class BatchRenameAndAppLockTest {
     }
 
     @Test
-    public void appLockActivityUnlocksWithCorrectPinInLightAndDarkModes() {
+    public void appLockActivityUnlocksWithCorrectPinInLightAndDarkModes() throws Exception {
         for (String theme : new String[]{"light", "dark"}) {
             context.getSharedPreferences("display", 0).edit().putString("theme", theme).commit();
             AppLockManager.enablePin(context, "4242");
@@ -185,15 +185,76 @@ public class BatchRenameAndAppLockTest {
                 assertTrue((lock.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
                 lock.pinInput.setText("9999");
                 lock.unlockButton.performClick();
+                awaitPinWorker();
                 assertFalse(lock.isFinishing());
                 assertTrue(lock.feedback.getText().toString().contains("不正确"));
 
                 lock.pinInput.setText("4242");
                 lock.unlockButton.performClick();
+                awaitPinWorker();
                 assertTrue(lock.isFinishing());
                 assertFalse(AppLockManager.needsUnlock(context));
             }
         }
+    }
+
+    @Test public void settingsDisableAppLockWithPinAndApplyScreenProtectionIndependently()throws Exception{
+        AppLockManager.enablePin(context,"2468");
+        AppLockManager.setSecureScreenEnabled(context,true);
+        try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity settings=host.get();
+            assertNotNull(SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_section_privacy)));
+            assertTrue((settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
+            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_app_lock)).getParent()).performClick();
+            android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("关闭应用锁",org.robolectric.Shadows.shadowOf(dialog).getTitle());
+            android.widget.EditText pin=findPinField(dialog.getWindow().getDecorView());
+            assertNotNull(pin);
+            pin.setText("2468");
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            awaitPinWorker();
+            assertFalse(AppLockManager.isEnabled(context));
+            AppLockManager.resetProcessStateForTest();
+            assertFalse(AppLockManager.needsUnlock(context));
+            assertTrue((settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
+            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_screen_protection)).getParent()).performClick();
+            assertFalse(AppLockManager.isSecureScreenEnabled(context));
+            assertEquals(0,settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    @Test public void appLockPinFormClosesWhenSettingsGoesToBackground(){
+        AppLockManager.enablePin(context,"2468");
+        try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity settings=host.get();
+            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_app_lock))
+                    .getParent()).performClick();
+            android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialog.isShowing());
+
+            host.pause().stop();
+
+            assertFalse(dialog.isShowing());
+            assertTrue(AppLockManager.isEnabled(context));
+        }
+    }
+
+    private static android.widget.EditText findPinField(android.view.View view){
+        if(view instanceof android.widget.EditText edit)return edit;
+        if(view instanceof android.view.ViewGroup group){
+            for(int i=0;i<group.getChildCount();i++){
+                android.widget.EditText edit=findPinField(group.getChildAt(i));
+                if(edit!=null)return edit;
+            }
+        }
+        return null;
+    }
+
+    private static void awaitPinWorker() throws Exception {
+        java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getStaticField(
+                AppLockManager.class,"PIN_WORKER");
+        worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
     @Test

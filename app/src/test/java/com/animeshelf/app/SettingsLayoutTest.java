@@ -25,8 +25,11 @@ public class SettingsLayoutTest {
     @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
-            int expectedActions=18+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?1:0);
+            int expectedActions=20+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?1:0);
             assertEquals(expectedActions,actions(a.body).size());assertEquals(0,images(a.body));
+            assertNotNull(text(a.body,a.getString(R.string.settings_section_privacy)));
+            assertNotNull(text(a.body,a.getString(R.string.settings_app_lock)));
+            assertNotNull(text(a.body,a.getString(R.string.settings_screen_protection)));
             if(BuildConfig.AUTO_TAG)assertNotNull("模型管理",text(a.body,"模型管理"));
             else assertNull("模型管理",text(a.body,"模型管理"));
             for(String removed:new String[]{"仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));

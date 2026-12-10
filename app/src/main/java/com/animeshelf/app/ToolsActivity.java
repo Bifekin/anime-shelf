@@ -1,4 +1,5 @@
 package com.animeshelf.app;
+import com.animeshelf.app.security.AppLockManager;
 import android.app.*;
 import android.content.*;
 import android.database.Cursor;
@@ -33,6 +34,43 @@ public class ToolsActivity extends BaseGalleryActivity {
     @Override protected void onResume(){super.onResume();if(!backupPage)refreshModelSummary();}
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     LinearLayout button(String text,String hint,Runnable action){LinearLayout row=SettingsUi.row(this,text,hint,action);body.addView(row);return row;}
+    private final com.animeshelf.app.security.AppLockSettings appLock =
+            new com.animeshelf.app.security.AppLockSettings(this,this::home);
+
+    @Override protected void onStop(){appLock.stop();super.onStop();}
+
+    private void privacySettings(){
+        boolean enabled=AppLockManager.isEnabled(this);
+        section(getString(R.string.settings_section_privacy));
+        String on=getString(R.string.settings_privacy_enabled),off=getString(R.string.settings_privacy_disabled);
+        button(getString(R.string.settings_app_lock),getString(enabled?R.string.settings_app_lock_enabled
+                :R.string.settings_app_lock_disabled),appLock::toggle);
+        if(enabled){
+            button(getString(R.string.settings_app_lock_change_pin),getString(R.string.settings_app_lock_change_pin_hint),
+                    appLock::changePin);
+            boolean biometric=AppLockManager.isBiometricEnabled(this);
+            button(getString(R.string.settings_app_lock_biometric),biometric?on:off,()->{
+                if(!biometric&&!AppLockManager.canUseBiometric(this)){
+                    Ui.toast(this,getString(R.string.settings_app_lock_biometric_enroll));return;
+                }
+                AppLockManager.setBiometricEnabled(this,!biometric);home();
+            });
+            String[] labels={getString(R.string.settings_app_lock_timeout_now),
+                    getString(R.string.settings_app_lock_timeout_30s),getString(R.string.settings_app_lock_timeout_1m),
+                    getString(R.string.settings_app_lock_timeout_5m)};
+            int index=AppLockManager.timeoutIndex(this);
+            String timeout=getString(R.string.settings_app_lock_timeout);
+            button(timeout,labels[index],()->DisplayOptions.choose(this,timeout,labels,index,selected->{
+                AppLockManager.setTimeoutMs(this, AppLockManager.TIMEOUT_VALUES_MS[selected]);home();
+            }));
+        }
+        boolean secure=AppLockManager.isSecureScreenEnabled(this);
+        button(getString(R.string.settings_screen_protection),secure?on:off,()->{
+            AppLockManager.setSecureScreenEnabled(this,!secure);
+            refreshScreenProtection();home();
+        });
+    }
+
     void home(){backupPage=false;
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);page.addView(SettingsUi.toolbar(this,getString(R.string.settings_title)));
         ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -53,6 +91,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         }else{
             modelRow=null;
         }
+        privacySettings();
         section(getString(R.string.settings_section_backup));
         LinearLayout backupRow=button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
         section(getString(R.string.settings_section_display));

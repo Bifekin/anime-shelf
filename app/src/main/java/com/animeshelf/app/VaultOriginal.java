@@ -44,7 +44,7 @@ final class VaultOriginal {
         }
     }
 
-    static final int RESTORE_BATCH_SIZE=24;
+    static final int RESTORE_BATCH_SIZE=VaultBatch.SIZE;
 
     static void restore(Context context,VaultRepository vault,JSONObject asset,String chosenDirectory)throws Exception{
         List<String> scans=new ArrayList<>(1);
@@ -59,10 +59,10 @@ final class VaultOriginal {
             List<JSONObject> batch=assets.subList(start,Math.min(start+RESTORE_BATCH_SIZE,assets.size()));
             Map<String,String> names=new LinkedHashMap<>();
             for(JSONObject asset:batch)names.put(asset.getString("id"),asset.optString("name"));
-            List<String> scans=new ArrayList<>(batch.size());
+            List<String> scans=Collections.synchronizedList(new ArrayList<>(batch.size()));
             try{
                 Map<String,Exception> failed=vault.restoreAndRemove(new ArrayList<>(names.keySet()),
-                        asset->restore(vault,asset,directory,scans));
+                        asset->restoreLane(asset,directory),asset->restore(vault,asset,directory,scans));
                 restored+=names.size()-failed.size();
                 for(var result:failed.entrySet()){
                     if(errors.size()>=8)break;
@@ -78,14 +78,22 @@ final class VaultOriginal {
     }
 
     private static void restore(VaultRepository vault,JSONObject asset,String chosenDirectory,List<String> scans)throws Exception{
-        String origin=asset.optString("originalDirectory","");
-        if(origin.isEmpty())origin=chosenDirectory;
+        String origin=chosenDirectory!=null?chosenDirectory:asset.optString("originalDirectory","");
         if(origin==null||origin.isEmpty())throw new IOException("缺少原目录，请手动选择");
         File folder=directory(origin,StorageAccess.allFilesAccess());
         if(!folder.isDirectory()||!folder.canRead())throw new IOException("原目录不可访问，请核对目录和统一文件授权");
         verifyOutsideVault(folder);
         File image=restorePair(vault,asset,folder);
         if(!"ORPHAN".equals(asset.optString("status")))scans.add(image.getAbsolutePath());
+    }
+
+    private static String restoreLane(JSONObject asset,String chosenDirectory){
+        String origin=chosenDirectory!=null?chosenDirectory:asset.optString("originalDirectory","");
+        String name=asset.optString("name");
+        int dot=name.indexOf('.');
+        String prefix=dot<0?name:name.substring(0,dot);
+        try{return (directory(origin).getPath()+"/"+prefix).toLowerCase(Locale.ROOT);}
+        catch(IOException invalid){return "";}
     }
 
     private static void scan(Context context,List<String> paths){

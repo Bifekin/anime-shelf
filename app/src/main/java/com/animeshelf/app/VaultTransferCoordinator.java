@@ -110,12 +110,12 @@ final class VaultTransferCoordinator {
                 else if (action == BACKUP) writeBackup(directory);
                 else export(directory);
             } else if (action == ORIGINAL) {
-                JSONObject asset = state.restoring;
-                state.restoring = null;
+                List<JSONObject> assets=state.restoringSelection;
+                state.restoringSelection=Collections.emptyList();
                 VaultFiles.Saf directory = (VaultFiles.Saf) VaultFiles.tree(activity, uri);
                 VaultFiles.grant(activity, data, true);
-                if (asset == null || activity.currentVault() == null) throw new IOException("图片选择已失效，请重新选择");
-                removeProtection(Collections.singletonList(asset), DocumentsContract.getDocumentId(directory.root));
+                if (assets.isEmpty() || activity.currentVault() == null) throw new IOException("图片选择已失效，请重新选择");
+                removeProtection(assets, DocumentsContract.getDocumentId(directory.root));
             } else if (action == ARCHIVE) {
                 state.archiveUri = uri;
                 tree(ARCHIVE_TARGET, true);
@@ -216,12 +216,19 @@ final class VaultTransferCoordinator {
 
     void copySources(List<VaultRepository.Source> sources) {
         VaultRepository current = activity.currentVault();
-        if (current != null) work(() -> current.importSources(sources), count -> {
-            state.cleanupSources = sources.stream()
-                    .filter(source -> source.original != null && source.committedAsset != null)
-                    .collect(Collectors.toList());
+        if(current!=null)work(progress->{
+            try{
+                int imported=current.importSources(sources,count->progress.accept("已验证并保存 "+count+" / "+sources.size()+" 项"));
+                return "已提交并验证 "+imported+" 项，原文件已保留。";
+            }catch(Exception interrupted){
+                long imported=sources.stream().filter(source->source.committedAsset!=null).count();
+                return "已提交 "+imported+" / "+sources.size()+" 项。"+SidecarManager.message(interrupted);
+            }
+        },report->{
+            state.cleanupSources=sources.stream()
+                    .filter(source->source.original!=null&&source.committedAsset!=null).collect(Collectors.toList());
             activity.refresh();
-            dialogs.message("复制完成", "已提交并验证 " + count + " 项，原文件已保留。");
+            dialogs.message("复制结果",report);
         });
     }
 
@@ -292,8 +299,13 @@ final class VaultTransferCoordinator {
         VaultRepository current = activity.currentVault();
         if (current == null) throw new IOException("请先解锁保险箱");
         String name = "AnimeShelf-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        work(() -> VaultArchive.backupTo(activity.getCacheDir(), current, directory, name),
-                filename -> dialogs.message("备份完成", filename + " 已读回并通过全部对象校验。恢复凭证须单独保管。"));
+        dialogs.credentials("验证保险箱备份凭证",(secret,code)->work(progress->{
+            try(VaultRepository verified=VaultRepository.open(current.files,secret,code)){
+                if(!verified.id.equals(current.id))throw new IOException("保险箱文件夹已变化");
+            }finally{Arrays.fill(secret,'\0');}
+            progress.accept("正在写入并校验保险箱备份…");
+            return VaultArchive.backupTo(activity.getCacheDir(),current,directory,name);
+        },filename->dialogs.message("备份完成",filename+" 已读回并通过全部对象校验。请单独保管恢复凭证。")));
     }
 
     private void restoreArchive(Uri target, VaultFiles directory) throws IOException {
@@ -335,12 +347,16 @@ final class VaultTransferCoordinator {
             int ok = 0, processed = 0, total = assets.size();
             List<String> problems = new ArrayList<>();
             progress.accept("已处理 0 / " + total);
-            for (JSONObject asset : assets) {
-                try { session.write(asset); ok++; }
-                catch (Exception error) {
-                    if (problems.size() < 8) problems.add(asset.optString("name") + " · " + SidecarManager.message(error));
+            for(int start=0;start<assets.size();start+=VaultBatch.SIZE){
+                List<JSONObject> batch=assets.subList(start,Math.min(assets.size(),start+VaultBatch.SIZE));
+                List<VaultBatch.Result<String>> results=VaultBatch.run(batch,session::write);
+                for(int index=0;index<results.size();index++){
+                    Exception error=results.get(index).error();
+                    if(error==null)ok++;
+                    else if(problems.size()<8)
+                        problems.add(batch.get(index).optString("name")+" · "+SidecarManager.message(error));
+                    progress.accept("已处理 "+(++processed)+" / "+total);
                 }
-                progress.accept("已处理 " + (++processed) + " / " + total);
             }
             return "已校验 " + ok + " / " + total + " 项" + (problems.isEmpty() ? "" : "\n\n" + String.join("\n", problems));
         }, report -> dialogs.message("导出结果", report));

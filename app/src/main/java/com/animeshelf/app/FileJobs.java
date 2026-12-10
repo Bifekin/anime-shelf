@@ -17,7 +17,7 @@ public final class FileJobs extends SQLiteOpenHelper {
     private static final int VIEW_POSITION_FLUSH_THRESHOLD=256;
     private static final int CREATE_PAGE=240;
     private static final int WORK_PAGE=64;
-    private static final int VAULT_PAGE=24;
+    private static final int VAULT_PAGE=VaultBatch.SIZE;
     private static final String OPERATIONS="('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','VAULT_MOVE')";
     private static FileJobs instance;
     boolean interruptionNoticeShown;

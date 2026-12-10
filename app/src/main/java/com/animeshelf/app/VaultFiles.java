@@ -15,6 +15,9 @@ interface VaultFiles {
     InputStream read(String name) throws Exception;
     OutputStream create(String name) throws Exception;
 
+    default VaultFiles thumbnailFolder(boolean create) throws Exception { return null; }
+    default void discardThumbnail(String name) throws Exception {}
+
     static VaultFiles tree(Context context, Uri tree) throws IOException {
         if (tree == null || !DocumentsContract.isTreeUri(tree)
                 || !"com.android.externalstorage.documents".equals(tree.getAuthority()))
@@ -75,13 +78,23 @@ interface VaultFiles {
 
         Saf child(Entry entry) { return new Saf(resolver, tree, DocumentsContract.getDocumentId(entry.uri)); }
 
-        Saf directory(String name) throws Exception {
+        synchronized Saf directory(String name) throws Exception {
+            Saf child=findDirectory(name);
+            if(child!=null)return child;
+            return createDirectory(name);
+        }
+
+        private Saf findDirectory(String name) throws Exception {
             VaultRepository.validateName(name);
             for (Entry entry : documents()) if (name.equalsIgnoreCase(entry.name)) {
                 if (!name.equals(entry.name) || !DocumentsContract.Document.MIME_TYPE_DIR.equals(entry.mime))
                     throw new IOException("目标目录名称冲突");
                 return child(entry);
             }
+            return null;
+        }
+
+        private Saf createDirectory(String name) throws Exception {
             Uri uri = DocumentsContract.createDocument(resolver, root, DocumentsContract.Document.MIME_TYPE_DIR, name);
             if (uri == null) throw new IOException("无法创建目标目录");
             requireName(uri, name);
@@ -89,7 +102,17 @@ interface VaultFiles {
             return new Saf(resolver, tree, DocumentsContract.getDocumentId(uri));
         }
 
-        @Override public Set<String> names() throws Exception {
+        @Override public synchronized VaultFiles thumbnailFolder(boolean create) throws Exception {
+            return create?directory(".thumbs"):findDirectory(".thumbs");
+        }
+
+        @Override public synchronized void discardThumbnail(String name) throws Exception {
+            if(entries==null)names();
+            Uri uri=entries.get(name);
+            if(uri!=null && DocumentsContract.deleteDocument(resolver,uri))entries.remove(name);
+        }
+
+        @Override public synchronized Set<String> names() throws Exception {
             Map<String,Uri> result = new LinkedHashMap<>();
             for (Entry entry : documents()) if (result.put(entry.name, entry.uri) != null)
                 throw new IOException("存储提供者返回重复的文件名");
@@ -98,8 +121,11 @@ interface VaultFiles {
         }
 
         @Override public InputStream read(String name) throws Exception {
-            if (entries == null) names();
-            Uri uri = entries.get(name);
+            Uri uri;
+            synchronized(this) {
+                if(entries==null)names();
+                uri=entries.get(name);
+            }
             if (uri == null) throw new FileNotFoundException("保险箱组件缺失");
             InputStream in = resolver.openInputStream(uri);
             if (in == null) throw new IOException("无法读取保险箱组件");
@@ -113,7 +139,7 @@ interface VaultFiles {
             return out;
         }
 
-        Uri createDocument(String name) throws Exception {
+        synchronized Uri createDocument(String name) throws Exception {
             if (entries == null) names();
             if (entries.containsKey(name)) throw new IOException("保险箱组件已存在，未覆盖");
             Uri uri = DocumentsContract.createDocument(resolver, root, "application/octet-stream", name);
@@ -128,6 +154,11 @@ interface VaultFiles {
             return uri;
         }
 
+            synchronized void discardCreated(Uri uri,String name) throws Exception {
+            if(entries==null)names();
+            if(uri.equals(entries.get(name))&&DocumentsContract.deleteDocument(resolver,uri))entries.remove(name);
+        }
+
         private void requireName(Uri uri, String name) throws Exception {
             try (Cursor cursor = resolver.query(uri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
                 if (cursor == null || !cursor.moveToFirst() || !name.equals(cursor.getString(0)))
@@ -139,6 +170,15 @@ interface VaultFiles {
     final class Directory implements VaultFiles {
         private final File directory;
         Directory(File directory) { this.directory = directory; }
+        @Override public VaultFiles thumbnailFolder(boolean create) throws IOException {
+            java.nio.file.Path path=directory.toPath().resolve(".thumbs");
+            if(create)java.nio.file.Files.createDirectories(path);
+            if(java.nio.file.Files.isDirectory(path,java.nio.file.LinkOption.NOFOLLOW_LINKS))return new Directory(path.toFile());
+            return null;
+        }
+        @Override public void discardThumbnail(String name) throws IOException {
+            java.nio.file.Files.deleteIfExists(directory.toPath().resolve(name));
+        }
         @Override public Set<String> names() throws IOException {
             String[] list = directory.list();
             if (list == null) throw new IOException("目录不可读取");

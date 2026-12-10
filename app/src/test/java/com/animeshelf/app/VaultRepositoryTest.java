@@ -28,6 +28,54 @@ public class VaultRepositoryTest {
                 xmp == null ? null : () -> new ByteArrayInputStream(xmp), xmp == null ? "ABSENT" : "LINKED");
     }
 
+    @Test public void importPersistsCompletedBatchesBeforeAProblemInTheNextBatch()throws Exception{
+        File root=temporary.newFolder();
+        List<VaultRepository.Source> sources=new ArrayList<>();
+        for(int i=0;i<VaultBatch.SIZE;i++)sources.add(new VaultRepository.Source("asset-"+i+".xmp","",
+                ()->new ByteArrayInputStream(new byte[]{1}),null,null,"ORPHAN"));
+        sources.add(new VaultRepository.Source("broken.xmp","",()->{throw new IOException("源文件无法读取");},
+                null,null,"ORPHAN"));
+        try(VaultRepository vault=VaultRepository.create(new VaultFiles.Directory(root),password,code)){
+            assertThrows(IOException.class,()->vault.importSources(sources));
+            assertEquals(VaultBatch.SIZE,vault.assets().size());
+            assertNotNull(sources.get(0).committedAsset);
+            assertNull(sources.get(VaultBatch.SIZE).committedAsset);
+        }
+        try(VaultRepository reopened=VaultRepository.open(new VaultFiles.Directory(root),password,false)){
+            assertEquals(VaultBatch.SIZE,reopened.assets().size());
+        }
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    public void cacheContainsOnlyEncryptedThumbnailsAndIsExcludedFromBackup()throws Exception{
+        File root=temporary.newFolder();
+        android.graphics.Bitmap original=android.graphics.Bitmap.createBitmap(32,24,android.graphics.Bitmap.Config.ARGB_8888);
+        original.eraseColor(android.graphics.Color.BLUE);
+        ByteArrayOutputStream png=new ByteArrayOutputStream();
+        assertTrue(original.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png));
+        original.recycle();
+        try(VaultRepository vault=VaultRepository.create(new VaultFiles.Directory(root),password,code)){
+            vault.importSources(List.of(source("cache.png",png.toByteArray(),null)));
+            JSONObject asset=vault.assets().get(0);
+            File thumbnail=new File(new File(root,".thumbs"),asset.getString("id")+".t");
+            assertTrue(thumbnail.isFile());
+            byte[] sealed=Files.readAllBytes(thumbnail.toPath());
+            assertNull(android.graphics.BitmapFactory.decodeByteArray(sealed,0,sealed.length));
+            android.graphics.Bitmap cached=vault.thumbnails.thumbnail(asset);
+            assertNotNull(cached);
+            assertEquals(32,cached.getWidth());
+            cached.recycle();
+            ByteArrayOutputStream backup=new ByteArrayOutputStream();
+            VaultArchive.write(vault,backup);
+            try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(backup.toByteArray()))){
+                for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
+                    assertFalse(entry.getName().startsWith(".thumbs"));
+                    assertFalse(entry.getName().endsWith(".t"));
+                }
+            }
+        }
+    }
+
     @Test public void vaultGridSelectionUsesGalleryOverlayAndCountToggle() throws Exception {
         try (VaultRepository vault = VaultRepository.create(new VaultFiles.Directory(temporary.newFolder()),password,code);
              org.robolectric.android.controller.ActivityController<VaultActivity> controller =
@@ -36,7 +84,7 @@ public class VaultRepositoryTest {
             VaultActivity activity=controller.get();
             org.robolectric.util.ReflectionHelpers.setField(activity,"vault",vault);
             org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity,"refresh");
-            android.widget.ListView grid=org.robolectric.util.ReflectionHelpers.getField(activity,"grid");
+            androidx.recyclerview.widget.RecyclerView grid=org.robolectric.util.ReflectionHelpers.getField(activity,"grid");
             android.widget.TextView title=org.robolectric.util.ReflectionHelpers.getField(activity,"title");
             int measure=android.view.View.MeasureSpec.makeMeasureSpec(640,android.view.View.MeasureSpec.EXACTLY);
             grid.measure(measure,measure);
@@ -44,9 +92,8 @@ public class VaultRepositoryTest {
 
             MediaGroupHeader header=(MediaGroupHeader)grid.getChildAt(0);
             assertTrue(((android.widget.TextView)header.getChildAt(0)).getText().toString().matches("\\d{4}/\\d{2}/\\d{2}"));
-            android.widget.LinearLayout tiles=(android.widget.LinearLayout)grid.getChildAt(1);
-            android.view.View first=tiles.getChildAt(0);
-            android.view.View second=tiles.getChildAt(1);
+            android.view.View first=grid.getChildAt(1);
+            android.view.View second=grid.getChildAt(2);
             android.view.View check=first.findViewById(R.id.selectionOverlay);
             assertTrue(check instanceof SelectionOverlay);
             assertEquals(android.view.View.GONE,check.getVisibility());
@@ -56,10 +103,11 @@ public class VaultRepositoryTest {
             android.widget.LinearLayout page=org.robolectric.util.ReflectionHelpers.getField(activity,"page");
             android.widget.LinearLayout bar=(android.widget.LinearLayout)page.getChildAt(0);
             bar.getChildAt(bar.getChildCount()-1).performClick();
-            android.widget.PopupWindow menu=latestVaultMenu();
-            assertTrue(menu.isShowing());
-            assertNotNull(SettingsLayoutTest.text(menu.getContentView(),"移出所选媒体"));
-            assertNotNull(SettingsLayoutTest.text(menu.getContentView(),"导出所选媒体"));
+            android.widget.PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            android.view.SubMenu actions=menu.getMenu().getItem(1).getSubMenu();
+            assertEquals("移出到普通图库",actions.getItem(0).getTitle());
+            assertEquals("另存明文副本",actions.getItem(1).getTitle());
+            assertEquals("立即锁定保险箱",menu.getMenu().getItem(3).getTitle());
             menu.dismiss();
             assertTrue(title.performClick());
             assertEquals("2 / 2 ▾",title.getText().toString());
@@ -118,8 +166,8 @@ public class VaultRepositoryTest {
             android.widget.PopupWindow submenu=latestVaultMenu();
             assertNotSame(menu,submenu);
             assertTrue(menu.isShowing());
-            assertNotNull(SettingsLayoutTest.text(submenu.getContentView(),"恢复或重新授权现有保险箱"));
-            SettingsLayoutTest.text(submenu.getContentView(),"从 .vaultpack 恢复").performClick();
+            assertNotNull(SettingsLayoutTest.text(submenu.getContentView(),"打开已有保险箱文件夹"));
+            SettingsLayoutTest.text(submenu.getContentView(),"从保险箱备份恢复").performClick();
             assertFalse(menu.isShowing());
             android.app.AlertDialog restore=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("选择备份文件",restore.getButton(-1).getText().toString());
@@ -158,7 +206,7 @@ public class VaultRepositoryTest {
             VaultActivity activity=controller.get();
             org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity,"askBackup");
             android.app.AlertDialog backup=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals("备份到文件夹",backup.getButton(-1).getText().toString());
+            assertEquals("选择备份目录",backup.getButton(-1).getText().toString());
             backup.getButton(-1).performClick();
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             android.content.Intent picker=org.robolectric.Shadows.shadowOf(activity).getNextStartedActivity();
@@ -216,11 +264,14 @@ public class VaultRepositoryTest {
             assertEquals(3, vault.importSources(Arrays.asList(source("原始.CR3", image, xmp), source("无XMP.jpg", new byte[]{3}, null),
                     source("空XMP.jpg", new byte[]{4}, new byte[0]))));
         }
-        for (String name : Objects.requireNonNull(directory.list())) {
-            assertFalse(name.contains("原始") || name.contains("相册") || name.endsWith(".xmp"));
-            byte[] bytes = Files.readAllBytes(new File(directory, name).toPath());
-            assertFalse(new String(bytes, StandardCharsets.UTF_8).contains("原始"));
-            assertFalse(new String(bytes, StandardCharsets.UTF_8).contains(code));
+        try(var paths=Files.walk(directory.toPath())){
+            for(var path:paths.filter(Files::isRegularFile).toList()){
+                String name=path.getFileName().toString();
+                assertFalse(name.contains("原始")||name.contains("相册")||name.endsWith(".xmp"));
+                String bytes=new String(Files.readAllBytes(path),StandardCharsets.UTF_8);
+                assertFalse(bytes.contains("原始"));
+                assertFalse(bytes.contains(code));
+            }
         }
         try (VaultRepository restored = VaultRepository.open(new VaultFiles.Directory(directory), code.toCharArray(), true)) {
             JSONObject asset = restored.assets().get(0);

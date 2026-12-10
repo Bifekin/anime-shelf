@@ -18,13 +18,11 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
-import com.animeshelf.app.security.AppLockActivity;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,6 +45,7 @@ final class VaultDialogHelper {
     private VaultTransferCoordinator transfer;
     private Dialog activeDialog;
     private PopupWindow toolbarMenu;
+    private android.widget.PopupMenu actionMenu;
 
     VaultDialogHelper(VaultActivity activity, VaultStateHolder state, VaultController controller) {
         this.activity = activity;
@@ -67,6 +66,7 @@ final class VaultDialogHelper {
     }
 
     void dismissMenu() {
+        if (actionMenu != null) { actionMenu.dismiss(); actionMenu = null; }
         if (toolbarMenu != null) {
             toolbarMenu.dismiss();
             toolbarMenu = null;
@@ -99,14 +99,14 @@ final class VaultDialogHelper {
 
     void lockedActions(View anchor) {
         ToolbarChoices.Submenu recovery = new ToolbarChoices.Submenu(1,
-                new String[]{"恢复或重新授权现有保险箱", "从 .vaultpack 恢复"}, -1, index -> {
+                new String[]{"打开已有保险箱文件夹", "从保险箱备份恢复"}, -1, index -> {
                     if (index == 0) {
-                        explain("恢复或重新授权现有保险箱",
+                        explain("打开已有保险箱文件夹",
                                 "适用于重装、换机或目录授权失效。选择含有完整保险箱文件的原目录或整目录副本，再输入恢复密码或恢复码。次元相册会核验保险箱并打开它。",
                                 "选择保险箱文件夹", () -> transfer.tree(VaultTransferCoordinator.OPEN, true));
                     } else {
-                        explain("从 .vaultpack 恢复",
-                                "选择 .vaultpack 备份文件，再选择一个专用空文件夹。输入该备份对应的恢复密码或恢复码后，次元相册会校验备份并在目标目录重建保险箱。",
+                        explain("从保险箱备份恢复",
+                                "选择此前生成的 .vaultpack 加密备份，再选择一个专用空文件夹。输入该备份对应的恢复密码或恢复码后，次元相册会校验备份并在目标目录重建保险箱。",
                                 "选择备份文件", () -> transfer.document(VaultTransferCoordinator.ARCHIVE, "*/*"));
                     }
                 });
@@ -119,38 +119,47 @@ final class VaultDialogHelper {
     void actions(View anchor) {
         VaultRepository vault = activity.currentVault();
         if (vault == null || activity.isBusy()) return;
-        List<String> labels = new ArrayList<>();
-        List<Runnable> actions = new ArrayList<>();
-        if (!state.selected.isEmpty()) {
-            if (!vault.fallback()) {
-                labels.add("移出所选媒体");
-                actions.add(() -> askRemove(controller.selectedAssets(), true));
-            }
-            labels.add("导出所选媒体");
-            actions.add(() -> askExport(controller.selectedAssets()));
-        } else if (!vault.fallback()) {
-            labels.add("从文件夹批量导入");
-            actions.add(this::askFolderImport);
-            if (!state.cleanupSources.isEmpty()) {
-                labels.add("清理上次导入的源文件");
-                actions.add(this::confirmCleanup);
-            }
+        android.widget.PopupMenu menu=new android.widget.PopupMenu(activity,anchor);
+        actionMenu=menu;
+        android.view.Menu items=menu.getMenu();
+        items.setGroupDividerEnabled(true);
+        if(!vault.fallback()){
+            var add=items.addSubMenu(1,0,0,"添加媒体");
+            add.add("从普通图库选择").setOnMenuItemClickListener(item->{
+                explain("从普通图库选择","返回图库并选择图片，在更多菜单中选择移入加密保险箱。",
+                        "返回图库",()->{
+                            activity.startActivity(new android.content.Intent(activity,MainActivity.class)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                            activity.finish();
+                        });return true;
+            });
+            add.add("从文件夹批量导入").setOnMenuItemClickListener(item->{askFolderImport();return true;});
+            if(!state.cleanupSources.isEmpty())
+                add.add("清理上次导入的源文件").setOnMenuItemClickListener(item->{confirmCleanup();return true;});
         }
-        labels.add("保险箱备份");
-        actions.add(this::askBackup);
-        labels.add("检查全部对象完整性");
-        actions.add(() -> {
-            VaultRepository current = activity.currentVault();
-            transfer.work(current::health, report -> message("完整性报告", report));
+        var out=items.addSubMenu(2,0,1,"移出与导出");
+        List<JSONObject> selected=controller.selectedAssets();
+        if(!vault.fallback())out.add("移出到普通图库").setOnMenuItemClickListener(item->{
+            if(selected.isEmpty())Ui.toast(activity,"请先选择要移出的媒体");
+            else askRemove(selected);
+            return true;
         });
-        if (!vault.fallback()) {
-            labels.add("设置本机生物识别解锁");
-            actions.add(() -> transfer.enableFastUnlock());
-        }
-        labels.add("应用锁与隐私保护");
-        actions.add(() -> AppLockActivity.showSettingsDialog(activity));
-        toolbarMenu = ToolbarChoices.choose(activity, anchor, labels.toArray(new String[0]),
-                -1, Gravity.END, null, n -> actions.get(n).run());
+        out.add("另存明文副本").setOnMenuItemClickListener(item->{
+            if(selected.isEmpty())Ui.toast(activity,"请先选择要另存的媒体");
+            else askExport(selected);
+            return true;
+        });
+        var backup=items.addSubMenu(3,0,2,"备份与换机");
+        backup.add("备份整个保险箱").setOnMenuItemClickListener(item->{askBackup();return true;});
+        backup.add("检查保险箱完整性").setOnMenuItemClickListener(item->{
+            transfer.work(vault::health, report -> message("完整性报告",report));return true;
+        });
+        if(!vault.fallback())backup.add("设置本机生物识别解锁").setOnMenuItemClickListener(item->{
+            transfer.enableFastUnlock();return true;
+        });
+        items.add(4,0,3,"立即锁定保险箱").setOnMenuItemClickListener(item->{activity.lock();return true;});
+        menu.setOnDismissListener(dismissed->{if(actionMenu==dismissed)actionMenu=null;});
+        menu.show();
     }
 
     void askFolderImport() {
@@ -161,13 +170,12 @@ final class VaultDialogHelper {
     }
 
     void askBackup() {
-        explain("保险箱备份",
-                "备份会把当前保险箱的媒体和元数据写成一个加密的 .vaultpack 文件，并读回校验。请选保险箱之外的文件夹，单独保管恢复密码或恢复码。还原时，在保险箱入口的「恢复保险箱」菜单选择「从 .vaultpack 恢复」。",
-                "备份到文件夹", () -> transfer.tree(VaultTransferCoordinator.BACKUP, true));
+        explain("备份整个保险箱","先选保险箱外的文件夹，再验证恢复密码或恢复码。备份包含加密媒体和标注。",
+                "选择备份目录", () -> transfer.tree(VaultTransferCoordinator.BACKUP, true));
     }
 
     void askExport(List<JSONObject> assets) {
-        show(new AlertDialog.Builder(activity).setTitle("导出媒体")
+        show(new AlertDialog.Builder(activity).setTitle("另存明文副本")
                 .setMessage("导出为未加密状态的媒体。重名时，媒体和对应的元数据文件会一起编号。保险箱中的原媒体仍会保留。")
                 .setPositiveButton("导出到文件夹", (d, n) -> {
                     state.exporting = new ArrayList<>(assets);
@@ -176,21 +184,19 @@ final class VaultDialogHelper {
                 .setNegativeButton("取消", null));
     }
 
-    void askRemove(List<JSONObject> assets, boolean multi) {
+    void askRemove(List<JSONObject> assets) {
         VaultRepository vault = activity.currentVault();
         if (assets.isEmpty() || vault == null || vault.fallback()) return;
-        boolean needsDirectory = assets.size() == 1 && assets.get(0).optString("originalDirectory", "").isEmpty();
-        show(new AlertDialog.Builder(activity).setTitle(multi ? "从保险箱移出所选媒体" : "从保险箱移出当前媒体")
-                .setMessage((needsDirectory ? "没有记录原目录。请手动选中当初的原目录。\n\n" : "")
-                        + "会在原目录恢复媒体和对应的元数据，并校验内容和原修改时间。已开启统一文件授权时，可重建缺失的原目录。遇到同名冲突时会保留保险箱副本。")
-                .setPositiveButton(needsDirectory ? "选择原目录" : "还原到原目录", (d, n) -> {
-                    if (needsDirectory) {
-                        state.restoring = assets.get(0);
-                        transfer.tree(VaultTransferCoordinator.ORIGINAL, true);
-                    } else {
-                        transfer.removeProtection(assets, null);
-                    }
-                }).setNegativeButton("取消", null));
+        boolean allHaveOrigin=assets.stream().noneMatch(asset->asset.optString("originalDirectory","").isEmpty());
+        AlertDialog.Builder confirm=new AlertDialog.Builder(activity).setTitle("移出到普通图库")
+                .setMessage("恢复原件与随行元数据。核对成功后从保险箱移除，对应图片会重新进入普通图库。")
+                .setNegativeButton("取消",null)
+                .setNeutralButton("选择目标文件夹",(dialog,which)->{
+                    state.restoringSelection=new ArrayList<>(assets);
+                    transfer.tree(VaultTransferCoordinator.ORIGINAL,true);
+                });
+        if(allHaveOrigin)confirm.setPositiveButton("还原到原目录",(dialog,which)->transfer.removeProtection(assets,null));
+        show(confirm);
     }
 
     void create(Uri uri, VaultFiles files) {
@@ -355,44 +361,103 @@ final class VaultDialogHelper {
     }
 
     void view(int position) {
-        JSONObject asset = controller.rows.get(position);
-        VaultRepository current = activity.currentVault();
-        LinearLayout body = form();
-        ImageView image = new ImageView(activity);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        body.addView(image, new LinearLayout.LayoutParams(-1, Ui.dp(activity, 320)));
-        body.addView(SettingsUi.note(activity, VaultController.stateLabel(asset.optString("status"))));
-        LinearLayout navigation = new LinearLayout(activity);
-        Button prev = new Button(activity); prev.setText("上一张"); prev.setEnabled(position > 0);
-        Button next = new Button(activity); next.setText("下一张"); next.setEnabled(position + 1 < controller.rows.size());
-        navigation.addView(prev, new LinearLayout.LayoutParams(0, -2, 1));
-        navigation.addView(next, new LinearLayout.LayoutParams(0, -2, 1));
+        VaultRepository current=activity.currentVault();
+        if(current==null||position<0||position>=controller.rows.size())return;
+        List<JSONObject> snapshot=new ArrayList<>(controller.rows);
+        LinearLayout body=form();
+        ZoomImageView image=new ZoomImageView(activity);
+        body.addView(image,new LinearLayout.LayoutParams(-1,Ui.dp(activity,320)));
+        TextView status=SettingsUi.note(activity,"");
+        body.addView(status);
+        LinearLayout navigation=new LinearLayout(activity);
+        Button prev=new Button(activity);prev.setText("上一张");
+        Button next=new Button(activity);next.setText("下一张");
+        navigation.addView(prev,new LinearLayout.LayoutParams(0,-2,1));
+        navigation.addView(next,new LinearLayout.LayoutParams(0,-2,1));
         body.addView(navigation);
-        if (!current.fallback()) addButton(body, "移出当前媒体", () -> {
-            if (activeDialog != null) activeDialog.dismiss();
-            askRemove(Collections.singletonList(asset), false);
+        final int[] selected={position};
+        if(!current.fallback())addButton(body,"移出到普通图库",()->{
+            if(activeDialog!=null)activeDialog.dismiss();
+            askRemove(Collections.singletonList(snapshot.get(selected[0])));
         });
-        addButton(body, "导出当前媒体", () -> {
-            if (activeDialog != null) activeDialog.dismiss();
-            askExport(Collections.singletonList(asset));
+        addButton(body,"另存明文副本",()->{
+            if(activeDialog!=null)activeDialog.dismiss();
+            askExport(Collections.singletonList(snapshot.get(selected[0])));
         });
-        if (!current.fallback()) addButton(body, "编辑元数据", () -> {
-            if (activeDialog != null) activeDialog.dismiss();
-            edit(asset);
+        if(!current.fallback())addButton(body,"编辑元数据",()->{
+            if(activeDialog!=null)activeDialog.dismiss();
+            edit(snapshot.get(selected[0]));
         });
-        AlertDialog preview = show(new AlertDialog.Builder(activity).setTitle(asset.optString("name"))
-                .setView(scroller(body)).setPositiveButton("关闭", null));
-        prev.setOnClickListener(v -> { preview.dismiss(); view(position - 1); });
-        next.setOnClickListener(v -> { preview.dismiss(); view(position + 1); });
-        preview.setOnDismissListener(d -> image.setImageDrawable(null));
-        controller.previews.execute(() -> {
-            Bitmap bitmap = controller.decode(current, asset, 1400);
-            activity.runOnUiThread(() -> {
-                if (activity.currentVault() != current || !preview.isShowing()) return;
-                if (bitmap != null) image.setImageBitmap(bitmap);
-                else image.setContentDescription("此格式无法预览，可原样导出");
-            });
+        AlertDialog dialog=show(new AlertDialog.Builder(activity).setView(scroller(body)).setPositiveButton("关闭",null));
+
+        class Preview {
+            final java.util.Map<Integer,Bitmap> cache=new java.util.HashMap<>();
+            final Set<Integer> requested=new java.util.HashSet<>();
+            volatile Set<Integer> window=Set.of();
+
+            void show(int index){
+                if(index<0||index>=snapshot.size()||!dialog.isShowing())return;
+                image.setImageDrawable(null);
+                selected[0]=index;
+                JSONObject asset=snapshot.get(index);
+                image.setContentDescription(asset.optString("name"));
+                dialog.setTitle(asset.optString("name"));
+                status.setText(VaultController.stateLabel(asset.optString("status")));
+                prev.setEnabled(index>0);
+                next.setEnabled(index+1<snapshot.size());
+                Set<Integer> wanted=new LinkedHashSet<>();
+                wanted.add(index);
+                if(index>0)wanted.add(index-1);
+                if(index+1<snapshot.size())wanted.add(index+1);
+                window=Set.copyOf(wanted);
+                var iterator=cache.entrySet().iterator();
+                while(iterator.hasNext()){
+                    var entry=iterator.next();
+                    if(!wanted.contains(entry.getKey())){entry.getValue().recycle();iterator.remove();}
+                }
+                Bitmap cached=cache.get(index);
+                if(cached!=null)image.setImageBitmap(cached);
+                for(int page:wanted)load(page);
+            }
+
+            void load(int index){
+                if(cache.containsKey(index)||!requested.add(index))return;
+                controller.fullPreviews.execute(()->{
+                    boolean skipped=!window.contains(index)||current.isClosed();
+                    Bitmap decoded=skipped?null:current.thumbnails.preview(snapshot.get(index),1400);
+                    activity.runOnUiThread(()->{
+                        requested.remove(index);
+                        if(!window.contains(index)||activity.currentVault()!=current||!dialog.isShowing()){
+                            if(decoded!=null)decoded.recycle();
+                            return;
+                        }
+                        if(skipped){load(index);return;}
+                        if(decoded!=null){
+                            cache.put(index,decoded);
+                            if(selected[0]==index)image.setImageBitmap(decoded);
+                        }else if(selected[0]==index){
+                            image.setContentDescription("此格式无法预览，可另存原件");
+                        }
+                    });
+                });
+            }
+
+            void close(){
+                window=Set.of();
+                image.setImageDrawable(null);
+                for(Bitmap bitmap:cache.values())bitmap.recycle();
+                cache.clear();
+            }
+        }
+        Preview preview=new Preview();
+        prev.setOnClickListener(v->preview.show(selected[0]-1));
+        next.setOnClickListener(v->preview.show(selected[0]+1));
+        image.setOnSwipeListener(new ZoomImageView.OnSwipeListener(){
+            @Override public void onSwipeLeft(){preview.show(selected[0]+1);}
+            @Override public void onSwipeRight(){preview.show(selected[0]-1);}
         });
+        dialog.setOnDismissListener(dismissed->preview.close());
+        preview.show(position);
     }
 
     private void edit(JSONObject asset) {
