@@ -2,7 +2,9 @@ package com.animeshelf.app.hidden;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.util.Log;
 
 import com.animeshelf.app.AppDatabase;
@@ -10,8 +12,12 @@ import com.animeshelf.app.Models;
 import com.animeshelf.app.SidecarManager;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -61,43 +67,91 @@ public final class HiddenRecovery {
         }
     }
 
-    private record Sync(long id, String oldUri, String path, boolean hide) {}
+    static final int SYNC_BATCH_SIZE = 128;
+
+    record Sync(long rowId, long id, String oldUri, String path, boolean hide) {}
 
     private static void syncMediaStore(AppDatabase library) {
         SQLiteDatabase sql = library.getWritableDatabase();
-        List<Sync> pending = new ArrayList<>();
-        try (Cursor c = sql.rawQuery("SELECT media_id,old_uri,path,hide FROM hidden_store_sync", null)) {
-            while (c.moveToNext()) pending.add(new Sync(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3) == 1));
-        }
-        java.util.Map<String,List<Sync>> scans = new java.util.HashMap<>();
-        for (Sync row : pending) {
-            synchronized (SidecarManager.LOCK) {
-                Models.MediaItem media = library.getMedia(row.id);
+        Map<String, List<Sync>> scans = new HashMap<>();
+        List<Sync> stale = new ArrayList<>(SYNC_BATCH_SIZE);
+        try (Cursor c = sql.rawQuery("SELECT s.rowid,s.media_id,s.old_uri,s.path,s.hide,"
+                + "m.id,m.hidden,m.path FROM hidden_store_sync s LEFT JOIN media m"
+                + " ON m.id=s.media_id AND m.deleted IN(0,1)", null)) {
+            while (c.moveToNext()) {
+                Sync row = new Sync(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3), c.getInt(4) == 1);
+                File path = new File(row.path);
                 try {
-                    File path = new File(row.path);
-                    if (media != null && (row.hide
-                            ? HiddenStorage.stat(path) == null
-                            : !media.hidden && row.path.equals(media.path) && path.isFile())) {
+                    boolean current = !c.isNull(5) && (row.hide
+                            || c.getInt(6) == 0 && row.path.equals(c.getString(7)));
+                    if (!current || row.hide && HiddenStorage.stat(path) != null) {
+                        stale.add(row);
+                    } else if (row.hide || path.isFile()) {
                         scans.computeIfAbsent(row.path, ignored -> new ArrayList<>()).add(row);
-                    } else {
-                        clear(sql, row);
                     }
-                } catch (Exception unavailable) {
+                } catch (IOException unavailable) {
                     Log.w("AnimeShelf", "MediaStore sync still pending for id " + row.id);
                 }
             }
         }
+        for (int start = 0; start < stale.size(); start += SYNC_BATCH_SIZE)
+            clear(sql, stale.subList(start, Math.min(start + SYNC_BATCH_SIZE, stale.size())));
         if (scans.isEmpty()) return;
-        // Scan the old, now missing path so Android removes its stale index entry.
-        // Deleting a MediaStore URI directly can unlink a different file that reused that path.
-        MediaScannerConnection.scanFile(library.appContext(), scans.keySet().toArray(new String[0]), null, (path, uri) -> {
-            List<Sync> rows=scans.get(path);
-            if(rows!=null)for(Sync row:rows)if(row.hide || uri!=null) clear(sql,row);
-        });
+
+        // Scan a missing old path so Android clears its stale index. Direct URI deletion can unlink a replacement.
+        ScanCompletion completion = new ScanCompletion(sql, scans, WORKER);
+        MediaScannerConnection.scanFile(library.appContext(), scans.keySet().toArray(new String[0]), null, completion::accept);
     }
 
-    private static void clear(SQLiteDatabase sql, Sync row) {
-        sql.delete("hidden_store_sync", "media_id=? AND old_uri=? AND path=? AND hide=?",
-                new String[]{Long.toString(row.id), row.oldUri, row.path, row.hide ? "1" : "0"});
+    static final class ScanCompletion {
+        private final SQLiteDatabase sql;
+        private final Map<String, List<Sync>> pending;
+        private final Executor worker;
+        private List<Sync> ready = new ArrayList<>(SYNC_BATCH_SIZE);
+
+        ScanCompletion(SQLiteDatabase sql, Map<String, List<Sync>> scans, Executor worker) {
+            this.sql = sql;
+            pending = new HashMap<>(scans);
+            this.worker = worker;
+        }
+
+        synchronized void accept(String path, Uri uri) {
+            List<Sync> rows = pending.remove(path);
+            if (rows == null) return;
+            for (Sync row : rows) {
+                if (!row.hide && uri == null) continue;
+                ready.add(row);
+                if (ready.size() == SYNC_BATCH_SIZE) submit();
+            }
+            if (pending.isEmpty() && !ready.isEmpty()) submit();
+        }
+
+        private void submit() {
+            List<Sync> completed = ready;
+            ready = new ArrayList<>(SYNC_BATCH_SIZE);
+            worker.execute(() -> {
+                try { clear(sql, completed); }
+                catch (RuntimeException failure) { Log.w("AnimeShelf", "MediaStore sync cleanup failed", failure); }
+            });
+        }
+    }
+
+    private static void clear(SQLiteDatabase sql, List<Sync> rows) {
+        sql.beginTransactionNonExclusive();
+        try (SQLiteStatement delete = sql.compileStatement("DELETE FROM hidden_store_sync"
+                + " WHERE rowid=? AND media_id=? AND old_uri=? AND path=? AND hide=?")) {
+            // REPLACE assigns a new rowid, so delayed scans cannot consume a newer request for the same path.
+            for (Sync row : rows) {
+                delete.bindLong(1, row.rowId);
+                delete.bindLong(2, row.id);
+                delete.bindString(3, row.oldUri);
+                delete.bindString(4, row.path);
+                delete.bindLong(5, row.hide ? 1 : 0);
+                delete.executeUpdateDelete();
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
     }
 }

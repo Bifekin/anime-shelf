@@ -17,6 +17,7 @@ import com.animeshelf.app.LocalFileMove;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.ShareProvider;
 import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.StorageAccess;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -33,8 +34,17 @@ import org.robolectric.shadows.ShadowEnvironment;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.Assert.*;
 
@@ -64,6 +74,10 @@ public class HiddenMediaTest {
         context.deleteDatabase("file_tasks.db");
         root=temporary.newFolder().getCanonicalFile();
         ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        FileStat.device=1;
+        FileStat.otherVolume=null;
+        FileStat.directoryStats.clear();
+        LocalRename.conflictingTarget=null;
         pictures=new File(root,"Pictures");
         assertTrue(pictures.mkdir());
         library=AppDatabase.get(context);
@@ -78,10 +92,16 @@ public class HiddenMediaTest {
                 +"(media_id,version,uri,bytes,modified,width,height,summary)"
                 +" VALUES(?,?,?,?,?,?,?,?)",
                 new Object[]{id,com.animeshelf.app.ImageSearchIndex.VERSION,original.uri,original.size,original.dateModified,0,0,new byte[]{5}});
+        sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash) VALUES(?,?,?,?,?)",
+                new Object[]{id,original.uri,original.size,original.dateModified,"known"});
+        if(BuildConfig.AUTO_TAG)sql.execSQL("INSERT INTO autotag_embedding"
+                +"(media_id,model,uri,bytes,modified,width,height,vector) VALUES(?,?,?,?,?,?,?,?)",
+                new Object[]{id,"test-model",original.uri,original.size,original.dateModified,original.width,original.height,new byte[]{8}});
         HiddenRepository repo=new HiddenRepository(library);
         assertEquals(1,repo.hideMedia(List.of(id),null,()->false).succeeded());
         Models.MediaItem hidden=library.getMedia(id);
         assertTrue(hidden.hidden);
+        assertIndexUris(id,hidden.uri);
         assertEquals(original.relativePath,hidden.relativePath);
         assertEquals(original.name,hidden.name);
         assertEquals(original.dateModified,hidden.dateModified);
@@ -109,6 +129,7 @@ public class HiddenMediaTest {
         assertEquals(1,repo.unhideMedia(List.of(id),null,()->false).succeeded());
         Models.MediaItem visible=library.getMedia(id);
         assertFalse(visible.hidden);
+        assertIndexUris(id,visible.uri);
         assertEquals("sample (1).jpg",visible.name);
         assertEquals(4,visible.rating);
         assertArrayEquals(new byte[]{99},Files.readAllBytes(new File(original.path).toPath()));
@@ -166,9 +187,111 @@ public class HiddenMediaTest {
         File outside=temporary.newFolder();
         assertThrows(IOException.class,()->HiddenStorage.inside(root,new File(outside,"image.jpg")));
         File target=HiddenStorage.hiddenPath(root,42,".asimg");
-        HiddenStorage.prepareBucket(root,target);
-        HiddenStorage.prepareBucket(root,target);
-        assertEquals(0,new File(root,".AnimeShelfHidden/.nomedia").length());
+        HiddenEngine.RunContext run=new HiddenEngine.RunContext();
+        assertEquals(root,run.root("primary"));
+        assertSame(run.root("primary"),run.root("primary"));
+        File bucket=java.util.Objects.requireNonNull(target.getParentFile());
+        assertEquals(1,run.bucketDevice(root,bucket));
+        assertEquals(1,run.bucketDevice(root,HiddenStorage.hiddenPath(root,298,".asimg").getParentFile()));
+        assertEquals(Integer.valueOf(1),FileStat.directoryStats.get(bucket.getPath()));
+        File marker=new File(root,".AnimeShelfHidden/.nomedia");
+        assertTrue(marker.isFile());
+        assertEquals(0,marker.length());
+        Files.write(marker.toPath(),new byte[]{1});
+        run.beginBatch();
+        assertThrows(IOException.class,()->run.bucketDevice(root,bucket));
+    }
+
+    @Test public void batchesSkipUnavailableMediaAndRecheckWriteJournalsBetweenBatches() throws Exception {
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<HiddenEngine.BATCH_SIZE+4;i++)ids.add(image("batch-"+i+".jpg",i).id);
+        long excluded=ids.get(0), pendingFile=ids.get(1), pendingXmp=ids.get(HiddenEngine.BATCH_SIZE);
+        sql.execSQL("UPDATE media SET excluded=1 WHERE id=?",new Object[]{excluded});
+        sql.execSQL("INSERT INTO file_journal(media_id,status) VALUES(?,?)",new Object[]{pendingFile,"STAGING"});
+        File journalDirectory=new StorageAccess(library.appContext()).journalDir();
+        Files.write(new File(journalDirectory,"unrelated.json").toPath(),new byte[]{7});
+        File pending=new File(journalDirectory,StorageAccess.hash((pictures.toURI().toASCIIString()
+                +"/batch-"+HiddenEngine.BATCH_SIZE+".jpg.xmp").getBytes(StandardCharsets.UTF_8))+".json");
+        List<Integer> progress=new ArrayList<>();
+        HiddenRepository.Result result=new HiddenRepository(library).hideMedia(ids,count->{
+            progress.add(count);
+            if(count==HiddenEngine.BATCH_SIZE) {
+                try { Files.write(pending.toPath(),new byte[]{4}); }
+                catch(IOException error) { throw new AssertionError(error); }
+            }
+        },()->false);
+        assertEquals(List.of(256,260),progress);
+        assertEquals(257,result.succeeded());
+        assertEquals(3,result.skipped());
+        for(long id:List.of(excluded,pendingFile,pendingXmp))assertFalse(library.getMedia(id).hidden);
+        assertTrue(new File(library.getMedia(pendingXmp).path).isFile());
+    }
+
+    @Test public void rejectsDifferentDeviceAndRollsBackAnXmpTargetConflictWithoutReplacingFiles() throws Exception {
+        Models.MediaItem crossing=image("crossing.jpg",3);
+        FileStat.otherVolume=HiddenStorage.hiddenPath(root,crossing.id,".asimg").getParentFile();
+        HiddenRepository repo=new HiddenRepository(library);
+        assertEquals(0,repo.hideMedia(List.of(crossing.id),null,()->false).succeeded());
+        assertTrue(new File(crossing.path).isFile());
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+        FileStat.otherVolume=null;
+
+        Models.MediaItem pair=image("pair.jpg",4);
+        File sidecar=new File(pictures,"pair.xmp");
+        Files.write(sidecar.toPath(),new byte[]{12});
+        File target=HiddenStorage.hiddenPath(root,pair.id,".asxmp");
+        LocalRename.conflictingTarget=target;
+        assertEquals(0,repo.hideMedia(List.of(pair.id),null,()->false).succeeded());
+        assertFalse(library.getMedia(pair.id).hidden);
+        assertTrue(new File(pair.path).isFile());
+        assertArrayEquals(new byte[]{12},Files.readAllBytes(sidecar.toPath()));
+        assertArrayEquals(new byte[]{99},Files.readAllBytes(target.toPath()));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+    }
+
+    @Test public void mediaStoreCallbacksBatchDeletesAndKeepFailedOrSupersededRows() throws Exception {
+        Map<String,List<HiddenRecovery.Sync>> scans=new HashMap<>();
+        List<HiddenRecovery.Sync> rows=new ArrayList<>();
+        for(int index=0;index<320;index++){
+            Models.MediaItem item=image("sync-"+index+".jpg",index);
+            android.content.ContentValues values=new android.content.ContentValues();
+            values.put("media_id",item.id);
+            values.put("old_uri",item.uri);
+            values.put("path",item.path);
+            values.put("hide",index==2?1:0);
+            long rowId=sql.insertOrThrow("hidden_store_sync",null,values);
+            HiddenRecovery.Sync row=new HiddenRecovery.Sync(rowId,item.id,item.uri,item.path,index==2);
+            rows.add(row);
+            scans.put(item.path,List.of(row));
+        }
+        List<Runnable> cleanup=Collections.synchronizedList(new ArrayList<>());
+        HiddenRecovery.ScanCompletion completion=new HiddenRecovery.ScanCompletion(sql,scans,cleanup::add);
+        ExecutorService callbacks=Executors.newFixedThreadPool(8);
+        try {
+            List<Future<?>> submitted=new ArrayList<>();
+            for(HiddenRecovery.Sync row:rows){
+                submitted.add(callbacks.submit(()->completion.accept(row.path(),
+                        row.hide() || row==rows.get(0)?null:Uri.parse("content://media/external/images/1"))));
+            }
+            for(Future<?> result:submitted)result.get();
+        }finally{callbacks.shutdownNow();}
+        HiddenRecovery.Sync replaced=rows.get(1);
+        sql.execSQL("INSERT OR REPLACE INTO hidden_store_sync(media_id,old_uri,path,hide) VALUES(?,?,?,0)",
+                new Object[]{replaced.id(),replaced.oldUri(),replaced.path()});
+        completion.accept(rows.get(3).path(),null);
+        assertEquals(3,cleanup.size());
+        for(Runnable batch:cleanup)batch.run();
+        assertEquals(2,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_store_sync",null));
+        assertEquals(1,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_store_sync WHERE media_id=?",
+                HiddenStore.args(rows.get(0).id())));
+        assertEquals(1,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_store_sync WHERE media_id=?",
+                HiddenStore.args(replaced.id())));
+    }
+
+    private void assertIndexUris(long id,String expected){
+        assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM duplicate_checks WHERE media_id=?",HiddenStore.args(id)));
+        if(BuildConfig.AUTO_TAG)
+            assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM autotag_embedding WHERE media_id=?",HiddenStore.args(id)));
     }
 
     private Models.MediaItem image(String name,int data) throws Exception {
@@ -188,7 +311,8 @@ public class HiddenMediaTest {
     private File journal(Models.MediaItem item) throws Exception {
         File source=new File(item.path);
         File destination=HiddenStorage.hiddenPath(root,item.id,".asimg");
-        HiddenStorage.prepareBucket(root,destination);
+        HiddenStorage.prepareHiddenDirectory(root);
+        HiddenStorage.prepareBucket(root,destination.getParentFile());
         sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
                 +"hidden_sidecar_path,volume_key,hidden_at,image_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 new Object[]{item.id,item.uri,item.path,pictures.getPath(),item.name,destination.getPath(),
@@ -198,7 +322,9 @@ public class HiddenMediaTest {
 
     @Implements(LocalFileMove.class)
     public static class LocalRename {
+        static File conflictingTarget;
         @Implementation protected static boolean move(File from,File to) throws IOException {
+            if (to.equals(conflictingTarget)) Files.write(to.toPath(),new byte[]{99});
             Files.move(from.toPath(),to.toPath());
             return true;
         }
@@ -207,13 +333,17 @@ public class HiddenMediaTest {
     @Implements(Os.class)
     public static class FileStat {
         static long device=1;
+        static File otherVolume;
+        static final Map<String,Integer> directoryStats=new ConcurrentHashMap<>();
         @Implementation protected static StructStat lstat(String path) throws ErrnoException {
             File file=new File(path);
             if(!file.exists())throw new ErrnoException("lstat",OsConstants.ENOENT);
             try{
                 long inode=file.isDirectory()?1:1L+Integer.toUnsignedLong(Arrays.hashCode(Files.readAllBytes(file.toPath())));
                 int mode=file.isDirectory()?OsConstants.S_IFDIR:OsConstants.S_IFREG;
-                return new StructStat(device,inode,mode,1,0,0,0,file.length(),0,file.lastModified()/1000,0,4096,1);
+                if(file.isDirectory())directoryStats.merge(path,1,Integer::sum);
+                long pathDevice=otherVolume!=null&&file.toPath().startsWith(otherVolume.toPath())?device+1:device;
+                return new StructStat(pathDevice,inode,mode,1,0,0,0,file.length(),0,file.lastModified()/1000,0,4096,1);
             }catch(IOException error){throw new ErrnoException("lstat",OsConstants.EIO,error);}
         }
     }

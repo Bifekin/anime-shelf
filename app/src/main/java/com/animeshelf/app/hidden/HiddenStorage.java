@@ -17,7 +17,13 @@ final class HiddenStorage {
 
     private HiddenStorage() {}
 
-    static String bucket(long id) { return String.format(Locale.ROOT, "%02x", id & 255L); }
+    private static final String[] BUCKET_NAMES = new String[256];
+
+    static {
+        for (int i = 0; i < BUCKET_NAMES.length; i++) BUCKET_NAMES[i] = String.format(Locale.ROOT, "%02x", i);
+    }
+
+    static String bucket(long id) { return BUCKET_NAMES[(int) (id & 255L)]; }
 
     static File root(String volume) throws IOException {
         if (volume == null || !volume.matches("[A-Za-z0-9_-]+"))
@@ -39,13 +45,26 @@ final class HiddenStorage {
         return new File(new File(new File(root, DIRECTORY), bucket(id)), id + extension);
     }
 
-    static void prepareBucket(File root, File target) throws IOException {
-        inside(root, target);
-        mkdir(target.getParentFile());
-        inside(root, target);
-        File marker = inside(root, new File(new File(root, DIRECTORY), ".nomedia"));
+    static void prepareHiddenDirectory(File root) throws IOException {
+        File directory = inside(root, new File(root, DIRECTORY));
+        mkdir(directory);
+        File marker = inside(root, new File(directory, ".nomedia"));
         if (!marker.createNewFile() && (!marker.isFile() || marker.length() != 0))
             throw new IOException("隐藏目录的 .nomedia 不可用");
+    }
+
+    static long prepareBucket(File root, File directory) throws IOException {
+        inside(root, directory);
+        mkdir(directory);
+        inside(root, directory);
+        return directoryDevice(directory);
+    }
+
+    static long directoryDevice(File directory) throws IOException {
+        StructStat status = stat(directory);
+        if (status == null || !OsConstants.S_ISDIR(status.st_mode))
+            throw new IOException("无法核对目标目录");
+        return status.st_dev;
     }
 
     static void mkdir(File directory) throws IOException {
@@ -66,7 +85,7 @@ final class HiddenStorage {
         return identity(stat(file));
     }
 
-    private static String identity(StructStat stat) throws IOException {
+    static String identity(StructStat stat) throws IOException {
         if (stat == null) return null;
         if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_ino == 0)
             throw new IOException("只能隐藏可直接访问的本地普通文件");
@@ -76,12 +95,22 @@ final class HiddenStorage {
     }
 
     static void move(File from, File to, String identity) throws IOException {
-        StructStat source=stat(from);
+        moveChecked(from, to, identity, directoryDevice(to.getParentFile()));
+    }
+
+    static void moveVerified(File root, File from, File to, String identity, long targetDevice) throws IOException {
+        // Directory setup and the journal may precede the move. Recheck both live paths against
+        // external changes even though this entry's layout and target device were already verified.
+        inside(root, from);
+        inside(root, to);
+        moveChecked(from, to, identity, targetDevice);
+    }
+
+    private static void moveChecked(File from, File to, String identity, long targetDevice) throws IOException {
+        StructStat source = stat(from);
         if (identity == null || !identity.equals(identity(source)))
             throw new IOException("原文件已变化，保留现有文件");
-        StructStat directory = stat(to.getParentFile());
-        if (directory == null || !OsConstants.S_ISDIR(directory.st_mode)
-                || source.st_dev!=directory.st_dev || !LocalFileMove.move(from, to))
+        if (source.st_dev != targetDevice || !LocalFileMove.move(from, to))
             throw new IOException("此存储位置不支持同卷原子移动，已跳过");
         if (!identity.equals(identity(to))) throw new IOException("移动后无法核对文件");
     }

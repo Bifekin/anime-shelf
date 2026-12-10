@@ -2,6 +2,8 @@ package com.animeshelf.app.hidden;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+import android.system.StructStat;
 import android.net.Uri;
 
 import com.animeshelf.app.AppDatabase;
@@ -12,9 +14,11 @@ import com.animeshelf.app.SidecarManager;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.IntConsumer;
 import java.util.function.BooleanSupplier;
@@ -22,7 +26,7 @@ import java.util.function.BooleanSupplier;
 import static com.animeshelf.app.hidden.HiddenStore.*;
 
 final class HiddenEngine {
-    static final int BATCH_SIZE = 96;
+    static final int BATCH_SIZE = 256;
     final AppDatabase library;
     final HiddenMediaIntegration integration;
 
@@ -41,10 +45,43 @@ final class HiddenEngine {
         File targetSidecar() { return hiding() ? hiddenSidecar : restoreSidecar; }
     }
 
-    record Prepared(Models.MediaItem media, Entry entry) {}
+    record Prepared(Models.MediaItem media, Entry entry, File root, long targetDevice) {
+        Prepared(Models.MediaItem media, Entry entry) { this(media, entry, null, 0); }
+    }
     record Completed(Prepared prepared, boolean atTarget) {}
 
+    static final class RunContext {
+        private final Map<String, File> roots = new HashMap<>();
+        private final Set<File> checkedHiddenDirectories = new HashSet<>();
+        private final Map<File, Long> bucketDevices = new HashMap<>();
+
+        File root(String volume) throws IOException {
+            File root = roots.get(volume);
+            if (root == null) {
+                root = HiddenStorage.root(volume);
+                roots.put(volume, root);
+            }
+            return root;
+        }
+
+        void beginBatch() { checkedHiddenDirectories.clear(); }
+
+        long bucketDevice(File root, File bucket) throws IOException {
+            if (!checkedHiddenDirectories.contains(root)) {
+                HiddenStorage.prepareHiddenDirectory(root);
+                checkedHiddenDirectories.add(root);
+            }
+            Long device = bucketDevices.get(bucket);
+            if (device == null) {
+                device = HiddenStorage.prepareBucket(root, bucket);
+                bucketDevices.put(bucket, device);
+            }
+            return device;
+        }
+    }
+
     HiddenRepository.Result run(List<Long> requested, boolean hide, Long rule, IntConsumer progress, BooleanSupplier stop) {
+        RunContext context = new RunContext();
         List<Long> ids = new ArrayList<>(new LinkedHashSet<>(requested));
         int success = 0;
         String reason = "";
@@ -52,38 +89,40 @@ final class HiddenEngine {
             if (stop.getAsBoolean()) break;
             List<Long> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_SIZE));
             synchronized (SidecarManager.LOCK) {
+                context.beginBatch();
                 SQLiteDatabase sql = library.getWritableDatabase();
                 List<Prepared> prepared = new ArrayList<>();
                 Set<File> reserved = new HashSet<>();
-                Set<Long> queued=integration.activeFiles(batch);
-                for (long id : batch) {
-                    try {
-                        Models.MediaItem item = library.getMedia(id);
-                        if (item == null || item.hidden == hide || item.video || item.offline || !integration.isLive(id))
-                            throw new IOException("仅支持可访问的本地图片");
-                        if (queued.contains(id) || integration.filePending(id)) throw new IOException("图片有未完成的文件任务");
-                        Entry e = hide ? prepareHide(item) : prepareRestore(item, reserved);
-                        prepared.add(new Prepared(item, e));
-                        reserved.add(e.target());
-                        if (e.sidecarKey != null) reserved.add(e.targetSidecar());
-                    } catch (Exception error) {
-                        reason = userMessage(error);
+                Map<Long, Models.MediaItem> media = integration.availableMedia(batch, !hide);
+                Set<Long> pending = integration.pendingJournalIds(batch);
+                pending.addAll(integration.activeFiles(batch));
+                Map<Long, Entry> restoring = hide ? Map.of() : loadBatch(sql, batch);
+                try {
+                    // Other file jobs can acquire the lock between batches, so refresh the journal snapshot here.
+                    Set<String> journals = integration.snapshotPendingJournals();
+                    for (long id : batch) {
+                        try {
+                            Models.MediaItem item = media.get(id);
+                            if (item == null) throw new IOException("仅支持可访问的本地图片");
+                            if (pending.contains(id)) throw new IOException("图片有未完成的文件任务");
+                            Prepared row = hide ? prepareHide(context, item, journals)
+                                    : prepareRestore(context, sql, item, restoring.get(id), reserved, journals);
+                            prepared.add(row);
+                            Entry entry = row.entry;
+                            reserved.add(entry.target());
+                            if (entry.sidecarKey != null) reserved.add(entry.targetSidecar());
+                        } catch (Exception error) {
+                            reason = userMessage(error);
+                        }
                     }
+                } catch (IOException unavailable) {
+                    reason = userMessage(unavailable);
                 }
-                if (!prepared.isEmpty()) {
-                    sql.beginTransactionNonExclusive();
-                    try {
-                        for (Prepared p : prepared) writeIntent(sql, p.entry, rule);
-                        sql.setTransactionSuccessful();
-                    } finally {
-                        sql.endTransaction();
-                    }
-                    HiddenMediaIntegration.locationsChanged();
-                }
+                if (!prepared.isEmpty()) writeIntents(sql, prepared, hide, rule);
                 List<Completed> completed = new ArrayList<>();
                 for (Prepared p : prepared) {
                     try {
-                        move(p.entry);
+                        move(p);
                         completed.add(new Completed(p, true));
                     } catch (Exception failure) {
                         reason = userMessage(failure);
@@ -102,39 +141,42 @@ final class HiddenEngine {
         return new HiddenRepository.Result(success, ids.size() - success, reason);
     }
 
-    private Entry prepareHide(Models.MediaItem m) throws Exception {
-        File root = HiddenStorage.root(m.volume);
-        File source = HiddenStorage.inside(root, new File(m.path));
+    private Prepared prepareHide(RunContext context, Models.MediaItem media, Set<String> journals) throws Exception {
+        File root = context.root(media.volume);
+        File source = HiddenStorage.inside(root, new File(media.path));
+        File expected = new File(new File(root, media.relativePath == null ? "" : media.relativePath), media.name);
         if (source.getPath().startsWith(new File(root, HiddenStorage.DIRECTORY).getPath() + File.separator)
-                || !source.getName().equals(m.name)
-                || !source.equals(new File(new File(root,m.relativePath==null?"":m.relativePath),m.name).getCanonicalFile()))
+                || !source.getName().equals(media.name)
+                || !source.equals(expected) && !source.equals(expected.getCanonicalFile()))
             throw new IOException("仅支持可直接访问的原存储卷图片");
-        if (!integration.isDirectSource(m,source))
+        if (!integration.isDirectSource(media, source))
             throw new IOException("仅支持本地文件，纯 SAF 图片已跳过");
-        String identity = HiddenStorage.identity(source);
-        if (identity == null || m.size > 0 && source.length() != m.size)
+        StructStat status = HiddenStorage.stat(source);
+        String identity = HiddenStorage.identity(status);
+        if (identity == null || media.size > 0 && status.st_size != media.size)
             throw new IOException("原图片已变化，请先刷新图库");
-        File hidden = HiddenStorage.hiddenPath(root, m.id, ".asimg");
-        File hiddenSidecar = HiddenStorage.hiddenPath(root, m.id, ".asxmp");
-        HiddenStorage.prepareBucket(root, hidden);
+        File hidden = HiddenStorage.hiddenPath(root, media.id, ".asimg");
+        File hiddenSidecar = HiddenStorage.hiddenPath(root, media.id, ".asxmp");
+        long device = context.bucketDevice(root, hidden.getParentFile());
+        if (status.st_dev != device) throw new IOException("此存储位置不支持同卷原子移动，已跳过");
         if (HiddenStorage.stat(hidden) != null || HiddenStorage.stat(hiddenSidecar) != null)
             throw new IOException("隐藏位置已有文件，已保留原文件");
-        File sidecar = integration.sourceSidecar(source);
+        File sidecar = integration.sourceSidecar(source, journals);
         String sidecarKey = sidecar == null ? null : HiddenStorage.identity(HiddenStorage.inside(root, sidecar));
-        return new Entry(m.id, m.volume, m.uri, source, sidecar, hidden, hiddenSidecar,
+        Entry entry = new Entry(media.id, media.volume, media.uri, source, sidecar, hidden, hiddenSidecar,
                 identity, sidecarKey, null, null, PENDING_HIDE);
+        return new Prepared(media, entry, root, device);
     }
 
-    private Entry prepareRestore(Models.MediaItem media, Set<File> reserved) throws Exception {
-        SQLiteDatabase sql = library.getReadableDatabase();
-        Entry record = load(sql, media.id);
+    private Prepared prepareRestore(RunContext context, SQLiteDatabase sql, Models.MediaItem media, Entry record,
+                                    Set<File> reserved, Set<String> journals) throws Exception {
         if (record == null || record.state != HIDDEN || !record.hidden.getPath().equals(media.path))
             throw new IOException("缺少可核实的原文件位置");
-        File root = verifyPaths(record);
+        File root = context.root(record.volume);
+        verifyPaths(record, root);
         File original = record.original;
         File directory = original.getParentFile();
         HiddenStorage.mkdir(directory);
-        HiddenStorage.inside(root, original);
         File target = original;
         int suffix = 1;
         while (integration.targetOccupied(target) || HiddenMediaIntegration.catalogOwnsTarget(sql, media.id, target)
@@ -150,14 +192,19 @@ final class HiddenEngine {
             if (dot < 1) dot = name.length();
             target = new File(directory, name.substring(0, dot) + " (" + suffix++ + ")" + name.substring(dot));
         }
-        String image = HiddenStorage.identity(record.hidden);
+        HiddenStorage.inside(root, target);
+        StructStat status = HiddenStorage.stat(record.hidden);
+        String image = HiddenStorage.identity(status);
         if (image == null || !sameFile(record.imageKey, image)) throw new IOException("隐藏图片已变化或原存储卷未连接");
-        if(integration.hasSidecarWrite(record.hiddenSidecar))
+        if (integration.hasSidecarWrite(record.hiddenSidecar, journals))
             throw new IOException("隐藏图片有未完成的 XMP 写入，请先重试保存元数据");
         String xmp = HiddenStorage.identity(record.hiddenSidecar);
-        return new Entry(media.id, record.volume, record.originalUri, original, record.originalSidecar,
+        long device = HiddenStorage.directoryDevice(directory);
+        if (status.st_dev != device) throw new IOException("此存储位置不支持同卷原子移动，已跳过");
+        Entry entry = new Entry(media.id, record.volume, record.originalUri, original, record.originalSidecar,
                 record.hidden, record.hiddenSidecar, image, xmp, target,
                 HiddenMediaIntegration.canonicalSidecar(target), PENDING_RESTORE);
+        return new Prepared(media, entry, root, device);
     }
 
     static boolean sameFile(String a, String b) {
@@ -168,6 +215,11 @@ final class HiddenEngine {
 
     static File verifyPaths(Entry e) throws IOException {
         File root = HiddenStorage.root(e.volume);
+        verifyPaths(e, root);
+        return root;
+    }
+
+    private static void verifyPaths(Entry e, File root) throws IOException {
         if (!HiddenStorage.hiddenPath(root, e.id, ".asimg").equals(e.hidden)
                 || !HiddenStorage.hiddenPath(root, e.id, ".asxmp").equals(e.hiddenSidecar))
             throw new IOException("隐藏路径不符合存储布局");
@@ -186,14 +238,13 @@ final class HiddenEngine {
                 throw new IOException("恢复路径不符合记录");
             HiddenStorage.inside(root, e.restoreSidecar);
         }
-        return root;
     }
 
-    static void move(Entry e) throws IOException {
-        verifyPaths(e);
-        HiddenStorage.move(e.source(), e.target(), e.imageKey);
+    private static void move(Prepared row) throws IOException {
+        Entry e = row.entry;
+        HiddenStorage.moveVerified(row.root, e.source(), e.target(), e.imageKey, row.targetDevice);
         if (e.sidecarKey != null)
-            HiddenStorage.move(e.sourceSidecar(), e.targetSidecar(), e.sidecarKey);
+            HiddenStorage.moveVerified(row.root, e.sourceSidecar(), e.targetSidecar(), e.sidecarKey, row.targetDevice);
     }
 
     /** The verified image location decides which side wins. Reconcile its XMP before publishing. */
@@ -231,74 +282,122 @@ final class HiddenEngine {
     int commit(SQLiteDatabase sql, List<Completed> completed) {
         if (completed.isEmpty()) return 0;
         int success = 0;
+        Runnable notify;
         sql.beginTransactionNonExclusive();
-        try {
-            for (Completed c : completed) {
-                Entry e = c.prepared.entry;
-                if (c.atTarget) {
+        try (HiddenMediaIntegration.IdentityUpdates ids = new HiddenMediaIntegration.IdentityUpdates(sql);
+             SQLiteStatement remove = sql.compileStatement("DELETE FROM hidden_records WHERE media_id=?");
+             SQLiteStatement steady = sql.compileStatement("UPDATE hidden_records SET state=1,restore_path=NULL,"
+                     + "restore_sidecar_path=NULL WHERE media_id=?");
+             SQLiteStatement sync = sql.compileStatement("INSERT OR REPLACE INTO hidden_store_sync"
+                     + "(media_id,old_uri,path,hide) VALUES(?,?,?,?)")) {
+            for (Completed row : completed) {
+                Prepared prepared = row.prepared;
+                Entry entry = prepared.entry;
+                if (row.atTarget) {
                     try {
-                        publish(sql, c.prepared);
+                        File root = prepared.root == null ? HiddenStorage.root(entry.volume) : prepared.root;
+                        File target = entry.target();
+                        ids.update(prepared.media, Uri.fromFile(target).toString(), target, entry.hiding(), root,
+                                entry.sidecarKey == null ? null : entry.sourceSidecar(),
+                                entry.sidecarKey == null ? null : entry.targetSidecar());
+                        sync.bindLong(1, entry.id);
+                        sync.bindString(2, entry.originalUri);
+                        sync.bindString(3, (entry.hiding() ? entry.original : target).getPath());
+                        sync.bindLong(4, entry.hiding() ? 1 : 0);
+                        sync.executeInsert();
                         success++;
                     } catch (IOException | android.database.sqlite.SQLiteConstraintException conflict) {
-                        // Let the outer transaction roll back every row, including this publish.
                         throw new IllegalStateException("文件已移动，待重启后恢复图库记录", conflict);
                     }
-                } else if (e.hiding()) {
-                    sql.delete("hidden_records", "media_id=?", args(e.id));
-                } else {
-                    steady(sql, e.id);
                 }
+                boolean staysHidden = entry.hiding() ? row.atTarget : !row.atTarget;
+                SQLiteStatement state = staysHidden ? steady : remove;
+                state.bindLong(1, entry.id);
+                state.executeUpdateDelete();
             }
+            notify = ids.afterCommit();
             sql.setTransactionSuccessful();
         } finally {
             sql.endTransaction();
             HiddenMediaIntegration.locationsChanged();
         }
+        notify.run();
         return success;
     }
 
-    private void publish(SQLiteDatabase sql, Prepared p) throws IOException {
-        Entry e = p.entry;
-        File root = HiddenStorage.root(e.volume);
-        HiddenMediaIntegration.updateIdentity(sql, p.media, Uri.fromFile(e.target()).toString(), e.target(),
-                e.hiding(), root, e.sidecarKey == null ? null : e.sourceSidecar(),
-                e.sidecarKey == null ? null : e.targetSidecar());
-        if (e.hiding()) {
-            steady(sql, e.id);
-        } else {
-            sql.delete("hidden_records", "media_id=?", args(e.id));
+    private static void writeIntents(SQLiteDatabase sql, List<Prepared> prepared, boolean hide, Long rule) {
+        String statement = hide ? "INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                + "orig_sidecar_path,hidden_path,hidden_sidecar_path,volume_key,rule_id,hidden_at,state,image_key,"
+                + "sidecar_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+                : "UPDATE hidden_records SET state=2,restore_path=?,restore_sidecar_path=?,image_key=?,"
+                + "sidecar_key=? WHERE media_id=?";
+        sql.beginTransactionNonExclusive();
+        try (SQLiteStatement intent = sql.compileStatement(statement)) {
+            long started = System.currentTimeMillis();
+            for (Prepared row : prepared) {
+                Entry e = row.entry;
+                if (hide) {
+                    intent.bindLong(1, e.id);
+                    intent.bindString(2, e.originalUri);
+                    intent.bindString(3, e.original.getPath());
+                    intent.bindString(4, e.original.getParent());
+                    intent.bindString(5, e.original.getName());
+                    bindString(intent, 6, path(e.originalSidecar));
+                    intent.bindString(7, e.hidden.getPath());
+                    intent.bindString(8, e.hiddenSidecar.getPath());
+                    intent.bindString(9, e.volume);
+                    if (rule == null) intent.bindNull(10); else intent.bindLong(10, rule);
+                    intent.bindLong(11, started);
+                    intent.bindLong(12, e.state);
+                    intent.bindString(13, e.imageKey);
+                    bindString(intent, 14, e.sidecarKey);
+                    intent.executeInsert();
+                } else {
+                    intent.bindString(1, e.restore.getPath());
+                    intent.bindString(2, e.restoreSidecar.getPath());
+                    intent.bindString(3, e.imageKey);
+                    bindString(intent, 4, e.sidecarKey);
+                    intent.bindLong(5, e.id);
+                    intent.executeUpdateDelete();
+                }
+            }
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
         }
-        sql.execSQL("INSERT OR REPLACE INTO hidden_store_sync(media_id,old_uri,path,hide) VALUES(?,?,?,?)",
-                new Object[]{e.id, e.originalUri, e.hiding() ? e.original.getPath() : e.target().getPath(), e.hiding() ? 1 : 0});
+        HiddenMediaIntegration.locationsChanged();
     }
 
-    private static void steady(SQLiteDatabase sql, long id) {
-        sql.execSQL("UPDATE hidden_records SET state=1,restore_path=NULL,restore_sidecar_path=NULL WHERE media_id=?",
-                new Object[]{id});
+    private static void bindString(SQLiteStatement statement, int index, String value) {
+        if (value == null) statement.bindNull(index); else statement.bindString(index, value);
     }
 
-    private static void writeIntent(SQLiteDatabase sql, Entry e, Long rule) {
-        if (!e.hiding()) {
-            sql.execSQL("UPDATE hidden_records SET state=2,restore_path=?,restore_sidecar_path=?,image_key=?,sidecar_key=? WHERE media_id=?",
-                    new Object[]{path(e.restore), path(e.restoreSidecar), e.imageKey, e.sidecarKey, e.id});
-            return;
-        }
-        sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,orig_sidecar_path,"
-                        + "hidden_path,hidden_sidecar_path,volume_key,rule_id,hidden_at,state,image_key,sidecar_key)"
-                        + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                new Object[]{e.id, e.originalUri, path(e.original), path(e.original.getParentFile()), e.original.getName(),
-                        path(e.originalSidecar), path(e.hidden), path(e.hiddenSidecar), e.volume,
-                        rule, System.currentTimeMillis(), e.state, e.imageKey, e.sidecarKey});
-    }
+    private static final String ENTRY_COLUMNS = "SELECT media_id,volume_key,orig_uri,orig_path,orig_sidecar_path,"
+            + "hidden_path,hidden_sidecar_path,image_key,sidecar_key,restore_path,restore_sidecar_path,state FROM hidden_records";
 
     static Entry load(SQLiteDatabase sql, long id) {
-        try (Cursor c = sql.rawQuery("SELECT media_id,volume_key,orig_uri,orig_path,orig_sidecar_path,hidden_path,"
-                + "hidden_sidecar_path,image_key,sidecar_key,restore_path,restore_sidecar_path,state"
-                + " FROM hidden_records WHERE media_id=?", args(id))) {
-            if (!c.moveToFirst()) return null;
-            return new Entry(c.getLong(0), c.getString(1), c.getString(2), file(c, 3), file(c, 4), file(c, 5),
-                    file(c, 6), c.getString(7), c.getString(8), file(c, 9), file(c, 10), c.getInt(11));
+        try (Cursor c = sql.rawQuery(ENTRY_COLUMNS + " WHERE media_id=?", args(id))) {
+            return c.moveToFirst() ? readEntry(c) : null;
         }
+    }
+
+    private static Map<Long, Entry> loadBatch(SQLiteDatabase sql, List<Long> batch) {
+        String[] ids = new String[batch.size()];
+        for (int i = 0; i < ids.length; i++) ids[i] = Long.toString(batch.get(i));
+        String marks = String.join(",", java.util.Collections.nCopies(batch.size(), "?"));
+        Map<Long, Entry> entries = new HashMap<>();
+        try (Cursor c = sql.rawQuery(ENTRY_COLUMNS + " WHERE media_id IN(" + marks + ")", ids)) {
+            while (c.moveToNext()) {
+                Entry entry = readEntry(c);
+                entries.put(entry.id, entry);
+            }
+        }
+        return entries;
+    }
+
+    private static Entry readEntry(Cursor c) {
+        return new Entry(c.getLong(0), c.getString(1), c.getString(2), file(c, 3), file(c, 4), file(c, 5),
+                file(c, 6), c.getString(7), c.getString(8), file(c, 9), file(c, 10), c.getInt(11));
     }
 
     private static File file(Cursor c, int i) { return c.isNull(i) ? null : new File(c.getString(i)); }
