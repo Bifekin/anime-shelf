@@ -71,9 +71,8 @@ public final class HiddenRepository {
                 throw new IOException("文件名无效");
             File root = HiddenEngine.verifyPaths(entry);
             File target = HiddenStorage.inside(root, new File(directory, name));
+            if (HiddenStorage.isHiddenPath(target)) throw new IOException("请选择图库文件夹");
             if (target.equals(entry.original())) return;
-            if (target.getPath().startsWith(new File(root, HiddenStorage.DIRECTORY).getPath() + File.separator))
-                throw new IOException("请选择图库文件夹");
             if (directory.isDirectory() && integration.targetOccupied(target)
                     || HiddenMediaIntegration.catalogOwnsTarget(sql, item.id, target))
                 throw new IOException("目标已有同名文件或 XMP");

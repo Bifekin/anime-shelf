@@ -46,6 +46,14 @@ public final class DestinationPickerActivity extends BaseGalleryActivity {
  private List<String> rememberedTrail(DestinationFolders folders,String token){
   if(token==null)return Collections.emptyList();
   try{folders.validate(folders.entry(folders.storage.fromToken(token)));return folders.ancestors(token);}
+  catch(StorageAccess.HiddenDestination blocked){
+   String key=destinationKey();
+   if(key!=null)runOnUiThread(()->{
+    SharedPreferences prefs=getSharedPreferences("display",0);
+    if(token.equals(prefs.getString(key,null)))prefs.edit().remove(key).apply();
+   });
+   return Collections.emptyList();
+  }
   catch(Exception unavailable){return Collections.emptyList();}
  }
  private void rememberDestination(String token){String key=destinationKey();if(key!=null)getSharedPreferences("display",0).edit().putString(key,token).apply();}
@@ -55,7 +63,43 @@ public final class DestinationPickerActivity extends BaseGalleryActivity {
  void jump(int index){current=index;selected=null;reload();}
  void saveView(){getSharedPreferences("display",0).edit().putBoolean("destinationNested",nested).putBoolean("destinationImagesOnly",imagesOnly).apply();}
  void toggleView(){if(catalog==null||busy)return;if(nested){try{DestinationFolders.Entry e=current();selected=e!=null&&catalog.containsFlat(e.token,temporary)?e.token:null;}catch(Exception ignored){}nested=false;}else{nested=true;if(selected!=null){try{trail.clear();trail.addAll(catalog.ancestors(selected));current=trail.size()-1;}catch(Exception error){Ui.toast(this,SidecarManager.message(error));}}else if(trail.isEmpty()&&!catalog.roots.isEmpty()){trail.add(catalog.roots.get(0).token);current=0;}}saveView();reload();}
- void reload(){if(catalog==null||isDestroyed())return;int token=++generation;String text=query.toLowerCase(Locale.ROOT);boolean tree=nested||creating,only=imagesOnly&&!creating;int at=current;ArrayList<String> chain=new ArrayList<>(trail),temp=new ArrayList<>(temporary);io.execute(()->{try{DestinationFolders.Entry open=at>=0&&at<chain.size()?catalog.entry(catalog.storage.fromToken(chain.get(at))):null;List<DestinationFolders.Entry> found=tree?(open==null?new ArrayList<>(catalog.roots):catalog.children(open,only,temp)):catalog.flat(temp);found.removeIf(e->!e.name.toLowerCase(Locale.ROOT).contains(text)&&!e.path.toLowerCase(Locale.ROOT).contains(text));runOnUiThread(()->{if(token!=generation||isDestroyed())return;rows.clear();rows.addAll(found);if(!tree&&selected!=null&&found.stream().noneMatch(e->e.token.equals(selected)))selected=null;if(tree)grid.setNumColumns(creating?1:Math.max(2,Math.min(6,getResources().getConfiguration().screenWidthDp/180)));else flatView=CategoryView.FOLDERS.configure(grid);adapter.notifyDataSetChanged();render();});}catch(Exception error){runOnUiThread(()->{if(token==generation&&!isDestroyed()){rows.clear();adapter.notifyDataSetChanged();render();note.setText("目录不可读取："+SidecarManager.message(error));}});}});}
+ void reload(){
+  if(catalog==null||isDestroyed())return;
+  int token=++generation,at=current;
+  String text=query.toLowerCase(Locale.ROOT);
+  boolean tree=nested||creating,only=imagesOnly&&!creating;
+  ArrayList<String> chain=new ArrayList<>(trail),temp=new ArrayList<>(temporary);
+  io.execute(()->{
+   try{
+    DestinationFolders.Entry open=tree&&at>=0&&at<chain.size()
+            ?catalog.entry(catalog.storage.fromToken(chain.get(at))):null;
+    List<DestinationFolders.Entry> found=tree
+            ?(open==null?new ArrayList<>(catalog.roots):catalog.children(open,only,temp)):catalog.flat(temp);
+    found.removeIf(e->!e.name.toLowerCase(Locale.ROOT).contains(text)&&!e.path.toLowerCase(Locale.ROOT).contains(text));
+    runOnUiThread(()->{
+     if(token!=generation||isDestroyed())return;
+     rows.clear();rows.addAll(found);
+     if(!tree&&selected!=null&&found.stream().noneMatch(e->e.token.equals(selected)))selected=null;
+     if(tree)grid.setNumColumns(creating?1:Math.max(2,Math.min(6,getResources().getConfiguration().screenWidthDp/180)));
+     else flatView=CategoryView.FOLDERS.configure(grid);
+     adapter.notifyDataSetChanged();render();
+    });
+   }catch(StorageAccess.HiddenDestination blocked){
+    runOnUiThread(()->{
+     if(token!=generation||isDestroyed()||at<0||at>=trail.size())return;
+     trail.subList(at,trail.size()).clear();
+     current=at-1;selected=null;
+     reload();
+    });
+   }catch(Exception error){
+    runOnUiThread(()->{
+     if(token!=generation||isDestroyed())return;
+     rows.clear();adapter.notifyDataSetChanged();render();
+     note.setText("目录不可读取："+SidecarManager.message(error));
+    });
+   }
+  });
+ }
  void render(){String action=getIntent().getStringExtra("action");title.setText("migration".equals(action)?"选择迁移目录":creating?"选择父文件夹":"move".equals(action)?"移动到":"复制到");add.setVisibility(creating||"migration".equals(action)?View.GONE:View.VISIBLE);view.setVisibility(creating||"migration".equals(action)?View.GONE:View.VISIBLE);view.setImageDrawable(new ToolbarIcons.Icon(nested?"grid":"folder",Color.WHITE));view.setContentDescription(nested?"切换为平铺文件夹":"切换为嵌套文件夹");scope.setText(nested&&!creating?(imagesOnly?"只显示有图像的文件夹":"显示所有文件夹"):(creating?"进入目标父目录后，点击右上角确认":"文件夹 · "+rows.size()));crumbs.removeAllViews();note.setText(selected==null&&!nested?"请选择一个文件夹":"确认后将图片和已有 XMP 一起处理");try{DestinationFolders.Entry active=current();if(nested||creating){TextView roots=crumb("存储",current==-1,()->jump(-1));crumbs.addView(roots);for(int n=0;n<trail.size();n++){final int index=n;DestinationFolders.Entry e=catalog.entry(catalog.storage.fromToken(trail.get(n)));crumbs.addView(crumb(" › "+e.name,n==current,()->jump(index)));}if(active!=null)note.setText("当前目录："+active.path);}else if(selected!=null)note.setText("目标："+catalog.entry(catalog.storage.fromToken(selected)).path);}catch(Exception ignored){}}
  TextView crumb(String text,boolean active,Runnable click){TextView v=new TextView(this);v.setText(text);v.setTextSize(14);v.setTextColor(active?Color.WHITE:0xffa2acd3);v.setPadding(Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12));v.setContentDescription((active?"当前目录：":"跳转到：")+text);v.setOnClickListener(w->click.run());return v;}
  void confirm(){if(catalog==null){Ui.toast(this,"正在读取文件夹，请稍候");return;}if(busy)return;try{DestinationFolders.Entry e=creating||nested?current():selected==null?null:catalog.entry(catalog.storage.fromToken(selected));if(e==null){Ui.toast(this,"请选择一个文件夹");return;}if(creating){nameFolder(e);return;}busy=true;io.execute(()->{try{catalog.validate(e);runOnUiThread(()->{if(!isDestroyed()&&!isFinishing()){rememberDestination(e.token);setResult(RESULT_OK,new Intent().putExtra("directory",e.token));finish();}});}catch(Exception error){runOnUiThread(()->{busy=false;if(!isDestroyed())Ui.toast(this,SidecarManager.message(error));});}});}catch(Exception e){Ui.toast(this,SidecarManager.message(e));}}
