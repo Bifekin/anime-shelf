@@ -18,9 +18,10 @@ final class DuplicateFiles {
     static final String VISIBLE="deleted=0 AND excluded=0 AND offline=0";
     static final String FROM="media m JOIN duplicate_checks d ON d.media_id=m.id "
             +"AND d.uri=m.uri AND d.indexed_size=COALESCE(m.size,0) AND d.modified=COALESCE(m.date_modified,0)";
-    static final String MATCH="EXISTS (SELECT 1 FROM duplicate_checks other JOIN media peer ON peer.id=other.media_id "
+    static String match(){return "EXISTS (SELECT 1 FROM duplicate_checks other JOIN media peer ON peer.id=other.media_id "
             +"WHERE other.hash=d.hash AND other.media_id<>d.media_id AND peer.deleted=0 AND peer.excluded=0 "
-            +"AND peer.offline=0 AND other.uri=peer.uri AND other.indexed_size=COALESCE(peer.size,0) AND other.modified=COALESCE(peer.date_modified,0))";
+            +"AND peer.offline=0"+com.animeshelf.app.hidden.HiddenSql.visibilityClause("peer","all")
+            +com.animeshelf.app.hidden.HiddenSql.notPending("peer")+" AND other.uri=peer.uri AND other.indexed_size=COALESCE(peer.size,0) AND other.modified=COALESCE(peer.date_modified,0))";}
 
     private static final int HASH_BUFFER_BYTES=128*1024;
     private static final int MAX_HASH_THREADS=4;

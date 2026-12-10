@@ -126,7 +126,7 @@ public final class MediaScanner {
                 if(images)found+=scanCollection(MediaStore.Images.Media.getContentUri(volume),false,internal,full?0:last,token,cb,full?null:affected);
                 if(videos)found+=scanCollection(MediaStore.Video.Media.getContentUri(volume),true,internal,full?0:last,token,cb,full?null:affected);
                 if(!images||!videos)db.getWritableDatabase().execSQL(
-                        "UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND offline=0 AND uri LIKE 'content://media/%'",
+                        "UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND hidden=0 AND offline=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND uri LIKE 'content://media/%'",
                         new Object[]{internal,images?1:0});
                 checkpoints.put(volume,state);
             }
@@ -164,7 +164,7 @@ public final class MediaScanner {
         long after=0;String lastVolume="",lastFolder="";int processed=0;
         while(true){
             check();
-            List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume},false);
+            List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0 AND volume=? AND folder_key=? AND id>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0 AND volume=? AND folder_key>? UNION ALL SELECT * FROM media WHERE deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0 AND volume>? ORDER BY volume,folder_key,id LIMIT 128",new String[]{lastVolume,lastFolder,""+after,lastVolume,lastFolder,lastVolume},false);
             if(rows.isEmpty())break;
             sidecar.importScanBatch(rows,verifyAllMetadata,PREFLIGHT_POOL,()->cancelled||Thread.currentThread().isInterrupted(),tagIdCache,metadata);
             processMetadataBatch(rows,readGps);
@@ -189,7 +189,7 @@ public final class MediaScanner {
             long after=0;
             while(true){
                 check();
-                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND "
+                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0 AND "
                         +folder.where()+" AND id>? ORDER BY id LIMIT 128",folder.args(after),false);
                 if(rows.isEmpty())break;
                 sidecar.importScanBatch(rows,verifyFolder,PREFLIGHT_POOL,()->cancelled||Thread.currentThread().isInterrupted(),tagIdCache,metadata);
@@ -207,11 +207,11 @@ public final class MediaScanner {
     public void scanGps(Callback cb){
         try{
             if(!GpsPresence.allowed(context))throw new IOException("尚未允许读取原始位置元数据；GPS 状态保持未知");
-            int total;try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0",null)){c.moveToFirst();total=c.getInt(0);}
+            int total;try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM media WHERE gps_present IS NULL AND deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0",null)){c.moveToFirst();total=c.getInt(0);}
             long after=0;int processed=0,resolved=0;
             while(true){
                 check();
-                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND gps_present IS NULL AND deleted=0 AND excluded=0 AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after},false);
+                List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND gps_present IS NULL AND deleted=0 AND excluded=0 AND hidden=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND offline=0 ORDER BY id LIMIT 128",new String[]{""+after},false);
                 if(rows.isEmpty())break;
                 Boolean[] values=readGpsBatch(rows);
                 check();
@@ -322,7 +322,7 @@ public final class MediaScanner {
         List<Long> toOffline=new ArrayList<>();
         List<Long> toOnline=new ArrayList<>();
         try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,offline,relative_path FROM media WHERE volume=? AND is_video=? "
-                +"AND deleted=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",prefix+"%"})){
+                +"AND deleted=0 AND hidden=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",prefix+"%"})){
             while(previous.moveToNext()){
                 check();
                 long id=previous.getLong(0);
@@ -398,7 +398,7 @@ public final class MediaScanner {
             Object[] args=new Object[chunk.size()+1];
             args[0]=offline;
             for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
-            sql.execSQL("UPDATE media SET offline=? WHERE id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
+            sql.execSQL("UPDATE media SET offline=? WHERE hidden=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
         }
     }
     boolean readableNow(Models.MediaItem m)throws Exception{
@@ -474,7 +474,7 @@ public final class MediaScanner {
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
-                if(!transfers.hides(m.path))candidates.add(m);
+                if(!m.path.contains("/.AnimeShelfHidden/")&&!transfers.hides(m.path))candidates.add(m);
                 else if(skippedOut!=null)skippedOut[0]++;
             }
             if(candidates.isEmpty())return 0;
@@ -570,7 +570,7 @@ public final class MediaScanner {
         String volume=folder.volume,rel=folder.path.isEmpty()?"":folder.path+"/";
         Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,id);
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
-        List<Models.MediaItem> baseline=db.rawMedia("SELECT * FROM media WHERE document_parent=? AND deleted=0",new String[]{parent.toString()},false);
+        List<Models.MediaItem> baseline=db.rawMedia("SELECT * FROM media WHERE document_parent=? AND deleted=0 AND hidden=0",new String[]{parent.toString()},false);
         Set<String> seen=new HashSet<>();
         List<Models.MediaItem> batch=new ArrayList<>(128);
         boolean excludeDotFiles=folderRules().excludeDotFiles;
@@ -613,7 +613,7 @@ public final class MediaScanner {
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
-                if(!transfers.hides(m.path))candidates.add(m);
+                if(!m.path.contains("/.AnimeShelfHidden/")&&!transfers.hides(m.path))candidates.add(m);
             }
             if(candidates.isEmpty())return 0;
 
@@ -655,7 +655,7 @@ public final class MediaScanner {
             try{
                 for(Models.MediaItem m:toWrite){
                     check();
-                    try(Cursor existing=sql.rawQuery("SELECT id,uri FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",
+                    try(Cursor existing=sql.rawQuery("SELECT id,uri FROM media WHERE hidden=0 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",
                             new String[]{volume,folderKey,m.name,""+m.size,""+m.dateModified})){
                         if(existing.moveToFirst()){
                             long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
@@ -684,7 +684,7 @@ public final class MediaScanner {
                 // A concurrent move, partial query or revoked grant is not proof
                 // of deletion. Only reconcile rows from the completed directory.
                 if(current.path!=null&&new File(current.path).isFile())continue;
-                sql.execSQL("UPDATE media SET offline=1 WHERE id=? AND deleted=0 AND uri=?",new Object[]{current.id,current.uri});
+                sql.execSQL("UPDATE media SET offline=1 WHERE id=? AND deleted=0 AND hidden=0 AND uri=?",new Object[]{current.id,current.uri});
             }sql.setTransactionSuccessful();}finally{sql.endTransaction();}
         }
     }

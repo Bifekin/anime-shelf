@@ -9,6 +9,7 @@ import java.io.*;
 /** Grants read access to local media indexed in the current library. */
 public final class ShareProvider extends ContentProvider {
     public static Uri shareUri(Context context,Models.MediaItem media){
+        if(media.hidden)throw new IllegalArgumentException("隐藏图片无法分享");
         Uri uri=Uri.parse(media.uri);
         if(!"file".equals(uri.getScheme()))return uri;
         return new Uri.Builder().scheme("content").authority(BuildConfig.APPLICATION_ID+".share")
@@ -25,7 +26,8 @@ public final class ShareProvider extends ContentProvider {
                     long id=Long.parseLong(segments.get(2));
                     AppDatabase db=AppDatabase.get(getContext());
                     Models.MediaItem item=id>0?db.getMedia(id):null;
-                    if(item!=null&&item.path!=null&&db.mediaState(id)==0){
+                    if(item!=null&&!item.hidden&&item.path!=null&&db.mediaState(id)==0
+                            &&!com.animeshelf.app.hidden.HiddenStore.protects(db.getReadableDatabase(),id)){
                         Uri source=Uri.parse(item.uri);
                         File file=new File(item.path);
                         if("file".equals(source.getScheme())&&source.getPath()!=null&&file.isFile()

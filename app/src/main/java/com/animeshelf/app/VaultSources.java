@@ -231,7 +231,8 @@ final class VaultSources {
         Map<String,List<Models.MediaItem>> folders = new LinkedHashMap<>();
         for (long id : ids) {
             Models.MediaItem item = db.getMedia(id);
-            if (item == null || item.video || item.offline || db.mediaState(id) != 0)
+            if (item == null || item.hidden || item.video || item.offline || db.mediaState(id) != 0
+                    ||com.animeshelf.app.hidden.HiddenStore.protects(db.getReadableDatabase(),id))
                 throw new IOException("只能导入当前可读取的普通图库图片");
             folders.computeIfAbsent(item.volume + "|" + item.relativePath, ignored -> new ArrayList<>()).add(item);
         }

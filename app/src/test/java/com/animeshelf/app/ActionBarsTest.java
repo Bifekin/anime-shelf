@@ -47,7 +47,7 @@ public class ActionBarsTest {
     @Test public void restoredInfoAndDeleteOpenTheirOwnDialogsAndSavingLivesInMore()throws Exception{
         try(var host=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{f.first})).setup()){
             settle();ViewerActivity viewer=host.get();viewer.findViewById(R.id.btnInfo).performClick();settle();AlertDialog info=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(ActivitySmokeTest.text(info.getWindow().getDecorView(),"基本"));info.getButton(-1).performClick();
+            assertNotNull(ActivitySmokeTest.text(info.getWindow().getDecorView(),viewer.getString(R.string.details_tab_basic)));info.getButton(-1).performClick();
             viewer.findViewById(R.id.btnDelete).performClick();settle();AlertDialog deletion=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("移入回收站",Shadows.shadowOf(deletion).getTitle());deletion.getButton(-2).performClick();assertEquals(0,f.db.mediaState(f.first));
             viewer.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertTrue(menu.getMenu().performIdentifierAction(5,0));settle();AlertDialog save=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals("保存元数据",Shadows.shadowOf(save).getTitle());save.getButton(-2).performClick();
         }

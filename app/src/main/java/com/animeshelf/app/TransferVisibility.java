@@ -43,6 +43,13 @@ final class TransferVisibility {
                 }
             }
         }
+        try (Cursor rows = db.getReadableDatabase().rawQuery(
+                "SELECT media_id,orig_path,hidden_path,restore_path FROM hidden_records WHERE state<>1", null)) {
+            while (rows.moveToNext()) {
+                pendingMedia.add(rows.getLong(0));
+                for (int i = 1; i <= 3; i++) if (!rows.isNull(i)) paths.add(rows.getString(i));
+            }
+        }
         journalRevision = FileOperations.journalGeneration;
         libraryRevision = SidecarManager.locationGeneration;
     }

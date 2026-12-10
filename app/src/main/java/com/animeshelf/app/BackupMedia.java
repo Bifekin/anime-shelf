@@ -116,7 +116,12 @@ final class BackupMedia {
             ExecutorService pool=newHashPool();
             ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[HASH_BUFFER_BYTES]);
             try (SQLiteStatement bindStmt=compileBind(db)) {
-                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,date_modified,path,hash FROM media");
+                boolean hasHidden=hasHiddenColumn(db);
+                if(hasHidden){
+                    db.execSQL("UPDATE media SET scan_token="+VERIFIED_TOKEN+" WHERE hidden=1");
+                }
+                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,date_modified,path,hash FROM media"
+                        +(hasHidden?" WHERE hidden=0":""));
                 db.execSQL("CREATE INDEX old_location_proof ON old_locations(name,size,hash)");
                 db.execSQL("CREATE INDEX old_location_slot ON old_locations(volume,folder_key,name,size,hash)");
                 db.execSQL("CREATE INDEX IF NOT EXISTS restore_media_slot ON media(volume,folder_key,name,scan_token)");
@@ -147,6 +152,13 @@ final class BackupMedia {
                 buffers.remove();
                 db.endTransaction();
             }
+        }
+    }
+
+    private static boolean hasHiddenColumn(SQLiteDatabase db) {
+        try (Cursor columns=db.rawQuery("PRAGMA table_info(media)",null)) {
+            while(columns.moveToNext())if("hidden".equals(columns.getString(1)))return true;
+            return false;
         }
     }
 

@@ -160,7 +160,7 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
         long latestId=0L;
         try(android.database.Cursor c=sql.rawQuery(
                 "SELECT COUNT(*),COALESCE(MAX(m.id),0) FROM "+engine.table+" w"
-                        +" INNER JOIN media m ON "+rev+" WHERE "+AutoTagStore.LIVE,null)){
+                        +" INNER JOIN media m ON "+rev+" WHERE "+AutoTagStore.visible(),null)){
             if(c.moveToFirst()){
                 count=c.getInt(0);
                 latestId=c.getLong(1);
@@ -198,7 +198,7 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
         if(coverUri==null){
             try(android.database.Cursor c=sql.rawQuery(
                     "SELECT m.id,m.uri FROM "+engine.table+" w INNER JOIN media m ON "+rev
-                            +" WHERE "+AutoTagStore.LIVE+" ORDER BY m.id DESC LIMIT 1",null)){
+                            +" WHERE "+AutoTagStore.visible()+" ORDER BY m.id DESC LIMIT 1",null)){
                 if(c.moveToFirst()){
                     coverId=c.getLong(0);
                     coverUri=c.getString(1);

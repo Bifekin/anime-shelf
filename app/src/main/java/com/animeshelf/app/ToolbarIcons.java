@@ -80,6 +80,11 @@ public final class ToolbarIcons {
             else if("star".equals(type)){Path path=new Path();for(int i=0;i<10;i++){double angle=Math.PI*i/5-Math.PI/2;float radius=i%2==0?10:4.4f;float x=12+(float)Math.cos(angle)*radius,y=12+(float)Math.sin(angle)*radius;if(i==0)path.moveTo(x,y);else path.lineTo(x,y);}path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("heart".equals(type)){Path path=new Path();path.moveTo(12,21);path.cubicTo(8,17,2,13,2,7);path.cubicTo(2,1,9,1,12,6);path.cubicTo(15,1,22,1,22,7);path.cubicTo(22,13,16,17,12,21);p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("video".equals(type)){canvas.drawRoundRect(2,6,16,19,1,1,p);Path path=new Path();path.moveTo(16,10);path.lineTo(22,6);path.lineTo(22,19);path.lineTo(16,15);path.close();canvas.drawPath(path,p);}
+            else if("hidden".equals(type)){
+                android.graphics.Path eye=new android.graphics.Path();eye.moveTo(2,12);eye.quadTo(6,5,12,5);
+                eye.quadTo(18,5,22,12);eye.quadTo(18,19,12,19);eye.quadTo(6,19,2,12);
+                canvas.drawPath(eye,p);canvas.drawCircle(12,12,3,p);canvas.drawLine(3,3,21,21,p);
+            }
             else if("offline".equals(type)){canvas.drawCircle(12,12,9,p);canvas.drawLine(8,8,16,16,p);canvas.drawLine(16,8,8,16,p);}
             else if("sync".equals(type)){canvas.drawArc(4,4,20,20,30,270,false,p);canvas.drawLine(20,5,20,11,p);canvas.drawLine(20,11,14,11,p);}
             else if("lock".equals(type)){canvas.drawRoundRect(5,10,19,21,2,2,p);canvas.drawArc(8,3,16,13,180,180,false,p);canvas.drawLine(8,8,8,10,p);canvas.drawLine(16,8,16,10,p);canvas.drawLine(12,14,12,17,p);}

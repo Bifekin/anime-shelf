@@ -1,3 +1,4 @@
 <resources>
     <item name="navigationImageSearch" type="id" />
+    <item name="navigationHidden" type="id" />
 </resources>

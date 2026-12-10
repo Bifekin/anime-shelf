@@ -24,6 +24,16 @@ final class SelectionActions {
             }
         }
         boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
+        boolean canHide=false,canRestore=false;
+        AppDatabase library=AppDatabase.get(a);
+        for(int start=0;start<ids.size()&&!(canHide&&canRestore);start+=400){
+            String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
+            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT DISTINCT hidden FROM media WHERE deleted=0 AND offline=0 AND is_video=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                while(rows.moveToNext()){if(rows.getInt(0)==0)canHide=true;else canRestore=true;}
+            }
+        }
+        if(canHide)menu.add(4,12,31,"隐藏所选图片");
+        if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
         boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;
         if (BuildConfig.IMAGE_SEARCH) {
@@ -48,7 +58,8 @@ final class SelectionActions {
             menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);
         }
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();AppDatabase db=AppDatabase.get(a);
-            if(n==10)VaultActivity.fromGallery(a,ids);
+            if(n==12||n==13)com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,n==12,done);
+            else if(n==10)VaultActivity.fromGallery(a,ids);
             else if(n==9){a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));}
             else if(n<2)FileActionUi.perform(a,ids,n==0?"copy":"move");
             else if(n==2)CustomOrder.show(a,q,ids,done);else if(n==3)AsyncBatch.album(a,ids,done);else if(n==4||n==5)metadata(a,ids,n==5,done);

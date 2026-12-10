@@ -26,6 +26,7 @@ public final class Models {
         public String documentParent = "";
         public long duration,dateTaken;
         public boolean offline;
+        public boolean hidden;
         public long size;
         public long dateAdded;
         public long dateModified;

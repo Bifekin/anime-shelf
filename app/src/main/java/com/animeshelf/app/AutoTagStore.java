@@ -10,6 +10,8 @@ public final class AutoTagStore {
     static final String MODEL="clip-vit-b32-q8-583fd111-prep1";
     static final int DIMS=512, PAGE=48;
     public static final String LIVE="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+    static String visible() { return LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+            +com.animeshelf.app.hidden.HiddenSql.notPending("m"); }
     private static final String REV="m.uri=e.uri AND COALESCE(m.size,0)=e.bytes AND COALESCE(m.date_modified,0)=e.modified"
             +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height";
     private static final String JOIN=" LEFT JOIN autotag_embedding e ON e.media_id=m.id AND e.model='"+MODEL+"' AND "+REV;
@@ -61,7 +63,7 @@ public final class AutoTagStore {
                 " ORDER BY m.id LIMIT "+PAGE,args(s,after,ceiling,token));
     }
     List<Models.MediaItem> missingExamples(long tag,List<Long> examples){
-        String base="SELECT m.* FROM media m"+JOIN+" WHERE "+LIVE+" AND e.vector IS NULL";
+        String base="SELECT m.* FROM media m"+JOIN+" WHERE "+visible()+" AND e.vector IS NULL";
         if(examples.isEmpty())return library.rawMedia(base+
                 " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1)"+
                 " ORDER BY ((m.id*73856093)&2147483647) LIMIT 32",new String[]{""+tag});
@@ -105,13 +107,13 @@ public final class AutoTagStore {
         int page=withThumbnailStates?BulkMetadataEdit.PAGE:AssistStore.READ_PAGE;
         for(int i=0;i<ids.size();i+=page){
             List<Long> part=ids.subList(i,Math.min(i+page,ids.size()));
-            result.addAll(library.rawMedia("SELECT m.* FROM media m WHERE "+LIVE+" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",
+            result.addAll(library.rawMedia("SELECT m.* FROM media m WHERE "+visible()+" AND m.id IN("+BulkMetadataEdit.marks(part.size())+")",
                     part.stream().map(String::valueOf).toArray(String[]::new),withThumbnailStates));
         }
         return result;
     }
     List<Models.MediaItem> excluded(long tag,long after){
-        return library.rawMedia("SELECT m.* FROM media m JOIN autotag_excluded x ON x.media_id=m.id WHERE x.tag_id=? AND "+LIVE+
+        return library.rawMedia("SELECT m.* FROM media m JOIN autotag_excluded x ON x.media_id=m.id WHERE x.tag_id=? AND "+visible()+
                 " AND m.id>? ORDER BY m.id LIMIT 120",new String[]{""+tag,""+after});
     }
     boolean current(Models.MediaItem item){

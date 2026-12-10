@@ -71,7 +71,8 @@ public class EditorActivity extends BaseGalleryActivity {
             ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setMaxHeight(Ui.dp(this,360));image.setImageBitmap(bitmap);
             boolean[] saving={false};
             AlertDialog dialog=new AlertDialog.Builder(this).setTitle("输出 "+bitmap.getWidth()+" × "+bitmap.getHeight()).setView(image)
-                .setMessage("原图保持不变。此轻量编辑器输出最多 800 万像素；标签、评分和收藏复制到新 XMP。")
+                .setMessage((media.hidden?"新副本对外可见，原图保持隐藏。":"原图保持不变。")
+                        +"输出最多 800 万像素，标签、评分和收藏复制到新 XMP。")
                 .setPositiveButton("保存副本",(d,n)->{saving[0]=true;save(bitmap);}).setNegativeButton("返回修改",null).create();
             dialog.setOnDismissListener(d->{image.setImageDrawable(null);if(!saving[0])bitmap.recycle();});
             dialog.show();
@@ -101,11 +102,17 @@ public class EditorActivity extends BaseGalleryActivity {
             files.requireSourceSnapshot(current,proof);
 
             StorageAccess storage=new StorageAccess(context);
-            StorageAccess.Ref dir=storage.writableDirectory(current);
+            if(com.animeshelf.app.hidden.HiddenStore.protects(db.getReadableDatabase(),current.id))
+                throw new IOException("图片的隐藏操作尚未完成");
+            StorageAccess.Ref dir;
+            if(current.hidden){
+                File target=new com.animeshelf.app.hidden.HiddenRepository(db).originalDirectory(current);
+                if(!target.isDirectory()&&!target.mkdirs())throw new IOException("无法创建原文件夹");
+                dir=new StorageAccess.Ref(null,target);
+            }else dir=storage.writableDirectory(current);
             Map<String,StorageAccess.Ref> members=storage.list(dir);
             String stem=SidecarManager.baseName(current.name);
-            StorageAccess.Ref existing=SidecarManager.paired(storage,StorageAccess.named(members,stem+".xmp"),
-                    StorageAccess.named(members,current.name+".xmp"));
+            StorageAccess.Ref existing=new SidecarManager(context,db).findSidecar(current);
             byte[] previous=existing==null?null:storage.read(existing,16*1024*1024);
             List<String> tags=new ArrayList<>();
             for(Models.Tag tag:db.getTagsForMedia(current.id))tags.add(tag.name);

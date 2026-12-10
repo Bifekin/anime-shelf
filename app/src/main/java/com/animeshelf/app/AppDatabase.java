@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 26;
+    static final int DB_VERSION = 27;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -285,6 +285,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
         LibrarySchema.install(db);
         TagGroups.migrateLegacy(db);
+        com.animeshelf.app.hidden.HiddenStore.install(db);
     }
 
     @Override
@@ -346,6 +347,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 AssistRecommendationCache.upgradeMediaStampRev(db);
             }
         }
+        if(oldVersion<27)com.animeshelf.app.hidden.HiddenStore.install(db);
     }
 
     // ------------------------------------------------------------
@@ -359,7 +361,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     long upsertMedia(Models.MediaItem m, Integer excluded) {
         SQLiteDatabase db = getWritableDatabase();
         if(m.uri!=null&&m.uri.startsWith("content://media/")){
-            try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
+            try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND hidden=0 AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
                 if(known.moveToFirst()){String uri=known.getString(0),parent=known.getString(1);if(!known.moveToNext()){m.uri=uri;m.documentParent=parent;}}
             }
         }
@@ -367,7 +369,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         // matching offline identity, keeping annotations and album references.
         String restoredDigest=null;
         try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
-            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id,hash FROM media WHERE deleted=0 AND offline=1"
+            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id,hash FROM media WHERE deleted=0 AND hidden=0 AND offline=1"
                     +" AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=?"
                     +" AND (uri LIKE 'restored://media/%' AND length(hash)=64 OR hash IS NULL AND date_modified=?"
                     +" OR uri NOT LIKE 'restored://media/%' AND date_modified=?) LIMIT 2",
@@ -1166,6 +1168,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
         m.dateTaken=c.getLong(c.getColumnIndexOrThrow("date_taken"));
         m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
+        int hidden=c.getColumnIndex("hidden");
+        m.hidden=hidden>=0&&c.getInt(hidden)!=0;
         m.metadataRead=c.getInt(c.getColumnIndexOrThrow("metadata_done"))!=0;
         String p = c.getString(c.getColumnIndexOrThrow("path"));
         m.path = p == null ? "" : p;

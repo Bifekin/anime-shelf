@@ -111,7 +111,8 @@ public final class RenamePlan {
             String dirKey = directoryCacheKey(m);
             StorageAccess.Ref dir = dirCache.get(dirKey);
             if (dir == null) {
-                dir = storage.directory(m);
+                dir = m.hidden?storage.fromToken(new com.animeshelf.app.hidden.HiddenRepository(db)
+                        .originalDirectory(m).toURI().toASCIIString()):storage.directory(m);
                 dirCache.put(dirKey, dir);
             }
             row.directory = dir;

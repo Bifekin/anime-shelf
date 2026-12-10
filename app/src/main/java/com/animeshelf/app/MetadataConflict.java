@@ -117,8 +117,8 @@ final class MetadataConflict {
         try {
             StorageAccess.Ref dir = manager.access.directory(media);
             java.util.Map<String, StorageAccess.Ref> files = new SidecarManager.IndexedSidecars(manager.access.list(dir));
-            StorageAccess.Ref canonical = SidecarManager.named(files, SidecarManager.baseName(media.name) + ".xmp");
-            StorageAccess.Ref full = SidecarManager.named(files, media.name + ".xmp");
+            StorageAccess.Ref canonical = SidecarManager.named(files, SidecarManager.canonicalName(media));
+            StorageAccess.Ref full = SidecarManager.named(files, SidecarManager.legacyName(media));
             hasLegacy = full != null;
 
             if (canonical != null && full != null) {

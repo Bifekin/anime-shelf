@@ -80,6 +80,7 @@
     <string name="nav_dest_model_tasks">Model tasks</string>
     <string name="nav_dest_model_recommendations">AI tag suggestions</string>
     <string name="nav_dest_image_search">Visual search</string>
+    <string name="nav_dest_hidden">Hidden media</string>
     <string name="nav_desc_count">%1$s, %2$s</string>
     <string name="nav_desc_pending_tasks">%1$s, %2$s pending</string>
 

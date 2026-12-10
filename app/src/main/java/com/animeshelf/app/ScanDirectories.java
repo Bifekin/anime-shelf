@@ -61,7 +61,7 @@ final class ScanDirectories {
         int found=0;
         if(localAccess){
             try(Cursor rows=scanner.db.getReadableDatabase().rawQuery(
-                    "SELECT DISTINCT volume,relative_path FROM media WHERE deleted=0 AND offline=0",null)){
+                    "SELECT DISTINCT volume,relative_path FROM media WHERE deleted=0 AND hidden=0 AND offline=0",null)){
                 while(rows.moveToNext()){scanner.check();known.add(new ScanFolder(rows.getString(0),rows.getString(1)));}
             }
             Set<String> roots=new LinkedHashSet<>(volumes);
@@ -188,7 +188,7 @@ final class ScanDirectories {
         Map<String,SlimRow> previous=new HashMap<>();
         List<Long> toOffline=new ArrayList<>();
         try(Cursor c=scanner.db.getReadableDatabase().rawQuery(
-                "SELECT id,name,uri,path,offline,date_modified,size FROM media WHERE deleted=0 AND "+folder.where()
+                "SELECT id,name,uri,path,offline,date_modified,size FROM media WHERE deleted=0 AND hidden=0 AND "+folder.where()
                         +" ORDER BY offline DESC,id",folder.args())){
             while(c.moveToNext()){
                 scanner.check();
