@@ -291,10 +291,23 @@ public final class StorageAccess {
         return recoverOnly(null);
     }
     public synchronized int recoverFor(Ref directory,String name)throws Exception{if(name==null)return 0;return recoverOnly(hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
+    Set<String> snapshotPendingJournals() throws IOException {
+        String[] names = journalDir().list((directory, name) -> name.endsWith(".json"));
+        if (names == null) throw new IOException("无法核对未完成的元数据写入");
+        if (names.length == 0) return Set.of();
+        return new HashSet<>(Arrays.asList(names));
+    }
+
+    boolean hasPendingWrite(Ref directory, String name, Set<String> snapshot) throws Exception {
+        return name != null && !snapshot.isEmpty() && snapshot.contains(pendingJournalName(directory, name));
+    }
+
     boolean hasPendingWrite(Ref directory,String name)throws Exception{
-        if(name==null)return false;
-        String id=hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return new File(journalDir(),id+".json").exists();
+        return name != null && new File(journalDir(), pendingJournalName(directory, name)).exists();
+    }
+
+    private static String pendingJournalName(Ref directory, String name) throws Exception {
+        return hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8))+".json";
     }
     private int recoverOnly(String id){
         int unresolved=0;File[] files;

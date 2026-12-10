@@ -332,20 +332,8 @@ public final class ImageSearchIndex {
         if (!BuildConfig.IMAGE_SEARCH || source == null || target == null || source.video) return;
         if (move) {
             int updated;
-            try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
-                    "UPDATE image_search_features SET uri=?,bytes=?,modified=?"
-                    +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?")) {
-                stmt.bindString(1, target.uri);
-                stmt.bindLong(2, size);
-                stmt.bindLong(3, modified);
-                stmt.bindLong(4, source.id);
-                stmt.bindLong(5, VERSION);
-                stmt.bindString(6, source.uri);
-                stmt.bindLong(7, source.size);
-                stmt.bindLong(8, source.dateModified);
-                stmt.bindLong(9, source.width);
-                stmt.bindLong(10, source.height);
-                updated = stmt.executeUpdateDelete();
+            try (android.database.sqlite.SQLiteStatement stmt = prepareFeatureMove(sql)) {
+                updated = moveFeatures(stmt, source, target.uri, modified, size);
             }
             if (updated > 0) {
                 notifyVectorCacheRevAdvanced(databaseId(sql), revBefore, revisionNumber(sql));
@@ -360,6 +348,32 @@ public final class ImageSearchIndex {
                             source.uri, source.size, source.dateModified, source.width, source.height});
             notifyVectorCacheDirty();
         }
+    }
+
+    static android.database.sqlite.SQLiteStatement prepareFeatureMove(SQLiteDatabase sql) {
+        return sql.compileStatement("UPDATE image_search_features SET uri=?,bytes=?,modified=?"
+                +" WHERE media_id=? AND version=? AND uri=? AND bytes=? AND modified=? AND width=? AND height=?");
+    }
+
+    static int moveFeatures(android.database.sqlite.SQLiteStatement stmt, Models.MediaItem source,
+                            String uri, long modified, long size) {
+        stmt.bindString(1, uri);
+        stmt.bindLong(2, size);
+        stmt.bindLong(3, modified);
+        stmt.bindLong(4, source.id);
+        stmt.bindLong(5, VERSION);
+        stmt.bindString(6, source.uri);
+        stmt.bindLong(7, source.size);
+        stmt.bindLong(8, source.dateModified);
+        stmt.bindLong(9, source.width);
+        stmt.bindLong(10, source.height);
+        return stmt.executeUpdateDelete();
+    }
+
+    static Runnable featureMoveNotification(SQLiteDatabase sql, long before) {
+        String id = databaseId(sql);
+        long after = revisionNumber(sql);
+        return () -> notifyVectorCacheRevAdvanced(id, before, after);
     }
 
     /** Keeps image-search feature rows valid when EXIF/bounds repair populates previously-zero dimensions. */
