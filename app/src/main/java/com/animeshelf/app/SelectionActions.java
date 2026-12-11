@@ -87,7 +87,10 @@ final class SelectionActions {
                 if(sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
                 else if(!"hidden".equals(q.filter))menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
             }
-            if(viewedStack>0)menu.add(5,41,41,"查看版本组");
+            if(viewedStack>0){
+                menu.add(5,45,40,"设为主图");
+                menu.add(5,41,41,"查看版本组");
+            }
             if(stacks!=null){
                 menu.add(5,42,42,"逐组快选主图");
                 menu.add(5,43,43,"取消堆叠");
@@ -101,7 +104,7 @@ final class SelectionActions {
                 case 41:StackUi.openStackGrid(a,openStack,q);break;
                 case 42:if(stacks!=null)StackCoverQuickPicker.show(a,stacks.stacks,q);break;
                 case 43:if(stacks!=null)StackUi.dissolve(a,stacks.stacks,done);break;
-                case 45:StackUi.cover(a,q.id,ids.get(0),q,done);break;
+                case 45:StackUi.cover(a,stackGrid?q.id:openStack,ids.get(0),q,done);break;
                 case 46:StackUi.remove(a,ids,q,done);break;
                 case 2:CustomOrder.show(a,q,ids,done);break;
                 case 6:CategoryCovers.current(a,q,ids.get(0),done);break;

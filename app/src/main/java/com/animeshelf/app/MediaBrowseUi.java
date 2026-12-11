@@ -105,8 +105,9 @@ public final class MediaBrowseUi {
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
         if(pager!=null&&query.canFoldStacks()&&StackRepository.hasStacks(AppDatabase.get(a))){
-            items.add(1,90,5,"展开所有堆叠").setEnabled(query.foldStacks);
-            items.add(1,91,6,"收起所有堆叠").setEnabled(pager.hasExpandedStacks());
+            items.add(1,90,5,"原地展开所有堆叠").setEnabled(!pager.isInlineExpandAll());
+            items.add(1,93,6,"按原位置平铺堆叠").setEnabled(query.foldStacks);
+            items.add(1,91,7,"收起所有堆叠").setEnabled(pager.hasExpandedStacks());
         }
         if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
@@ -121,7 +122,8 @@ public final class MediaBrowseUi {
             else if(n==1){boolean visible=a.getSharedPreferences("display",0).getBoolean("showFilenames",false);a.getSharedPreferences("display",0).edit().putBoolean("showFilenames",!visible).apply();presentation.run();}
             else if(n==2)customOrder.run();
             else if(n==8)com.animeshelf.app.hidden.HiddenUi.toggle(a);
-            else if(n==90&&pager!=null)pager.expandAllStacks();
+            else if(n==90&&pager!=null)pager.expandAllInlineStacks();
+            else if(n==93&&pager!=null)pager.expandAllFlatStacks();
             else if(n==91&&pager!=null)pager.collapseAllStacks();
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));

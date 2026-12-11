@@ -43,7 +43,7 @@ public final class SimilarReview {
                 +" FROM (SELECT leader"+aggregate
                 +" FROM (SELECT p.leader,p.media_id,m.stack_id FROM similar_image_members p JOIN media m ON m.id=p.media_id"
                 +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+visible
-                +(pendingOnly?" ORDER BY p.leader,p.media_id":"")+") GROUP BY leader HAVING COUNT(*)>=2) signatures";
+                +(pendingOnly?" ORDER BY p.leader,p.media_id LIMIT -1":"")+") GROUP BY leader HAVING COUNT(*)>=2) signatures";
     }
 
     public List<Group> forLeaders(Collection<Long> leaders,LibraryQuery scope){

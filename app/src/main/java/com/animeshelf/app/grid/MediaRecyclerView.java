@@ -815,7 +815,8 @@ public final class MediaRecyclerView extends RecyclerView {
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            MediaRecyclerAdapter.HeaderHolder header = groupAction == null ? null : groupHeaderAt(event);
+            MediaRecyclerAdapter.HeaderHolder header = groupAction == null || recyclerAdapter.isGroupReviewActive()
+                    ? null : groupHeaderAt(event);
             groupTouch = header != null && header.groupKey != null;
             pressedGroup = groupTouch ? header.groupKey : null;
         }

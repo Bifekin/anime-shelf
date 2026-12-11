@@ -442,6 +442,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private Map<Long,Integer> reviewSelected=Map.of();
     private boolean reviewingSelection;
 
+    public boolean isGroupReviewActive(){return groupReview!=null;}
+
     public void setGroupReview(GroupReview review,boolean selecting,Map<Long,Integer> selected){
         boolean modeChanged=groupReview!=review||reviewingSelection!=selecting;
         if(!modeChanged&&reviewSelected.equals(selected))return;

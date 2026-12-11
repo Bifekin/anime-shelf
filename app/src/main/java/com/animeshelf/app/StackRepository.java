@@ -243,21 +243,38 @@ final class StackRepository {
 
     record VersionGroup(long id, long cover, List<Models.MediaItem> images) {}
 
+    private record ExpansionOrder(String from,String order) {}
+
     Map<Long,List<Models.MediaItem>> expandedGroups(Collection<Long> stackIds,LibraryQuery source) {
+        if(stackIds.isEmpty())return Map.of();
         SmartRule.Sql visible=scope(source);
-        Map<Long,List<Models.MediaItem>> result=new LinkedHashMap<>();
-        for(long id:stackIds){
+        Map<ExpansionOrder,List<Long>> byOrder=new LinkedHashMap<>();
+        for(long id:new LinkedHashSet<>(stackIds)){
             LibraryQuery stack=new LibraryQuery();
             stack.mode="stack";
             stack.id=id;
             DisplayOptions.applyMedia(db.context(),stack);
-            List<String> args=new ArrayList<>(visible.args);
-            args.add(Long.toString(id));
-            List<Models.MediaItem> members=db.rawMedia("SELECT m.* FROM "+stack.from()+" WHERE ("+visible.where+")"
-                    +" AND m.stack_id=? AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
-                    +" ORDER BY "+stack.order(),args.toArray(new String[0]),true);
-            if(members.size()>=2)result.put(id,members);
+            ExpansionOrder order=new ExpansionOrder(stack.from(),stack.order());
+            byOrder.computeIfAbsent(order,key->new ArrayList<>()).add(id);
         }
+        Map<Long,List<Models.MediaItem>> result=new LinkedHashMap<>();
+        int batch=Math.min(PAGE,Math.max(1,999-visible.args.size()));
+        for(var section:byOrder.entrySet()){
+            ExpansionOrder order=section.getKey();
+            List<Long> ids=section.getValue();
+            for(int start=0;start<ids.size();start+=batch){
+                List<Long> page=ids.subList(start,Math.min(ids.size(),start+batch));
+                List<String> args=new ArrayList<>(visible.args);
+                args.addAll(List.of(args(page)));
+                List<Models.MediaItem> rows=db.rawMedia("SELECT m.* FROM "+order.from()+" WHERE ("+visible.where+")"
+                        +" AND m.stack_id IN ("+marks(page.size())+")"
+                        +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
+                        +" ORDER BY m.stack_id,"+order.order(),args.toArray(new String[0]),true);
+                for(Models.MediaItem member:rows)
+                    result.computeIfAbsent(member.stackId,id->new ArrayList<>()).add(member);
+            }
+        }
+        result.values().removeIf(group->group.size()<2);
         return result;
     }
 
