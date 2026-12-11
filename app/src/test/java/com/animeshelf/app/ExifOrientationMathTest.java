@@ -11,6 +11,15 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class ExifOrientationMathTest {
+    @Test public void previewRotatesAcrossZeroAlongTheShortArc() {
+        assertEquals(90f, RotateSheet.shortestDelta(270, 0, ImageOrientation.RIGHT), 0f);
+        assertEquals(-90f, RotateSheet.shortestDelta(0, 270, ImageOrientation.LEFT), 0f);
+        assertEquals(-90f, RotateSheet.shortestDelta(-90, 180, ImageOrientation.LEFT), 0f);
+        assertEquals(180f, RotateSheet.shortestDelta(270, 90, ImageOrientation.HALF), 0f);
+        assertEquals(90f, RotateSheet.shortestDelta(270, 0, null), 0f);
+        assertEquals(0f, RotateSheet.shortestDelta(-360, 0, null), 0f);
+    }
+
     @Test public void everyExifStateComposesWithEveryEditorTransform() {
         ImageOrientation[] edits = {ImageOrientation.LEFT, ImageOrientation.RIGHT, ImageOrientation.HALF,
                 ImageOrientation.HORIZONTAL, ImageOrientation.VERTICAL};

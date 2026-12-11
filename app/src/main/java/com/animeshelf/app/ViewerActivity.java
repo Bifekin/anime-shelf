@@ -18,6 +18,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ViewerActivity extends BaseGalleryActivity {
+    private ViewerStackStrip stackStrip;
+    private long stackVersion;
     static final String REVIEW_SELECTION="viewerReviewSelection", REVIEW_LABEL="viewerReviewLabel";
 
     private AppDatabase db;
@@ -85,6 +87,14 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         setContentView(R.layout.activity_viewer);
         ids = getIntent().getLongArrayExtra("ids");
+        LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
+        if (stackScope.foldStacks && stackScope.canFoldStacks() && reviewSelection == null) {
+            stackStrip = new ViewerStackStrip(this,findViewById(R.id.viewerBottom),stackScope,id -> {
+                if(media==null||media.id==id)return;
+                stackVersion=id;
+                load();
+            });
+        }
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
         pager=findViewById(R.id.photoPager);image=pager.image;previews=new ViewerPreviews(this,this::updatePreviews);pager.setOnPageSelected(delta->{index+=delta;load();});
         pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
@@ -130,7 +140,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(R.id.btnMoreViewer).setOnClickListener(v->more());
         title.setOnLongClickListener(v->{more();return true;});
         if(savedInstanceState!=null&&savedInstanceState.getBoolean("emptyViewer")){ids=new long[0];advanceAfterDelete();}
-        else if(getIntent().hasExtra("query")||getIntent().hasExtra("selection")){
+        else if(ids==null&&(getIntent().hasExtra("query")||getIntent().hasExtra("selection"))){
             counter.setText("正在加载…");
             io.execute(()->{
                 try{long[] selected;
@@ -267,7 +277,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void rememberChrome(){
         getSharedPreferences("viewer",0).edit().putBoolean("controlsVisible",controlsVisible).putBoolean("informationVisible",informationVisible).apply();
     }
-    void showControls(boolean visible){controlsVisible=visible;if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
+    void showControls(boolean visible){controlsVisible=visible;if(stackStrip!=null)stackStrip.controls(visible);if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
     private java.util.List<Models.MediaItem> buildPreviewWindow(Models.MediaItem current,Models.MediaItem prev1,Models.MediaItem next1,Models.MediaItem prev2,Models.MediaItem next2){
         if(lastDirection<0)return java.util.Arrays.asList(current,prev1,next1,prev2,next2);
@@ -276,9 +286,16 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void load(){
         Models.MediaItem previous=media;
-        if(lastIndex>=0&&index!=lastIndex)lastDirection=index>lastIndex?1:-1;
+        if(lastIndex!=index){
+            if(lastIndex>=0)lastDirection=index>lastIndex?1:-1;
+            stackVersion=0;
+        }
         lastIndex=index;
-        media=viewerItem(ids[index]);
+        Models.MediaItem representative=viewerItem(ids[index]);
+        Models.MediaItem alternate=stackVersion==0?null:viewerItem(stackVersion);
+        media=alternate!=null&&representative!=null&&alternate.stackId>0&&alternate.stackId==representative.stackId
+                ?alternate:representative;
+        if(stackStrip!=null)stackStrip.load(media);
         actionsEnabled(media!=null);
         if (media == null) {
             finish();
@@ -603,7 +620,13 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void refreshFiles(boolean forcePrune){
         long[] snapshot=ids;
         if(snapshot==null||snapshot.length==0)return;
-        long requestedId=snapshot[index];
+        long requestedId=stackVersion>0?stackVersion:snapshot[index];
+        if(stackStrip!=null){
+            stackVersion=0;
+            long displayed=media==null?0:media.id;
+            refreshStackFiles(snapshot,displayed);
+            return;
+        }
         int token=++filesGeneration;
         if(fileRefresh!=null)fileRefresh.cancel(true);
         filesWorker.getQueue().clear();
@@ -629,6 +652,42 @@ public class ViewerActivity extends BaseGalleryActivity {
                     if(currentFileRefresh(token,snapshot))Ui.toast(this,SidecarManager.message(error));
                 });
             }
+        });
+    }
+
+    private void refreshStackFiles(long[] snapshot,long displayed){
+        int token=++filesGeneration;
+        if(fileRefresh!=null)fileRefresh.cancel(true);
+        filesWorker.getQueue().clear();
+        LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        int previous=index;
+        fileRefresh=filesWorker.submit(()->{
+            Models.MediaItem item=viewerItem(displayed);
+            List<Long> visible=getIntent().getBooleanExtra("standaloneStackVersion",false)
+                    ?new StackRepository(db).selected(List.of(displayed),source).stream().map(m->m.id).collect(java.util.stream.Collectors.toList())
+                    :source.ids(db);
+            int found=visible.indexOf(displayed);
+            long alternative=0;
+            if(found<0&&item!=null&&item.stackId>0){
+                List<StackRepository.VersionGroup> groups=new StackRepository(db).groups(List.of(item.stackId),source);
+                if(!groups.isEmpty()){
+                    StackRepository.VersionGroup group=groups.get(0);
+                    found=visible.indexOf(group.cover());
+                    if(found<0)for(Models.MediaItem member:group.images())if((found=visible.indexOf(member.id))>=0)break;
+                    if(found>=0&&group.images().stream().anyMatch(m->m.id==displayed))alternative=displayed;
+                }
+            }
+            int next=found>=0?found:Math.min(previous,visible.size()-1);
+            long choice=alternative;
+            runOnUiThread(()->{
+                if(!currentFileRefresh(token,snapshot))return;
+                ids=visible.stream().mapToLong(Long::longValue).toArray();
+                if(ids.length==0){showEmptyViewer();return;}
+                index=next;
+                lastIndex=next;
+                stackVersion=choice;
+                load();
+            });
         });
     }
 
@@ -671,6 +730,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void showEmptyViewer(){
         ++loadGeneration;clearPendingFull();if(imageTask!=null){imageTask.cancel(true);io.getQueue().clear();io.purge();}videoPlayer.hide();releaseImage();pager.neighbors(false,false,null,null);previews.retain(java.util.Collections.emptyList());media=null;before=null;after=null;lastIndex=-1;displayedVersion="";fullLoaded=false;previewUpgraded=false;slideshow=false;slideHandler.removeCallbacksAndMessages(null);actionsEnabled(false);
+        if(stackStrip!=null)stackStrip.load(null);
         if(reviewCheck!=null)reviewCheck.setVisibility(View.GONE);
         title.setText("");counter.setText("0 / 0");SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);progress.setVisibility(View.GONE);
     }

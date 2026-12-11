@@ -1,0 +1,382 @@
+package com.animeshelf.app;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+
+import com.animeshelf.app.hidden.HiddenSql;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+final class StackRepository {
+    static final int PAGE = 400;
+    private final AppDatabase db;
+    // Protected by SidecarManager.LOCK. Active moves may span several file transactions.
+    private static final Map<Long, Integer> MOVING = new LinkedHashMap<>();
+
+    static void holdMove(long stack) { MOVING.merge(stack,1,Integer::sum); }
+    static void releaseMove(long stack) {
+        MOVING.computeIfPresent(stack,(id,count)->count==1?null:count-1);
+    }
+
+    StackRepository(AppDatabase db) { this.db = db; }
+
+    static boolean hasStacks(AppDatabase db) {
+        try (Cursor c = db.getReadableDatabase().rawQuery("SELECT 1 FROM media_stacks LIMIT 1", null)) {
+            return c.moveToFirst();
+        }
+    }
+
+    static String key(Models.MediaItem item) {
+        String volume = item.volume == null ? "" : item.volume.toLowerCase(Locale.ROOT);
+        String folder = FolderUtils.normalize(item.relativePath);
+        if (!folder.isEmpty() && !"未分类".equals(folder)) return volume + "|" + folder;
+        String parent = item.documentParent;
+        if (parent != null && !parent.isEmpty()) return volume + "|document|" + parent;
+        if (item.hidden || item.path == null || item.path.isEmpty()) return volume + "|" + folder;
+        return volume + "|path|" + new java.io.File(item.path).getParent();
+    }
+
+    static String[] args(Collection<Long> ids) {
+        return ids.stream().map(String::valueOf).toArray(String[]::new);
+    }
+
+    static String marks(int count) { return BulkMetadataEdit.marks(count); }
+
+    List<Models.MediaItem> selected(Collection<Long> ids, LibraryQuery query) {
+        SmartRule.Sql scope = scope(query);
+        List<Models.MediaItem> result = new ArrayList<>();
+        List<Long> ordered = new ArrayList<>(new LinkedHashSet<>(ids));
+        for (int offset = 0, page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
+                offset < ordered.size(); offset += page) {
+            List<Long> part = ordered.subList(offset, Math.min(ordered.size(), offset + page));
+            List<String> args = new ArrayList<>(scope.args);
+            args.addAll(List.of(args(part)));
+            result.addAll(db.rawMedia("SELECT m.* FROM media m WHERE (" + scope.where + ") AND m.id IN ("
+                    + marks(part.size()) + ")", args.toArray(new String[0]), false));
+        }
+        return result;
+    }
+
+    private SmartRule.Sql scope(LibraryQuery query) {
+        SmartRule.Sql filter = query != null && query.canFoldStacks() ? query.where(db) :
+                new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all"), List.of());
+        return new SmartRule.Sql("(" + filter.where + ") AND m.deleted=0 AND m.offline=0 AND m.is_video=0"
+                + HiddenSql.notPending("m"), filter.args);
+    }
+
+    boolean canGroup(List<Models.MediaItem> rows) {
+        return rows.size() >= 2 && rows.stream().map(StackRepository::key).distinct().count() == 1;
+    }
+
+    long group(Collection<Long> ids, LibraryQuery query) throws Exception {
+        synchronized (SidecarManager.LOCK) {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try {
+                List<Models.MediaItem> picked = selected(ids, query);
+                if (picked.size() != new LinkedHashSet<>(ids).size() || !canGroup(picked))
+                    throw new IOException("仅支持同目录内堆叠有效图片");
+                long stack = merge(sql, picked);
+                LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+                return stack;
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
+    private long merge(SQLiteDatabase sql, List<Models.MediaItem> picked) throws IOException {
+        Map<Long, Models.MediaItem> all = new LinkedHashMap<>();
+        Set<Long> prior = new LinkedHashSet<>();
+        for (Models.MediaItem row : picked) {
+            all.put(row.id, row);
+            if (row.stackId > 0) prior.add(row.stackId);
+        }
+        for (long stack : prior)
+            for (Models.MediaItem row : allMembers(stack)) all.putIfAbsent(row.id, row);
+        List<Models.MediaItem> rows = new ArrayList<>(all.values());
+        if (!canGroup(rows)) throw new IOException("版本组的目录已变化，请刷新后重试");
+        if (prior.size() == 1 && picked.stream().allMatch(row -> row.stackId > 0))
+            return prior.iterator().next();
+        Map<Long, String> roles = new LinkedHashMap<>();
+        for (long stack : prior) {
+            roles.putAll(roles(sql, stack));
+            sql.delete("media_stacks", "id=?", args(List.of(stack)));
+        }
+        return insert(sql, rows, roles, 0, "version");
+    }
+
+    private List<Models.MediaItem> allMembers(long stack) {
+        return db.rawMedia("SELECT m.* FROM media_stack_items si JOIN media m ON m.id=si.media_id"
+                + " WHERE si.stack_id=? AND m.deleted=0 ORDER BY si.sort_order,m.id", args(List.of(stack)), false);
+    }
+
+    private static Map<Long, String> roles(SQLiteDatabase sql, long stack) {
+        Map<Long, String> result = new LinkedHashMap<>();
+        try (Cursor rows = sql.rawQuery("SELECT media_id,role FROM media_stack_items WHERE stack_id=?", args(List.of(stack)))) {
+            while (rows.moveToNext()) result.put(rows.getLong(0), rows.getString(1));
+        }
+        return result;
+    }
+
+    private long insert(SQLiteDatabase sql, List<Models.MediaItem> images, Map<Long, String> previous, long preserve,
+                        String kind) {
+        Map<Long, String> roles = new LinkedHashMap<>(previous);
+        for (Models.MediaItem image : images) {
+            if (!roles.containsKey(image.id)) roles.put(image.id, losslessWebp(image) ? "lossless" : "");
+        }
+        Models.MediaItem primary = images.stream().max(java.util.Comparator
+                .comparingLong((Models.MediaItem m) -> m.dateModified)
+                .thenComparing(m -> "image/png".equalsIgnoreCase(m.mime) || "lossless".equals(roles.get(m.id)))
+                .thenComparingLong(m -> (long) m.width * m.height)
+                .thenComparingLong(m -> m.size).thenComparingLong(m -> m.id)).orElseThrow();
+        long cover = images.stream().anyMatch(m -> m.id == preserve) ? preserve : primary.id;
+        long now = System.currentTimeMillis();
+        ContentValues values = new ContentValues();
+        values.put("cover_media_id", cover);
+        values.put("kind", kind);
+        values.put("created_at", now);
+        values.put("updated_at", now);
+        long stack = sql.insertOrThrow("media_stacks", null, values);
+        try (SQLiteStatement insert = sql.compileStatement(
+                "INSERT INTO media_stack_items(media_id,stack_id,role,sort_order) VALUES(?,?,?,?)")) {
+            for (int i = 0; i < images.size(); i++) {
+                Models.MediaItem image = images.get(i);
+                insert.bindLong(1, image.id);
+                insert.bindLong(2, stack);
+                insert.bindString(3, roles.get(image.id));
+                insert.bindLong(4, i);
+                insert.executeInsert();
+            }
+        }
+        return stack;
+    }
+
+    private boolean losslessWebp(Models.MediaItem image) {
+        if (!"image/webp".equalsIgnoreCase(image.mime)) return false;
+        try {
+            Context context = db.context();
+            return (ImageTransformEngine.webpFlags(new FileOperations(context), ImageEditStorage.sourceRef(context, image)) & 1) != 0;
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
+    record VersionGroup(long id, long cover, List<Models.MediaItem> images) {}
+
+    List<VersionGroup> groups(Collection<Long> stackIds, LibraryQuery query) {
+        SmartRule.Sql scope = scope(query);
+        Map<Long, List<Models.MediaItem>> byStack = new LinkedHashMap<>();
+        Map<Long, Long> cover = new LinkedHashMap<>();
+        List<Long> requested = new ArrayList<>(new LinkedHashSet<>(stackIds));
+        for (int offset = 0, page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
+                offset < requested.size(); offset += page) {
+            List<Long> part = requested.subList(offset, Math.min(offset + page, requested.size()));
+            List<String> args = new ArrayList<>(scope.args);
+            args.addAll(List.of(args(part)));
+            String from = " FROM media_stack_items si JOIN media m ON m.id=si.media_id"
+                    + " WHERE (" + scope.where + ") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)"
+                    + " AND si.stack_id IN (" + marks(part.size()) + ")";
+            for (Models.MediaItem image : db.rawMedia("SELECT m.*" + from
+                    + " ORDER BY si.stack_id,si.sort_order,m.date_modified DESC,m.id DESC", args.toArray(new String[0]), false))
+                byStack.computeIfAbsent(image.stackId, ignored -> new ArrayList<>()).add(image);
+            try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT id,cover_media_id FROM media_stacks WHERE id IN ("
+                    + marks(part.size()) + ")", args(part))) {
+                while (rows.moveToNext()) cover.put(rows.getLong(0), rows.getLong(1));
+            }
+        }
+        List<VersionGroup> result = new ArrayList<>();
+        for (long stack : requested) {
+            List<Models.MediaItem> images = byStack.get(stack);
+            if (images != null && images.size() >= 2)
+                result.add(new VersionGroup(stack, cover.getOrDefault(stack, 0L), images));
+        }
+        return result;
+    }
+
+    List<Long> expand(Collection<Long> chosen, Collection<Long> stacks, LibraryQuery query) {
+        List<Long> stackIds = new ArrayList<>(stacks);
+        LinkedHashSet<Long> result = new LinkedHashSet<>();
+        SmartRule.Sql scope = scope(query);
+        SmartRule.Sql cards = query.where(db);
+        List<Long> wanted = new ArrayList<>(chosen);
+        Set<Long> eligible = new LinkedHashSet<>();
+        int cardPage = Math.min(PAGE, Math.max(1, 999 - cards.args.size()));
+        for (int offset = 0; offset < wanted.size(); offset += cardPage) {
+            List<Long> part = wanted.subList(offset, Math.min(offset + cardPage, wanted.size()));
+            List<String> args = new ArrayList<>(cards.args);
+            args.addAll(List.of(args(part)));
+            try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE ("
+                    + cards.where + ") AND m.deleted=0 AND m.offline=0 AND m.id IN (" + marks(part.size()) + ")",
+                    args.toArray(new String[0]))) {
+                while (rows.moveToNext()) eligible.add(rows.getLong(0));
+            }
+        }
+        for (long id : wanted) if (eligible.contains(id)) result.add(id);
+        int page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
+        for (int offset = 0; offset < stackIds.size(); offset += page) {
+            List<Long> part = stackIds.subList(offset, Math.min(stackIds.size(), offset + page));
+            List<String> args = new ArrayList<>(scope.args);
+            args.addAll(List.of(args(part)));
+            try (Cursor ids = db.getReadableDatabase().rawQuery("SELECT m.id FROM media_stack_items si"
+                    + " JOIN media m ON m.id=si.media_id WHERE (" + scope.where + ")"
+                    + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id) AND si.stack_id IN ("
+                    + marks(part.size()) + ") ORDER BY si.stack_id,si.sort_order,m.id", args.toArray(new String[0]))) {
+                while (ids.moveToNext()) result.add(ids.getLong(0));
+            }
+        }
+        return new ArrayList<>(result);
+    }
+
+    void covers(Map<Long, Long> chosen, LibraryQuery query) throws IOException {
+        synchronized (SidecarManager.LOCK) {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try (SQLiteStatement update = sql.compileStatement("UPDATE media_stacks SET cover_media_id=?,updated_at=? WHERE id=?")) {
+                List<Models.MediaItem> visible = selected(chosen.values(), query);
+                Set<Long> accepted = new LinkedHashSet<>();
+                for (Models.MediaItem image : visible)
+                    if (Long.valueOf(image.id).equals(chosen.get(image.stackId))) accepted.add(image.stackId);
+                if (accepted.size() != chosen.size()) throw new IOException("版本组已变化，请刷新后重试");
+                long now = System.currentTimeMillis();
+                for (Map.Entry<Long, Long> entry : chosen.entrySet()) {
+                    update.bindLong(1, entry.getValue());
+                    update.bindLong(2, now);
+                    update.bindLong(3, entry.getKey());
+                    if (update.executeUpdateDelete() != 1) throw new IOException("版本组已变化");
+                }
+                if (!chosen.isEmpty()) LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
+    void remove(Collection<Long> ids, LibraryQuery query) {
+        synchronized (SidecarManager.LOCK) {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try {
+                for (Models.MediaItem image : selected(ids, query))
+                    sql.delete("media_stack_items", "media_id=?", args(List.of(image.id)));
+                LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
+    List<List<Long>> sameNameCandidates() {
+        String visible = "m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.excluded=0"
+                + HiddenSql.visibilityClause("m", "all") + HiddenSql.notPending("m");
+        String stem = "lower(substr(m.name,1,length(m.name)-length(m.extension)-1))";
+        String grouped = "SELECT lower(m.volume) volume,m.folder_key," + stem + " stem"
+                + " FROM media m WHERE " + visible + " AND m.extension<>''"
+                + " GROUP BY lower(m.volume),m.folder_key," + stem + " HAVING COUNT(DISTINCT lower(m.extension))>=2"
+                + " AND (MIN(m.stack_id)<>MAX(m.stack_id) OR MIN(m.stack_id)=0)";
+        String select = "SELECT m.* FROM media m JOIN (" + grouped + ") g"
+                + " ON lower(m.volume)=g.volume AND m.folder_key=g.folder_key AND " + stem + "=g.stem WHERE " + visible;
+        Map<String, List<Models.MediaItem>> groups = new LinkedHashMap<>();
+        for (Models.MediaItem image : db.rawMedia(select, null, false))
+            groups.computeIfAbsent(key(image) + "|" + SidecarManager.baseName(image.name).toLowerCase(Locale.ROOT),
+                    ignored -> new ArrayList<>()).add(image);
+        List<List<Long>> result = new ArrayList<>();
+        for (List<Models.MediaItem> images : groups.values()) {
+            if (images.stream().map(image -> NaturalNames.extension(image.name).toLowerCase(Locale.ROOT)).distinct().count() >= 2)
+                result.add(images.stream().map(image -> image.id).collect(java.util.stream.Collectors.toList()));
+        }
+        return result;
+    }
+
+    int groupCandidates(List<List<Long>> groups, TaskUi.Progress progress) throws Exception {
+        synchronized (SidecarManager.LOCK) {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try {
+                int count = 0;
+                for (List<Long> group : groups) {
+                    if (progress != null && progress.cancelled) break;
+                    List<Models.MediaItem> rows = selected(group, null);
+                    if (rows.size()!=group.size()||!canGroup(rows)) continue;
+                    merge(sql, rows);
+                    count++;
+                }
+                if (count > 0) LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+                return count;
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
+    void groupCopies(String task) throws Exception {
+        List<List<Long>> byFolder;
+        Map<String, List<Long>> copies = new LinkedHashMap<>();
+        String marker = "%\"copyTask\":\""+task+"\"%";
+        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT payload FROM file_journal"
+                + " WHERE operation='COPY' AND status='COMPLETE' AND payload LIKE ?", new String[]{marker})) {
+            while (rows.moveToNext()) {
+                org.json.JSONObject data = new org.json.JSONObject(rows.getString(0));
+                long source = data.optLong("copyStack"), id = data.optLong("copyId");
+                if (source > 0 && id > 0) copies.computeIfAbsent(source+"|"+data.optString("copyFolder"),
+                        ignored->new ArrayList<>()).add(id);
+            }
+        }
+        byFolder = new ArrayList<>(copies.values());
+        groupCandidates(byFolder,null);
+    }
+
+    void reconcile() {
+        SQLiteDatabase sql = db.getWritableDatabase();
+        try (Cursor check = sql.rawQuery("SELECT 1 FROM stack_reconcile LIMIT 1", null)) {
+            if (!check.moveToFirst()) return;
+        }
+        synchronized (SidecarManager.LOCK) {
+            sql.beginTransactionNonExclusive();
+            try {
+                List<long[]> dirty = new ArrayList<>();
+                try (Cursor stacks = sql.rawQuery("SELECT s.id,s.cover_media_id,s.kind='variant' FROM stack_reconcile r"
+                        + " JOIN media_stacks s ON s.id=r.stack_id", null)) {
+                    while (stacks.moveToNext())
+                        if (!MOVING.containsKey(stacks.getLong(0)))
+                            dirty.add(new long[]{stacks.getLong(0), stacks.getLong(1), stacks.getLong(2)});
+                }
+                for (long[] stack : dirty) {
+                    Map<String, List<Models.MediaItem>> parts = new LinkedHashMap<>();
+                    for (Models.MediaItem item : allMembers(stack[0]))
+                        parts.computeIfAbsent(key(item), ignored -> new ArrayList<>()).add(item);
+                    sql.delete("stack_reconcile","stack_id=?",args(List.of(stack[0])));
+                    if (parts.size() <= 1) continue;
+                    Map<Long, String> roles = roles(sql, stack[0]);
+                    sql.delete("media_stacks", "id=?", args(List.of(stack[0])));
+                    for (List<Models.MediaItem> rows : parts.values())
+                        if (rows.size() >= 2) insert(sql, rows, roles, stack[1], stack[2] == 1 ? "variant" : "version");
+                }
+                if (!dirty.isEmpty()) LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
+    static void changed(Context context) {
+        context.sendBroadcast(new Intent(context.getPackageName() + ".FILES_CHANGED").setPackage(context.getPackageName()));
+    }
+}

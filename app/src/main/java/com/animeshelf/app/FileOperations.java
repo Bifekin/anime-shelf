@@ -29,6 +29,8 @@ public class FileOperations {
     private static final Checkpoint NOOP_CHECKPOINT=(point,job)->{};
     Checkpoint checkpoint=NOOP_CHECKPOINT;
     String taskItem="",expectedSource;
+    String stackCopyTask;
+    final Set<Long> movingStacks=new HashSet<>();
     private static final int BUFFER_SIZE=256*1024;
     boolean bulk;
     public void setBulk(boolean bulk){this.bulk=bulk;}
@@ -468,7 +470,11 @@ public class FileOperations {
     }
     public Models.MediaItem transfer(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,boolean trash,TaskUi.Progress p)throws Exception{
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
-        synchronized(SidecarManager.LOCK){return db.getMedia(transferLocked(db.getMedia(m.id),dest,name,move,trash?1:0,trash?"TRASH":move?"MOVE":"COPY",p));}
+        synchronized(SidecarManager.LOCK){
+            long id=transferLocked(db.getMedia(m.id),dest,name,move,trash?1:0,trash?"TRASH":move?"MOVE":"COPY",p);
+            if(move)new StackRepository(db).reconcile();
+            return db.getMedia(id);
+        }
     }
     long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p)throws Exception{
         return transferLocked(m,dest,name,move,targetState,operation,p,null);
@@ -752,9 +758,12 @@ public class FileOperations {
                 }else{
                     // Clone the current library snapshot, including technical metadata,
                     // without re-importing an older or externally changed XMP.
-                    ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");
+                    ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");cloned.put("stack_id",0);
                     cloned.put("hidden",0);cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("tag_count",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
                     try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
+                    if(stackCopyTask!=null&&m.stackId>0)
+                        payload.put("copyTask",stackCopyTask).put("copyStack",m.stackId)
+                                .put("copyId",next.id).put("copyFolder",StackRepository.key(next));
                     if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
                         ImageSearchIndex.relocateFeatures(sql,m,next,false,keepModified,verifiedSize);
                     sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
@@ -1051,7 +1060,7 @@ public class FileOperations {
             throw new IOException(("imageHash".equals(hashKey)?"目标文件":"目标 XMP")+"已变化，保留原文件并等待处理");
     }
     public int recover(TaskUi.Progress p)throws Exception{
-        try{return recoverFor(0,p);}finally{flushMediaChanges();}
+        try{return recoverFor(0,p);}finally{new StackRepository(db).reconcile();flushMediaChanges();}
     }
     static int recoverableCount(Context context){
         return (int)android.database.DatabaseUtils.longForQuery(AppDatabase.get(context).getReadableDatabase(),

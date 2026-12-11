@@ -60,14 +60,14 @@ public final class MediaSections {
         }
     }
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
-        Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.where(db);String key=groupKeySql(query);
+        Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.browseWhere(db);String key=groupKeySql(query);
         String order=SIMILAR_GROUPS.equals(query.sort)?" ORDER BY 1 DESC":"";
         try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1"+order,filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if("name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
     }
     public static List<Long> groupIds(AppDatabase db,LibraryQuery query,String groupKey){
         List<Long> ids=new ArrayList<>();
         if(groupKey==null||"none".equals(query.grouping)||!supported(query.sort))return ids;
-        SmartRule.Sql filter=query.where(db);
+        SmartRule.Sql filter=query.browseWhere(db);
         String keyExpr=groupKeySql(query);
         String target="name".equals(query.sort)?groupKey.toLowerCase(Locale.ROOT):groupKey;
         String matchExpr="name".equals(query.sort)

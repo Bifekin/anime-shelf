@@ -96,11 +96,14 @@ final class MediaDetails {
         return size;
     }
 
-    static void show(Activity activity,long id){
+    static void show(Activity activity,long id){show(activity,id,LibraryQuery.parse(activity.getIntent().getStringExtra("query")));}
+
+    static void show(Activity activity,long id,LibraryQuery scope){
         TaskUi.load(activity,activity.getString(R.string.details_loading),()->{
             AppDatabase db=AppDatabase.get(activity);
             Models.MediaItem item=db.getMedia(id);
             if(item==null)throw new IOException(activity.getString(R.string.details_unreadable));
+            if(item.stackId>0&&scope.foldStacks)item.stackVisibleCount=scope.stackCounts(db,List.of(item.stackId)).getOrDefault(item.stackId,1);
             return read(activity,db,item);
         },details->details.show(activity));
     }
@@ -141,6 +144,7 @@ final class MediaDetails {
         List<DetailRow> basicRows=new ArrayList<>(6);
         basicRows.add(new DetailRow("dimensions",context.getString(R.string.details_label_dimensions),dimText,TONE_NORMAL));
         basicRows.add(new DetailRow("size",context.getString(R.string.details_label_size),sizeText,TONE_NORMAL));
+        if(item.stackVisibleCount>1)basicRows.add(new DetailRow("stack","版本组","共 "+item.stackVisibleCount+" 张可见图片",TONE_NORMAL));
         basicRows.add(new DetailRow("type",context.getString(R.string.details_label_type),mimeText,TONE_NORMAL));
         basicRows.add(new DetailRow("modified",context.getString(R.string.details_label_modified),modified,TONE_NORMAL));
         basicRows.add(new DetailRow("rating",context.getString(R.string.details_label_rating),

@@ -14,6 +14,8 @@ public final class Models {
     private Models() {}
 
     public static class MediaItem {
+        public long stackId;
+        public int stackVisibleCount = 1;
         public long id;
         public String hash;
         public long similarLeader;

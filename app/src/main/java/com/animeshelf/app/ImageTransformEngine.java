@@ -638,7 +638,7 @@ final class ImageTransformEngine {
         }
     }
 
-    private static int webpFlags(FileOperations files, StorageAccess.Ref ref) throws Exception {
+    static int webpFlags(FileOperations files, StorageAccess.Ref ref) throws Exception {
         try (DataInputStream input = new DataInputStream(open(files, ref))) {
             if (input.readInt() != 0x52494646) return 0; // RIFF
             input.readInt();

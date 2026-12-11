@@ -57,9 +57,11 @@ public final class VaultActivity extends BaseGalleryActivity {
         }
     };
 
-    static void fromGallery(Activity activity, List<Long> ids) {
-        if (!ids.isEmpty()) activity.startActivity(new Intent(activity, VaultActivity.class)
-                .putExtra("selection", SelectionStore.save(activity, ids)));
+    static void fromGallery(Activity activity, List<Long> ids) {fromGallery(activity,ids,new LibraryQuery());}
+
+    static void fromGallery(Activity activity, List<Long> ids, LibraryQuery query) {
+        if (!ids.isEmpty()) activity.startActivity(StackUi.attach(new Intent(activity, VaultActivity.class)
+                .putExtra("selection", SelectionStore.save(activity, ids)),ids,query));
     }
 
     static void copyRecoveryCode(Context context, String code) {

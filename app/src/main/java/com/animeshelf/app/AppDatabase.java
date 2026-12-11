@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 27;
+    static final int DB_VERSION = 28;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -286,6 +286,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         LibrarySchema.install(db);
         TagGroups.migrateLegacy(db);
         com.animeshelf.app.hidden.HiddenStore.install(db);
+        StackSchema.install(db);
     }
 
     @Override
@@ -348,11 +349,14 @@ public class AppDatabase extends SQLiteOpenHelper {
             }
         }
         if(oldVersion<27)com.animeshelf.app.hidden.HiddenStore.install(db);
+        if(oldVersion<28)StackSchema.install(db);
     }
 
     // ------------------------------------------------------------
     // media
     // ------------------------------------------------------------
+
+    Context context() { return context; }
 
     public long upsertMedia(Models.MediaItem m) {
         return upsertMedia(m, null);
@@ -1173,6 +1177,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
         m.dateTaken=c.getLong(c.getColumnIndexOrThrow("date_taken"));
         m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
+        int stack=c.getColumnIndex("stack_id");
+        m.stackId=stack<0?0:c.getLong(stack);
         int hidden=c.getColumnIndex("hidden");
         m.hidden=hidden>=0&&c.getInt(hidden)!=0;
         m.metadataRead=c.getInt(c.getColumnIndexOrThrow("metadata_done"))!=0;

@@ -289,7 +289,11 @@ final class VaultDialogHelper {
         }
     }
 
+    boolean galleryScope;
+
     void showImportPreview(List<VaultRepository.Source> sources, int mediaCount, boolean move) {
+        android.widget.CheckBox range=galleryScope?StackUi.intentRange(activity,true):null;
+        galleryScope=false;
         long linked = sources.stream().filter(source -> source.xmp != null).count();
         LinearLayout body = form();
         body.addView(Ui.title(activity, mediaCount + " 项媒体 · " + linked + " 个配对 XMP · 共 " + (sources.size() + linked) + " 个文件", 15));
@@ -341,11 +345,18 @@ final class VaultDialogHelper {
                 : "复制会保留原文件。");
         note.setPadding(0, Ui.dp(activity, 8), 0, 0);
         body.addView(note);
+        if(range!=null)body.addView(range);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("导入预览").setView(body)
                 .setNegativeButton("取消", null);
-        if (move) builder.setPositiveButton("移入保险箱", (d, n) -> transfer.moveSources(sources))
-                .setNeutralButton("仅复制", (d, n) -> transfer.copySources(sources));
-        else builder.setPositiveButton("仅复制", (d, n) -> transfer.copySources(sources));
+        Runnable copy = () -> {
+            if(range!=null&&range.isChecked())transfer.transferGalleryStack(false);
+            else transfer.copySources(sources);
+        };
+        if (move) builder.setPositiveButton("移入保险箱", (d, n) -> {
+            if(range!=null&&range.isChecked())transfer.transferGalleryStack(true);
+            else transfer.moveSources(sources);
+        }).setNeutralButton("仅复制", (d, n) -> copy.run());
+        else builder.setPositiveButton("仅复制", (d, n) -> copy.run());
         show(builder);
     }
 

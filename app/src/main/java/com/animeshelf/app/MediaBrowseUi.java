@@ -100,6 +100,8 @@ public final class MediaBrowseUi {
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
+        if(query.canFoldStacks()&&StackRepository.hasStacks(AppDatabase.get(a)))
+            items.add(1,39,5,query.foldStacks?"展开全部版本":"折叠版本堆叠");
         if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){
@@ -113,6 +115,10 @@ public final class MediaBrowseUi {
             else if(n==1){boolean visible=a.getSharedPreferences("display",0).getBoolean("showFilenames",false);a.getSharedPreferences("display",0).edit().putBoolean("showFilenames",!visible).apply();presentation.run();}
             else if(n==2)customOrder.run();
             else if(n==8)com.animeshelf.app.hidden.HiddenUi.toggle(a);
+            else if(n==39){
+                a.getSharedPreferences("display",0).edit().putBoolean("foldStacks",!query.foldStacks).apply();
+                StackRepository.changed(a);
+            }
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
             else if(n==7)a.startActivity(new android.content.Intent().setClassName(a,"com.animeshelf.app.AutoTagActivity").putExtra("tag",query.id));

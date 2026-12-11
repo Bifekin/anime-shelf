@@ -161,7 +161,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     private static boolean sameBadges(Models.MediaItem x, Models.MediaItem y) {
-        return x.rating == y.rating
+        return x.stackId == y.stackId && x.stackVisibleCount == y.stackVisibleCount
+                && x.rating == y.rating
                 && x.favorite == y.favorite
                 && x.hasTags == y.hasTags
                 && x.modelRead == y.modelRead
@@ -190,6 +191,9 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
     private BiConsumer<String, View> onGroupLongClick;
+    private java.util.function.Consumer<Models.MediaItem> onStackClick;
+
+    public void setOnStackClick(java.util.function.Consumer<Models.MediaItem> listener) { onStackClick = listener; }
 
     public MediaRecyclerAdapter(Context context) {
         this.loader = ThumbnailLoader.get(context);
@@ -412,6 +416,20 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         int count = entries.size();
         for (int i = 0; i < count; i++) {
             if (entries.get(i).header) notifyItemChanged(i);
+        }
+    }
+
+    public void patchSelection(Set<Long> current, Set<Long> changed) {
+        for (long id : changed) {
+            if (current.contains(id)) selected.add(id); else selected.remove(id);
+        }
+        if (changed.isEmpty()) return;
+        for (int i = 0, left = changed.size(); i < entries.size() && left > 0; i++) {
+            Entry entry = entries.get(i);
+            if (entry.isMedia() && changed.contains(entry.media.id)) {
+                notifyItemChanged(i, PAYLOAD_SELECTION);
+                left--;
+            }
         }
     }
 
@@ -709,6 +727,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
     private void bindBadges(MediaHolder holder, Models.MediaItem item) {
         ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
+        holder.stackBadge.setVisibility(item.stackVisibleCount >= 2 && onStackClick != null ? View.VISIBLE : View.GONE);
+        holder.stackBadge.setText("⧉ " + item.stackVisibleCount);
+        holder.stackBadge.setContentDescription("查看 " + item.stackVisibleCount + " 个可见版本");
+        holder.stackBadge.setOnClickListener(v -> { if (onStackClick != null) onStackClick.accept(item); });
     }
 
     public static final class PrefixHolder extends RecyclerView.ViewHolder {
@@ -739,8 +761,26 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
 
+        final TextView stackBadge;
+
         MediaHolder(View v) {
             super(v);
+            stackBadge = new TextView(v.getContext());
+            stackBadge.setTextColor(android.graphics.Color.WHITE);
+            stackBadge.setTextSize(12);
+            stackBadge.setGravity(android.view.Gravity.CENTER);
+            stackBadge.setMinHeight(Ui.dp(v.getContext(), 36));
+            stackBadge.setMinWidth(Ui.dp(v.getContext(), 44));
+            android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+            background.setColor(0xb8152034);
+            background.setCornerRadius(Ui.dp(v.getContext(), 16));
+            stackBadge.setBackground(background);
+            FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2,
+                    android.view.Gravity.TOP | android.view.Gravity.END);
+            position.topMargin = Ui.dp(v.getContext(), 3);
+            position.rightMargin = Ui.dp(v.getContext(), 3);
+            ((FrameLayout)v).addView(stackBadge, position);
+            stackBadge.setVisibility(View.GONE);
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);

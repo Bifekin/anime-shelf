@@ -15,10 +15,11 @@ public final class LibraryQuery {
     public boolean descendants;
     boolean nestedFolderView;
     public boolean categoryCover=true;
+    public boolean foldStacks;
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -26,7 +27,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     public static LibraryQuery forMediaIds(AppDatabase db,Collection<Long> ids){
@@ -35,6 +36,64 @@ public final class LibraryQuery {
     SmartRule.Sql where(){return where(null);}
     SmartRule.Sql where(AppDatabase db){return where(db,false,false);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true);}
+
+    boolean canFoldStacks() {
+        return !Set.of("trash","offline","pending","videos").contains(filter)
+                && Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch").contains(mode);
+    }
+
+    boolean folds(AppDatabase db) {
+        return foldStacks && canFoldStacks() && StackRepository.hasStacks(db);
+    }
+
+    SmartRule.Sql browseWhere(AppDatabase db) {
+        SmartRule.Sql scope = where(db);
+        if (!folds(db)) return scope;
+        List<String> args = new ArrayList<>(scope.args);
+        args.addAll(scope.args);
+        String representative = "SELECT m.id FROM media_stack_items si JOIN media m ON m.id=si.media_id"
+                + " JOIN media_stacks own ON own.id=si.stack_id WHERE si.stack_id=s.id AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")"
+                + " ORDER BY (m.id=own.cover_media_id) DESC,si.sort_order,m.date_modified DESC,m.id DESC LIMIT 1";
+        // The extra SELECT keeps the outer card and the filtered member aliases in separate scopes.
+        String group = "SELECT (" + representative + ") FROM media_stacks s WHERE s.id=m.stack_id";
+        return new SmartRule.Sql("(" + scope.where + ") AND (m.stack_id=0 OR m.deleted<>0 OR m.offline<>0"
+                + " OR EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
+                + " OR m.id IN (" + group + "))", args);
+    }
+
+    Map<Long, Integer> stackCounts(AppDatabase db, Collection<Long> stacks) {
+        if (!foldStacks || !canFoldStacks() || (stacks != null && stacks.isEmpty())) return Map.of();
+        SmartRule.Sql scope = where(db);
+        List<String> args = new ArrayList<>(scope.args);
+        String ids = "";
+        if (stacks != null) {
+            ids = " AND m.stack_id IN (" + StackRepository.marks(stacks.size()) + ")";
+            args.addAll(List.of(StackRepository.args(stacks)));
+        }
+        Map<Long, Integer> counts = new HashMap<>();
+        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT m.stack_id,COUNT(*) FROM media m"
+                + " WHERE m.stack_id>0 AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")" + ids
+                + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
+                + " GROUP BY m.stack_id HAVING COUNT(*)>1", args.toArray(new String[0]))) {
+            while (rows.moveToNext()) counts.put(rows.getLong(0), rows.getInt(1));
+        }
+        return counts;
+    }
+
+    List<Models.MediaItem> browseRows(AppDatabase db, String sql, List<String> args) {
+        List<Models.MediaItem> images = db.rawMedia(sql, args.toArray(new String[0]));
+        if (!foldStacks || !canFoldStacks()) return images;
+        List<Long> stacks = new ArrayList<>(new LinkedHashSet<>(images.stream().filter(m -> m.stackId > 0
+                && !m.offline).map(m -> m.stackId).collect(java.util.stream.Collectors.toList())));
+        if (stacks.isEmpty()) return images;
+        int size = Math.min(400, Math.max(1, 999 - where(db).args.size()));
+        Map<Long, Integer> counts = new HashMap<>();
+        for (int offset = 0; offset < stacks.size(); offset += size)
+            counts.putAll(stackCounts(db, stacks.subList(offset, Math.min(stacks.size(), offset + size))));
+        for (Models.MediaItem item : images)
+            if (!item.offline) item.stackVisibleCount = counts.getOrDefault(item.stackId, 1);
+        return images;
+    }
 
     static String visibleMedia(String filter){
         if("trash".equals(filter))return "m.deleted=1";
@@ -315,15 +374,15 @@ public final class LibraryQuery {
     public List<Models.MediaItem> pageAfter(AppDatabase db,PageCursor after,int size,int skip){
         int safeSkip=Math.max(0,skip);
         if(after==null){
-            SmartRule.Sql s=where(db);List<String> a=new ArrayList<>(s.args);a.add(""+size);
+            SmartRule.Sql s=browseWhere(db);List<String> a=new ArrayList<>(s.args);a.add(""+size);
             if(safeSkip<=0){
-                return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+                return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a);
             }
             a.add(""+safeSkip);
-            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
+            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
         }
         if(!supportsKeyset())throw new UnsupportedOperationException("Keyset pagination unsupported for mode="+mode+" sort="+sort);
-        SmartRule.Sql s=where(db);
+        SmartRule.Sql s=browseWhere(db);
         List<String> a=new ArrayList<>(s.args);
         boolean asc=isAscending();
         String op=asc?">":"<";
@@ -357,33 +416,33 @@ public final class LibraryQuery {
         }
         a.add(""+size);
         if(safeSkip<=0){
-            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a);
         }
         a.add(""+safeSkip);
-        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
+        return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
     }
 
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
-        SmartRule.Sql s=where(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);
+        SmartRule.Sql s=browseWhere(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);
         if(offset<=0){
-            return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a.toArray(new String[0]));
+            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a);
         }
         a.add(""+offset);
-        return db.rawMedia("SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a.toArray(new String[0]));
+        return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
     }
     public int count(AppDatabase db){
-        SmartRule.Sql s=where(db);
+        SmartRule.Sql s=browseWhere(db);
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM "+from()+" WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
     }
     public List<Long> imageIds(AppDatabase db){return ids(db,true);}
     public List<Long> ids(AppDatabase db){return ids(db,false);}
     boolean contains(AppDatabase db,long id){
-        SmartRule.Sql scope=where(db);
+        SmartRule.Sql scope=browseWhere(db);
         List<String> args=new ArrayList<>(scope.args);args.add(Long.toString(id));
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM "+from()+" WHERE ("+scope.where+") AND m.id=?",args.toArray(new String[0]))){return c.moveToFirst();}
     }
     private List<Long> ids(AppDatabase db,boolean images){
-        SmartRule.Sql s=where(db);List<Long> ids=new ArrayList<>();
+        SmartRule.Sql s=browseWhere(db);List<Long> ids=new ArrayList<>();
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from()+" WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
         return ids;
     }

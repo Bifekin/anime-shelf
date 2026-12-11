@@ -42,7 +42,7 @@ public final class HiddenUi {
                 .setPositiveButton("确认", (dialog, button) -> confirmed.run()).show();
     }
 
-    private static void execute(Activity a, String title, List<Long> ids, boolean hide, Long rule,
+    public static void execute(Activity a, String title, List<Long> ids, boolean hide, Long rule,
                                 Runnable done, Runnable failed) {
         Context context = a.getApplicationContext();
         HiddenRepository repository = new HiddenRepository(AppDatabase.get(context));

@@ -98,7 +98,7 @@ public class MediaAdapter extends BaseAdapter {
     private boolean showFilenames;
     private java.util.Map<Long,String> badgeLabels;
     private final List<Models.MediaItem> items = new ArrayList<>();
-    private final Set<Long> selected = new java.util.LinkedHashSet<>();
+    final StackSelection selected = new StackSelection();
     java.util.function.Function<Set<Long>,List<Long>> selectionOrder;
     private boolean selectionMode;
     public long dataVersion;
@@ -219,8 +219,8 @@ public class MediaAdapter extends BaseAdapter {
     }
 
     public List<Long> getSelectedList() {
-        if(selectionOrder!=null)return selectionOrder.apply(selected);
-        List<Long> ordered=new ArrayList<>();Set<Long> seen=new HashSet<>();for(Models.MediaItem item:items)if(selected.contains(item.id)){ordered.add(item.id);seen.add(item.id);}for(long id:selected)if(!seen.contains(id))ordered.add(id);return ordered;
+        if(selectionOrder!=null)return selected.snapshot(selectionOrder.apply(selected));
+        List<Long> ordered=new ArrayList<>();Set<Long> seen=new HashSet<>();for(Models.MediaItem item:items)if(selected.contains(item.id)){ordered.add(item.id);seen.add(item.id);}for(long id:selected)if(!seen.contains(id))ordered.add(id);return selected.snapshot(ordered);
     }
 
     public void clearSelection() {
