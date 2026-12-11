@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** File pairs and their library records advance through one durable journal. */
 public class FileOperations {
-    static final String RECOVERABLE="status IN('STAGING','COMMITTED','PURGING') AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE')";
+    static final String RECOVERABLE="status IN('STAGING','COMMITTED','PURGING') AND operation IN('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','EDIT_IMAGE')";
     private static final String HIDDEN_TRANSFER_TARGET = "不能将文件移动或复制到隐藏媒体内部目录";
     static long journalGeneration;
     final Context context;public final AppDatabase db;public final StorageAccess storage;
@@ -1065,6 +1065,11 @@ public class FileOperations {
         }
         for(Object[] row:jobs){
             if(p!=null)p.check();JSONObject data=new JSONObject((String)row[3]);String status=(String)row[2],operation=(String)row[1];
+            if(ImageEditStorage.EDIT.equals(operation)){
+                ImageEditStorage.recover(context,this,(Long)row[4],(Long)row[0],data);
+                recovered++;
+                continue;
+            }
             if("PURGE".equals(operation)&&"PURGING".equals(status)){new TrashPurger(context).purge((Long)row[4],p);recovered++;continue;}
             if("STAGING".equals(status)){
                 rollback((Long)row[0],data);

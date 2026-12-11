@@ -347,9 +347,10 @@ public class Plan24FeatureTest {
             List<String> titles = menuTitles(popup);
             assertNull(popup.getMenu().findItem(7)); // cover hidden in all-media query
             assertTrue(titles.indexOf("移动") < titles.indexOf("保存元数据"));
-            assertTrue(titles.indexOf("保存元数据") < titles.indexOf("裁剪与旋转（另存）"));
-            assertTrue(titles.indexOf("裁剪与旋转（另存）") < titles.indexOf("分享"));
-            assertEquals("移入加密保险箱", titles.get(titles.size() - 1));
+            assertTrue(titles.indexOf("保存元数据") < titles.indexOf("裁剪"));
+            assertTrue(titles.indexOf("裁剪") < titles.indexOf("分享"));
+            assertTrue(titles.contains("移入加密保险箱"));
+            assertEquals("隐藏此图片", titles.get(titles.size() - 1));
             assertTrue(titles.contains("添加到普通相册"));
             popup.dismiss();
         }
@@ -368,6 +369,7 @@ public class Plan24FeatureTest {
                 assertNull("cover must be hidden in " + mode, m.findItem(6));
                 assertFalse("showInFolder disabled for multi", m.findItem(8).isEnabled());
                 assertFalse("crop disabled for multi", m.findItem(9).isEnabled());
+                assertTrue("rotate available for multi", m.findItem(14).isEnabled());
                 assertEquals(1, m.findItem(7).getGroupId());
                 assertEquals(2, m.findItem(1).getGroupId());
                 assertEquals(3, m.findItem(5).getGroupId());

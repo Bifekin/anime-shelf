@@ -22,7 +22,11 @@ public final class ImageSearchIndex {
 
     public record Features(String digest, byte[] summary, byte[] local, byte[] dino, byte[] sscd) {}
     public record Coverage(int total, int ready) {}
-    public record HashUpdate(long id, String uri, long size, long dateModified, String hash) {}
+    public record HashUpdate(long id, String uri, long size, long dateModified, String hash, String previousHash) {
+        public HashUpdate(long id, String uri, long size, long dateModified, String hash) {
+            this(id,uri,size,dateModified,hash,null);
+        }
+    }
     public record BatchSaveEntry(Models.MediaItem item, Features features) {}
 
     public final AppDatabase library;
@@ -184,7 +188,8 @@ public final class ImageSearchIndex {
         SQLiteDatabase sql = db();
         sql.beginTransactionNonExclusive();
         try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
-                "UPDATE media SET hash=? WHERE id=? AND uri=? AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=?")) {
+                "UPDATE media SET hash=? WHERE id=? AND uri=? AND COALESCE(size,0)=? AND COALESCE(date_modified,0)=?"
+                +" AND (hash IS ? OR hash=?)")) {
             for (HashUpdate u : updates) {
                 if (u.hash == null || u.hash.length() != 64) continue;
                 stmt.bindString(1, u.hash);
@@ -192,6 +197,8 @@ public final class ImageSearchIndex {
                 stmt.bindString(3, u.uri);
                 stmt.bindLong(4, u.size);
                 stmt.bindLong(5, u.dateModified);
+                if (u.previousHash == null) stmt.bindNull(6); else stmt.bindString(6,u.previousHash);
+                stmt.bindString(7,u.hash);
                 stmt.executeUpdateDelete();
             }
             sql.setTransactionSuccessful();
@@ -278,6 +285,7 @@ public final class ImageSearchIndex {
                 +" SELECT m.id,?,m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),?,?,?,?,?,?"
                 +" FROM media m WHERE "+AutoTagStore.LIVE+" AND m.id=? AND m.uri=? AND COALESCE(m.size,0)=?"
                 +" AND COALESCE(m.date_modified,0)=? AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=?"
+                +" AND (m.hash IS NULL OR m.hash IS ? OR m.hash IS ?)"
                 +(taskToken==null?"":" AND EXISTS(SELECT 1 FROM model_tasks WHERE token=? AND state='RUNNING' AND kind='image_search')"))) {
             dbId=databaseId(sql);
             revBefore=revisionNumber(sql);
@@ -303,7 +311,9 @@ public final class ImageSearchIndex {
                 statement.bindLong(11, item.dateModified);
                 statement.bindLong(12, item.width);
                 statement.bindLong(13, item.height);
-                if (taskToken != null) statement.bindString(14, taskToken);
+                if (item.hash == null) statement.bindNull(14); else statement.bindString(14,item.hash);
+                if (value == null) statement.bindNull(15); else statement.bindString(15,value.digest);
+                if (taskToken != null) statement.bindString(16, taskToken);
                 if (statement.executeInsert() != -1) {
                     results[idx] = true;
                     committedEntries.add(entry);

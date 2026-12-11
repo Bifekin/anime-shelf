@@ -306,7 +306,7 @@ final class HiddenEngine {
                                 entry.sidecarKey == null ? null : entry.sourceSidecar(),
                                 entry.sidecarKey == null ? null : entry.targetSidecar());
                         if (!media.uri.equals(uri))
-                            cacheMoves.add(new ThumbnailLoader.UriMove(media.uri, uri, media.dateModified, media.size, media.video));
+                            cacheMoves.add(new ThumbnailLoader.UriMove(media.uri, uri, ThumbnailLoader.mediaVersion(media), media.video));
                         sync.bindLong(1, entry.id);
                         sync.bindString(2, entry.originalUri);
                         sync.bindString(3, (entry.hiding() ? entry.original : target).getPath());

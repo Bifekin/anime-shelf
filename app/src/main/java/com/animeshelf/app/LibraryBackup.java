@@ -991,9 +991,6 @@ public final class LibraryBackup {
                 FolderMigration.writeMigrationSnapshot(staged,migrationRows);
                 requireSupportedMediaStates(staged,"media",true);
                 staged.execSQL("UPDATE media SET scan_token=0");
-                if(thumbs.count>0){
-                    staged.execSQL("CREATE TABLE archive_thumbnail_sources AS SELECT id,uri,date_modified,size FROM media");
-                }
                 try(Cursor q=staged.rawQuery("PRAGMA foreign_key_check",null)){
                     if(q.moveToFirst())throw new IOException("备份关联数据不完整");
                 }
@@ -1007,6 +1004,9 @@ public final class LibraryBackup {
             }
 
             LibrarySchema.install(staged);
+            if(thumbs.count>0){
+                staged.execSQL("CREATE TABLE archive_thumbnail_sources AS SELECT id,uri,date_modified,size,width,height,hash FROM media");
+            }
             TagGroups.migrateLegacy(staged);
             TagColors.migrateGroups(staged);
             TagColors.fillMissing(staged);

@@ -23,6 +23,13 @@ public class ReliabilityRegressionTest {
     Models.MediaItem media(String name)throws Exception{File file=new File(dir,name);Files.write(file.toPath(),("image:"+name).getBytes());Models.MediaItem m=new Models.MediaItem();m.name=name;m.path=file.getAbsolutePath();m.uri=Uri.fromFile(file).toString();m.mime="image/png";m.volume="primary";m.relativePath="Test/";m.width=2000;m.height=1000;m.size=file.length();m.id=db.upsertMedia(m);return db.getMedia(m.id);}
     int scalar(String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){assertTrue(c.moveToFirst());return c.getInt(0);}}
     static final class Death extends Error{}
+
+    private class StreamedMove extends FileOperations {
+        StreamedMove() { super(ReliabilityRegressionTest.this.context); }
+        @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) {
+            return LocalFileMove.Outcome.CROSS_DEVICE;
+        }
+    }
     @Test public void copyStreamsEachSourceAndReadsBackEachDestinationOnce()throws Exception{
         Models.MediaItem item=media("verify-once.png");
         File sidecar=new File(dir,"verify-once.xmp");
@@ -41,14 +48,14 @@ public class ReliabilityRegressionTest {
         for(int count:reads.values())assertEquals(1,count);
         assertArrayEquals(Files.readAllBytes(sidecar.toPath()),Files.readAllBytes(new File(target,sidecar.getName()).toPath()));
     }
-    @Test public void localMoveHashesThePairOnceAtEachCheckpoint()throws Exception{
+    @Test public void streamedMoveHashesThePairOnceAtEachCheckpoint()throws Exception{
         Models.MediaItem item=media("move-once.png");
         File image=new File(item.path),sidecar=new File(dir,"move-once.xmp");
         Files.write(sidecar.toPath(),XmpCodec.write(null,Collections.singletonList("标签"),3,false));
         File target=new File(dir,"move-once-destination");
         assertTrue(target.mkdir());
         Map<File,Integer> reads=new HashMap<>();
-        FileOperations files=new FileOperations(context){
+        FileOperations files=new StreamedMove(){
             @Override InputStream input(StorageAccess.Ref ref)throws Exception{
                 reads.merge(ref.file,1,Integer::sum);
                 return super.input(ref);
@@ -94,7 +101,7 @@ public class ReliabilityRegressionTest {
         }
     }
     @Test public void stagingRecoveryPreservesAnExternallyReplacedTarget()throws Exception{
-        Models.MediaItem m=media("replace.png");File target=new File(dir,"replacement");assertTrue(target.mkdir());FileOperations files=new FileOperations(context);files.checkpoint=(p,id)->{if(p.equals("IMAGE_COPIED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}
+        Models.MediaItem m=media("replace.png");File target=new File(dir,"replacement");assertTrue(target.mkdir());FileOperations files=new StreamedMove();files.checkpoint=(p,id)->{if(p.equals("IMAGE_COPIED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}
         File image=new File(target,m.name);byte[] external="external replacement".getBytes();Files.write(image.toPath(),external);
         try{new FileOperations(context).recoverFor(m.id,null);fail("A changed target must survive");}catch(IOException expected){assertTrue(expected.getMessage().contains("已变化"));}
         assertTrue(new File(m.path).isFile());assertArrayEquals(external,Files.readAllBytes(image.toPath()));assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE status='STAGING'"));
@@ -147,7 +154,7 @@ public class ReliabilityRegressionTest {
             assertEquals(media.path,jobs.sourceLocation(summary,item));
             assertEquals(new File(target,media.name).getPath(),FileJobs.targetLocation(item));
 
-            FileOperations files=new FileOperations(context);
+            FileOperations files=new StreamedMove();
             files.taskItem=item.id;
             files.checkpoint=(point,id)->{if("COMMITTED".equals(point))throw new Death();};
             try{files.transfer(media,new StorageAccess.Ref(null,target),media.name,true,false,null);fail();}
@@ -172,7 +179,7 @@ public class ReliabilityRegressionTest {
         Models.MediaItem m=media("old-library.png");File target=new File(dir,"new-dest");assertTrue(target.mkdir());context.deleteDatabase("file_tasks.db");try(FileJobs jobs=new FileJobs(context)){String id=jobs.create("MOVE",Collections.singletonList(m.id),new StorageAccess.Ref(null,target));FileJobs.invalidateLibrary(context);try{jobs.run(id,text->{});fail();}catch(IOException expected){}assertEquals("LIBRARY_CHANGED",jobs.list().get(0).status);assertTrue(new File(m.path).exists());assertEquals(0,Objects.requireNonNull(target.list()).length);}
     }
     @Test public void partialStagingWithoutVerifiedBytesStaysUntouched()throws Exception{
-        Models.MediaItem m=media("partial.png");File target=new File(dir,"partial-dest");assertTrue(target.mkdir());FileOperations files=new FileOperations(context);files.checkpoint=(p,id)->{if(p.equals("IMAGE_CREATED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}
+        Models.MediaItem m=media("partial.png");File target=new File(dir,"partial-dest");assertTrue(target.mkdir());FileOperations files=new StreamedMove();files.checkpoint=(p,id)->{if(p.equals("IMAGE_CREATED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}
         File image=new File(target,m.name);Files.write(image.toPath(),new byte[]{1,2});try{new FileOperations(context).recoverFor(m.id,null);fail();}catch(IOException expected){}assertArrayEquals(new byte[]{1,2},Files.readAllBytes(image.toPath()));assertTrue(new File(m.path).exists());
     }
     @Test public void metadataCannotRewriteACommittedDestinationBeforeSourceRemoval()throws Exception{
@@ -235,7 +242,10 @@ public class ReliabilityRegressionTest {
         assertEquals(4,db.getMedia(m.id).rating);
         assertEquals("归档标签",db.getTagsForMedia(m.id).get(0).name);
         assertEquals(1,scalar("SELECT COUNT(*) FROM album_items WHERE album_id="+album+" AND media_id="+m.id));
-        android.graphics.Bitmap thumb=android.graphics.BitmapFactory.decodeFile(cached.getPath());
+        Models.MediaItem imported=db.getMedia(m.id);
+        String restoredKey=ThumbnailLoader.key(imported.uri,320,ThumbnailLoader.mediaVersion(imported),false);
+        File installed=ThumbnailLoader.get(context).cacheFile(ThumbnailLoader.cacheName(imported.uri,restoredKey));
+        android.graphics.Bitmap thumb=android.graphics.BitmapFactory.decodeFile(installed.getPath());
         assertNotNull(thumb);
         assertEquals(48,thumb.getWidth());
         thumb.recycle();

@@ -24,12 +24,17 @@ final class SelectionActions {
             }
         }
         boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
-        boolean canHide=false,canRestore=false;
+        boolean canHide=false,canRestore=false,canEdit=false;
         AppDatabase library=AppDatabase.get(a);
-        for(int start=0;start<ids.size()&&!(canHide&&canRestore);start+=400){
+        for(int start=0;start<ids.size()&&!(canHide&&canRestore&&canEdit);start+=400){
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
-            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT DISTINCT hidden FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
-                while(rows.moveToNext()){if(rows.getInt(0)==0)canHide=true;else canRestore=true;}
+            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT DISTINCT hidden,is_video,excluded FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                while(rows.moveToNext()){
+                    if(rows.getInt(2)==0){
+                        if(rows.getInt(0)==0)canHide=true;else canRestore=true;
+                    }
+                    if(rows.getInt(1)==0)canEdit=true;
+                }
             }
         }
         if(canHide)menu.add(4,12,31,"隐藏所选媒体");
@@ -49,7 +54,8 @@ final class SelectionActions {
         menu.add(1,8,3,"在文件夹中显示").setEnabled(single);
         menu.add(2,1,10,"移动").setEnabled(hasAny);
         menu.add(2,0,11,"复制").setEnabled(hasAny);
-        menu.add(2,9,12,"裁剪与旋转（另存）").setEnabled(single);
+        menu.add(2,9,12,"裁剪").setEnabled(single&&canEdit);
+        menu.add(2,14,13,"旋转").setEnabled(canEdit);
         menu.add(3,5,20,"还原磁盘上的元数据").setEnabled(hasAny);
         menu.add(3,3,21,"添加到普通相册").setEnabled(hasAny);
         if(!groupedMode)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
@@ -61,6 +67,7 @@ final class SelectionActions {
             if(n==12||n==13)com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,n==12,done);
             else if(n==10)VaultActivity.fromGallery(a,ids);
             else if(n==9){a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));}
+            else if(n==14)RotateSheet.batch(a,ids,done);
             else if(n<2)FileActionUi.perform(a,ids,n==0?"copy":"move");
             else if(n==2)CustomOrder.show(a,q,ids,done);else if(n==3)AsyncBatch.album(a,ids,done);else if(n==4||n==5)metadata(a,ids,n==5,done);
             else if(n==6)CategoryCovers.current(a,q,ids.get(0),done);

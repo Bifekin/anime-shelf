@@ -78,7 +78,7 @@ public final class AutoTagStore {
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
         try{
             Scan active=attempt(token);
-            if(active==null||!"RUNNING".equals(active.state)||!current(item))return false;
+            if(active==null||!"RUNNING".equals(active.state)||!currentForWrite(item,digest))return false;
             ContentValues row=new ContentValues();
             row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
             row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);
@@ -117,10 +117,20 @@ public final class AutoTagStore {
                 " AND m.id>? ORDER BY m.id LIMIT 120",new String[]{""+tag,""+after});
     }
     boolean current(Models.MediaItem item){
-        try(Cursor c=db().rawQuery("SELECT m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0) "+
+        return current(item,null,false);
+    }
+
+    boolean currentForWrite(Models.MediaItem item,String digest){
+        return current(item,digest,true);
+    }
+
+    private boolean current(Models.MediaItem item,String digest,boolean verifyHash){
+        try(Cursor c=db().rawQuery("SELECT m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),m.hash "+
                 "FROM media m WHERE m.id=? AND "+LIVE,new String[]{""+item.id})){
-            return c.moveToFirst()&&item.uri.equals(c.getString(0))&&item.size==c.getLong(1)&&item.dateModified==c.getLong(2)
-                    &&item.width==c.getInt(3)&&item.height==c.getInt(4);
+            if(!c.moveToFirst()||!item.uri.equals(c.getString(0))||item.size!=c.getLong(1)||item.dateModified!=c.getLong(2)
+                    ||item.width!=c.getInt(3)||item.height!=c.getInt(4))return false;
+            String hash=c.getString(5);
+            return !verifyHash||hash==null||Objects.equals(hash,item.hash)||Objects.equals(hash,digest);
         }
     }
     int exclude(long tag,List<Models.MediaItem> chosen,boolean undo){

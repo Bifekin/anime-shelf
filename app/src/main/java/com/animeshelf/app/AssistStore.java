@@ -208,7 +208,7 @@ public final class AssistStore {
                 for(int i=0;i<entries.size();i++){
                     CacheEntry entry=entries.get(i);
                     Models.MediaItem item=entry.item();
-                    if(item==null||entry.packed()==null||!index.current(item))continue;
+                    if(item==null||entry.packed()==null||!index.currentForWrite(item,entry.digest()))continue;
                     upsertScore.clearBindings();
                     upsertScore.bindLong(1,item.id);
                     upsertScore.bindString(2,engine.id);

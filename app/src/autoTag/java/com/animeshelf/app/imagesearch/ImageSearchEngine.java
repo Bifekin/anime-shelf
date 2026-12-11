@@ -417,7 +417,7 @@ public final class ImageSearchEngine {
                     Models.MediaItem candidate=pending.get(i);
                     if (isValidSha256(candDigest) && !candDigest.equals(candidate.hash)) {
                         updates.add(new ImageSearchIndex.HashUpdate(
-                                candidate.id,candidate.uri,candidate.size,candidate.dateModified,candDigest));
+                                candidate.id,candidate.uri,candidate.size,candidate.dateModified,candDigest,candidate.hash));
                     }
                     if (sourceDigest.equals(candDigest) && exactHits.size()<LIMIT) {
                         exactHits.put(candidate.id,new Hit(candidate,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));

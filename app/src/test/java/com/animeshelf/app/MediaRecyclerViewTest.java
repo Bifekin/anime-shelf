@@ -170,7 +170,7 @@ public class MediaRecyclerViewTest {
 
         Models.MediaItem cachedItem = sampleItems(2).get(1);
         Bitmap bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
-        String key = ThumbnailLoader.key(cachedItem.uri, 200, cachedItem.dateModified + ":" + cachedItem.size, cachedItem.video);
+        String key = ThumbnailLoader.key(cachedItem.uri, 200, ThumbnailLoader.mediaVersion(cachedItem), cachedItem.video);
         loader.memory.put(key, bmp);
         loader.prefetch(cachedItem, 200);
         assertSame(bmp, loader.peek(cachedItem, 200));
