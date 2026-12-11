@@ -81,6 +81,24 @@ public final class Ui {
         return b;
     }
 
+    public static Button dialogActionButton(Context context,String label){
+        Button button=new Button(context,null,android.R.attr.buttonBarButtonStyle);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(context.getColor(R.color.dialog_action));
+        button.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+        button.setSingleLine(true);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        int height=dp(context,52);
+        button.setMinHeight(height);
+        button.setMinimumHeight(height);
+        int padding=dp(context,6);
+        button.setPadding(padding,0,padding,0);
+        button.setAutoSizeTextTypeUniformWithConfiguration(12,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        return button;
+    }
+
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
         LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
         Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));back.setLayoutParams(new LinearLayout.LayoutParams(dp(a,48),dp(a,48)));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back);

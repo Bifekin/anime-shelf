@@ -11,6 +11,7 @@ import java.util.Locale;
 
 /** Full-width section heading used by media thumbnail grids. */
 public class MediaGroupHeader extends LinearLayout {
+    public static final int HEIGHT_DP=34;
     private final TextView title,count;
     private final LinearLayout leftArea;
     private LinearLayout rightActions;
@@ -21,7 +22,7 @@ public class MediaGroupHeader extends LinearLayout {
         setGravity(Gravity.CENTER_VERTICAL);
         setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
         setBackgroundColor(context.getColor(R.color.toolbar));
-        setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,36)));
+        setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,HEIGHT_DP)));
         setAccessibilityHeading(true);
         leftArea=new LinearLayout(context);
         leftArea.setGravity(Gravity.CENTER_VERTICAL);
@@ -30,11 +31,11 @@ public class MediaGroupHeader extends LinearLayout {
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setTextColor(Color.WHITE);
-        title.setTextSize(16);
+        title.setTextSize(14);
         leftArea.addView(title,new LayoutParams(0,-2,1));
         count=new TextView(context);
-        count.setTextColor(Color.WHITE);
-        count.setTextSize(13);
+        count.setTextColor(0xd9ffffff);
+        count.setTextSize(12);
         leftArea.addView(count);
     }
 
@@ -68,7 +69,7 @@ public class MediaGroupHeader extends LinearLayout {
         btnStack=action(c,"堆叠");
         btnIgnore=action(c,"忽略");
         check=new TextView(c);
-        check.setTextSize(20);
+        check.setTextSize(18);
         check.setTextColor(Color.WHITE);
         rightActions.addView(check);
     }
@@ -76,12 +77,12 @@ public class MediaGroupHeader extends LinearLayout {
     private TextView action(Context c,String label){
         TextView button=new TextView(c);
         button.setText(label);
-        button.setTextSize(13);
+        button.setTextSize(12);
         button.setTextColor(Color.WHITE);
         button.setGravity(Gravity.CENTER);
-        button.setMinWidth(Ui.dp(c,48));
-        Ui.bg(button,0x33ffffff,14);
-        LayoutParams lp=new LayoutParams(-2,Ui.dp(c,30));
+        button.setMinWidth(Ui.dp(c,44));
+        Ui.bg(button,0x33ffffff,13);
+        LayoutParams lp=new LayoutParams(-2,Ui.dp(c,26));
         lp.setMarginStart(Ui.dp(c,4));
         rightActions.addView(button,lp);
         return button;

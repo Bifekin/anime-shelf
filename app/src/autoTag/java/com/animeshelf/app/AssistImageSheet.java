@@ -41,7 +41,7 @@ final class AssistImageSheet {
         if(checked!=null){Set<Long> valid=new HashSet<>();for(Models.MediaItem image:images)valid.add(image.id);checked.retainAll(valid);}
         body=TagUi.column(activity);body.setPadding(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8));
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
-        heading=Ui.title(activity,title,18);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        heading=Ui.title(activity,title,16);heading.setMaxLines(2);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setContentDescription(title);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton close=ToolbarIcons.button(activity,"close","关闭核对窗口",()->{});header.addView(close);body.addView(header);
         count=Ui.muted(activity,"");count.setPadding(0,Ui.dp(activity,4),0,Ui.dp(activity,8));body.addView(count);
         quickRow=new LinearLayout(activity);
@@ -68,12 +68,10 @@ final class AssistImageSheet {
         thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->checked!=null&&checked.contains(id),
                 id->existing.contains(id),id->scores.get(id),(position,longPress)->{
             long id=thumbnailsId(position);
-            if(longPress){
-                if(editablePreview!=null)toggle(position,id);
+            if(longPress||checked==null){
+                if(editablePreview!=null)editablePreview.accept(id);
                 else preview.accept(id);
-            }else if(editablePreview!=null)editablePreview.accept(id);
-            else if(checked==null)preview.accept(id);
-            else toggle(position,id);
+            }else toggle(position,id);
         });
         grid.setAdapter(thumbnails);
         sync();
@@ -266,7 +264,7 @@ final class AssistImageSheet {
             default -> "";
         };
         count.setText(checked==null?images.size()+" 张 · 点缩略图预览大图":"已选 "+checked.size()+" / "+images.size()+" 张"
-                +filtered
+                +filtered+" · 点按勾选，长按看大图"
                 +(existing.isEmpty()?"":"\n已有标签的图片会保留原有标注"));
     }
     AlertDialog show(){return show(navigation);}

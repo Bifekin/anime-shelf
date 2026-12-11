@@ -610,7 +610,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             Context themed = poolContext(parent.getContext());
             MediaGroupHeader header = new MediaGroupHeader(themed);
             header.setLayoutParams(new RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(parent.getContext(), 36)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(parent.getContext(), MediaGroupHeader.HEIGHT_DP)));
             header.setClickable(false);
             return new HeaderHolder(header);
         }
@@ -787,20 +787,25 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         Models.MediaItem item=entry.media;
         ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
         holder.itemView.setForeground(entry.expandedStackId>0?holder.stackOutline:null);
-        boolean expandable=(entry.expandedStackCover||(entry.expandedStackId==0&&item.stackVisibleCount>=2))&&onStackClick!=null;
-        holder.stackBadge.setVisibility(item.stackPrimary||expandable?View.VISIBLE:View.GONE);
-        FrameLayout.LayoutParams layout=(FrameLayout.LayoutParams)holder.stackBadge.getLayoutParams();
-        int gravity=android.view.Gravity.TOP|android.view.Gravity.END;
-        if(layout.gravity!=gravity){layout.gravity=gravity;holder.stackBadge.setLayoutParams(layout);}
-        holder.stackBadge.setText(item.stackPrimary?"★ 主图":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount);
-        holder.stackBadge.setContentDescription(item.stackPrimary?"主图":entry.expandedStackCover?"收起版本组"
-                :"展开 "+item.stackVisibleCount+" 个可见版本，长按打开组视图");
-        holder.stackBadge.setOnClickListener(expandable?v->onStackClick.accept(item):null);
-        holder.stackBadge.setOnLongClickListener(expandable&&onStackOpen!=null?v->{
+        boolean primary=item.stackPrimary;
+        boolean expandable=!primary&&onStackClick!=null
+                &&(entry.expandedStackCover||(entry.expandedStackId==0&&item.stackVisibleCount>=2));
+        FrameLayout hit=holder.stackBadgeHit;
+        hit.setVisibility(primary||expandable?View.VISIBLE:View.GONE);
+        if(primary||expandable){
+            String label=primary?"★":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount;
+            ThumbnailDecorations.bindStackBadge(holder.stackBadge,cellSide,label,primary,entry.expandedStackCover);
+        }
+        hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
+                :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
+        hit.setOnClickListener(expandable?v->onStackClick.accept(item):null);
+        hit.setOnLongClickListener(expandable&&onStackOpen!=null?v->{
             onStackOpen.accept(item.stackId);return true;
         }:null);
-        holder.stackBadge.setClickable(expandable);
-        holder.stackBadge.setLongClickable(expandable&&onStackOpen!=null);
+        hit.setClickable(expandable);
+        hit.setLongClickable(expandable&&onStackOpen!=null);
+        hit.setFocusable(expandable);
+        hit.setImportantForAccessibility(expandable?View.IMPORTANT_FOR_ACCESSIBILITY_YES:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
     public static final class PrefixHolder extends RecyclerView.ViewHolder {
@@ -831,6 +836,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
 
+        final FrameLayout stackBadgeHit;
         final TextView stackBadge;
         final android.graphics.drawable.GradientDrawable stackOutline=new android.graphics.drawable.GradientDrawable();
 
@@ -838,22 +844,15 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             super(v);
             stackOutline.setColor(0x108ab4f8);
             stackOutline.setStroke(Math.max(1,Math.round(1.5f*v.getResources().getDisplayMetrics().density)),0x668ab4f8);
-            stackBadge = new TextView(v.getContext());
-            stackBadge.setTextColor(android.graphics.Color.WHITE);
-            stackBadge.setTextSize(12);
-            stackBadge.setGravity(android.view.Gravity.CENTER);
-            stackBadge.setMinHeight(Ui.dp(v.getContext(), 36));
-            stackBadge.setMinWidth(Ui.dp(v.getContext(), 44));
-            android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
-            background.setColor(0xb8152034);
-            background.setCornerRadius(Ui.dp(v.getContext(), 16));
-            stackBadge.setBackground(background);
-            FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2,
-                    android.view.Gravity.TOP | android.view.Gravity.END);
-            position.topMargin = Ui.dp(v.getContext(), 3);
-            position.rightMargin = Ui.dp(v.getContext(), 3);
-            ((FrameLayout)v).addView(stackBadge, position);
-            stackBadge.setVisibility(View.GONE);
+            Context context=v.getContext();
+            stackBadgeHit=new FrameLayout(context);
+            int touchSide=Ui.dp(context,36);
+            stackBadgeHit.setMinimumWidth(touchSide);
+            stackBadgeHit.setMinimumHeight(touchSide);
+            ((FrameLayout)v).addView(stackBadgeHit,new FrameLayout.LayoutParams(-2,-2,
+                    android.view.Gravity.TOP|android.view.Gravity.END));
+            stackBadge=ThumbnailDecorations.stackBadge(stackBadgeHit);
+            stackBadgeHit.setVisibility(View.GONE);
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);

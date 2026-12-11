@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.graphics.Rect;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -107,7 +108,12 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
     @Override public Tile onCreateViewHolder(ViewGroup parent,int viewType){
         Tile tile=new Tile(parent.getContext());
         tile.itemView.setOnClickListener(v->activate(tile.getBindingAdapterPosition(),false));
-        if(selectable)tile.itemView.setOnLongClickListener(v->activate(tile.getBindingAdapterPosition(),true));
+        if(selectable)tile.itemView.setOnLongClickListener(view->{
+            int position=tile.getBindingAdapterPosition();
+            if(position<0||position>=items.size())return false;
+            Haptics.perform(view,HapticFeedbackConstants.LONG_PRESS);
+            return activate(position,true);
+        });
         return tile;
     }
 
