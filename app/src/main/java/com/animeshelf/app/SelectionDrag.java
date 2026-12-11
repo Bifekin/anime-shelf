@@ -198,7 +198,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
             }
             if (!indexedRange.move(adapter.getSelected(), id)) return;
             lastId = id;
-            adapter.notifyDataSetChanged();
+            grid.recyclerAdapter().patchSelection(adapter.getSelected(),indexedRange.changes);
             changed.run();
             return;
         }

@@ -10,7 +10,7 @@ final class CustomOrder {
     static final int SAVE_BATCH_SIZE = 500;
     static final int LOAD_BATCH_SIZE = 240;
 
-    static String scope(LibraryQuery source){LibraryQuery q=LibraryQuery.parse(source.json());q.categoryCover=true;q.nestedFolderView=false;q.sort="";q.grouping="";q.ascending=null;q.namePrefixChars=1;return q.json();}
+    static String scope(LibraryQuery source){LibraryQuery q=LibraryQuery.parse(source.json());q.categoryCover=true;q.nestedFolderView=false;q.foldStacks=false;q.sort="";q.grouping="";q.ascending=null;q.namePrefixChars=1;return q.json();}
     static String scopeForTagColumn(String column){
         LibraryQuery tag=new LibraryQuery();
         tag.mode="tag";

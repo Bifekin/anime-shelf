@@ -80,6 +80,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
         button(getString(R.string.settings_excluded_folders),getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
         section(getString(R.string.settings_section_organize));
+        button("同名多格式自动堆叠","将同目录的同名图片版本收在一起",()->StackUi.autoGroup(this));
         button(getString(R.string.settings_duplicates),getString(R.string.settings_duplicates_hint),this::duplicates);
         if(BuildConfig.IMAGE_SEARCH)button(getString(R.string.settings_similar),getString(R.string.settings_similar_hint),
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));

@@ -146,6 +146,7 @@ public final class PagedGrid implements AutoCloseable {
                 new long[0],0,new LongIntMap(16),
                 0,new long[0],null,null,null,null,
                 0L,null,0L);
+        Map<Long, StackSelection.Card> stacks = Map.of();
         final long[] ids;
         final int size;
         private final LongIntMap positions;
@@ -215,6 +216,7 @@ public final class PagedGrid implements AutoCloseable {
         private final Set<Long> before;
         private final boolean select;
         private int end=-1;
+        final Set<Long> changes=new LinkedHashSet<>();
 
         IndexedRange(ScrollIndex order,int start,Set<Long> selected,boolean select){
             this.order=order;
@@ -226,6 +228,7 @@ public final class PagedGrid implements AutoCloseable {
         boolean move(Set<Long> selected,long id){
             int next=order.position(id);
             if(next<0||next==end)return false;
+            changes.clear();
             int low=Math.min(start,next),high=Math.max(start,next);
             if(end<0)apply(selected,low,high);
             else{
@@ -242,16 +245,14 @@ public final class PagedGrid implements AutoCloseable {
         private void apply(Set<Long> selected,int from,int to){
             for(int at=from;at<=to;at++){
                 long id=order.idAt(at);
-                if(select)selected.add(id);
-                else selected.remove(id);
+                if(select?selected.add(id):selected.remove(id))changes.add(id);
             }
         }
 
         private void restore(Set<Long> selected,int from,int to){
             for(int at=from;at<=to;at++){
                 long id=order.idAt(at);
-                if(before.contains(id))selected.add(id);
-                else selected.remove(id);
+                if(before.contains(id)?selected.add(id):selected.remove(id))changes.add(id);
             }
         }
     }
@@ -283,12 +284,16 @@ public final class PagedGrid implements AutoCloseable {
         return result;
     }
 
+    private boolean forceExpanded;
+    void forceExpanded() { forceExpanded=true; }
+
     public PagedGrid(Activity activity,MediaRecyclerView grid,MediaAdapter items,IntConsumer changed){
         this.activity=activity;this.grid=grid;db=AppDatabase.get(activity);adapter=items;this.changed=changed;
         fastScroll=new MediaFastScroll(grid,this);
         fastScroll.setSectionLabelProvider(grid::currentSectionLabel);
         grid.setTouchOverlay(fastScroll);
         grid.setPagedHost(this);
+        grid.recyclerAdapter().setOnStackClick(item -> StackBottomSheet.show(activity,item,query));
         grid.setSectionFallbackProvider(()->label(firstVisibleIndex()));
         adapter.selectionOrder=this::orderedSelection;
         grid.setVerticalScrollBarEnabled(false);
@@ -418,6 +423,7 @@ public final class PagedGrid implements AutoCloseable {
         fastScroll.reset();
         busy=true;initialized=false;
         LibraryQuery spec=LibraryQuery.parse(source.json());
+        spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&activity.getSharedPreferences("display",0).getBoolean("foldStacks",true);
         pendingQuery=spec;
         pendingPosition=position;
         int previousStart=windowStart;
@@ -427,6 +433,7 @@ public final class PagedGrid implements AutoCloseable {
         worker.execute(()->{
             try{
                 for(int attempt=0;attempt<2;attempt++){
+                    if(spec.foldStacks)new StackRepository(db).reconcile();
                     ScrollIndex loaded=readIndex(spec,token);
                     if(loaded==null||token!=generation)return;
                     int count=loaded.size();
@@ -451,6 +458,7 @@ public final class PagedGrid implements AutoCloseable {
                         grid.setFirstWindow(start==0);
                         grid.configure(spec);grid.setSectionCounts(sections);
                         adapter.getSelected().removeIf(id->loaded.position(id)<0);
+                        adapter.selected.use(loaded.stacks);
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                         adapter.replaceWindow(page);
                         if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
@@ -483,7 +491,10 @@ public final class PagedGrid implements AutoCloseable {
                 numericSort=false;
                 break;
         }
-        SmartRule.Sql where=spec.where(db);
+        SmartRule.Sql where=spec.browseWhere(db);
+        Map<Long, Integer> stackSizes=spec.folds(db)?spec.stackCounts(db,null):Map.of();
+        Map<Long, StackSelection.Card> stackCards=new HashMap<>();
+        if(!stackSizes.isEmpty())selectCols+=",m.stack_id AS card_stack";
         long[] ids;
         LongIntMap positions;
         long[] anchorIds;
@@ -512,6 +523,11 @@ public final class PagedGrid implements AutoCloseable {
                     ids=Arrays.copyOf(ids,grow);
                 }
                 long id=rows.getLong(0);
+                if(!stackSizes.isEmpty()){
+                    long stack=rows.getLong(rows.getColumnCount()-1);
+                    Integer count=stackSizes.get(stack);
+                    if(count!=null)stackCards.put(id,new StackSelection.Card(stack,count));
+                }
                 ids[n]=id;
                 positions.put(id,n);
                 hash=(hash^id)*0x100000001b3L;
@@ -565,8 +581,10 @@ public final class PagedGrid implements AutoCloseable {
             lastText=hydrateSampledTextLabels(spec,anchorIds,anchorCount,lastId,anchorText,token);
             if(token!=generation)return null;
         }
-        return new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
+        ScrollIndex result=new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
                 anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
+        result.stacks=stackCards;
+        return result;
     }
 
     /** Hydrates text labels for only the ~N/256 sampled anchors + final row instead of all N rows. */
@@ -642,7 +660,7 @@ public final class PagedGrid implements AutoCloseable {
     private List<Models.MediaItem> readPageByIds(LibraryQuery spec,ScrollIndex source,int start,int end){
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
         if(start==end)return ordered;
-        SmartRule.Sql scope=spec.where(db);
+        SmartRule.Sql scope=spec.browseWhere(db);
         int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
         String select="SELECT "+spec.mediaColumns()+" FROM "+spec.from()+" WHERE ("+scope.where+") AND m.id IN(";
         for(int offset=start;offset<end;offset+=batchSize){
@@ -651,7 +669,7 @@ public final class PagedGrid implements AutoCloseable {
             for(int i=offset;i<stop;i++)args.add(Long.toString(source.idAt(i)));
             String marks=String.join(",",Collections.nCopies(stop-offset,"?"));
             Map<Long,Models.MediaItem> found=new HashMap<>();
-            for(Models.MediaItem item:db.rawMedia(select+marks+")",args.toArray(new String[0])))
+            for(Models.MediaItem item:spec.browseRows(db,select+marks+")",args))
                 found.put(item.id,item);
             for(int i=offset;i<stop;i++){
                 Models.MediaItem item=found.get(source.idAt(i));

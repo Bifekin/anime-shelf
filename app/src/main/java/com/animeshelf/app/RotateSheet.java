@@ -25,8 +25,9 @@ final class RotateSheet {
     private final ImageTransformEngine.Source source;
     private final Runnable updated;
     private final TextView status;
-    private final CheckBox copy, compatible;
+    private final CheckBox copy, compatible, stackCopy;
     private ImageOrientation transform = ImageOrientation.NORMAL;
+    private float visualRotation;
 
     static void show(Activity activity, Models.MediaItem item, ZoomImageView preview, Runnable updated) {
         Context context = activity.getApplicationContext();
@@ -59,7 +60,7 @@ final class RotateSheet {
         add(flips, "垂直翻转", () -> change(ImageOrientation.VERTICAL));
         add(flips, "重置", () -> {
             transform = ImageOrientation.NORMAL;
-            refreshPreview();
+            refreshPreview(null);
         });
         sheet.addView(flips);
 
@@ -69,10 +70,17 @@ final class RotateSheet {
         copy.setEnabled(source.canOverwrite(source.format()));
         copy.setOnCheckedChangeListener((button, checked) -> refreshStatus());
         sheet.addView(copy);
+        stackCopy = StackUi.copyOption(activity);
+        sheet.addView(stackCopy);
         compatible = new CheckBox(activity);
         compatible.setText("兼容模式：重写像素");
         compatible.setOnCheckedChangeListener((button, checked) -> refreshStatus());
-        if (source.jpeg()) sheet.addView(compatible);
+        if (source.jpeg()) {
+            sheet.addView(compatible);
+            TextView hint = Ui.muted(activity, "默认只改 JPEG 方向标记，无损且更快。外部软件仍显示歪斜时可勾选。");
+            hint.setPadding(Ui.dp(activity, 8), 0, Ui.dp(activity, 8), Ui.dp(activity, 8));
+            sheet.addView(hint);
+        }
         LinearLayout actions = new LinearLayout(activity);
         add(actions, "取消", dialog::dismiss);
         add(actions, "应用", this::apply);
@@ -102,16 +110,26 @@ final class RotateSheet {
 
     private void change(ImageOrientation action) {
         transform = transform.then(action);
-        refreshPreview();
+        refreshPreview(action);
     }
 
     private void refreshStatus() {
+        stackCopy.setVisibility(copy.isChecked() ? android.view.View.VISIBLE : android.view.View.GONE);
         String save = copy.isChecked() ? "另存副本" : "覆盖原图";
         String encoding = source.jpeg() ? (compatible.isChecked() ? " · 重写像素" : " · EXIF 无损") : "";
         status.setText("旋转与翻转 · " + save + encoding);
     }
 
-    private void refreshPreview() {
+    static float shortestDelta(float current, int target, ImageOrientation action) {
+        float normalized = ((current % 360f) + 360f) % 360f;
+        float delta = target - normalized;
+        if (delta > 180f) delta -= 360f;
+        else if (delta < -180f) delta += 360f;
+        if (action == ImageOrientation.HALF && delta == -180f) return 180f;
+        return delta;
+    }
+
+    private void refreshPreview(ImageOrientation action) {
         float fit = 1;
         Drawable drawable = preview.getDrawable();
         if (transform.swapsAxes() && drawable != null && preview.getWidth() > 0 && preview.getHeight() > 0
@@ -121,13 +139,18 @@ final class RotateSheet {
             if (image.width() > 0 && image.height() > 0)
                 fit = Math.min(1, Math.min(preview.getWidth() / image.height(), preview.getHeight() / image.width()));
         }
-        preview.animate().rotation(transform.degrees()).scaleX(transform.mirrored() ? -fit : fit)
+        visualRotation += shortestDelta(visualRotation, transform.degrees(), action);
+        float rendered = preview.getRotation();
+        if (Math.abs(visualRotation - rendered) > 180f)
+            visualRotation = rendered + shortestDelta(rendered, transform.degrees(), action);
+        preview.animate().rotation(visualRotation).scaleX(transform.mirrored() ? -fit : fit)
                 .scaleY(fit).setDuration(160).start();
         refreshStatus();
     }
 
     private void resetPreview() {
         preview.animate().cancel();
+        visualRotation = 0f;
         preview.setRotation(0);
         preview.setScaleX(1);
         preview.setScaleY(1);
@@ -143,18 +166,43 @@ final class RotateSheet {
         ImageTransformEngine.Format format = source.format() == null
                 ? ImageTransformEngine.Format.PNG : source.format();
         Context context = activity.getApplicationContext();
+        boolean stack = !overwrite && StackUi.copyPreference(activity, stackCopy);
         dialog.dismiss();
-        TaskUi.result(activity, "保存旋转", progress -> ImageTransformEngine.save(context, source,
-                new RectF(ImageTransformEngine.FULL), operation, format, overwrite, source.item().hidden,
-                lossless, "rotate", progress), result -> {
+        TaskUi.result(activity, "保存旋转", progress -> {
+            ImageTransformEngine.Result result = ImageTransformEngine.save(context, source,
+                    new RectF(ImageTransformEngine.FULL), operation, format, overwrite, source.item().hidden,
+                    lossless, "rotate", progress);
+            if (stack) StackUi.groupEditedCopy(context, source.item(), result.media());
+            return result;
+        }, result -> {
             updated.run();
             Ui.toast(context, result.message(overwrite));
         });
     }
 
     static void batch(Activity activity, List<Long> ids, Runnable updated) {
+        batch(activity,ids,new LibraryQuery(),updated);
+    }
+
+    static void batch(Activity activity, List<Long> ids, LibraryQuery query, Runnable updated) {
         String[] labels = {"向左旋转 90°", "向右旋转 90°", "旋转 180°"};
         ImageOrientation[] actions = {ImageOrientation.LEFT, ImageOrientation.RIGHT, ImageOrientation.HALF};
+        CheckBox scope=StackUi.range(activity,ids,false);
+        if(scope!=null){
+            LinearLayout body=StackUi.column(activity);
+            body.addView(scope);
+            AlertDialog rotations=new AlertDialog.Builder(activity).setTitle("旋转所选图片（覆盖原图）")
+                    .setView(body).setNegativeButton("取消",null).create();
+            for(int i=0;i<labels.length;i++){
+                ImageOrientation direction=actions[i];
+                body.addView(StackUi.action(activity,labels[i],()->{
+                    rotations.dismiss();
+                    StackUi.resolve(activity,ids,query,scope.isChecked(),chosen->rotateBatch(activity,chosen,direction,updated));
+                }));
+            }
+            rotations.show();
+            return;
+        }
         new AlertDialog.Builder(activity).setTitle("旋转所选图片（覆盖原图）")
                 .setItems(labels, (dialog, which) -> rotateBatch(activity, ids, actions[which], updated))
                 .setNegativeButton("取消", null).show();

@@ -398,6 +398,7 @@ public final class FileJobs extends SQLiteOpenHelper {
             return;
         }
         FileOperations files=new FileOperations(context);
+        if("COPY".equals(operation))files.stackCopyTask=task;
         TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
         Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
         boolean selective=onlyItemIds!=null&&!onlyItemIds.isEmpty();
@@ -497,8 +498,16 @@ public final class FileJobs extends SQLiteOpenHelper {
                 catch(IOException ignored){}
                 pendingViewPositions.clear();
             }
-            files.flushMediaChanges();
-            synchronized(this){active.remove(task);}
+            try {
+                synchronized(SidecarManager.LOCK){
+                    for(long group:files.movingStacks)StackRepository.releaseMove(group);
+                    StackRepository stacks=new StackRepository(files.db);
+                    stacks.reconcile();
+                    if(files.stackCopyTask!=null&&taskEpoch==epoch(context))stacks.groupCopies(task);
+                }
+            } catch(Exception failure) {
+                android.util.Log.w("AnimeShelf","Could not update version stacks after file task",failure);
+            } finally { files.flushMediaChanges(); synchronized(this){active.remove(task);} }
         }
     }
     private void runVault(String task,long taskEpoch,TaskUi.Progress progress,java.util.function.Consumer<String> changed)throws Exception{
@@ -590,6 +599,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                               boolean numberConflicts,TaskUi.Progress progress)throws Exception{
         StorageAccess.Ref directory=files.storage.fromToken(item.dir);
         boolean move=!"COPY".equals(operation);
+        if(move&&media.stackId>0&&files.movingStacks.add(media.stackId))StackRepository.holdMove(media.stackId);
         if(item.sourceProof==null)files.requireSourceSnapshot(media,null);
         try{
             files.transferLocked(media,directory,item.target,move,0,operation,progress);

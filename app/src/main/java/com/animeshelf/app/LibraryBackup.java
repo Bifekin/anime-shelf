@@ -55,8 +55,8 @@ import java.util.zip.ZipOutputStream;
 public final class LibraryBackup {
     static final String[] TABLES={"folders","media","tags","albums","album_items","media_tags",
             "tag_aliases","tag_groups","tag_group_items","tag_usage","folder_rules",
-            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules"};
-    private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules");
+            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules","media_stacks","media_stack_items"};
+    private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules","media_stacks","media_stack_items");
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
     private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
     static final String MANIFEST="manifest.json";
@@ -995,6 +995,7 @@ public final class LibraryBackup {
                     if(q.moveToFirst())throw new IOException("备份关联数据不完整");
                 }
                 validateTrees(staged);
+                validateStacks(staged,presentTables.contains("media_stacks"),presentTables.contains("media_stack_items"));
                 for(String table:TABLES){
                     if(presentTables.contains(table))counts.put(table,queryCount(staged,table));
                 }
@@ -1065,6 +1066,17 @@ public final class LibraryBackup {
         if(actual.isEmpty())throw new IOException("备份表结构无效："+table);
         for(String col:actual){
             if(!allowed.contains(col))throw new IOException("备份字段无效："+col);
+        }
+    }
+
+    private static void validateStacks(SQLiteDatabase db,boolean hasStacks,boolean hasMembers)throws IOException{
+        if(hasStacks!=hasMembers)throw new IOException("备份中的版本堆叠不完整");
+        if(!hasStacks)return;
+        try(Cursor rows=db.rawQuery("SELECT 1 FROM media_stacks s LEFT JOIN media_stack_items si ON si.stack_id=s.id"
+                +" LEFT JOIN media m ON m.id=si.media_id GROUP BY s.id HAVING COUNT(m.id)<2"
+                +" OR SUM(CASE WHEN si.media_id=s.cover_media_id THEN 1 ELSE 0 END)<>1"
+                +" OR SUM(CASE WHEN m.is_video<>0 OR m.deleted<>0 THEN 1 ELSE 0 END)>0 LIMIT 1",null)){
+            if(rows.moveToFirst())throw new IOException("备份中的版本堆叠成员不完整");
         }
     }
 
@@ -1219,6 +1231,8 @@ public final class LibraryBackup {
                         }
                     }
 
+                    db.execSQL("UPDATE media SET stack_id=COALESCE((SELECT si.stack_id FROM media_stack_items si WHERE si.media_id=media.id),0)"
+                            + " WHERE stack_id>0 OR id IN(SELECT media_id FROM media_stack_items)");
                     com.animeshelf.app.hidden.HiddenStore.install(db);
                     if(backup.optBoolean("restoreAssistSettings")){
                         for(String table:ASSIST_TABLES){

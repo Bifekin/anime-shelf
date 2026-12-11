@@ -547,7 +547,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(mode){
             if(titleCount!=null)titleCount.setVisibility(View.GONE);
             MarqueeTitleUi.disable(heading);
-            SelectionUi.count(heading,adapter.getSelected().size(),pager==null?0:pager.total);
+            SelectionUi.count(heading,adapter.selected,pager==null?0:pager.total);
         }else{
             String name=titleText==null?"照片":titleText;
             boolean changed=!name.contentEquals(heading.getText());
@@ -560,7 +560,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 titleCount.setVisibility(View.VISIBLE);
             }
         }
-        selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.enabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.enabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
+        selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.buttonsEnabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
         back.setContentDescription(mode?"取消选择":"返回");

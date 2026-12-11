@@ -169,11 +169,14 @@ public class EditorActivity extends BaseGalleryActivity {
         privateCopy.setText("副本保持隐藏");
         privateCopy.setChecked(true);
         options.addView(privateCopy);
+        CheckBox stackCopy = StackUi.copyOption(this);
+        options.addView(stackCopy);
         Runnable labels = () -> {
             boolean overwrite = mode.getSelectedItemPosition() == 1;
             if (overwrite) format.setSelection(0);
             format.setEnabled(!overwrite);
             privateCopy.setVisibility(source.item().hidden && !overwrite ? View.VISIBLE : View.GONE);
+            stackCopy.setVisibility(!overwrite && (!source.item().hidden || privateCopy.isChecked()) ? View.VISIBLE : View.GONE);
             result.setText(output.getWidth() + " × " + output.getHeight() + " · "
                     + format(original, format.getSelectedItemPosition()).name());
         };
@@ -181,6 +184,7 @@ public class EditorActivity extends BaseGalleryActivity {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { labels.run(); }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         };
+        privateCopy.setOnCheckedChangeListener((button, checked) -> labels.run());
         mode.setOnItemSelectedListener(listener);
         format.setOnItemSelectedListener(listener);
         labels.run();
@@ -191,9 +195,9 @@ public class EditorActivity extends BaseGalleryActivity {
                     ImageTransformEngine.Format target = format(original,format.getSelectedItemPosition());
                     if (overwrite) {
                         Ui.confirm(this, "覆盖原图", "将用当前裁剪结果替换原图，保留原修改时间和图库标注。",
-                                () -> save(selection, transform, original, true, false));
+                                () -> save(selection, transform, original, true, false, false));
                     } else {
-                        save(selection, transform, target, false, privateCopy.isChecked());
+                        save(selection, transform, target, false, privateCopy.isChecked(), StackUi.copyPreference(this, stackCopy));
                     }
                 }).show();
     }
@@ -214,14 +218,16 @@ public class EditorActivity extends BaseGalleryActivity {
     }
 
     private void save(RectF rectangle, ImageOrientation transform, ImageTransformEngine.Format format,
-                      boolean overwrite, boolean privateCopy) {
+                      boolean overwrite, boolean privateCopy, boolean stack) {
         saving = true;
         Context context = getApplicationContext();
         ImageTransformEngine.Source opened = source;
         TaskUi.result(this, "保存裁剪", progress -> {
             try {
-                return ImageTransformEngine.save(context, opened, rectangle, transform, format, overwrite,
+                ImageTransformEngine.Result result = ImageTransformEngine.save(context, opened, rectangle, transform, format, overwrite,
                         privateCopy, false, "crop", progress);
+                if(stack)StackUi.groupEditedCopy(context,opened.item(),result.media());
+                return result;
             } finally {
                 runOnUiThread(() -> saving = false);
             }

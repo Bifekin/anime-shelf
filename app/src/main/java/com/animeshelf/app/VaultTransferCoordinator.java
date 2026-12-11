@@ -210,8 +210,25 @@ final class VaultTransferCoordinator {
         if (state.gallerySelection != null && !opened.fallback()) {
             String token = state.gallerySelection;
             state.gallerySelection = null;
-            work(() -> VaultSources.gallery(activity, SelectionStore.read(activity, token)), dialogs::review);
+            work(() -> VaultSources.gallery(activity, SelectionStore.read(activity, token)), review -> {
+                dialogs.galleryScope = activity.getIntent().getIntExtra("stackCount",0)>0;
+                dialogs.review(review);
+            });
         }
+    }
+
+    void transferGalleryStack(boolean move) {
+        work(() -> {
+            List<Long> selected = SelectionStore.read(activity,activity.getIntent().getStringExtra("selection"));
+            return VaultSources.gallery(activity,StackUi.intentSelection(activity,selected,true));
+        }, review -> {
+            try {
+                if (review.images.stream().anyMatch(row->row.decisionRequired)) { dialogs.review(review); return; }
+                List<VaultRepository.Source> sources = review.sources();
+                if (sources.isEmpty()) { dialogs.message("导入","没有可导入的图片"); return; }
+                if (move && review.offerMove) moveSources(sources); else copySources(sources);
+            } catch (Exception error) { dialogs.message("无法导入",SidecarManager.message(error)); }
+        });
     }
 
     void copySources(List<VaultRepository.Source> sources) {
