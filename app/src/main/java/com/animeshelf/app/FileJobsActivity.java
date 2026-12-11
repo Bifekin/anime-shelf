@@ -207,7 +207,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                 .append(itemFilter).append(running).append(stopPending).append(listPage).append(pageSize)
                 .append(unfinished).append(totalPages).append('/').append(recoverable)
                 .append(':').append(selectedItemIds.size()).append(':').append(allRemainingConflicts);
-        if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append('/').append(task.skipped).append('/').append(task.failed).append(task.updated);
+        if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append('/').append(task.skipped).append('/').append(task.failed).append(task.updated).append(task.postResult);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.skipped).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target).append(liveMedia.containsKey(i.media)?'1':'0').append(selectedItemIds.contains(i.id)?'s':'n');
         if(rendered.equals(stamp.toString()))return;
@@ -222,7 +222,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(selected==null){showRecent(tasks,totalPages,recoverable);return;}
         if(task==null){selected=null;selectedItemIds.clear();rendered="";render();return;}
 
-        title.setText(FileJobs.label(task.operation));
+        title.setText(task.postPending||task.postResult!=null?StackConvergeCoordinator.TITLE:FileJobs.label(task.operation));
         body.addView(SettingsUi.section(this,"任务状态"));
         String summaryLine=status(task.status)+" · 完成 "+task.done+" / "+task.total
                 +(task.skipped>0?" · 已跳过 "+task.skipped:"")
@@ -233,6 +233,15 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         body.addView(statusNote);
 
         String id=task.id;
+        if(task.postResult!=null){
+            body.addView(SettingsUi.note(this,task.postResult));
+            if(task.postPending&&!running&&"COMPLETE".equals(task.status))
+                row("重试堆叠","使用目标目录内已移动的图片",()->TaskUi.notice(this,"汇聚堆叠",progress->{
+                    FileJobs jobs=FileJobs.get(this);
+                    jobs.finishConverge(id);
+                    return jobs.convergeResult(id);
+                },this::render));
+        }
         boolean vaultMove=VaultMoveJobs.OPERATION.equals(task.operation);
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
         boolean supportsBatchConflict=!running&&!vaultMove&&"PARTIAL".equals(task.status)
@@ -368,7 +377,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                         "确定跳过"+(checkedCount>0?"已勾选的 "+checkedCount+" 个失败项":"全部冲突/失败项")+"？源文件和目标文件均不改动，无剩余失败项时任务直接完成。",
                         ()->TaskUi.notice(this,"跳过冲突",p->{
                             TransferConflictResolver.Outcome out=TransferConflictResolver.skipConflicts(this,id,scopeIds);
-                            return "已跳过 "+out.skipped+" 项";
+                            String result=FileJobs.get(this).convergeResult(id);
+                            return result==null?"已跳过 "+out.skipped+" 项":result;
                         },()->{
                             selectedItemIds.clear();
                             rendered="";
@@ -402,7 +412,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                         StringBuilder res=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
                                         if(out.skipped>0)res.append("，跳过 ").append(out.skipped).append(" 项");
                                         if(out.failed>0)res.append("，保留失败 ").append(out.failed).append(" 项");
-                                        return res.toString();
+                                        String result=FileJobs.get(this).convergeResult(id);
+                                        return result==null?res.toString():result;
                                     },()->{
                                         selectedItemIds.clear();
                                         rendered="";

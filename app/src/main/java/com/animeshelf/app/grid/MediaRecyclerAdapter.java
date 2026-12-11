@@ -36,7 +36,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public static final int TYPE_HEADER = 0;
     public static final int TYPE_MEDIA = 1;
     public static final int TYPE_PREFIX = 2;
-    public static final int TYPE_STACK_FOOTER = 3;
     public static final Object PAYLOAD_SELECTION = new Object();
     public static final Object PAYLOAD_DISPLAY = new Object();
     public static final Object PAYLOAD_PREFIX = new Object();
@@ -71,10 +70,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return new Entry(false,-1,null,null,null,0,item,index,stack,cover);
         }
 
-        public static Entry stackFooter(long stack,int members){
-            return new Entry(false,-1,null,"stack-footer:"+stack,null,members,null,-1,stack,false);
-        }
-
         private Entry(boolean header, int prefixIndex, Object prefixToken,
                       String key, String label, int count, Models.MediaItem media, int mediaIndex,
                       long expandedStackId, boolean expandedStackCover) {
@@ -94,7 +89,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return prefixIndex >= 0;
         }
 
-        public boolean isStackFooter(){return expandedStackId>0&&media==null;}
 
         public boolean isMedia() {
             return !header && prefixIndex < 0 && media != null;
@@ -145,8 +139,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         if (a.isPrefix() || b.isPrefix()) {
             return a.isPrefix() && b.isPrefix() && a.prefixIndex == b.prefixIndex;
         }
-        if(a.isStackFooter()||b.isStackFooter())
-            return a.isStackFooter()&&b.isStackFooter()&&a.expandedStackId==b.expandedStackId;
         if (a.header != b.header) return false;
         if (a.header) return Objects.equals(a.key, b.key);
         return a.media.id == b.media.id;
@@ -157,7 +149,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         if (a.isPrefix()) {
             return a.prefixIndex == b.prefixIndex && a.prefixToken == b.prefixToken;
         }
-        if (a.isStackFooter()) return a.count==b.count;
         if (a.header) {
             return a.count == b.count && Objects.equals(a.label, b.label);
         }
@@ -217,9 +208,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private java.util.function.Consumer<Models.MediaItem> onStackClick;
 
     public void setOnStackClick(java.util.function.Consumer<Models.MediaItem> listener) { onStackClick = listener; }
-    private java.util.function.LongConsumer onStackOpen, onStackCollapse;
+    private java.util.function.LongConsumer onStackOpen;
     public void setOnStackOpen(java.util.function.LongConsumer listener){onStackOpen=listener;}
-    public void setOnStackCollapse(java.util.function.LongConsumer listener){onStackCollapse=listener;}
 
     public MediaRecyclerAdapter(Context context) {
         this.loader = ThumbnailLoader.get(context);
@@ -264,19 +254,11 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         if (noMedia) return entries;
 
         Map<String, Integer> counts = totals == null ? Collections.emptyMap() : totals;
-        Map<String, Integer> groupNumbers = new HashMap<>();
-        if (MediaSections.SIMILAR_GROUPS.equals(sort)) {
-            int ordinal = 0;
-            for (String key : counts.keySet()) groupNumbers.put(key, ++ordinal);
-        }
         List<MediaSections.Row> rows = MediaSections.rows(items, Math.max(1, columns), grouping, sort, namePrefixChars, counts, tz == null ? TimeZone.getDefault() : tz);
         int mediaIndex=0;
         for (MediaSections.Row row : rows) {
             if (row.header) {
-                String heading = MediaSections.SIMILAR_GROUPS.equals(sort)
-                        ? String.format(Locale.getDefault(), "%d", groupNumbers.getOrDefault(row.key, 1))
-                        : row.label;
-                entries.add(Entry.header(row.key, heading, row.count));
+                entries.add(Entry.header(row.key, row.label, row.count));
             } else {
                 for (int i = row.start; i < row.end; i++) {
                     Models.MediaItem item=items.get(i);
@@ -286,7 +268,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                         entries.add(Entry.media(item,mediaIndex++,item.stackId,true));
                         for(Models.MediaItem member:members)
                             if(member.id!=item.id)entries.add(Entry.media(member,mediaIndex++,item.stackId,false));
-                        entries.add(Entry.stackFooter(item.stackId,members.size()));
                     }
                 }
             }
@@ -452,6 +433,34 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         this.onMediaLongClick = onLongClick;
     }
 
+    public interface GroupReview {
+        void select(String key);
+        void stack(String key);
+        void ignore(String key);
+    }
+    private GroupReview groupReview;
+    private Map<Long,Integer> reviewSelected=Map.of();
+    private boolean reviewingSelection;
+
+    public void setGroupReview(GroupReview review,boolean selecting,Map<Long,Integer> selected){
+        boolean modeChanged=groupReview!=review||reviewingSelection!=selecting;
+        if(!modeChanged&&reviewSelected.equals(selected))return;
+        groupReview=review;
+        reviewingSelection=selecting;
+        Map<Long,Integer> previous=reviewSelected;
+        reviewSelected=selected;
+        for(int i=0;i<entries.size();i++){
+            Entry entry=entries.get(i);
+            if(entry.header&&(modeChanged||!Objects.equals(previous.get(groupId(entry.key)),selected.get(groupId(entry.key)))))
+                notifyItemChanged(i);
+        }
+    }
+
+    private static long groupId(String key){
+        try{return Long.parseLong(key);}
+        catch(NumberFormatException invalid){return 0;}
+    }
+
     public void setOnGroupLongClickListener(BiConsumer<String, View> listener) {
         this.onGroupLongClick = listener;
         int count = entries.size();
@@ -527,7 +536,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public int getItemViewType(int position) {
         Entry e = entries.get(position);
         if (e.isPrefix()) return TYPE_PREFIX;
-        if(e.isStackFooter())return TYPE_STACK_FOOTER;
         return e.header ? TYPE_HEADER : TYPE_MEDIA;
     }
 
@@ -536,7 +544,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         if (position < 0 || position >= entries.size()) return RecyclerView.NO_ID;
         Entry e = entries.get(position);
         if (e.isPrefix()) return (Long.MIN_VALUE / 2L) + e.prefixIndex;
-        if (e.header||e.isStackFooter()) {
+        if (e.header) {
             String key = e.key != null ? e.key : ("#" + position);
             Long id = headerIds.get(key);
             if (id == null) {
@@ -596,7 +604,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return new PrefixHolder(container);
         }
-        if(viewType==TYPE_STACK_FOOTER)return new StackFooterHolder(parent.getContext());
         if (viewType == TYPE_HEADER) {
             Context themed = poolContext(parent.getContext());
             MediaGroupHeader header = new MediaGroupHeader(themed);
@@ -681,23 +688,21 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             }
             return;
         }
-        if(holder instanceof StackFooterHolder footer){
-            footer.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,cellSide));
-            footer.open.setOnClickListener(v->{if(onStackOpen!=null)onStackOpen.accept(e.expandedStackId);});
-            footer.collapse.setOnClickListener(v->{if(onStackCollapse!=null)onStackCollapse.accept(e.expandedStackId);});
-            return;
-        }
         if (holder instanceof HeaderHolder) {
             HeaderHolder hh = (HeaderHolder) holder;
             hh.groupKey = e.key;
-            boolean canHold = onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, canHold ? "，长按选中整组" : "");
+            GroupReview review=groupReview;
+            boolean rapid=review!=null;
+            boolean canHold = !rapid&&onGroupLongClick != null;
+            hh.header.bind(e.label, e.count, canHold ? "，长按查看分组操作" : "");
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);
                 return true;
             } : null);
             hh.header.setLongClickable(canHold);
+            hh.header.review(rapid,reviewingSelection,reviewSelected.getOrDefault(groupId(e.key),0),e.count,
+                    rapid?v->review.select(e.key):null,rapid?v->review.stack(e.key):null,rapid?v->review.ignore(e.key):null);
             return;
         }
         MediaHolder mh = (MediaHolder) holder;
@@ -783,7 +788,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         boolean expandable=(entry.expandedStackCover||(entry.expandedStackId==0&&item.stackVisibleCount>=2))&&onStackClick!=null;
         holder.stackBadge.setVisibility(item.stackPrimary||expandable?View.VISIBLE:View.GONE);
         FrameLayout.LayoutParams layout=(FrameLayout.LayoutParams)holder.stackBadge.getLayoutParams();
-        int gravity=android.view.Gravity.TOP|(item.stackPrimary?android.view.Gravity.START:android.view.Gravity.END);
+        int gravity=android.view.Gravity.TOP|android.view.Gravity.END;
         if(layout.gravity!=gravity){layout.gravity=gravity;holder.stackBadge.setLayoutParams(layout);}
         holder.stackBadge.setText(item.stackPrimary?"★ 主图":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount);
         holder.stackBadge.setContentDescription(item.stackPrimary?"主图":entry.expandedStackCover?"收起版本组"
@@ -794,27 +799,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }:null);
         holder.stackBadge.setClickable(expandable);
         holder.stackBadge.setLongClickable(expandable&&onStackOpen!=null);
-    }
-
-    private static final class StackFooterHolder extends RecyclerView.ViewHolder {
-        final TextView open,collapse;
-        StackFooterHolder(Context context){
-            super(new android.widget.LinearLayout(context));
-            android.widget.LinearLayout tile=(android.widget.LinearLayout)itemView;
-            tile.setOrientation(android.widget.LinearLayout.VERTICAL);
-            tile.setBackgroundColor(0xbf223251);
-            open=footerAction(tile,"组视图 ↗");
-            collapse=footerAction(tile,"收起 ▴");
-        }
-        private static TextView footerAction(android.widget.LinearLayout tile,String label){
-            TextView action=new TextView(tile.getContext());
-            action.setGravity(android.view.Gravity.CENTER);
-            action.setTextColor(0xffe6efff);
-            action.setTextSize(13);
-            action.setText(label);
-            tile.addView(action,new android.widget.LinearLayout.LayoutParams(-1,0,1));
-            return action;
-        }
     }
 
     public static final class PrefixHolder extends RecyclerView.ViewHolder {

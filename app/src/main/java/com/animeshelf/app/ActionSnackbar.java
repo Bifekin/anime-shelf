@@ -31,6 +31,11 @@ public final class ActionSnackbar {
 
     public static View show(Activity activity, String message, String actionLabel,
                             long durationMs, Runnable onAction) {
+        return show(activity,message,actionLabel,durationMs,onAction,null,null);
+    }
+
+    public static View show(Activity activity,String message,String actionLabel,long durationMs,Runnable onAction,
+                            String secondLabel,Runnable onSecond){
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return null;
         ViewGroup content = activity.findViewById(android.R.id.content);
         if (content == null) return null;
@@ -60,24 +65,8 @@ public final class ActionSnackbar {
         bar.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final Runnable[] dismissTask = new Runnable[1];
-        if (actionLabel != null && onAction != null) {
-            TextView action = new TextView(activity);
-            action.setText(actionLabel);
-            action.setTextColor(activity.getColor(R.color.snackbar_action));
-            action.setTextSize(14);
-            action.setTypeface(null, android.graphics.Typeface.BOLD);
-            action.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 6), Ui.dp(activity, 10), Ui.dp(activity, 6));
-            action.setClickable(true);
-            action.setFocusable(true);
-            action.setContentDescription(actionLabel);
-            action.setOnClickListener(v -> {
-                if (dismissTask[0] != null) MAIN.removeCallbacks(dismissTask[0]);
-                removeBar(content, bar);
-                onAction.run();
-            });
-            bar.addView(action, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        addAction(activity,bar,actionLabel,onAction,content,dismissTask);
+        addAction(activity,bar,secondLabel,onSecond,content,dismissTask);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
@@ -108,6 +97,24 @@ public final class ActionSnackbar {
             }
         });
         return bar;
+    }
+
+    private static void addAction(Activity activity,LinearLayout bar,String label,Runnable click,
+                                  ViewGroup content,Runnable[] dismissTask){
+        if(label==null||click==null)return;
+        TextView action=new TextView(activity);
+        action.setText(label);
+        action.setTextColor(activity.getColor(R.color.snackbar_action));
+        action.setTextSize(14);
+        action.setTypeface(null,android.graphics.Typeface.BOLD);
+        action.setPadding(Ui.dp(activity,14),Ui.dp(activity,6),Ui.dp(activity,10),Ui.dp(activity,6));
+        action.setFocusable(true);
+        action.setOnClickListener(v->{
+            if(dismissTask[0]!=null)MAIN.removeCallbacks(dismissTask[0]);
+            removeBar(content,bar);
+            click.run();
+        });
+        bar.addView(action,new LinearLayout.LayoutParams(-2,-2));
     }
 
     private static int computeBottomOffset(Activity activity, View content) {

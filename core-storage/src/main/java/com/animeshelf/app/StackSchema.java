@@ -4,9 +4,9 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
 final class StackSchema {
-    static final String DEFAULT_ORDER = "m.date_modified DESC, "
+    static final String DEFAULT_ORDER = "(COALESCE(m.date_modified,0)<=0), CASE WHEN m.date_modified>0 THEN m.date_modified ELSE 0 END, "
             + "(lower(m.mime)='image/png' OR si.role='lossless') DESC, "
-            + "CAST(m.width AS INTEGER)*m.height DESC, m.size DESC, m.id DESC";
+            + "CAST(m.width AS INTEGER)*m.height DESC, m.size DESC, m.id ASC";
     private static final String IMPORT_GUARD = "COALESCE((SELECT value FROM library_settings WHERE key='sync_import'),'0')='0'";
 
     static void install(SQLiteDatabase sql) {
@@ -29,16 +29,7 @@ final class StackSchema {
                 + " REFERENCES media_stacks(id) ON DELETE CASCADE)");
         sql.execSQL("CREATE TRIGGER IF NOT EXISTS stack_insert_member AFTER INSERT ON media_stack_items WHEN " + IMPORT_GUARD
                 + " BEGIN UPDATE media SET stack_id=NEW.stack_id WHERE id=NEW.media_id; END");
-        sql.execSQL("CREATE TRIGGER IF NOT EXISTS stack_remove_member AFTER DELETE ON media_stack_items WHEN " + IMPORT_GUARD
-                + " BEGIN UPDATE media SET stack_id=0 WHERE id=OLD.media_id;"
-                + " UPDATE media SET stack_id=0 WHERE stack_id=OLD.stack_id AND"
-                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
-                + " DELETE FROM media_stacks WHERE id=OLD.stack_id AND"
-                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
-                + " UPDATE media_stacks SET cover_media_id=(SELECT m.id FROM media_stack_items si JOIN media m"
-                + " ON m.id=si.media_id WHERE si.stack_id=OLD.stack_id ORDER BY " + DEFAULT_ORDER + " LIMIT 1),"
-                + " updated_at=CAST(strftime('%s','now') AS INTEGER)*1000"
-                + " WHERE id=OLD.stack_id AND cover_media_id=OLD.media_id; END");
+        installMemberRemoval(sql);
         // Remove membership before a foreign-key cascade can remove the current cover's stack.
         sql.execSQL("CREATE TRIGGER IF NOT EXISTS stack_media_delete BEFORE DELETE ON media"
                 + " WHEN OLD.stack_id>0 AND " + IMPORT_GUARD
@@ -51,6 +42,25 @@ final class StackSchema {
                 + " OR OLD.folder_key IS NOT NEW.folder_key OR OLD.document_parent IS NOT NEW.document_parent) AND " + IMPORT_GUARD
                 + " BEGIN INSERT INTO stack_reconcile(stack_id) SELECT NEW.stack_id"
                 + " WHERE NOT EXISTS(SELECT 1 FROM stack_reconcile WHERE stack_id=NEW.stack_id); END");
+    }
+
+    static void installReview(SQLiteDatabase sql) {
+        sql.execSQL("CREATE TABLE IF NOT EXISTS similar_ignored_groups(signature TEXT PRIMARY KEY,created_at INTEGER NOT NULL)");
+        sql.execSQL("DROP TRIGGER IF EXISTS stack_remove_member");
+        installMemberRemoval(sql);
+    }
+
+    private static void installMemberRemoval(SQLiteDatabase sql) {
+        sql.execSQL("CREATE TRIGGER IF NOT EXISTS stack_remove_member AFTER DELETE ON media_stack_items WHEN " + IMPORT_GUARD
+                + " BEGIN UPDATE media SET stack_id=0 WHERE id=OLD.media_id;"
+                + " UPDATE media SET stack_id=0 WHERE stack_id=OLD.stack_id AND"
+                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
+                + " DELETE FROM media_stacks WHERE id=OLD.stack_id AND"
+                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
+                + " UPDATE media_stacks SET cover_media_id=(SELECT m.id FROM media_stack_items si JOIN media m"
+                + " ON m.id=si.media_id WHERE si.stack_id=OLD.stack_id ORDER BY " + DEFAULT_ORDER + " LIMIT 1),"
+                + " updated_at=CAST(strftime('%s','now') AS INTEGER)*1000"
+                + " WHERE id=OLD.stack_id AND cover_media_id=OLD.media_id; END");
     }
 
     private StackSchema() {}

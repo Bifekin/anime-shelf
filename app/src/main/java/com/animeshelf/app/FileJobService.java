@@ -127,7 +127,8 @@ public final class FileJobService extends Service {
         return notice.build();
     }
     static void resultNotice(Context context,String task,String feedback,String startError){
-        FileJobs.Summary result=FileJobs.get(context).summary(task);
+        FileJobs jobs=FileJobs.get(context);
+        FileJobs.Summary result=jobs.summary(task);
         if(result==null)return;
         String label=FileJobs.action(result.operation);
         String count="（"+result.done+"/"+result.total+"）";
@@ -137,6 +138,8 @@ public final class FileJobService extends Service {
             case "LIBRARY_CHANGED" -> "图库已更换，任务已停用";
             default -> result.done>0?label+"部分完成":label+"失败";
         };
+        String convergence=jobs.convergeResult(task);
+        if(startError==null&&"COMPLETE".equals(result.status)&&convergence!=null)message=convergence;
         TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
         if("TRASH".equals(result.operation)||"PURGE".equals(result.operation))return;
         createChannel(context.getSystemService(NotificationManager.class));

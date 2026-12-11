@@ -294,7 +294,7 @@ public class MainActivity extends BaseGalleryActivity {
         checkingInterruptedTasks=true;
         TaskUi.worker.execute(()->{
             int count;
-            try{count=jobs.interruptedCount();}
+            try{jobs.recoverConvergences();count=jobs.interruptedCount();}
             catch(Exception error){count=0;}
             int interrupted=count;
             runOnUiThread(()->{

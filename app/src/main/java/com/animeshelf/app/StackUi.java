@@ -97,7 +97,7 @@ public final class StackUi {
         LibraryQuery query = new LibraryQuery();
         query.mode = "stack";
         query.id = stack;
-        query.filter = source.filter;
+        query.filter = "hidden".equals(source.filter)?"hidden":"all";
         query.sort = "stack";
         query.grouping = "none";
         activity.startActivity(new android.content.Intent(activity,GalleryActivity.class)

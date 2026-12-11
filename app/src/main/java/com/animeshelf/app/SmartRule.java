@@ -186,8 +186,26 @@ public class SmartRule {
             validate();if(parentOnly)throw new IllegalArgumentException("需要上级相册范围");
             if(!hasSpecialScopes(conditions,groups))
                 return new Sql(LibraryQuery.visibleMedia("all")+" AND "+build(match,not,conditions,groups,args),args);
-            return new Sql(scopeNode(match,not,conditions,groups,args).visible(),args);
+            return flattenIndexedBindings(scopeNode(match,not,conditions,groups,args).visible(),args);
         }catch(IllegalArgumentException invalid){return new Sql("0=1",new ArrayList<>());}
+    }
+
+    private static final java.util.regex.Pattern NUMBERED_BINDINGS=java.util.regex.Pattern.compile("'(?:''|[^'])*'|\\?[0-9]+");
+
+    static Sql flattenIndexedBindings(String sql,List<String> args){
+        java.util.regex.Matcher tokens=NUMBERED_BINDINGS.matcher(sql);
+        List<String> bindings=new ArrayList<>();
+        StringBuffer flattened=new StringBuffer();
+        while(tokens.find()){
+            String token=tokens.group();
+            if(token.charAt(0)=='?'){
+                int index=Integer.parseInt(token.substring(1))-1;
+                if(index<0||index>=args.size())throw new IllegalArgumentException("智能规则参数无效");
+                bindings.add(args.get(index));
+                tokens.appendReplacement(flattened,"?");
+            }else tokens.appendReplacement(flattened,java.util.regex.Matcher.quoteReplacement(token));
+        }
+        return new Sql(tokens.appendTail(flattened).toString(),bindings);
     }
 
     private static boolean hasSpecialScopes(List<Condition> conditions,List<Group> groups){

@@ -18,6 +18,7 @@ public final class MediaSections {
     public static String prefix(String name,int chars){if(name==null||name.isEmpty())return "";int end=name.offsetByCodePoints(0,Math.min(Math.max(1,Math.min(8,chars)),name.codePointCount(0,name.length())));return name.substring(0,end).toLowerCase(Locale.ROOT);}
     static int bucket(long size){return size<102400?0:size<1048576?1:size<5242880?2:size<20971520?3:4;}
     public static String key(Models.MediaItem item,String unit,String sort,int chars,SimpleDateFormat format){
+        if(item.similarLeader>0)return Long.toString(item.similarLeader);
         switch(sort){case "duplicates":return item.hash==null?"":item.hash;case SIMILAR_GROUPS:return Long.toString(item.similarLeader);case "name":return prefix(item.name,chars);case "rating":return ""+item.rating;case "size":return ""+bucket(item.size);case "path":return item.volume+"|"+FolderUtils.normalize(item.relativePath);default:
             long time=timestamp(item,sort);
             if(time<=0)return "";
@@ -40,11 +41,28 @@ public final class MediaSections {
     public static List<Row> rows(List<Models.MediaItem> items,int columns,String unit,String sort,int chars,Map<String,Integer> totals,TimeZone zone){
         SimpleDateFormat format=new SimpleDateFormat("year".equals(unit)?"yyyy":"month".equals(unit)?"yyyy-MM":"yyyy-MM-dd",Locale.ROOT);format.setTimeZone(zone);columns=Math.max(1,columns);boolean grouped=!"none".equals(unit)&&supported(sort);List<Row> rows=new ArrayList<>();
         for(int start=0;start<items.size();){int end=items.size();String key=grouped?key(items.get(start),unit,sort,chars,format):"";
-            if(grouped){end=start+1;while(end<items.size()&&key.equals(key(items.get(end),unit,sort,chars,format)))end++;String label="duplicates".equals(sort)?items.get(start).name:label(key,sort);if("week".equals(unit)&&chronological(sort)&&!key.isEmpty())label+=" 起的一周";rows.add(new Row(true,start,end,key,label,totals.getOrDefault(key,end-start)));}
+            if(grouped){end=start+1;while(end<items.size()&&key.equals(key(items.get(end),unit,sort,chars,format)))end++;Models.MediaItem first=items.get(start);String label=first.similarLeader>0?similarLabel(first,sort,zone):"duplicates".equals(sort)?first.name:label(key,sort);if(first.similarLeader==0&&"week".equals(unit)&&chronological(sort)&&!key.isEmpty())label+=" 起的一周";rows.add(new Row(true,start,end,key,label,totals.getOrDefault(key,end-start)));}
             for(int offset=start;offset<end;offset+=columns)rows.add(new Row(false,offset,Math.min(end,offset+columns),key,"",0));start=end;
         }return rows;
     }
+    private static String similarLabel(Models.MediaItem item,String sort,TimeZone zone){
+        return switch(sort){
+            case "name" -> item.similarName;
+            case "path" -> {
+                String path=FolderUtils.normalize(item.similarPath);
+                yield path.isEmpty()?"存储根目录":path.substring(path.lastIndexOf('/')+1);
+            }
+            case "size" -> label(Integer.toString(bucket(item.similarSize)),sort);
+            case "rating" -> label(Integer.toString(item.similarRating),sort);
+            default -> {
+                SimpleDateFormat date=new SimpleDateFormat("yyyy年M月d日",Locale.getDefault());
+                date.setTimeZone(zone);
+                yield item.similarDate<=0?"日期未知":date.format(new Date(item.similarDate));
+            }
+        };
+    }
     static String groupKeySql(LibraryQuery query){
+        if(query.similarClusters())return "g.leader";
         switch(query.sort){
             case "duplicates":return "d.hash";
             case SIMILAR_GROUPS:return "g.leader";
@@ -62,7 +80,7 @@ public final class MediaSections {
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
         Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.browseWhere(db);String key=groupKeySql(query);
         String order=SIMILAR_GROUPS.equals(query.sort)?" ORDER BY 1 DESC":"";
-        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1"+order,filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if("name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
+        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1"+order,filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if(!query.similarClusters()&&"name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
     }
     public static List<Long> groupIds(AppDatabase db,LibraryQuery query,String groupKey){
         List<Long> ids=new ArrayList<>();
@@ -76,8 +94,13 @@ public final class MediaSections {
         List<String> args=new ArrayList<>(filter.args.size()+1);
         args.addAll(filter.args);
         args.add(target);
+        String from=query.from();
+        if(query.similarClusters()){
+            try{from=query.from(List.of(Long.parseLong(groupKey)));}
+            catch(NumberFormatException invalid){return ids;}
+        }
         try(Cursor cursor=db.getReadableDatabase().rawQuery(
-                "SELECT m.id FROM "+query.from()+" WHERE ("+filter.where+") AND "+matchExpr+"=? ORDER BY "+query.order(),
+                "SELECT m.id FROM "+from+" WHERE ("+filter.where+") AND "+matchExpr+"=? ORDER BY "+query.order(),
                 args.toArray(new String[0]))){
             while(cursor.moveToNext())ids.add(cursor.getLong(0));
         }

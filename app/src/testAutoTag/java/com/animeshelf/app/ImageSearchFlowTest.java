@@ -551,7 +551,16 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertNotNull(popup);
-            assertEquals(4,popup.getMenu().size());
+            assertEquals(5,popup.getMenu().size());
+            var select=AssistNavigationTest.item(popup.getMenu(),"选择结果");
+            assertTrue(popup.getMenu().performIdentifierAction(select.getItemId(),0));
+            assertTrue(grid.images.isSelectionMode());
+            assertTrue(grid.performItemClick(tile,0,result.id));
+            assertEquals(java.util.Set.of(result.id),grid.images.getSelected());
+            activity.onBackPressed();
+            assertFalse(grid.images.isSelectionMode());
+            assertTrue(more.performClick());
+            popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertTrue(AssistNavigationTest.item(popup.getMenu(),"在图库中打开当前结果").isEnabled());
             assertEquals("补齐索引",popup.getMenu().getItem(0).getTitle().toString());
             assertNotNull(AssistNavigationTest.item(popup.getMenu(),"设置相似度"));

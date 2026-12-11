@@ -8,13 +8,15 @@ final class MediaSort {
     final SharedPreferences prefs;
     private final String prefix;
     private boolean local;
-    private final boolean stack;
+    private final boolean stack,album,similar;
 
     MediaSort(Context context,LibraryQuery scope){
         prefs=context.getSharedPreferences("display",0);
-        prefix=scope==null?null:"mediaSort:"+scopeKey(scope)+":";
         stack=scope!=null&&"stack".equals(scope.mode);
-        local=stack||prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+        album=scope!=null&&"album".equals(scope.mode);
+        similar=scope!=null&&"similarClusters".equals(scope.mode);
+        prefix=scope==null?null:stack?"mediaSort:stack:"+scope.id+":":"mediaSort:"+scopeKey(scope)+":";
+        local=prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
     }
 
     private static String scopeKey(LibraryQuery source){
@@ -26,25 +28,28 @@ final class MediaSort {
     }
 
     boolean local(){return local;}
-    String key(String name){return local?prefix+name:name;}
+    String key(String name){return local?prefix+name:shared(name);}
+    private String shared(String name){return stack?"stackSort:"+name:similar?"similarSort:"+name:name;}
     String string(String name,String fallback){return prefs.getString(key(name),fallback);}
     int number(String name,int fallback){return prefs.getInt(key(name),fallback);}
     boolean bool(String name,boolean fallback){return prefs.getBoolean(key(name),fallback);}
 
     String sort(){
-        return DisplayOptions.normalizedSort(string("sort",stack?"stack":"modified"));
+        String sort=DisplayOptions.normalizedSort(string("sort",stack?"stack":"modified"));
+        if(similar&&!java.util.Set.of("modified","name","rating","size","path").contains(sort))return "modified";
+        return "manual".equals(sort)&&!album?"modified":sort;
     }
 
     void setLocal(boolean enabled){
         if(prefix==null||local==enabled)return;
         SharedPreferences.Editor edit=prefs.edit();
         String[] strings={"sort","dateGrouping","dateGroupUnit"};
-        String[] defaults={"modified","day","day"};
+        String[] defaults={stack?"stack":"modified","day","day"};
         if(enabled){
             edit.putBoolean(prefix+"enabled",true);
-            for(int i=0;i<strings.length;i++)edit.putString(prefix+strings[i],prefs.getString(strings[i],defaults[i]));
-            edit.putInt(prefix+"namePrefixChars",prefs.getInt("namePrefixChars",1));
-            if(prefs.contains("sortAscending"))edit.putBoolean(prefix+"sortAscending",prefs.getBoolean("sortAscending",false));
+            for(int i=0;i<strings.length;i++)edit.putString(prefix+strings[i],prefs.getString(shared(strings[i]),defaults[i]));
+            edit.putInt(prefix+"namePrefixChars",prefs.getInt(shared("namePrefixChars"),1));
+            if(prefs.contains(shared("sortAscending")))edit.putBoolean(prefix+"sortAscending",prefs.getBoolean(shared("sortAscending"),false));
             else edit.remove(prefix+"sortAscending");
         }else{
             edit.remove(prefix+"enabled").remove(prefix+"namePrefixChars").remove(prefix+"sortAscending");

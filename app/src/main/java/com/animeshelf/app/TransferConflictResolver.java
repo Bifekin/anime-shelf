@@ -78,6 +78,7 @@ final class TransferConflictResolver {
         } finally {
             sql.endTransaction();
         }
+        jobs.finishConverge(taskId);
         broadcastChanged(context, taskId);
         return new Outcome(0, targetIds.size(), 0, new ArrayList<>());
     }
@@ -272,6 +273,7 @@ final class TransferConflictResolver {
             stillIncomplete = c.moveToFirst();
         }
         jobs.state(taskId, stillIncomplete ? "PARTIAL" : "COMPLETE");
+        jobs.finishConverge(taskId);
         broadcastChanged(context, taskId);
         return new Outcome(resolved, skipped, failed, notes);
     }

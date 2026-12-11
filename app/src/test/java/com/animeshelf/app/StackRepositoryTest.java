@@ -40,22 +40,22 @@ public class StackRepositoryTest {
         return db.getMedia(db.upsertMedia(item));
     }
 
-    @Test public void latestThenLosslessPixelsAndSizeChooseCover() throws Exception {
+    @Test public void earliestThenLosslessPixelsAndSizeChooseCover() throws Exception {
         Models.MediaItem older=image("older.png","A/",10,90,90,900);
         Models.MediaItem latest=image("latest.jpg","A/",30,8,8,2);
         Models.MediaItem second=image("second.png","A/",20,5,5,10);
         Models.MediaItem pixels=image("pixels.png","A/",20,9,9,11);
         Models.MediaItem bytes=image("bytes.png","A/",20,9,9,12);
         long group=stacks.group(List.of(older.id,latest.id,second.id,pixels.id,bytes.id),null);
-        assertEquals(latest.id,stacks.groups(List.of(group),null).get(0).cover());
-        db.softDelete(latest.id);
+        assertEquals(older.id,stacks.groups(List.of(group),null).get(0).cover());
+        db.softDelete(older.id);
         assertEquals(bytes.id,stacks.groups(List.of(group),null).get(0).cover());
         stacks.remove(List.of(bytes.id),null);
         assertEquals(pixels.id,stacks.groups(List.of(group),null).get(0).cover());
         db.getWritableDatabase().delete("media","id=?",StackRepository.args(List.of(pixels.id)));
         assertEquals(second.id,stacks.groups(List.of(group),null).get(0).cover());
         stacks.remove(List.of(second.id),null);
-        assertEquals(0,db.getMedia(older.id).stackId);
+        assertEquals(0,db.getMedia(latest.id).stackId);
         assertFalse(StackRepository.hasStacks(db));
     }
 
@@ -71,7 +71,7 @@ public class StackRepositoryTest {
         long group=db.getMedia(a.id).stackId;
         assertTrue(group>0);
         assertEquals(0,db.getMedia(b.id).stackId);
-        assertEquals(a.id,stacks.groups(List.of(group),null).get(0).cover());
+        assertEquals(c.id,stacks.groups(List.of(group),null).get(0).cover());
         move(a.id,"C");
         move(c.id,"C");
         stacks.reconcile();

@@ -55,8 +55,8 @@ public class SimilarImageClustersTest {
         long a=add(1,100,0),b=add(2,50,87),closestToB=add(3,83,56),closestToA=add(4,95,31);
         add(5,0,0);
         scan();
-        assertEquals(List.of(Long.toString(b),Long.toString(a)),List.copyOf(groupCounts().keySet()));
-        assertEquals(List.of(closestToB,b,closestToA,a),SimilarImageClusters.gridQuery().ids(db));
+        assertEquals(java.util.Set.of(Long.toString(a),Long.toString(b)),groupCounts().keySet());
+        assertEquals(List.of(a,closestToA,b,closestToB),SimilarImageClusters.gridQuery().ids(db));
         assertEquals(5,clusters.status().compared());
         assertEquals(List.of(a,closestToA),group(a));
         assertEquals(List.of(b,closestToB),group(b));
@@ -70,8 +70,8 @@ public class SimilarImageClustersTest {
         assertEquals(java.util.Map.of(Long.toString(first),275),groupCounts());
         List<Long> ids=SimilarImageClusters.gridQuery().ids(db);
         assertEquals(275,ids.size());
-        assertEquals(last,ids.get(0).longValue());
-        assertEquals(first,ids.get(274).longValue());
+        assertEquals(first,ids.get(0).longValue());
+        assertEquals(last,ids.get(274).longValue());
         assertEquals(275,group(first).size());
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
             drain(host.get());
@@ -80,7 +80,7 @@ public class SimilarImageClustersTest {
             assertTrue(pager.adapter.getCount()<pager.total);
             pager.seek(274);
             new MediaBrowseTest().drain(pager);
-            assertTrue(pager.adapter.getItems().stream().anyMatch(item->item.id==first));
+            assertTrue(pager.adapter.getItems().stream().anyMatch(item->item.id==ids.get(274)));
         }
     }
 
@@ -119,12 +119,14 @@ public class SimilarImageClustersTest {
             assertEquals(3,grid.recyclerAdapter().getItemCount());
             GalleryInteractionTest.layout(grid,360,540);
             ViewGroup header=(ViewGroup)grid.getChildAt(0);
-            TextView heading=(TextView)header.getChildAt(0),count=(TextView)header.getChildAt(1);
-            assertEquals("1",heading.getText().toString());
+            ViewGroup left=(ViewGroup)header.getChildAt(0);
+            TextView heading=(TextView)left.getChildAt(0),count=(TextView)left.getChildAt(1);
+            var date=new java.text.SimpleDateFormat("yyyy年M月d日",java.util.Locale.getDefault());
+            assertEquals(date.format(new java.util.Date(2)),heading.getText().toString());
             assertEquals("2",count.getText().toString());
             assertEquals(android.graphics.Color.WHITE,count.getCurrentTextColor());
             assertEquals(13*activity.getResources().getDisplayMetrics().scaledDensity,count.getTextSize(),0.01f);
-            assertEquals(header.getWidth()-header.getPaddingRight(),count.getRight());
+            assertEquals(left.getWidth(),count.getRight());
             assertFalse(header.isClickable());
             assertTrue(header.isLongClickable());
             View tile=firstTile(grid);
@@ -132,30 +134,28 @@ public class SimilarImageClustersTest {
             assertTrue(tile.performClick());
             Intent viewer=Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());
-            assertEquals(b,viewer.getLongExtra("selectedId",-1));
+            assertEquals(a,viewer.getLongExtra("selectedId",-1));
             assertEquals(a,LibraryQuery.parse(viewer.getStringExtra("query")).id);
-            float x=header.getLeft()+count.getLeft()+count.getWidth()/2f,y=header.getTop()+header.getHeight()/2f;
-            long tap=SystemClock.uptimeMillis();
-            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,tap));
-            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,tap));
-            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
-            long hold=SystemClock.uptimeMillis();
-            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,hold));
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(ViewConfiguration.getLongPressTimeout()+10L,TimeUnit.MILLISECONDS);
-            GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,hold);
+            var menu=activity.showMenu();
+            assertTrue(menu.getMenu().performIdentifierAction(40,0));
+            menu.dismiss();
             drain(activity);
-            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+            GalleryInteractionTest.layout(grid,360,540);
+            header=(ViewGroup)grid.getChildAt(0);
+            left=(ViewGroup)header.getChildAt(0);
+            assertTrue(left.performClick());
+            drain(activity);
             PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
             assertTrue(pager.adapter.isSelectionMode());
             assertEquals(java.util.Set.of(a,b),pager.adapter.getSelected());
-            long holdAgain=SystemClock.uptimeMillis();
-            assertTrue(GalleryInteractionTest.touch(grid,MotionEvent.ACTION_DOWN,x,y,holdAgain));
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(ViewConfiguration.getLongPressTimeout()+10L,TimeUnit.MILLISECONDS);
-            GalleryInteractionTest.touch(grid,MotionEvent.ACTION_UP,x,y,holdAgain);
-            drain(activity);
+            activity.onBackPressed();
             assertFalse(pager.adapter.isSelectionMode());
+            assertEquals(View.VISIBLE,((View)ReflectionHelpers.getField(activity,"exitReview")).getVisibility());
+            activity.onBackPressed();
+            drain(activity);
+            assertEquals(View.GONE,((View)ReflectionHelpers.getField(activity,"exitReview")).getVisibility());
 
-            var menu=activity.showMenu();
+            menu=activity.showMenu();
             assertNull(menu.getMenu().findItem(2));
             assertEquals("更改视图",menu.getMenu().getItem(0).getTitle().toString());
             assertEquals("切换文件名可见",menu.getMenu().getItem(1).getTitle().toString());
@@ -164,17 +164,58 @@ public class SimilarImageClustersTest {
             assertFalse(menu.getMenu().findItem(12).isCheckable());
             assertTrue(menu.getMenu().performIdentifierAction(12,0));
             menu.dismiss();
-            assertEquals("Pictures/Test/图片 2.png",caption(grid).getText().toString());
+            assertEquals("Pictures/Test/图片 1.png",caption(grid).getText().toString());
             assertEquals(View.VISIBLE,caption(grid).getVisibility());
             menu=activity.showMenu();
             assertTrue(menu.getMenu().performIdentifierAction(1,0));
             menu.dismiss();
-            assertEquals("Pictures/Test/\n图片 2.png",caption(grid).getText().toString());
+            assertEquals("Pictures/Test/\n图片 1.png",caption(grid).getText().toString());
             menu=activity.showMenu();
             assertTrue(menu.getMenu().performIdentifierAction(12,0));
             menu.dismiss();
-            assertEquals("图片 2.png",caption(grid).getText().toString());
+            assertEquals("图片 1.png",caption(grid).getText().toString());
         }
+    }
+
+    @Test public void ignoreSurvivesLeaderChangesAndNewMembersReopenGroup()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0);
+        scan();
+        LibraryQuery all=SimilarImageClusters.gridQuery();
+        LibraryQuery pending=LibraryQuery.parse(all.json());pending.onlyPendingSimilar=true;
+        SimilarReview review=new SimilarReview(context);
+        var group=review.forLeaders(List.of(a),all).get(0);
+        var receipt=review.ignore(List.of(group));
+        assertEquals(a+","+b,group.signature());
+        assertTrue(pending.ids(db).isEmpty());
+        db.getWritableDatabase().execSQL("UPDATE similar_image_members SET leader=? WHERE leader=?",new Object[]{b,a});
+        assertTrue(pending.ids(db).isEmpty());
+        long c=add(3,100,0);
+        scan();
+        assertEquals(List.of(a,b,c),pending.ids(db));
+        review.undoIgnore(receipt);
+        assertEquals(0,review.ignoredCount());
+    }
+
+    @Test public void representativeSortAndStackingKeepIndependentGroupBoundaries()throws Exception{
+        long a=add(1,100,0),b=add(2,50,87),c=add(3,83,56),d=add(4,95,31);
+        scan();
+        LibraryQuery all=SimilarImageClusters.gridQuery();
+        all.sort="name";
+        assertEquals(List.of(b,c,a,d),all.ids(db));
+        assertEquals("图片 3.png",all.page(db,0,10).get(0).similarName);
+        all.ascending=false;
+        assertEquals(List.of(a,d,b,c),all.ids(db));
+        SimilarReview review=new SimilarReview(context);
+        var selected=review.forSelection(List.of(a,b,c,d),all);
+        assertEquals(2,selected.size());
+        for(var group:selected)assertTrue(review.stack(group,all).newStack()>0);
+        assertEquals(db.getMedia(a).stackId,db.getMedia(d).stackId);
+        assertEquals(db.getMedia(b).stackId,db.getMedia(c).stackId);
+        assertNotEquals(db.getMedia(a).stackId,db.getMedia(b).stackId);
+        all.onlyPendingSimilar=true;
+        assertTrue(all.ids(db).isEmpty());
+        var first=review.forLeaders(List.of(a),all).get(0);
+        assertEquals(0,review.stack(first,all).newStack());
     }
 
     @Test public void shortlistRemainsBoundedAndFindsCopiesInALargeFeatureSet()throws Exception{
