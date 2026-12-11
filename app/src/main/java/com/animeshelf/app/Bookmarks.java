@@ -111,8 +111,8 @@ final class Bookmarks {
 
     private static String tagCover(AppDatabase db,long id){
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.uri FROM tags t JOIN media m ON m.id=t.cover_media_id"
-                +" JOIN media_tags mt ON mt.media_id=m.id AND mt.tag_id=t.id WHERE t.id=? AND m.is_video=0 AND "
-                +LibraryQuery.visibleMedia("all"),new String[]{Long.toString(id)})){
+                +" JOIN media_tags mt ON mt.media_id=m.id AND mt.tag_id=t.id WHERE t.id=? AND "
+                +LibraryQuery.visibleMedia("all")+" AND m.hidden=0"+com.animeshelf.app.hidden.HiddenSql.notPending("m"),new String[]{Long.toString(id)})){
             return c.moveToFirst()?c.getString(0):null;
         }
     }

@@ -606,7 +606,7 @@ public class AssistReviewTest {
             }
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
-        Models.MediaItem last=image("last-page","blue_sky=200");
+        Models.MediaItem last=image("last-page","blue_sky=200","rating_s=153");
         List<AssistRank.Feature> features=AssistRank.load(context);
         AssistRank.Result cold=AssistRecommendationCache.recommend(context,store,features,images,()->false);
         assertEquals(2,cold.indexed);
@@ -621,7 +621,10 @@ public class AssistReviewTest {
         assertEquals(cold.indexed,warm.indexed);
         assertEquals(cold.known.get(0).scores,warm.known.get(0).scores);
         assertSame(cold.characters.get(0).feature,warm.characters.get(0).feature);
-        assertSame(cold.ratings.get(0).feature,warm.ratings.get(0).feature);
+        assertEquals(List.of("R15","R18"),warm.ratings.stream().map(row->row.title).toList());
+        assertSame(AssistRank.R15,warm.ratings.get(0).feature);
+        assertEquals(Map.of(last.id,153),warm.ratings.get(0).scores);
+        assertSame(cold.ratings.get(1).feature,warm.ratings.get(1).feature);
 
         String stamp=AssistRecommendationCache.revision(sql);
         List<Models.MediaItem> reordered=new ArrayList<>(images);

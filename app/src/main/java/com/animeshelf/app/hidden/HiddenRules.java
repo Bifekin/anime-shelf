@@ -11,23 +11,47 @@ import java.util.List;
 public final class HiddenRules {
     private HiddenRules() {}
 
-    public record Rule(long id, String name) {}
+    public record Rule(long id, String name, String type) {}
 
     public static List<Rule> rules(AppDatabase db) {
         List<Rule> rules = new ArrayList<>();
-        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT id,name FROM hidden_rules ORDER BY id", null)) {
-            while (rows.moveToNext()) rules.add(new Rule(rows.getLong(0), rows.getString(1)));
+        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT id,name,rule_type FROM hidden_rules ORDER BY id", null)) {
+            while (rows.moveToNext()) rules.add(new Rule(rows.getLong(0), rows.getString(1), rows.getString(2)));
         }
         return rules;
     }
 
     public static long addTagRule(AppDatabase db, long tagId, String name) {
-        android.content.ContentValues values = new android.content.ContentValues();
-        values.put("name", name);
-        values.put("rule_type", "tag");
-        values.put("expr_json", "[" + tagId + "]");
-        values.put("created_at", System.currentTimeMillis());
-        return db.getWritableDatabase().insertOrThrow("hidden_rules", null, values);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        String expression = "[" + tagId + "]";
+        sql.beginTransactionNonExclusive();
+        try {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put("name", name);
+            long existing = 0;
+            try (Cursor rows = sql.rawQuery("SELECT id FROM hidden_rules WHERE rule_type='tag' AND expr_json=? ORDER BY id LIMIT 1",
+                    new String[]{expression})) {
+                if (rows.moveToFirst()) existing = rows.getLong(0);
+            }
+            long id = existing;
+            if (existing != 0) {
+                sql.update("hidden_rules", values, "id=?", HiddenStore.args(existing));
+            } else {
+                values.put("rule_type", "tag");
+                values.put("expr_json", expression);
+                values.put("created_at", System.currentTimeMillis());
+                id = sql.insertOrThrow("hidden_rules", null, values);
+            }
+            sql.setTransactionSuccessful();
+            return id;
+        } finally {
+            sql.endTransaction();
+        }
+    }
+
+    public static boolean deleteTagRule(AppDatabase db, long ruleId) {
+        return db.getWritableDatabase().delete("hidden_rules", "id=? AND rule_type='tag'",
+                HiddenStore.args(ruleId)) > 0;
     }
 
     record Match(List<Long> ids, int videos) {

@@ -33,8 +33,8 @@ public final class LibraryQuery {
         return GlobalSearch.snapshotIds(db,ids);
     }
     SmartRule.Sql where(){return where(null);}
-    SmartRule.Sql where(AppDatabase db){return where(db,false);}
-    SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState);}
+    SmartRule.Sql where(AppDatabase db){return where(db,false,false);}
+    SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true);}
 
     static String visibleMedia(String filter){
         if("trash".equals(filter))return "m.deleted=1";
@@ -43,7 +43,7 @@ public final class LibraryQuery {
                 +("offline".equals(filter)?"":" AND m.offline=0");
     }
 
-    private SmartRule.Sql where(AppDatabase db,boolean inheritState){
+    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource){
         List<String> a=new ArrayList<>();
         String w;
         if("smart".equals(mode)){
@@ -52,7 +52,12 @@ public final class LibraryQuery {
             if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
         }else if("globalSearch".equals(mode))w="m.deleted=0 AND m.excluded=0";
         else w=inheritState?"1=1":visibleMedia(filter);
-        w+=HiddenSql.visibilityClause("m",filter)+HiddenSql.notPending("m");
+        if ("hidden".equals(filter)) w+=" AND m.hidden=1";
+        if (!compilingSource) {
+            // The dedicated hidden-media view always opens. Smart albums follow the global toggle.
+            if (!"hidden".equals(filter) || "smart".equals(mode)) w+=HiddenSql.visibilityClause("m","all");
+            w+=HiddenSql.notPending("m");
+        }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;

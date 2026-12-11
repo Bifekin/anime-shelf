@@ -31,7 +31,8 @@ final class AssistRank {
     }
     private static final String[] ARTIST_PREFIXES={"画师:","画师：","artist:","a-"};
     private static final String[] ROLE_PREFIXES={"c-"};
-    static final Feature R16=new Feature(-1,"R16",9),R18=new Feature(-1,"R18",9);
+    static final Feature R15=new Feature(-1,"R15",9),R16=new Feature(-1,"R16",9),R18=new Feature(-1,"R18",9);
+    private static final int R15_MIN=153,R16_MIN=166,R18_MIN=166;
     static List<Feature> load(Context context)throws IOException{
         return load(context,AssistEngine.HARUKA);
     }
@@ -53,14 +54,14 @@ final class AssistRank {
     static boolean selectable(Feature f){return f.category==0&&!f.key.equals("artist_name")&&!f.key.equals("character_name");}
     static boolean role(Feature f){return f.category==4;}
     static boolean artist(Feature f){return f.category==1;}
-    static boolean ratingCandidate(Feature f){return f==R16||f==R18;}
-    static Feature ratingFeature(String key){return "rating:R16".equals(key)?R16:"rating:R18".equals(key)?R18:null;}
+    static boolean ratingCandidate(Feature f){return f==R15||f==R16||f==R18;}
+    static Feature ratingFeature(String key){return "rating:R15".equals(key)?R15:"rating:R16".equals(key)?R16:"rating:R18".equals(key)?R18:null;}
     static boolean linkable(Feature f){return selectable(f)||role(f)||artist(f);}
     static boolean reservedRating(String name){return ratingLevel(name)!=null;}
     static String ratingLevel(String name){
         if(name==null)return null;
         String n=name.trim().toUpperCase(Locale.ROOT).replace("-","").replace(" ","");
-        return n.equals("R16")||n.equals("R18")?n:null;
+        return n.equals("R15")||n.equals("R16")||n.equals("R18")?n:null;
     }
     static long ratingTag(TagDraft draft,String level){
         long best=0;
@@ -265,13 +266,14 @@ final class AssistRank {
     private record CandidateLayout(int[] general,int[] characters,int[] artists,List<Feature> ratings) {
         ScoreRow read(AssistEngine engine,byte[] raw){
             int author=artistIndex(engine,raw,artists);
-            int r16=0,r18=0;
+            int r15=0,r16=0,r18=0;
             for(Prediction prediction:AssistRank.ratings(raw,ratings)){
                 if(prediction.feature()==R16)r16=prediction.score();
-                else r18=prediction.score();
+                else if(prediction.feature()==R18)r18=prediction.score();
+                else r15=prediction.score();
             }
             return new ScoreRow(new Profile(aboveThreshold(raw,general,61)),
-                    aboveThreshold(raw,characters,engine.role),author<0?-1:pack(author,value(raw,author)),r16,r18);
+                    aboveThreshold(raw,characters,engine.role),author<0?-1:pack(author,value(raw,author)),r15,r16,r18);
         }
     }
 
@@ -302,12 +304,12 @@ final class AssistRank {
     }
 
     /** Stores the scores needed before recommendation filters and the per-image candidate limit. */
-    private record ScoreRow(Profile general,int[] characters,int artist,int r16,int r18) {
-        private static final int HEADER=3*Integer.BYTES+2;
+    private record ScoreRow(Profile general,int[] characters,int artist,int r15,int r16,int r18) {
+        private static final int HEADER=3*Integer.BYTES+3;
 
         byte[] encode(){
             ByteBuffer out=ByteBuffer.allocate(HEADER+Integer.BYTES*(general.top.length+characters.length));
-            out.putInt(general.top.length).putInt(characters.length).putInt(artist).put((byte)r16).put((byte)r18);
+            out.putInt(general.top.length).putInt(characters.length).putInt(artist).put((byte)r15).put((byte)r16).put((byte)r18);
             for(int packed:general.top)out.putInt(packed);
             for(int packed:characters)out.putInt(packed);
             return out.array();
@@ -317,14 +319,14 @@ final class AssistRank {
             if(encoded==null||encoded.length<HEADER)return null;
             ByteBuffer in=ByteBuffer.wrap(encoded);
             int generalCount=in.getInt(),roleCount=in.getInt(),artist=in.getInt();
-            int r16=in.get()&255,r18=in.get()&255;
+            int r15=in.get()&255,r16=in.get()&255,r18=in.get()&255;
             if(generalCount<0||roleCount<0||(long)generalCount+roleCount>vocabulary.length
                     ||in.remaining()!=Integer.BYTES*(generalCount+roleCount)
                     ||artist!=-1&&(artist<0||featureId(artist)>=vocabulary.length
                     ||!AssistRank.artist(vocabulary[featureId(artist)])))return null;
             int[] general=decodeFeatures(in,generalCount,vocabulary,61,false);
             int[] roles=decodeFeatures(in,roleCount,vocabulary,engine.role,true);
-            return general==null||roles==null?null:new ScoreRow(new Profile(general),roles,artist,r16,r18);
+            return general==null||roles==null?null:new ScoreRow(new Profile(general),roles,artist,r15,r16,r18);
         }
 
         private static int[] decodeFeatures(ByteBuffer in,int count,Feature[] vocabulary,int minimum,boolean roles){
@@ -503,7 +505,7 @@ final class AssistRank {
         Set<Long> ignoredTags=new HashSet<>();Set<String> ignoredFeatures=new HashSet<>();
         if(applyIgnores)for(AssistStore.Ignore rule:store.ignores())if(rule.tag()>0)ignoredTags.add(rule.tag());else ignoredFeatures.add(rule.feature());
         Set<Long> manual=manualOnly(store,tags);
-        long r16=ratingTag(tags,R16.key),r18=ratingTag(tags,R18.key);
+        long r15=ratingTag(tags,R15.key),r16=ratingTag(tags,R16.key),r18=ratingTag(tags,R18.key);
         List<Feature> artistFeatures=new ArrayList<>();
         Set<Long> authors=artistTags(store,tags);
         Set<Long> roles=characterTags(store);
@@ -586,7 +588,7 @@ final class AssistRank {
                         int indexed=scorePageRange(store,page,0,page.size(),batch,reused,memo,null,
                                 byId,layout,tags,links,ignoredTags,ignoredFeatures,manual,authors,roles,
                                 preferences,samples,personalIds,personalSamples,personalNames,
-                                r16,r18,generalThreshold,stopped,localRaw,localInf,localTop,localChars,
+                                r15,r16,r18,generalThreshold,stopped,localRaw,localInf,localTop,localChars,
                                 lpIds,lpScores,lpNames,rows,backfill);
                         if(stopped.getAsBoolean())return new Result();
                         result.indexed+=indexed;
@@ -617,7 +619,7 @@ final class AssistRank {
                                     int indexed=scorePageRange(store,page,from,to,batch,reused,memo,localMemo,
                                             byId,layout,tags,links,ignoredTags,ignoredFeatures,manual,authors,roles,
                                             preferences,samples,personalIds,personalSamples,personalNames,
-                                            r16,r18,generalThreshold,stopped,wRaw,wInf,wTop,wChars,
+                                            r15,r16,r18,generalThreshold,stopped,wRaw,wInf,wTop,wChars,
                                             wpIds,wpScores,wpNames,localRows,localBackfill);
                                     return new SliceResult(indexed,localRows,localBackfill,localMemo);
                                 }finally{wInf.end();}
@@ -679,7 +681,7 @@ final class AssistRank {
             Set<Long> ignoredTags,Set<String> ignoredFeatures,Set<Long> manual,
             Set<Long> authors,Set<Long> roles,Map<Long,Boolean> preferences,Map<Long,Samples> samples,
             long[] personalIds,Samples[] personalSamples,String[] personalNames,
-            long r16,long r18,int generalThreshold,BooleanSupplier stopped,
+            long r15,long r16,long r18,int generalThreshold,BooleanSupplier stopped,
             byte[] raw,java.util.zip.Inflater inflater,
             PriorityQueue<Integer> top,PriorityQueue<Integer> characters,
             long[] topPersonalIds,int[] topPersonalScores,String[] topPersonalNames,
@@ -776,6 +778,7 @@ final class AssistRank {
             }
             if(scores.r18>0)addRating(rows,image.id,R18,r18,scores.r18,have,excluded,rejected,ignoredTags,ignoredFeatures);
             if(scores.r16>0)addRating(rows,image.id,R16,r16,scores.r16,have,excluded,rejected,ignoredTags,ignoredFeatures);
+        if(scores.r15>0)addRating(rows,image.id,R15,r15,scores.r15,have,excluded,rejected,ignoredTags,ignoredFeatures);
         }
         return indexed;
     }
@@ -803,8 +806,9 @@ final class AssistRank {
             }
         }
         List<Prediction> result=new ArrayList<>(2);
-        if(explicit>=166)result.add(new Prediction(R18,explicit));
-        if(questionable>=166||sensitive>=204)result.add(new Prediction(R16,Math.max(questionable,sensitive)));
+        if(explicit>=R18_MIN)result.add(new Prediction(R18,explicit));
+        if(questionable>=R16_MIN)result.add(new Prediction(R16,questionable));
+        if(result.isEmpty()&&sensitive>=R15_MIN)result.add(new Prediction(R15,sensitive));
         return result;
     }
     static int ratingIndex(String key){

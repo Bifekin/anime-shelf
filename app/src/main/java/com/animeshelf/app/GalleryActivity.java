@@ -52,6 +52,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
     private boolean lastShowGroupHeaders=true;
+    private boolean showHidden = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -179,9 +180,18 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void refreshGallery(){
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();
+        boolean visibility = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
+        boolean hideNow = showHidden && !visibility && ("smart".equals(mode) || "album".equals(mode));
+        showHidden = visibility;
+        if(hideNow)grid.setPrefix(null);
         showChildren();
-        if(pager!=null)pager.refreshAt(anchor);
-        else load();
+        if(pager!=null){
+            if(hideNow){
+                LibraryQuery visible = browseQuery();
+                DisplayOptions.applyMedia(this,visible);
+                pager.load(visible,anchor);
+            }else pager.refreshAt(anchor);
+        }else load();
     }
     @Override String pullScanFolder(){return "folder".equals(mode)?folderPath:null;}
 
@@ -274,7 +284,6 @@ public class GalleryActivity extends BaseGalleryActivity {
                         String cover=db.getAlbumCoverUri(child);
                         if(cover!=null&&!cover.equals(child.coverUri)){
                             child.coverUri=cover;
-                            if(!child.smart)AlbumRepository.cacheOrdinaryCover(db,child,cover);
                             changed=true;
                         }
                     }

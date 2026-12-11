@@ -497,7 +497,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     public List<Models.MediaItem> getMediaBySmart(SmartRule rule, int limit) {
         SmartRule.Sql sql = AlbumRules.sql(this,rule);
-        return queryMedia(sql.where, sql.args.toArray(new String[0]),
+        return queryMedia(visibleSmartWhere(sql), sql.args.toArray(new String[0]),
                 "m.date_added DESC, m.id DESC", limit);
     }
 
@@ -784,11 +784,16 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
     private int countSmartSql(SmartRule.Sql sql){
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM media m WHERE " + sql.where,
+                "SELECT COUNT(*) FROM media m WHERE " + visibleSmartWhere(sql),
                 sql.args.toArray(new String[0]));
         int n = c.moveToFirst() ? c.getInt(0) : 0;
         c.close();
         return n;
+    }
+
+    private static String visibleSmartWhere(SmartRule.Sql sql) {
+        return "(" + sql.where + ")" + com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                + com.animeshelf.app.hidden.HiddenSql.notPending("m");
     }
 
     public int countSmartPublic(SmartRule rule) {

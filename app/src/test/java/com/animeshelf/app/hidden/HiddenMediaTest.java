@@ -144,6 +144,19 @@ public class HiddenMediaTest {
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
     }
 
+    @Test public void customRulesAreUniqueAndOnlyCustomRulesCanBeDeleted() {
+        long tag = library.createTag("新标签");
+        long builtIn = HiddenRules.rules(library).get(0).id();
+        long added = HiddenRules.addTagRule(library,tag,"旧名称");
+        assertEquals(added,HiddenRules.addTagRule(library,tag,"新名称"));
+        assertEquals(List.of(new HiddenRules.Rule(builtIn,HiddenRules.rules(library).get(0).name(),"rating"),
+                new HiddenRules.Rule(added,"新名称","tag")),HiddenRules.rules(library));
+        assertFalse(HiddenRules.deleteTagRule(library,builtIn));
+        assertTrue(HiddenRules.deleteTagRule(library,added));
+        assertFalse(HiddenRules.deleteTagRule(library,added));
+        assertEquals(1,HiddenRules.rules(library).size());
+    }
+
     @Test public void mixedRuleHidesVideosAndTheirSidecarsAndRestoresNewLogicalDestination() throws Exception {
         Models.MediaItem image = image("rating.jpg", 31);
         Models.MediaItem mp4 = media("recording.mp4", 32, "video/mp4");

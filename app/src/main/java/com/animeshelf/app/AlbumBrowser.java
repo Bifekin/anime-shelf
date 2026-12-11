@@ -24,6 +24,7 @@ final class AlbumBrowser extends LinearLayout {
     String text;
     MediaBrowseUi header;
     volatile int generation;
+    private volatile boolean showHidden = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
     boolean disposed;
     AlbumSelection selection;
     RecyclerSelectionDrag<Long> selectionDrag;
@@ -149,7 +150,13 @@ final class AlbumBrowser extends LinearLayout {
     }
 
     void reload() {
+        boolean visibility = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
         int token = ++generation;
+        if (showHidden && !visibility) {
+            catalog = Collections.emptyList();
+            filterRows();
+        }
+        showHidden = visibility;
         resetPrefetchWindow();
         removeCallbacks(resortVisible);
         resortScheduled = false;
@@ -289,12 +296,11 @@ final class AlbumBrowser extends LinearLayout {
             return;
         }
         coverWorker.execute(() -> {
-            if (token != generation) return;
+            if (!current(token)) return;
             try {
                 AppDatabase db = AppDatabase.get(activity);
                 String cover = db.getAlbumCoverUri(album);
                 if (cover == null) return;
-                if (!album.smart) AlbumRepository.cacheOrdinaryCover(db, album, cover);
                 activity.runOnUiThread(() -> {
                     if (!current(token)) return;
                     if (!Objects.equals(album.coverUri, cover)) {
@@ -309,7 +315,8 @@ final class AlbumBrowser extends LinearLayout {
     }
 
     private boolean current(int token) {
-        return !disposed && token == generation && !activity.isFinishing();
+        return !disposed && token == generation && !activity.isFinishing()
+                && showHidden == com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
     }
 
     private void filterRows() {

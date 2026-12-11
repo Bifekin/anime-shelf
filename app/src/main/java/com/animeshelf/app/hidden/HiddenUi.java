@@ -105,13 +105,36 @@ public final class HiddenUi {
             List<HiddenRules.Rule> rules = HiddenRules.rules(db);
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) return;
-                new AlertDialog.Builder(a).setTitle("按规则隐藏")
+                AlertDialog dialog = new AlertDialog.Builder(a).setTitle("按规则隐藏")
                         .setItems(rules.stream().map(HiddenRules.Rule::name).toArray(String[]::new),
                                 (d, n) -> preview(a, db, rules.get(n)))
                         .setNeutralButton("添加标签规则", (d, n) -> chooseTag(a, db))
                         .setNegativeButton("关闭", null).show();
+                dialog.getListView().setOnItemLongClickListener((list, row, position, id) -> {
+                    HiddenRules.Rule rule = rules.get(position);
+                    if (!"tag".equals(rule.type())) {
+                        Toast.makeText(a, "内置规则不可删除", Toast.LENGTH_SHORT).show();
+                    } else {
+                        confirmDeleteRule(a, db, dialog, rule);
+                    }
+                    return true;
+                });
             });
         });
+    }
+
+    private static void confirmDeleteRule(Activity a, AppDatabase db, AlertDialog list, HiddenRules.Rule rule) {
+        new AlertDialog.Builder(a).setTitle("删除标签规则")
+                .setMessage("删除「" + rule.name() + "」？此操作只移除规则，已隐藏的媒体仍保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, n) -> TaskUi.worker.execute(() -> {
+                    HiddenRules.deleteTagRule(db, rule.id());
+                    a.runOnUiThread(() -> {
+                        if (a.isFinishing() || a.isDestroyed()) return;
+                        list.dismiss();
+                        rules(a);
+                    });
+                })).show();
     }
 
     private static void chooseTag(Activity a, AppDatabase db) {
@@ -123,7 +146,7 @@ public final class HiddenUi {
                         .setItems(tags.stream().map(t -> t.name).toArray(String[]::new), (d, n) -> {
                             Models.Tag tag = tags.get(n);
                             TaskUi.worker.execute(() -> preview(a, db,
-                                    new HiddenRules.Rule(HiddenRules.addTagRule(db, tag.id, tag.name), tag.name)));
+                                    new HiddenRules.Rule(HiddenRules.addTagRule(db, tag.id, tag.name), tag.name, "tag")));
                         }).setNegativeButton("取消", null).show();
             });
         });

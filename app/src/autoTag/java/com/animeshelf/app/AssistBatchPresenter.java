@@ -277,7 +277,7 @@ final class AssistBatchPresenter {
         boolean ratingsOpen = expanded("rating", state.showRatings);
         if(!searching||ratings>0)addGroup(lines,headers,"rating","分级候选 ("+ratings+")",ratingsOpen,()->state.showRatings=!state.showRatings);
         if(ratingsOpen){
-            if(!searching&&ratings==0)message(lines,"rating:empty","暂无 R16 / R18 候选",null);
+            if(!searching&&ratings==0)message(lines,"rating:empty","暂无 R15 / R16 / R18 候选",null);
             for(AssistRank.Row row:result.ratings)if(visible(row)){
                 append(lines,"rating",row,guarded(()->review.discover(row)));
             }

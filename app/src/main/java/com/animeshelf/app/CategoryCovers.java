@@ -4,6 +4,8 @@ import android.app.*;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import com.animeshelf.app.hidden.HiddenPrefs;
+import com.animeshelf.app.hidden.HiddenSql;
 import java.util.*;
 
 /** Cover references are library data; changing them never writes or copies image files. */
@@ -41,8 +43,17 @@ final class CategoryCovers {
         }
     }
     static LibraryQuery folderMedia(String key){LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=key;return q;}
-    static LibraryQuery folderQuery(String key){LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=key;q.descendants=false;q.filter="images";return q;}
-    static boolean available(AppDatabase db,long media){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media WHERE id=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",new String[]{""+media})){return c.moveToFirst();}}
+    static LibraryQuery folderQuery(String key){LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=key;q.descendants=false;return q;}
+    static boolean available(AppDatabase db,long media){
+        return available(db,media,false);
+    }
+
+    private static boolean available(AppDatabase db,long media,boolean showHidden){
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                +(showHidden?"":" AND m.hidden=0")+HiddenSql.notPending("m"),new String[]{""+media})){
+            return c.moveToFirst();
+        }
+    }
     static void folder(AppDatabase db,String key,long media){
         if(key==null||!key.contains("|"))throw new IllegalArgumentException("文件夹位置无效");
         SQLiteDatabase wdb=db.getWritableDatabase();
@@ -54,8 +65,8 @@ final class CategoryCovers {
         }
         LibraryQuery q=folderQuery(key);SmartRule.Sql where=q.where();List<String> args=new ArrayList<>(where.args);args.add(""+media);
         String coverUri;
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.uri FROM media m WHERE "+where.where+" AND m.id=?",args.toArray(new String[0]))){
-            if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹直属的可用图片");
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.uri FROM media m WHERE "+where.where+" AND m.id=? AND m.hidden=0",args.toArray(new String[0]))){
+            if(!c.moveToFirst())throw new IllegalArgumentException("请选择此文件夹直属的可用媒体");
             coverUri=c.getString(0);
         }
         ContentValues values=new ContentValues();values.put("folder",key);values.put("media_id",media);
@@ -65,17 +76,12 @@ final class CategoryCovers {
     }
     static void album(AppDatabase db,long album,long media){
         if(db.getAlbum(album)==null)throw new IllegalArgumentException("相册已不存在");
-        if(media!=0&&!available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");
+        if(media!=0&&!available(db,media,HiddenPrefs.showHiddenInApp()))
+            throw new IllegalArgumentException("封面媒体不可用，请重新选择");
         SQLiteDatabase wdb=db.getWritableDatabase();
         ContentValues v=new ContentValues();v.put("cover_media_id",media);
         wdb.update("albums",v,"id=?",new String[]{""+album});
-        if(media==0){
-            wdb.execSQL("UPDATE album_stats_cache SET cover_media_id=0,cover_uri=NULL,cover_order='' WHERE album_id=?",
-                    new Object[]{album});
-        }else{
-            wdb.execSQL("UPDATE album_stats_cache SET cover_media_id=?,cover_uri=(SELECT uri FROM media WHERE id=?),cover_order=? WHERE album_id=?",
-                    new Object[]{media,media,AlbumRepository.STICKY_COVER_ORDER,album});
-        }
+        wdb.delete("album_stats_cache","album_id=?",new String[]{""+album});
     }
     static void applyFolders(AppDatabase db,Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;
@@ -83,7 +89,7 @@ final class CategoryCovers {
             applyFoldersScoped(db,nodes);
             return;
         }
-        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){while(c.moveToNext()){
             String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
             if(FolderStatsCache.matchesFolderRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
@@ -104,7 +110,7 @@ final class CategoryCovers {
             List<String> chunk=keys.subList(start,Math.min(start+200,keys.size()));
             String sql="SELECT c.folder,m.id,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
                     +" WHERE c.folder IN ("+BulkMetadataEdit.marks(chunk.size())+")"
-                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
             try(Cursor c=db.getReadableDatabase().rawQuery(sql,chunk.toArray(new String[0]))){
                 while(c.moveToNext()){
                     String key=c.getString(0);
@@ -123,7 +129,7 @@ final class CategoryCovers {
                 +"SELECT m.volume,m.relative_path,m.folder_key,m.uri,"
                 +"ROW_NUMBER() OVER (PARTITION BY LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END ORDER BY "+order+") AS rn "
                 +"FROM media m INDEXED BY idx_media_folder_lookup "
-                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
                 +"AND m.volume=? COLLATE NOCASE "
                 +"AND m.folder_key IN ("+BulkMetadataEdit.marks(folderKeyCount)+") "
                 +"AND COALESCE(m.relative_path,'')<>''"
@@ -132,7 +138,7 @@ final class CategoryCovers {
 
     static String scopedSingleFolderSql(String order){
         return "SELECT m.uri FROM media m INDEXED BY idx_media_folder_lookup "
-                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
                 +"AND m.volume=? COLLATE NOCASE "
                 +"AND m.folder_key=? "
                 +"AND COALESCE(m.relative_path,'')<>'' "
@@ -238,7 +244,7 @@ final class CategoryCovers {
                 String batchSql="SELECT agg.fk,agg.latest_id,ml.uri FROM ("
                         +"SELECT m.folder_key AS fk,MAX(m.id) AS latest_id "
                         +"FROM media m INDEXED BY idx_media_folder_lookup "
-                        +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 "
+                        +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
                         +"AND m.volume=? COLLATE NOCASE "
                         +"AND m.folder_key IN ("+BulkMetadataEdit.marks(chunk.size())+") "
                         +"AND COALESCE(m.relative_path,'')<>'' "
@@ -355,7 +361,7 @@ final class CategoryCovers {
         menu(a,name,folderQuery(key),id->folder(AppDatabase.get(a),key,id),done);
     }
     static void tagMenu(Activity a,Models.Tag tag,Runnable done){
-        LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag.id;q.filter="images";
+        LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag.id;
         menu(a,tag.name,q,id->TagCatalog.cover(AppDatabase.get(a),tag.id,id),done);
     }
     interface Save {void set(long id);}
@@ -368,9 +374,10 @@ final class CategoryCovers {
             return;
         }
         try(Cursor c=db.getReadableDatabase().rawQuery(
-                "SELECT 1 FROM media WHERE id=? AND rating=? AND deleted=0 AND excluded=0 AND offline=0 AND is_video=0",
+                "SELECT 1 FROM media m WHERE m.id=? AND m.rating=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"
+                        +HiddenSql.notPending("m"),
                 new String[]{""+media,""+bucket})){
-            if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前评级中的可用图片");
+            if(!c.moveToFirst())throw new IllegalArgumentException("请选择当前评级中的可用媒体");
         }
         wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
                 new Object[]{RATING_COVER_PREFIX+bucket,""+media});
@@ -381,8 +388,9 @@ final class CategoryCovers {
         int[] counts=new int[6];
         long[] latestIds=new long[6];
         try(Cursor c=sql.rawQuery(
-                "SELECT rating,COUNT(*) AS cnt,MAX(id) AS latest_id FROM media"
-                        +" WHERE deleted=0 AND excluded=0 AND offline=0 AND rating BETWEEN 0 AND 5"
+                "SELECT m.rating,COUNT(*) AS cnt,MAX(CASE WHEN m.hidden=0 THEN m.id END) AS latest_id FROM media m"
+                        +" WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.rating BETWEEN 0 AND 5"
+                        +HiddenSql.visibilityClause("m","all")+HiddenSql.notPending("m")
                         +" GROUP BY rating",null)){
             while(c.moveToNext()){
                 int r=c.getInt(0);
@@ -395,19 +403,19 @@ final class CategoryCovers {
         String[] manualUris=new String[6];
         String[] stickyUris=new String[6];
         try(Cursor c=sql.rawQuery(
-                "SELECT s.key,m.uri,m.rating,m.is_video FROM library_settings s"
+                "SELECT s.key,m.uri,m.rating FROM library_settings s"
                         +" JOIN media m ON CAST(s.value AS INTEGER)=m.id"
                         +" WHERE (s.key LIKE 'ratingCover:%' OR s.key LIKE 'ratingDefaultCover:%')"
-                        +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0",null)){
+                        +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"
+                        +HiddenSql.notPending("m"),null)){
             while(c.moveToNext()){
                 String key=c.getString(0);
                 String uri=c.getString(1);
                 int mediaRating=c.getInt(2);
-                boolean isVideo=c.getInt(3)!=0;
                 if(uri==null||uri.isEmpty())continue;
                 if(key.startsWith(RATING_COVER_PREFIX)){
                     int bucket=parseBucket(key.substring(RATING_COVER_PREFIX.length()));
-                    if(bucket>=0&&bucket==mediaRating&&!isVideo)manualUris[bucket]=uri;
+                    if(bucket>=0&&bucket==mediaRating)manualUris[bucket]=uri;
                 }else if(key.startsWith(RATING_DEFAULT_COVER_PREFIX)){
                     int bucket=parseBucket(key.substring(RATING_DEFAULT_COVER_PREFIX.length()));
                     if(bucket>=0&&bucket==mediaRating)stickyUris[bucket]=uri;
@@ -425,7 +433,8 @@ final class CategoryCovers {
             String[] args=new String[needLatestIds.size()];
             for(int i=0;i<needLatestIds.size();i++)args[i]=Long.toString(needLatestIds.get(i));
             try(Cursor c=sql.rawQuery(
-                    "SELECT id,uri FROM media WHERE id IN ("+BulkMetadataEdit.marks(needLatestIds.size())+")",args)){
+                    "SELECT m.id,m.uri FROM media m WHERE m.hidden=0 AND m.id IN ("+BulkMetadataEdit.marks(needLatestIds.size())+")"
+                            +HiddenSql.notPending("m"),args)){
                 while(c.moveToNext()){
                     String uri=c.getString(1);
                     if(uri!=null&&!uri.isEmpty())latestUriById.put(c.getLong(0),uri);
@@ -478,20 +487,21 @@ final class CategoryCovers {
         SQLiteDatabase sql=db.getReadableDatabase();
         try(Cursor pinned=sql.rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
                 +"ON CAST(s.value AS INTEGER)=m.id WHERE s.key=? AND m.rating=? AND m.deleted=0 "
-                +"AND m.offline=0 AND m.excluded=0 AND m.is_video=0",
+                +"AND m.offline=0 AND m.excluded=0 AND m.hidden=0",
                 new String[]{RATING_COVER_PREFIX+bucket,""+bucket})){
             if(pinned.moveToFirst())return pinned.getString(0);
         }
         try(Cursor sticky=sql.rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
                 +"ON CAST(s.value AS INTEGER)=m.id WHERE s.key=? AND m.rating=? AND m.deleted=0 "
-                +"AND m.offline=0 AND m.excluded=0",
+                +"AND m.offline=0 AND m.excluded=0 AND m.hidden=0"+HiddenSql.notPending("m"),
                 new String[]{RATING_DEFAULT_COVER_PREFIX+bucket,""+bucket})){
             if(sticky.moveToFirst())return sticky.getString(0);
         }
         long latestId=0L;
         String latestUri=null;
         try(Cursor latest=sql.rawQuery(
-                "SELECT id,uri FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND rating=? ORDER BY id DESC LIMIT 1",
+                "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 AND m.rating=?"
+                        +HiddenSql.notPending("m")+" ORDER BY m.id DESC LIMIT 1",
                 new String[]{""+bucket})){
             if(latest.moveToFirst()){
                 latestId=latest.getLong(0);

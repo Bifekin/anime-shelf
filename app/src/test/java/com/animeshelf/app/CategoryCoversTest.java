@@ -99,6 +99,34 @@ public class CategoryCoversTest {
         assertEquals(0,scalar("SELECT COUNT(*) FROM sidecar_jobs WHERE status<>'SAVED'"));assertEquals(123456,db.getMedia(chosen.id).dateModified);
         db.getWritableDatabase().delete("media","id=?",new String[]{""+chosen.id});assertEquals(0,scalar("SELECT COUNT(*) FROM folder_covers"));
     }
+    @Test public void choosesVideoCoversForEveryOrdinaryCategory(){
+        Models.MediaItem video = image("recording.mkv","Pictures/Clips");
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?", new Object[]{video.id});
+        long album = db.createAlbum("视频相册",null,false,null);
+        long tag = db.createTag("视频标签");
+        db.addToAlbum(album,List.of(video.id));
+        db.addTagToMedia(video.id,tag,"MANUAL",1);
+        db.setRating(video.id,4);
+        String folder = "primary|Pictures/Clips";
+        CategoryCovers.folder(db,folder,video.id);
+        CategoryCovers.album(db,album,video.id);
+        TagCatalog.cover(db,tag,video.id);
+        CategoryCovers.rating(db,4,video.id);
+        assertEquals(video.uri,folderCover(folder));
+        assertEquals(video.uri,db.getAlbumCoverUri(album));
+        assertEquals(video.uri,TagCatalog.load(db,TagGroups.ALL,"视频标签","name",true,false).get(0).coverUri);
+        assertEquals(video.uri,CategoryCovers.ratingCover(db,4));
+        assertEquals(video.uri,CategoryCovers.loadRatingStats(db).get(4).coverUri);
+        assertTrue(ThumbnailLoader.isLikelyVideoUri("file:///clips/clip.m2ts"));
+        assertTrue(ThumbnailLoader.isLikelyVideoUri("file:///clips/clip.rmvb"));
+
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{video.id});
+        assertFalse(CategoryCovers.available(db,video.id));
+        assertThrows(IllegalArgumentException.class,()->CategoryCovers.folder(db,folder,video.id));
+        assertThrows(IllegalArgumentException.class,()->CategoryCovers.rating(db,4,video.id));
+        assertNull(CategoryCovers.ratingCover(db,4));
+    }
+
     @Test public void albumAndSmartAlbumCoversCanBeChosenAndRestored(){
         Models.MediaItem first=image("album.jpg","Pictures/Test"),external=image("outside.jpg","Pictures/Other");long album=db.createAlbum("相册",null,false,null);db.addToAlbum(album,Collections.singletonList(first.id));
         CategoryCovers.album(db,album,external.id);assertEquals(external.uri,db.getAlbumCoverUri(album));assertEquals(1,db.getAlbum(album).count);
@@ -143,7 +171,7 @@ public class CategoryCoversTest {
         Models.MediaItem video=image("video.mp4","Pictures/Test");db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{video.id});
         try(ActivityController<Activity> c=Robolectric.buildActivity(Activity.class).setup()){
             List<Long> selected=new ArrayList<>();CoverPicker picker=new CoverPicker(c.get(),CategoryCovers.folderQuery("primary|Pictures/Test"),m->selected.add(m.id));picker.show();waitFor(picker);assertEquals(60,picker.items.size());assertTrue(picker.hasNext);
-            picker.load(3);waitFor(picker);assertEquals(25,picker.items.size());assertFalse(picker.hasNext);assertTrue(picker.previous.isEnabled());
+            picker.load(3);waitFor(picker);assertEquals(26,picker.items.size());assertFalse(picker.hasNext);assertTrue(picker.previous.isEnabled());
             picker.search.setText("image-204");Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(200,TimeUnit.MILLISECONDS);waitFor(picker);assertEquals(1,picker.items.size());assertEquals(0,picker.page);assertEquals("image-204.jpg",picker.items.get(0).name);
             picker.grid.performItemClick(null,0,picker.items.get(0).id);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertEquals(1,selected.size());assertTrue(picker.closed);
             CoverPicker cancelled=new CoverPicker(c.get(),new LibraryQuery(),m->fail());cancelled.show();cancelled.dialog.dismiss();Thread.sleep(50);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(cancelled.items.isEmpty());

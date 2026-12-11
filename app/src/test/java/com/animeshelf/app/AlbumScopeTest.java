@@ -58,6 +58,64 @@ public class AlbumScopeTest {
     @Test public void parentScopeTracksOrdinaryMembersAndCountsExcludeHiddenFiles(){
         long parent=f.db.createAlbum("范围",null,false,null);f.db.addToAlbum(parent,Collections.singletonList(f.first));long child=f.db.createAlbum("子条件",parent,true,rule("rating","gte","0",true).toJson());assertEquals(Collections.singleton(f.first),ids(child));assertEquals(1,f.db.getAlbum(child).count);f.db.addToAlbum(parent,Collections.singletonList(f.second));assertEquals(new HashSet<>(Arrays.asList(f.first,f.second)),ids(child));f.db.removeFromAlbum(parent,Collections.singletonList(f.first));assertEquals(Collections.singleton(f.second),ids(child));f.db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id=?",new Object[]{f.second});assertTrue(ids(child).isEmpty());assertEquals(0,f.db.getAlbum(child).count);assertEquals(0,f.db.countSmartPublic(AlbumRules.resolve(f.db,child,new LinkedHashSet<>())));assertTrue(MediaSections.counts(f.db,query(child)).isEmpty());
     }
+    @Test public void hiddenSmartAlbumUsesLiveVisibilityWithoutPersistingHiddenCountsOrCovers() {
+        if (com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp())
+            com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        AppDatabase db = f.db;
+        long r15 = db.createTag("R15");
+        db.addTagToMedia(f.first,r15,"MANUAL",1);
+        db.addTagToMedia(f.second,r15,"MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1,is_video=1,excluded=1 WHERE id=?",
+                new Object[]{f.first});
+
+        LibraryQuery scope = new LibraryQuery();
+        scope.filter = "hidden";
+        SmartRule rule = SmartSource.convert(scope);
+        rule.conditions.add(new SmartRule.Condition("tagId","eq",Long.toString(r15)));
+        long album = db.createAlbum("核对隐藏媒体",null,true,rule.toJson());
+        LibraryQuery contents = query(album);
+        assertEquals(Set.of(f.first),new HashSet<>(scope.ids(db)));
+        assertEquals(0,contents.count(db));
+        assertEquals(0,db.countSmartPublic(rule));
+        assertTrue(db.getMediaBySmart(rule,5).isEmpty());
+        assertEquals(0,db.getAlbum(album).count);
+        assertNull(db.getAlbumCoverUri(album));
+
+        String hiddenUri = db.getMedia(f.first).uri;
+        com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        try {
+            assertEquals(Set.of(f.first),ids(album));
+            assertEquals(1,db.countSmartPublic(rule));
+            assertEquals(1,db.getAlbum(album).count);
+            assertEquals(hiddenUri,db.getAlbumCoverUri(album));
+            try (android.database.Cursor rows = db.getReadableDatabase().rawQuery(
+                    "SELECT media_count,cover_uri,rule_hash FROM album_stats_cache WHERE album_id=?",
+                    new String[]{Long.toString(album)})) {
+                assertTrue(rows.moveToFirst());
+                assertEquals(0,rows.getInt(0));
+                assertTrue(rows.isNull(1));
+                assertTrue(rows.getString(2).endsWith("|h0"));
+            }
+            CategoryCovers.album(db,album,f.second);
+            assertEquals(db.getMedia(f.second).uri,db.getAlbumCoverUri(album));
+            db.getWritableDatabase().execSQL("UPDATE media SET excluded=0 WHERE id=?",new Object[]{f.first});
+            CategoryCovers.album(db,album,f.first);
+            assertEquals(hiddenUri,db.getAlbumCoverUri(album));
+            try (android.database.Cursor rows = db.getReadableDatabase().rawQuery(
+                    "SELECT 1 FROM album_stats_cache WHERE album_id=?",
+                    new String[]{Long.toString(album)})) {
+                assertFalse(rows.moveToFirst());
+            }
+        } finally {
+            com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        }
+        assertEquals(0,contents.count(db));
+        assertEquals(0,db.getAlbum(album).count);
+        assertNull(db.getAlbum(album).coverUri);
+        assertNull(db.getAlbumCoverUri(album));
+        assertFalse(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp());
+    }
+
     @Test public void smartParentAndNestedBooleanRulesStayDynamic(){
         long parent=f.db.createAlbum("收藏范围",null,true,rule("favorite","eq","1",false).toJson());SmartRule r=rule("rating","gte","4",true);r.match="any";r.conditions.add(new SmartRule.Condition("name","eq","never"));long child=f.db.createAlbum("组合",parent,true,r.toJson());assertEquals(Collections.singleton(f.first),ids(child));f.db.setFavorite(f.second,true);f.db.setRating(f.second,5);assertEquals(new HashSet<>(Arrays.asList(f.first,f.second)),ids(child));f.db.setFavorite(f.first,false);assertEquals(Collections.singleton(f.second),ids(child));assertTrue(SmartRule.fromJson(f.db.getAlbum(child).ruleJson).parentOnly);
     }
