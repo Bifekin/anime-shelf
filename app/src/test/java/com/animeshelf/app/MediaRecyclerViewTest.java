@@ -59,6 +59,52 @@ public class MediaRecyclerViewTest {
         assertEquals(next.id,entries.get(entries.size()-1).media.id);
     }
 
+    @Test public void reviewHeaderReceivesTouchesEvenWithGroupLongPressListener(){
+        try(var host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var activity=host.get();
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
+            MediaAdapter data=new MediaAdapter(activity);
+            grid.setMediaAdapter(data);
+            activity.setContentView(grid);
+            LibraryQuery scope=new LibraryQuery();
+            scope.grouping=MediaSections.SIMILAR_GROUPS;
+            scope.sort="name";
+            grid.configure(scope);
+            List<Models.MediaItem> items=sampleItems(2);
+            for(var item:items){item.similarLeader=10;item.similarName="Representative.png";}
+            data.setItems(items);
+            List<String> actions=new ArrayList<>();
+            grid.setOnGroupLongClickListener((key,view)->actions.add("hold "+key));
+            var review=new MediaRecyclerAdapter.GroupReview(){
+                @Override public void select(String key){actions.add("select "+key);}
+                @Override public void stack(String key){actions.add("stack "+key);}
+                @Override public void ignore(String key){actions.add("ignore "+key);}
+            };
+            grid.recyclerAdapter().setGroupReview(review,false,Map.of());
+            GalleryInteractionTest.layout(grid,360,540);
+            var header=(android.view.ViewGroup)grid.getChildAt(0);
+            tapHeaderPart(grid,header.getChildAt(0));
+            var actionsRow=(android.view.ViewGroup)header.getChildAt(1);
+            tapHeaderPart(grid,actionsRow.getChildAt(0));
+            tapHeaderPart(grid,actionsRow.getChildAt(1));
+
+            grid.recyclerAdapter().setGroupReview(review,true,Map.of(10L,1));
+            GalleryInteractionTest.layout(grid,360,540);
+            header=(android.view.ViewGroup)grid.getChildAt(0);
+            tapHeaderPart(grid,((android.view.ViewGroup)header.getChildAt(1)).getChildAt(2));
+            assertEquals(List.of("select 10","stack 10","ignore 10","select 10"),actions);
+        }
+    }
+
+    private static void tapHeaderPart(MediaRecyclerView grid,View part){
+        android.graphics.Rect bounds=new android.graphics.Rect(0,0,part.getWidth(),part.getHeight());
+        grid.offsetDescendantRectToMyCoords(part,bounds);
+        long now=android.os.SystemClock.uptimeMillis();
+        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),now));
+        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),now));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
     private static List<Models.MediaItem> sampleItems(int count) {
         List<Models.MediaItem> items = new ArrayList<>(count);
         long baseTime = 1710000000000L;

@@ -23,7 +23,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34)
 public class StackGalleryTest {
-    @Test public void multipleInlineGroupsRemainIndependentWhileAllExpansionUsesTheFlatQuery() throws Exception {
+    @Test public void individualAndAllStackModesCanBeSwitchedAndCollapsed() throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();
         List<Long> group=new ArrayList<>();
@@ -75,16 +75,130 @@ public class StackGalleryTest {
                 assertEquals(19,adapter.getCount());
                 assertEquals(4,adapter.getItem(0).rating);
 
-                pager.expandAllStacks();
+                pager.expandAllInlineStacks();
+                idlePager(pager);
+                assertTrue(pager.isInlineExpandAll());
+                assertTrue(pager.query.foldStacks);
+                assertEquals(20,adapter.getCount());
+                assertEquals(first.id,adapter.getItem(0).id);
+                assertEquals(second.id,adapter.getItem(18).id);
+                assertEquals(first.id,pager.representativeId(adapter.getItem(17).id));
+                assertEquals(second.id,pager.representativeId(adapter.getItem(19).id));
+
+                pager.expandAllFlatStacks();
                 idlePager(pager);
                 assertFalse(pager.query.foldStacks);
+                assertFalse(pager.isInlineExpandAll());
                 assertEquals(20,pager.total);
+                assertEquals(group.get(17).longValue(),adapter.getItem(0).id);
                 assertFalse(grid.recyclerAdapter().getCurrentList().stream().anyMatch(e->e.expandedStackCover));
-                pager.collapseAllStacks();
+                pager.expandAllInlineStacks();
                 idlePager(pager);
                 assertTrue(pager.query.foldStacks);
+                assertTrue(pager.isInlineExpandAll());
+                assertEquals(20,adapter.getCount());
+                pager.collapseAllStacks();
+                assertTrue(pager.query.foldStacks);
+                assertFalse(pager.hasExpandedStacks());
                 assertEquals(2,adapter.getCount());
             }
+        }
+    }
+
+    @Test public void autoInlineUsesOnlyLoadedWindowsAndResetsOnQueryChanges() throws Exception {
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        long first=fixture.image("first.jpg","A/",9000,8,8,10).id;
+        long firstChild=fixture.image("first-child.png","A/",9001,8,8,10).id;
+        long middle=fixture.image("middle.jpg","A/",1250,8,8,10).id;
+        long middleChild=fixture.image("middle-child.png","A/",1251,8,8,10).id;
+        long last=fixture.image("last.jpg","A/",100,8,8,10).id;
+        long lastChild=fixture.image("last-child.png","A/",101,8,8,10).id;
+        var sql=fixture.db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(int i=0;i<520;i++)fixture.image("filler-"+i+".jpg","A/",1000L+i,8,8,10);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        fixture.stacks.group(List.of(first,firstChild),null);
+        fixture.stacks.group(List.of(middle,middleChild),null);
+        fixture.stacks.group(List.of(last,lastChild),null);
+
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            activity.setContentView(grid);
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,ignored->{})){
+                pager.load(new LibraryQuery());
+                idlePager(pager);
+                pager.expandAllInlineStacks();
+                idlePager(pager);
+                assertEquals(first,pager.representativeId(firstChild));
+                assertEquals(middleChild,pager.representativeId(middleChild));
+                assertEquals(lastChild,pager.representativeId(lastChild));
+                assertEquals(526,pager.displayedTotal());
+                pager.selectAll();
+                idlePager(pager);
+                assertTrue(adapter.getSelected().contains(lastChild));
+                assertEquals(526,adapter.getSelected().size());
+                assertEquals(0,adapter.selected.stacks());
+                assertEquals(lastChild,pager.representativeId(lastChild));
+                pager.toggleAll();
+                idlePager(pager);
+                assertFalse(adapter.isSelectionMode());
+
+                // The next window appends its auto-expanded groups without dropping the current window.
+                int count=grid.recyclerAdapter().getItemCount();
+                pager.onMediaScroll(count-1,1,count,false);
+                idlePager(pager);
+                assertEquals(first,pager.representativeId(firstChild));
+                assertEquals(middle,pager.representativeId(middleChild));
+                assertEquals(lastChild,pager.representativeId(lastChild));
+
+                adapter.setSelectionMode(true);
+                adapter.getSelected().add(first);
+                adapter.getSelected().add(firstChild);
+                pager.seek(pager.total-1);
+                idlePager(pager);
+                assertEquals(firstChild,pager.representativeId(firstChild));
+                assertEquals(last,pager.representativeId(lastChild));
+                assertEquals(0,adapter.selected.stacks());
+                assertTrue(adapter.getSelected().contains(firstChild));
+
+                pager.seek(0);
+                idlePager(pager);
+                assertEquals(first,pager.representativeId(firstChild));
+                assertEquals(lastChild,pager.representativeId(lastChild));
+                LibraryQuery changed=LibraryQuery.parse(pager.query.json());
+                changed.filename="first";
+                pager.filter(changed);
+                idlePager(pager);
+                assertFalse(pager.hasExpandedStacks());
+                assertEquals(1,adapter.getCount());
+            }
+        }
+    }
+
+    @Test public void singleExpandedMemberCanBeSetAsCoverFromTheGridMenu() throws Exception {
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        long original=fixture.image("original.jpg","A/",100,8,8,10).id;
+        long alternate=fixture.image("alternate.png","A/",200,8,8,10).id;
+        long stack=fixture.stacks.group(List.of(original,alternate),null);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            Activity activity=host.get();
+            android.widget.Button anchor=new android.widget.Button(activity);
+            activity.setContentView(anchor);
+            LibraryQuery scope=new LibraryQuery();
+            scope.foldStacks=true;
+            var menu=SelectionUi.menu(activity,anchor,List.of(alternate),scope,()->{});
+            assertEquals("设为主图",menu.getMenu().findItem(45).getTitle().toString());
+            assertTrue(menu.getMenu().performIdentifierAction(45,0));
+            TaskUi.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(alternate,fixture.stacks.groups(List.of(stack),null).get(0).cover());
         }
     }
 

@@ -40,7 +40,9 @@ public final class PagedGrid implements AutoCloseable {
     private final Set<Long> loadingStacks=new HashSet<>();
     private final Map<Long,List<Models.MediaItem>> expandedMembers=new HashMap<>();
     private final Map<Long,Long> expandedCovers=new HashMap<>();
-    private boolean sessionExpandAll;
+    private boolean sessionExpandAll,inlineExpandAll;
+    private final Set<Long> inlineCollapsed=new HashSet<>();
+    private final Map<Long,Long> selectedInlineCovers=new HashMap<>();
     private LibraryQuery pendingQuery;
     private Position pendingPosition;
     private java.text.SimpleDateFormat dateLabel;
@@ -161,6 +163,8 @@ public final class PagedGrid implements AutoCloseable {
                 0,new long[0],null,null,null,null,
                 0L,null,0L);
         Map<Long, StackSelection.Card> stacks = Map.of();
+        Map<Long,Integer> stackSizes=Map.of();
+        int stackExtras;
         Map<Long,Long> similarLeaders=Map.of();
         final long[] ids;
         final int size;
@@ -282,7 +286,12 @@ public final class PagedGrid implements AutoCloseable {
 
     boolean currentRange(IndexedRange range){return range.order==displayOrder();}
     private IdOrder displayOrder(){return expandedOrder==null?index:expandedOrder;}
-    int displayedTotal(){return displayOrder().size();}
+    int displayedTotal(){
+        if(!inlineExpandAll)return displayOrder().size();
+        int count=index.size()+index.stackExtras;
+        for(long stack:inlineCollapsed)count-=index.stackSizes.getOrDefault(stack,1)-1;
+        return count;
+    }
     long representativeId(long id){return expandedOrder==null?id:expandedOrder.representative(id);}
 
     private List<Long> orderedSelection(Set<Long> selection){
@@ -383,6 +392,7 @@ public final class PagedGrid implements AutoCloseable {
         if(closed)return;
         initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
         sessionExpandAll=false;
+        inlineExpandAll=false;
         clearInline();
         baseWindow=List.of();
         grid.setInlineStacks(null,Map.of());
@@ -406,7 +416,10 @@ public final class PagedGrid implements AutoCloseable {
         comparison.foldStacks=previous.foldStacks;
         boolean same=previous.json().equals(comparison.json());
         Position anchor=!same?null:pendingQuery!=null?pendingPosition:position();
-        if(!same)sessionExpandAll=false;
+        if(!same){
+            sessionExpandAll=false;
+            inlineExpandAll=false;
+        }
         reload(source,anchor);
     }
 
@@ -450,23 +463,71 @@ public final class PagedGrid implements AutoCloseable {
         return new Position(ids,at,-1,offset);
     }
 
-    boolean hasExpandedStacks(){return sessionExpandAll||!expandedStacks.isEmpty();}
+    boolean isInlineExpandAll(){return inlineExpandAll;}
 
-    void expandAllStacks(){
-        if(closed||!query.canFoldStacks()||sessionExpandAll)return;
-        Position anchor=position();
-        sessionExpandAll=true;
+    boolean hasExpandedStacks(){return sessionExpandAll||inlineExpandAll||!expandedStacks.isEmpty();}
+
+    void expandAllInlineStacks(){
+        LibraryQuery scope=pendingQuery!=null?pendingQuery:query;
+        if(closed||forceExpanded||!scope.canFoldStacks()||inlineExpandAll)return;
+        Position anchor=pendingQuery!=null?pendingPosition:position();
+        boolean needsReload=!query.foldStacks||!initialized||busy;
+        inlineExpandAll=true;
+        sessionExpandAll=false;
+        inlineCollapsed.clear();
         adapter.setSelectionMode(false);
-        reload(query,anchor);
+        if(needsReload){
+            reload(scope,anchor);
+            return;
+        }
+
+        int token=++generation;
+        loadingStacks.clear();
+        List<Models.MediaItem> window=baseWindow;
+        Set<Long> existing=Set.copyOf(expandedStacks);
+        busy=true;
+        worker.execute(()->{
+            try{
+                Map<Long,List<Models.MediaItem>> members=loadInlineWindow(window,existing,scope);
+                activity.runOnUiThread(()->{
+                    if(!current(token))return;
+                    if(inlineExpandAll){
+                        long[] scroll=grid.scrollAnchor();
+                        applyInlineWindow(window,members,false);
+                        renderInline(scroll);
+                    }
+                    busy=false;
+                    requestSeek();
+                });
+            }catch(Exception error){
+                activity.runOnUiThread(()->{if(current(token))inlineExpandAll=false;});
+                failed(token,error);
+            }
+        });
+    }
+
+    void expandAllFlatStacks(){
+        LibraryQuery scope=pendingQuery!=null?pendingQuery:query;
+        if(closed||forceExpanded||!scope.canFoldStacks()||sessionExpandAll)return;
+        Position anchor=pendingQuery!=null?pendingPosition:position();
+        sessionExpandAll=true;
+        inlineExpandAll=false;
+        adapter.setSelectionMode(false);
+        reload(scope,anchor);
     }
 
     void collapseAllStacks(){
-        if(sessionExpandAll){
-            Position anchor=position();
-            sessionExpandAll=false;
+        boolean reloadFolded=sessionExpandAll||pendingQuery!=null;
+        boolean expanded=hasExpandedStacks();
+        sessionExpandAll=false;
+        inlineExpandAll=false;
+        if(reloadFolded){
+            LibraryQuery scope=pendingQuery!=null?pendingQuery:query;
+            Position anchor=pendingQuery!=null?pendingPosition:position();
             adapter.setSelectionMode(false);
-            reload(query,anchor);
-        }else if(!expandedStacks.isEmpty()){
+            clearInline();
+            reload(scope,anchor);
+        }else if(expanded){
             long[] anchor=inlineAnchor();
             clearInline();
             renderInline(anchor);
@@ -474,10 +535,12 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private void clearInline(){
-        adapter.getSelected().removeIf(id->expandedOrder!=null&&expandedOrder.representative(id)!=id);
+        if(query.foldStacks)adapter.getSelected().removeIf(id->index.position(id)<0);
         expandedStacks.clear();
         expandedMembers.clear();
         expandedCovers.clear();
+        inlineCollapsed.clear();
+        selectedInlineCovers.clear();
         loadingStacks.clear();
         expandedOrder=null;
         adapter.selected.setExpandedStacks(expandedStacks);
@@ -510,7 +573,9 @@ public final class PagedGrid implements AutoCloseable {
             }
             activity.runOnUiThread(()->{
                 if(closed||token!=generation||!loadingStacks.remove(stack)||members.size()<2)return;
+                if(inlineExpandAll&&baseWindow.stream().noneMatch(item->item.id==cover.id))return;
                 long[] anchor=grid.scrollAnchor();
+                inlineCollapsed.remove(stack);
                 expandedMembers.put(stack,members);
                 expandedCovers.put(stack,cover.id);
                 expandedStacks.add(stack);
@@ -521,6 +586,8 @@ public final class PagedGrid implements AutoCloseable {
 
     private void collapseStack(long stack){
         if(!expandedStacks.remove(stack))return;
+        if(inlineExpandAll)inlineCollapsed.add(stack);
+        selectedInlineCovers.remove(stack);
         long[] anchor=grid.scrollAnchor();
         if(anchor!=null&&expandedOrder!=null
                 &&expandedMembers.get(stack).stream().anyMatch(m->m.id==anchor[0]))
@@ -531,9 +598,44 @@ public final class PagedGrid implements AutoCloseable {
         renderInline(anchor);
     }
 
-    private void renderInline(long[] anchor){
+    private Map<Long,List<Models.MediaItem>> loadInlineWindow(List<Models.MediaItem> window,
+                                                               Set<Long> alreadyLoaded,LibraryQuery scope){
+        Set<Long> needed=new LinkedHashSet<>();
+        for(Models.MediaItem item:window)
+            if(item.stackVisibleCount>=2&&!alreadyLoaded.contains(item.stackId))needed.add(item.stackId);
+        return new StackRepository(db).expandedGroups(needed,scope);
+    }
+
+    private void applyInlineWindow(List<Models.MediaItem> window,Map<Long,List<Models.MediaItem>> members,boolean replace){
+        for(var cover:expandedCovers.entrySet())
+            if(adapter.getSelected().contains(cover.getValue()))selectedInlineCovers.put(cover.getKey(),cover.getValue());
+        if(replace)expandedMembers.clear();
+        expandedMembers.putAll(members);
+        expandedCovers.clear();
+        for(Models.MediaItem item:window){
+            List<Models.MediaItem> group=expandedMembers.get(item.stackId);
+            if(group!=null&&!inlineCollapsed.contains(item.stackId)&&group.stream().anyMatch(member->member.id==item.id))
+                expandedCovers.put(item.stackId,item.id);
+        }
+        expandedMembers.keySet().retainAll(expandedCovers.keySet());
+        expandedStacks.clear();
+        expandedStacks.addAll(expandedCovers.keySet());
+        updateInlineOrder();
+    }
+
+    private void updateInlineOrder(){
         expandedOrder=expandedStacks.isEmpty()?null:new InlineStackOrder(index,expandedMembers,expandedCovers);
-        adapter.selected.setExpandedStacks(expandedStacks);
+        selectedInlineCovers.entrySet().removeIf(entry->{
+            StackSelection.Card card=index.stacks.get(entry.getValue());
+            return !adapter.getSelected().contains(entry.getValue())||card==null||card.stack()!=entry.getKey();
+        });
+        Set<Long> individual=new HashSet<>(expandedStacks);
+        individual.addAll(selectedInlineCovers.keySet());
+        adapter.selected.setExpandedStacks(individual);
+    }
+
+    private void renderInline(long[] anchor){
+        updateInlineOrder();
         if(adapter.isSelectionMode()&&adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
         installWindow(baseWindow);
         grid.restoreAnchor(anchor);
@@ -581,8 +683,11 @@ public final class PagedGrid implements AutoCloseable {
         boolean hadInline=!expandedStacks.isEmpty();
         LibraryQuery spec=LibraryQuery.parse(source.json());
         spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&!sessionExpandAll;
-        Set<Long> restore=spec.foldStacks&&spec.json().equals(query.json())?Set.copyOf(expandedStacks):Set.of();
-        if(restore.isEmpty()){
+        boolean sameQuery=spec.json().equals(query.json());
+        boolean allInline=inlineExpandAll&&spec.foldStacks;
+        Set<Long> restore=!allInline&&spec.foldStacks&&sameQuery?Set.copyOf(expandedStacks):Set.of();
+        Set<Long> picked=allInline&&sameQuery?Set.copyOf(adapter.getSelected()):Set.of();
+        if(!allInline&&restore.isEmpty()){
             clearInline();
             if(hadInline)installWindow(baseWindow);
         }else loadingStacks.clear();
@@ -614,12 +719,18 @@ public final class PagedGrid implements AutoCloseable {
                     if(token!=generation)return;
                     if(page.size()!=end-start)continue;
                     Map<Long,Long> covers=new HashMap<>();
-                    for(var entry:loaded.stacks.entrySet()){
+                    if(!restore.isEmpty())for(var entry:loaded.stacks.entrySet()){
                         long stack=entry.getValue().stack();
                         if(restore.contains(stack))covers.put(stack,entry.getKey());
                     }
-                    Map<Long,List<Models.MediaItem>> members=covers.isEmpty()?Map.of()
-                            :new StackRepository(db).expandedGroups(covers.keySet(),spec);
+                    StackRepository stacks=new StackRepository(db);
+                    Map<Long,List<Models.MediaItem>> members=allInline?loadInlineWindow(page,Set.of(),spec)
+                            :stacks.expandedGroups(covers.keySet(),spec);
+                    List<Long> missingPicks=new ArrayList<>();
+                    for(long id:picked)if(loaded.position(id)<0)missingPicks.add(id);
+                    Set<Long> retainedPicks=new HashSet<>();
+                    if(!missingPicks.isEmpty())for(Models.MediaItem item:stacks.selected(missingPicks,spec))
+                        if(item.stackId>0)retainedPicks.add(item.id);
                     Map<String,Integer> sections=MediaSections.counts(db,spec);
                     if(token!=generation)return;
                     String saved=(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
@@ -634,20 +745,21 @@ public final class PagedGrid implements AutoCloseable {
                         dateLabel=dateFormat(spec);
                         grid.setFirstWindow(start==0);
                         grid.configure(spec);grid.setSectionCounts(sections);
-                        expandedCovers.clear();
-                        expandedMembers.clear();
-                        expandedStacks.clear();
-                        for(var entry:members.entrySet()){
-                            long stack=entry.getKey();
-                            if(entry.getValue().size()<2)continue;
-                            expandedMembers.put(stack,entry.getValue());
-                            expandedCovers.put(stack,covers.get(stack));
-                            expandedStacks.add(stack);
-                        }
-                        expandedOrder=expandedStacks.isEmpty()?null:new InlineStackOrder(loaded,expandedMembers,expandedCovers);
-                        adapter.getSelected().removeIf(id->displayOrder().position(id)<0);
                         adapter.selected.use(loaded.stacks);
-                        adapter.selected.setExpandedStacks(expandedStacks);
+                        if(allInline)applyInlineWindow(page,members,true);
+                        else{
+                            expandedCovers.clear();
+                            expandedMembers.clear();
+                            expandedStacks.clear();
+                            for(var entry:members.entrySet()){
+                                long stack=entry.getKey();
+                                expandedMembers.put(stack,entry.getValue());
+                                expandedCovers.put(stack,covers.get(stack));
+                                expandedStacks.add(stack);
+                            }
+                            updateInlineOrder();
+                        }
+                        adapter.getSelected().removeIf(id->displayOrder().position(id)<0&&!retainedPicks.contains(id));
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                         installWindow(page);
                         if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
@@ -790,6 +902,8 @@ public final class PagedGrid implements AutoCloseable {
         ScrollIndex result=new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
                 anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
         result.stacks=stackCards;
+        result.stackSizes=stackSizes;
+        for(int size:stackSizes.values())result.stackExtras+=size-1;
         result.similarLeaders=leaders;
         return result;
     }
@@ -925,10 +1039,13 @@ public final class PagedGrid implements AutoCloseable {
         int token=generation;
         LibraryQuery spec=query;
         ScrollIndex source=index;
+        boolean allInline=inlineExpandAll&&spec.foldStacks;
         busy=true;
         worker.execute(()->{
             try{
                 List<Models.MediaItem> page=readPage(spec,source,start,end,directAfter);
+                Map<Long,List<Models.MediaItem>> members=allInline&&page.size()==end-start
+                        ?loadInlineWindow(page,Set.of(),spec):Map.of();
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
                     if(page.size()!=end-start){
@@ -944,11 +1061,12 @@ public final class PagedGrid implements AutoCloseable {
                             pendingSmoothSeek=false;pendingSmoothFrom=-1;
                             windowStart=start;windowEnd=end;
                             grid.setFirstWindow(start==0);
+                            if(inlineExpandAll)applyInlineWindow(page,members,true);
                             installWindow(page);
                             if(smooth)smoothMoveTo(destination,from);
                             else moveTo(destination);
                         }
-                    }else if(pendingSeek<0)installAdjacent(start,end,before,page);
+                    }else if(pendingSeek<0)installAdjacent(start,end,before,page,members);
                     busy=false;
                     requestSeek();
                 });
@@ -956,11 +1074,12 @@ public final class PagedGrid implements AutoCloseable {
         });
     }
 
-    private void installAdjacent(int start,int end,boolean before,List<Models.MediaItem> page){
+    private void installAdjacent(int start,int end,boolean before,List<Models.MediaItem> page,
+                                 Map<Long,List<Models.MediaItem>> members){
         List<Models.MediaItem> items=baseWindow;
         int trim=Math.max(0,items.size()+page.size()-WINDOW);
-        if(!before&&trim>0&&expandedStacks.isEmpty())trim=grid.firstMediaRowStartAtOrAfter(trim);
-        if(!before&&trim==0&&expandedStacks.isEmpty()){
+        if(!before&&trim>0&&!inlineExpandAll&&expandedStacks.isEmpty())trim=grid.firstMediaRowStartAtOrAfter(trim);
+        if(!before&&trim==0&&!inlineExpandAll&&expandedStacks.isEmpty()){
             windowEnd=end;
             List<Models.MediaItem> combined=new ArrayList<>(items);
             combined.addAll(page);
@@ -988,6 +1107,7 @@ public final class PagedGrid implements AutoCloseable {
             windowEnd=end;
         }
         grid.setFirstWindow(windowStart==0);
+        if(inlineExpandAll)applyInlineWindow(loaded,members,false);
         installWindow(loaded);
         grid.restoreAnchor(anchor);
     }
@@ -1168,6 +1288,7 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     public void toggleAll(){
+        if(inlineExpandAll){selectInlineScope(null,true,null);return;}
         IdOrder order=displayOrder();
         if(order.size()>0&&adapter.getSelected().size()>=order.size()){
             boolean allSelected=true;
@@ -1183,6 +1304,7 @@ public final class PagedGrid implements AutoCloseable {
     }
     public void selectAll(){
         if(!initialized||closed||index.isEmpty())return;
+        if(inlineExpandAll){selectInlineScope(null,false,null);return;}
         Set<Long> sel=adapter.getSelected();
         sel.clear();
         IdOrder order=displayOrder();
@@ -1192,6 +1314,7 @@ public final class PagedGrid implements AutoCloseable {
     }
     public void selectGroup(String groupKey,Runnable onComplete){
         if(!initialized||closed||groupKey==null||index.isEmpty()||"none".equals(query.grouping))return;
+        if(inlineExpandAll){selectInlineScope(groupKey,true,onComplete);return;}
         final int token=generation;
         final LibraryQuery spec=LibraryQuery.parse(query.json());
         worker.execute(()->{
@@ -1225,6 +1348,45 @@ public final class PagedGrid implements AutoCloseable {
             }catch(Exception ignored){}
         });
     }
+    private void selectInlineScope(String groupKey,boolean toggle,Runnable onComplete){
+        if(!initialized||closed||index.isEmpty())return;
+        int token=generation;
+        boolean wasSelecting=adapter.isSelectionMode();
+        ScrollIndex source=index;
+        LibraryQuery scope=query;
+        Set<Long> collapsed=Set.copyOf(inlineCollapsed);
+        worker.execute(()->{
+            try{
+                List<Long> cards=groupKey==null?source.idList():MediaSections.groupIds(db,scope,groupKey);
+                Map<Long,Long> covers=new HashMap<>();
+                for(long id:cards){
+                    StackSelection.Card card=source.stacks.get(id);
+                    if(card!=null&&!collapsed.contains(card.stack()))covers.put(card.stack(),id);
+                }
+                Set<Long> selectedIds=new LinkedHashSet<>(cards);
+                if(!covers.isEmpty())selectedIds.addAll(new StackRepository(db).expand(List.of(),covers.keySet(),scope));
+                activity.runOnUiThread(()->{
+                    if(!current(token)||!inlineExpandAll||!inlineCollapsed.equals(collapsed)||selectedIds.isEmpty()
+                            ||wasSelecting&&!adapter.isSelectionMode())return;
+                    Set<Long> current=adapter.getSelected();
+                    boolean clear=toggle&&adapter.isSelectionMode()&&current.containsAll(selectedIds);
+                    if(groupKey==null)current.clear();
+                    if(clear)current.removeAll(selectedIds);
+                    else{
+                        current.addAll(selectedIds);
+                        selectedInlineCovers.putAll(covers);
+                    }
+                    updateInlineOrder();
+                    adapter.setSelectionMode(!current.isEmpty());
+                    changed.accept(total);
+                    if(onComplete!=null)onComplete.run();
+                });
+            }catch(Exception error){
+                activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,SidecarManager.message(error));});
+            }
+        });
+    }
+
     @Override public void close(){
         closed=true;generation++;
         clearInline();
