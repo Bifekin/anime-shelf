@@ -1,8 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.*;
-import android.graphics.Typeface;
-import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -11,13 +9,7 @@ import java.util.function.*;
 /** Dialog actions share the gallery's native text-button colors and touch targets. */
 final class AssistDialogs {
     static Button button(Activity activity,String label){
-        Button button=new Button(activity,null,android.R.attr.buttonBarButtonStyle);
-        button.setText(label);button.setAllCaps(false);button.setTextColor(activity.getColor(R.color.dialog_action));
-        button.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));button.setSingleLine(true);
-        button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(Ui.dp(activity,52));button.setMinimumHeight(Ui.dp(activity,52));
-        button.setPadding(Ui.dp(activity,6),0,Ui.dp(activity,6),0);
-        button.setAutoSizeTextTypeUniformWithConfiguration(12,14,1,TypedValue.COMPLEX_UNIT_SP);
-        return button;
+        return Ui.dialogActionButton(activity,label);
     }
     static void fit(Activity activity,AlertDialog dialog,View scrolling,int contentHeight,float maximum){
         if(dialog.getWindow()==null)return;

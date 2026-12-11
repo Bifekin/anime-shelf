@@ -124,8 +124,9 @@ public class SimilarImageClustersTest {
             var date=new java.text.SimpleDateFormat("yyyy年M月d日",java.util.Locale.getDefault());
             assertEquals(date.format(new java.util.Date(2)),heading.getText().toString());
             assertEquals("2",count.getText().toString());
-            assertEquals(android.graphics.Color.WHITE,count.getCurrentTextColor());
-            assertEquals(13*activity.getResources().getDisplayMetrics().scaledDensity,count.getTextSize(),0.01f);
+            assertEquals(0xd9ffffff,count.getCurrentTextColor());
+            assertEquals(12*activity.getResources().getDisplayMetrics().scaledDensity,count.getTextSize(),0.01f);
+            assertEquals(Ui.dp(activity,34),header.getHeight());
             assertEquals(left.getWidth(),count.getRight());
             assertFalse(header.isClickable());
             assertTrue(header.isLongClickable());

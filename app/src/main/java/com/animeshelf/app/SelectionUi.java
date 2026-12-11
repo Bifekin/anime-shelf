@@ -35,7 +35,7 @@ public final class SelectionUi {
     static void bindCountButton(TextView view,int selected,int total,String unit,Runnable onToggleAll){
         view.setText(selected+" / "+total+" ▾");
         view.setTextColor(Color.WHITE);
-        view.setTextSize(18);
+        view.setTextSize(16);
         view.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
         view.setMinHeight(Ui.dp(view.getContext(),48));
         view.setContentDescription("已选 "+selected+" "+unit+"，共 "+total+" "+unit+"；点击全选或取消全选");

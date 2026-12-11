@@ -83,26 +83,103 @@ public class MediaRecyclerViewTest {
             grid.recyclerAdapter().setGroupReview(review,false,Map.of());
             GalleryInteractionTest.layout(grid,360,540);
             var header=(android.view.ViewGroup)grid.getChildAt(0);
-            tapHeaderPart(grid,header.getChildAt(0));
+            tapPart(grid,header.getChildAt(0));
             var actionsRow=(android.view.ViewGroup)header.getChildAt(1);
-            tapHeaderPart(grid,actionsRow.getChildAt(0));
-            tapHeaderPart(grid,actionsRow.getChildAt(1));
+            tapPart(grid,actionsRow.getChildAt(0));
+            tapPart(grid,actionsRow.getChildAt(1));
 
             grid.recyclerAdapter().setGroupReview(review,true,Map.of(10L,1));
             GalleryInteractionTest.layout(grid,360,540);
             header=(android.view.ViewGroup)grid.getChildAt(0);
-            tapHeaderPart(grid,((android.view.ViewGroup)header.getChildAt(1)).getChildAt(2));
+            tapPart(grid,((android.view.ViewGroup)header.getChildAt(1)).getChildAt(2));
             assertEquals(List.of("select 10","stack 10","ignore 10","select 10"),actions);
         }
     }
 
-    private static void tapHeaderPart(MediaRecyclerView grid,View part){
-        android.graphics.Rect bounds=new android.graphics.Rect(0,0,part.getWidth(),part.getHeight());
+    private static void tapPart(MediaRecyclerView grid,View part){
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        part.getDrawingRect(bounds);
         grid.offsetDescendantRectToMyCoords(part,bounds);
+        tapAt(grid,bounds.centerX(),bounds.centerY());
+    }
+
+    private static void tapAt(MediaRecyclerView grid,float x,float y){
         long now=android.os.SystemClock.uptimeMillis();
-        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),now));
-        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),now));
+        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_DOWN,x,y,now));
+        assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_UP,x,y,now));
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    @Test public void stackBadgeScalesWithStatusIconsAndKeepsItsOwnTouchTarget(){
+        try(var host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var activity=host.get();
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
+            grid.setItemAnimator(null);
+            MediaAdapter data=new MediaAdapter(activity);
+            grid.setMediaAdapter(data);
+            activity.setContentView(grid);
+            LibraryQuery scope=new LibraryQuery();
+            scope.grouping="none";
+            grid.configure(scope);
+            grid.setMediaColumns(4);
+            Models.MediaItem cover=sampleItems(1).get(0);
+            cover.stackId=7;
+            cover.stackVisibleCount=2;
+            cover.favorite=true;
+            List<String> actions=new ArrayList<>();
+            grid.recyclerAdapter().setOnStackClick(item->actions.add("toggle "+item.id));
+            grid.recyclerAdapter().setOnStackOpen(stack->actions.add("open "+stack));
+            grid.setOnMediaClickListener(index->actions.add("tile "+index));
+            data.setItems(List.of(cover));
+            GalleryInteractionTest.layout(grid,360,440);
+
+            View tile=grid.getChildAt(0);
+            var holder=grid.getChildViewHolder(tile);
+            View hit=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadgeHit");
+            android.widget.TextView badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
+            assertEquals("⧉ 2",badge.getText().toString());
+            assertEquals(tile.findViewById(R.id.badgeFav).getHeight(),badge.getHeight());
+            assertTrue(badge.getHeight()<Ui.dp(activity,18));
+            assertEquals(0x47000000,((android.graphics.drawable.GradientDrawable)badge.getBackground()).getColor().getDefaultColor());
+            assertTrue(hit.getWidth()>=Ui.dp(activity,36));
+            assertTrue(hit.getHeight()>=Ui.dp(activity,36));
+
+            android.graphics.Rect bounds=new android.graphics.Rect(0,0,hit.getWidth(),hit.getHeight());
+            grid.offsetDescendantRectToMyCoords(hit,bounds);
+            tapAt(grid,bounds.centerX(),bounds.bottom-2);
+            assertEquals(List.of("toggle 1"),actions);
+            assertTrue(hit.performLongClick());
+            assertEquals(List.of("toggle 1","open 7"),actions);
+
+            List<Models.MediaItem> expanded=sampleItems(2);
+            expanded.set(0,cover);
+            grid.setInlineStacks(List.of(cover),Map.of(cover.stackId,expanded));
+            data.setItems(expanded);
+            GalleryInteractionTest.layout(grid,360,440);
+            holder=grid.getChildViewHolder(grid.getChildAt(0));
+            badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
+            assertEquals("▴",badge.getText().toString());
+            assertEquals(badge.getWidth(),badge.getHeight());
+
+            Models.MediaItem primary=sampleItems(1).get(0);
+            primary.stackId=cover.stackId;
+            primary.stackPrimary=true;
+            grid.setInlineStacks(null,Map.of());
+            data.setItems(List.of(primary));
+            GalleryInteractionTest.layout(grid,360,440);
+            holder=grid.getChildViewHolder(grid.getChildAt(0));
+            hit=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadgeHit");
+            badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
+            assertEquals("★",badge.getText().toString());
+            assertEquals("主图",badge.getContentDescription());
+            assertEquals(0xffffe082,badge.getCurrentTextColor());
+            assertFalse(hit.isClickable());
+            assertFalse(hit.isLongClickable());
+            assertFalse(badge.isClickable());
+            assertFalse(badge.isLongClickable());
+            tapPart(grid,badge);
+            assertEquals(List.of("toggle 1","open 7","tile 0"),actions);
+        }
     }
 
     private static List<Models.MediaItem> sampleItems(int count) {

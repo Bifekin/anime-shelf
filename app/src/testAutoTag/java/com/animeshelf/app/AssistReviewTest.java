@@ -504,7 +504,8 @@ public class AssistReviewTest {
                     changed.add(positionStart);
                 }
             });
-            assertTrue(grid.hold(1));
+            assertTrue(grid.tap(1));
+            assertNull(Shadows.shadowOf(host.get()).getNextStartedActivityForResult());
             assertEquals(List.of(1),changed);
             assertTrue(grid.bind(0).getContentDescription().toString().contains("已选"));
             assertTrue(grid.bind(1).getContentDescription().toString().contains("未选"));
@@ -530,6 +531,9 @@ public class AssistReviewTest {
             ActivitySmokeTest.text(panel,"仅已选").performClick();
             assertEquals(1,grid.count());
             assertNotNull(containing(panel,"仅显示已选 1 张"));
+            assertTrue(grid.tap(0));
+            assertEquals(0,grid.count());
+            assertNotNull(containing(panel,"仅显示已选 0 张"));
             ActivitySmokeTest.text(panel,"仅已选").performClick();
             action("全选");
             action("加入本批");

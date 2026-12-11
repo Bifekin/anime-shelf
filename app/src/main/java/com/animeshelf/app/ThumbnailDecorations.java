@@ -1,5 +1,9 @@
 package com.animeshelf.app;
 
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -22,6 +26,48 @@ public final class ThumbnailDecorations {
         int base=Ui.dp(tile.getContext(),132);
         return Math.max(1,Math.round(Ui.dp(tile.getContext(),dp)*Math.min(1f,(float)side/base)));
     }
+    public static TextView stackBadge(FrameLayout parent){
+        var context=parent.getContext();
+        TextView badge=new TextView(context);
+        badge.setGravity(Gravity.CENTER);
+        badge.setSingleLine(true);
+        badge.setFocusable(false);
+        badge.setClickable(false);
+        badge.setLongClickable(false);
+        badge.setIncludeFontPadding(false);
+        badge.setTypeface(badge.getTypeface(),Typeface.BOLD);
+        badge.setShadowLayer(2f,0f,1f,0xcc000000);
+        GradientDrawable background=new GradientDrawable();
+        background.setColor(0x47000000);
+        badge.setBackground(background);
+        FrameLayout.LayoutParams position=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);
+        position.topMargin=Ui.dp(context,3);
+        position.setMarginEnd(Ui.dp(context,3));
+        parent.addView(badge,position);
+        return badge;
+    }
+
+    public static void bindStackBadge(TextView badge,int cellSide,String label,boolean primary,boolean expanded){
+        boolean compact=primary||expanded;
+        int height=scale(badge,cellSide,18);
+        FrameLayout.LayoutParams position=(FrameLayout.LayoutParams)badge.getLayoutParams();
+        int width=compact?height:ViewGroup.LayoutParams.WRAP_CONTENT;
+        if(position.height!=height||position.width!=width){
+            position.height=height;
+            position.width=width;
+            badge.setLayoutParams(position);
+        }
+        int padding=compact?0:scale(badge,cellSide,5);
+        badge.setPadding(padding,0,padding,0);
+        float scale=(float)height/Ui.dp(badge.getContext(),18);
+        badge.setTextSize((primary?11:10)*scale);
+        badge.setTextColor(primary?0xffffe082:Color.WHITE);
+        badge.setText(label);
+        badge.setContentDescription(primary?"主图":null);
+        badge.setImportantForAccessibility(primary?View.IMPORTANT_FOR_ACCESSIBILITY_YES:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ((GradientDrawable)badge.getBackground()).setCornerRadius(height/2f);
+    }
+
     public static void initialize(View tile){
         for(int i=0;i<BADGES.length;i++){
             ImageView badge=tile.findViewById(BADGES[i]);

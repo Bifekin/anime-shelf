@@ -251,12 +251,12 @@ public class AssistNavigationTest {
             assertEquals("蓝天 · 1/2",rows.textAt(indexOf(rows,"蓝天")));
             row(rows,"初音未来 · ");settle();
             images=reviewGrid(dialog().getWindow().getDecorView());
-            assertTrue(images.hold(1));
+            assertTrue(images.tap(1));
             action("加入本批");
             assertEquals("初音未来 · 2/2 · 已核对 1 张",rows.textAt(role));
             row(rows,"初音未来 · ");settle();
             images=reviewGrid(dialog().getWindow().getDecorView());
-            assertTrue(images.hold(0));
+            assertTrue(images.tap(0));
             action("加入本批");
             assertEquals("初音未来 · 2/2",rows.textAt(role));
             row(rows,"画师候选");int artist=indexOf(rows,"kantoku");
@@ -325,7 +325,12 @@ public class AssistNavigationTest {
             View sheet=dialog().getWindow().getDecorView();
             Grid grid=reviewGrid(sheet);
             assertTrue(grid.tap(0));
+            assertNull(Shadows.shadowOf(host.get()).getNextStartedActivityForResult());
+            assertTrue(grid.bind(0).getContentDescription().toString().contains("未选"));
+            assertTrue(grid.tap(0));
+            assertTrue(grid.hold(0));
             var started=Shadows.shadowOf(host.get()).getNextStartedActivityForResult();
+            assertNotNull(started);
             try(var viewerHost=Robolectric.buildActivity(ViewerActivity.class,started.intent).setup()){
                 ViewerActivity viewer=viewerHost.get();
                 java.util.concurrent.ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(viewer,"io");

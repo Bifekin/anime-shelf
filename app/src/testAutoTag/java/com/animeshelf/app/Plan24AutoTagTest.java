@@ -176,7 +176,8 @@ public class Plan24AutoTagTest {
             // Title count displays (2)
             TextView titleCount = activity.findViewById(R.id.titleCount);
             assertEquals(" (2)", titleCount.getText().toString());
-            assertEquals(View.GONE, activity.findViewById(R.id.btnSort).getVisibility());
+            assertEquals(14*activity.getResources().getDisplayMetrics().scaledDensity,titleCount.getTextSize(),0.01f);
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.btnSort).getVisibility());
 
             // Filename search filters clusters
             activity.findViewById(R.id.btnSearch).performClick();
@@ -198,6 +199,7 @@ public class Plan24AutoTagTest {
             assertTrue(adapter.isSelectionMode());
             assertEquals("1 / 2 ▾", ((TextView) activity.findViewById(R.id.title)).getText().toString());
             assertEquals(View.GONE, titleCount.getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.btnSort).getVisibility());
 
             // M5: tapping topbar toggleAll selects all and resets drag anchor
             activity.findViewById(R.id.title).performClick();
