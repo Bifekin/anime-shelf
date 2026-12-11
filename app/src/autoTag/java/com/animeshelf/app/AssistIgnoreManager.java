@@ -25,7 +25,7 @@ final class AssistIgnoreManager {
                 else TaskUi.load(activity,"读取模型特征",()->{
                     Set<String> hidden=new HashSet<>();for(var rule:saved)hidden.add(rule.feature());
                     List<AssistRank.Feature> features=new ArrayList<>();for(var feature:AssistRank.load(activity,store.engine))if(AssistRank.linkable(feature)&&!hidden.contains(feature.key()))features.add(feature);
-                    for(var feature:List.of(AssistRank.R16,AssistRank.R18))if(!hidden.contains(feature.key()))features.add(feature);return features;
+                    for(var feature:List.of(AssistRank.R15,AssistRank.R16,AssistRank.R18))if(!hidden.contains(feature.key()))features.add(feature);return features;
                 },features->AssistDialogs.search(activity,navigation,"忽略模型特征","全局忽略只影响推荐，不删除识别缓存。",features,f->f.label+" · "+f.key(),f->confirm(new AssistStore.Ignore(0,f.key(),f.label),true)));
             });navigation.root(root);
         });

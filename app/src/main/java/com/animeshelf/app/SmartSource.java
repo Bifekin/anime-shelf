@@ -9,8 +9,8 @@ final class SmartSource {
     private static final String INHERIT="inherit";
     private static final Map<String,String> FILTERS=new LinkedHashMap<>();
     static {
-        String[] keys={"all","trash","pending","offline"};
-        String[] labels={"全部媒体","回收站","待保存元数据","离线媒体"};
+        String[] keys={"all","trash","pending","offline","hidden"};
+        String[] labels={"全部媒体","回收站","待保存元数据","离线媒体","隐藏媒体"};
         for(int i=0;i<keys.length;i++)FILTERS.put(keys[i],labels[i]);
     }
     static LibraryQuery parse(String json){
@@ -39,7 +39,7 @@ final class SmartSource {
 
     static boolean includesSpecialMedia(String value){
         String filter=parse(value).filter;
-        return "trash".equals(filter)||"offline".equals(filter);
+        return "trash".equals(filter)||"offline".equals(filter)||"hidden".equals(filter);
     }
 
     private static String filterName(String filter){

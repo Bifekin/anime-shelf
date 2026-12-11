@@ -553,6 +553,11 @@ public final class ThumbnailLoader {
             case "m4v":
             case "3gp":
             case "ts":
+            case "mts":
+            case "m2ts":
+            case "mpg":
+            case "mpeg":
+            case "rmvb":
             case "flv":
             case "wmv":
                 return true;

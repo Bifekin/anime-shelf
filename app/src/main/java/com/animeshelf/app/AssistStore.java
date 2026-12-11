@@ -10,7 +10,7 @@ import java.util.zip.*;
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
 public final class AssistStore {
     static final int READ_PAGE=512;
-    private static final int CANDIDATE_FORMAT=1;
+    private static final int CANDIDATE_FORMAT=2;
     static final String MISSING_CANDIDATE_SCORE="CASE WHEN c.media_id IS NULL THEN w.scores END";
     final AppDatabase library;
     final AutoTagStore index;
@@ -131,7 +131,7 @@ public final class AssistStore {
         String select="SELECT m.id FROM "+from+" JOIN media m ON m.id=w.media_id AND m.uri=w.uri"
                 +" AND COALESCE(m.size,0)=w.bytes AND COALESCE(m.date_modified,0)=w.modified"
                 +" AND COALESCE(m.width,0)=w.width AND COALESCE(m.height,0)=w.height WHERE "+prefix+"rating=?";
-        for(String level:List.of("R18","R16")){
+        for(String level:List.of("R18","R16","R15")){
             try(Cursor c=db.rawQuery(select+" LIMIT 1",new String[]{level})){if(!c.moveToFirst())continue;}
             long tag=ensureRatingTag(db,level);groupRating(db,tag);
             db.execSQL("INSERT OR IGNORE INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT candidate.id,?,'MANUAL',1,1 FROM ("
@@ -451,7 +451,7 @@ public final class AssistStore {
                 while(rows.moveToNext()){
                     if(labels.isEmpty()){
                         for(AssistRank.Feature feature:vocabulary)labels.put(feature.key(),feature.label);
-                        labels.put("rating:R16","R16");labels.put("rating:R18","R18");
+                        labels.put("rating:R15","R15");labels.put("rating:R16","R16");labels.put("rating:R18","R18");
                     }
                     String feature=rows.getString(0);
                     grouped.computeIfAbsent("f"+feature,k->new Rejection(0,feature,labels.getOrDefault(feature,feature),new ArrayList<>()))

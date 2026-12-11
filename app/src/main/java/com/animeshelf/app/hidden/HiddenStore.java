@@ -30,7 +30,9 @@ public final class HiddenStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS hidden_store_sync(media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,"
                 + "old_uri TEXT NOT NULL,path TEXT NOT NULL,hide INTEGER NOT NULL,PRIMARY KEY(media_id,hide,path))");
         db.execSQL("INSERT OR IGNORE INTO hidden_rules(id,name,rule_type,expr_json,created_at)"
-                + " VALUES(1,'R16 及以上图片','rating','[\"R16\",\"R18\"]',0)");
+                + " VALUES(1,'R16 及以上媒体','rating','[\"R16\",\"R18\"]',0)");
+        db.execSQL("UPDATE hidden_rules SET name='R16 及以上媒体'"
+                + " WHERE id=1 AND rule_type='rating' AND name='R16 及以上图片'");
     }
 
     public static boolean protects(SQLiteDatabase db, long id) {

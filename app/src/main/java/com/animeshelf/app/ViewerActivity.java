@@ -528,7 +528,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         items.add(2,5,10,"保存元数据");
         items.add(2,6,11,"还原磁盘上的元数据");
         items.add(2,4,12,"添加到普通相册");
-        String coverAction=!media.video?CategoryCovers.currentAction(source):null;
+        String coverAction=CategoryCovers.currentAction(source);
         if(coverAction!=null)items.add(2,7,13,coverAction);
         if(!media.video)items.add(3,3,20,"裁剪与旋转（另存）");
         if(!media.offline)items.add(3,15,21,"修改时间");

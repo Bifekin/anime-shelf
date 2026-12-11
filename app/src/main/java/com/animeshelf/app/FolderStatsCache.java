@@ -545,7 +545,7 @@ final class FolderStatsCache {
         Map<String, ValidCover> sticky = new HashMap<>();
         String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                 + " FROM folder_stats_cache c JOIN media m ON m.id=c.cover_media_id"
-                + " WHERE c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0";
+                + " WHERE c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
         try (Cursor c = sql.rawQuery(q, null)) {
             while (c.moveToNext()) {
                 String key = c.getString(0);
@@ -578,7 +578,7 @@ final class FolderStatsCache {
             String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                     + " FROM folder_stats_cache c JOIN media m ON m.id=c.cover_media_id"
                     + " WHERE c.folder_path IN (" + BulkMetadataEdit.marks(chunk.size()) + ")"
-                    + " AND c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0";
+                    + " AND c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
             try (Cursor c = sql.rawQuery(q, chunk.toArray(new String[0]))) {
                 while (c.moveToNext()) {
                     String key = c.getString(0);
@@ -598,7 +598,7 @@ final class FolderStatsCache {
         Map<String, ValidCover> manual = new HashMap<>();
         String q = "SELECT c.folder,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                 + " FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
-                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
+                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
         try (Cursor c = sql.rawQuery(q, null)) {
             while (c.moveToNext()) {
                 String key = c.getString(0);
@@ -619,7 +619,7 @@ final class FolderStatsCache {
             List<DirectRow> rows = new ArrayList<>();
             String query = "SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
                     + "SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,"
-                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(id) AS latest_id"
+                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
                     + " FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND is_video=0"
                     + scope
                     + " GROUP BY volume,folder"
@@ -645,7 +645,7 @@ final class FolderStatsCache {
         List<DirectRow> rows = new ArrayList<>();
         boolean needsUncategorizedSplit = false;
         String query = "SELECT agg.volume,agg.folder_key,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
-                + "SELECT volume,folder_key,COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(id) AS latest_id"
+                + "SELECT volume,folder_key,COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
                 + " FROM media"
                 + " WHERE deleted=0 AND excluded=0 AND offline=0"
                 + scope
@@ -671,7 +671,7 @@ final class FolderStatsCache {
         if (needsUncategorizedSplit) {
             String splitQuery = "SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
                     + "SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE COALESCE(folder_key,'未分类') END AS folder,"
-                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(id) AS latest_id FROM media"
+                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id FROM media"
                     + " WHERE deleted=0 AND excluded=0 AND offline=0"
                     + " AND (folder_key IS NULL OR folder_key='' OR folder_key='未分类')"
                     + scope

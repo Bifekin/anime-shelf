@@ -837,14 +837,14 @@ public final class TagCatalog {
     public static void cover(AppDatabase db, long tag, long media) {
         if (db.getTag(tag) == null) throw new IllegalArgumentException("标签已不存在");
         if (media != 0 && !CategoryCovers.available(db, media)) {
-            throw new IllegalArgumentException("封面图片不可用，请重新选择");
+            throw new IllegalArgumentException("封面媒体不可用，请重新选择");
         }
         String manualUri = null;
         if (media != 0) {
             try (Cursor q = db.getReadableDatabase().rawQuery(
                     "SELECT m.uri FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE mt.tag_id=? AND mt.media_id=?",
                     new String[]{Long.toString(tag), Long.toString(media)})) {
-                if (!q.moveToFirst()) throw new IllegalArgumentException("封面需选择带有该标签的图片");
+                if (!q.moveToFirst()) throw new IllegalArgumentException("封面需选择带有该标签的媒体");
                 manualUri = q.getString(0);
             }
         }

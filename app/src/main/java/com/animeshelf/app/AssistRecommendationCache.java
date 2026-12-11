@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=3, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
+    private static final int FORMAT=4, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
     // Up to 18 general, 3 character, 1 artist, 2 rating and 4 personal results per image.
     private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+10;
 
@@ -271,6 +271,7 @@ final class AssistRecommendationCache {
 
     private static AssistRank.Feature feature(List<AssistRank.Feature> features,int code)throws IOException{
         if(code==0)return null;
+        if(code==-3)return AssistRank.R15;
         if(code==-1)return AssistRank.R16;
         if(code==-2)return AssistRank.R18;
         if(code<0||code>features.size())throw new IOException("Invalid recommendation feature");
@@ -279,6 +280,7 @@ final class AssistRecommendationCache {
 
     private static int featureCode(AssistRank.Feature feature){
         if(feature==null)return 0;
+        if(feature==AssistRank.R15)return -3;
         if(feature==AssistRank.R16)return -1;
         if(feature==AssistRank.R18)return -2;
         return feature.id+1;

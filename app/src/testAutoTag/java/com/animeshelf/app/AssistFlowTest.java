@@ -59,6 +59,34 @@ public class AssistFlowTest {
         assertTrue(tags(image).isEmpty());assertEquals(0,db.getMedia(image.id).rating);
         haruka.engine.select(context);assertEquals(AssistEngine.HARUKA,AssistEngine.selected(context));
     }
+    @Test public void r15UsesExistingScoresAndBackfillsTheOldCandidateFormat() throws Exception {
+        Models.MediaItem minimum = picture("sensitive","Pictures/","rating_s=153");
+        Models.MediaItem lower = picture("below","Pictures/","rating_s=152");
+        Models.MediaItem light = picture("sensitive-high","Pictures/","rating_s=230");
+        Models.MediaItem sixteen = picture("questionable","Pictures/","rating_q=170","rating_s=220");
+        Models.MediaItem eighteen = picture("explicit","Pictures/","rating_e=170","rating_s=220");
+        byte[] scores = store.cachedScore(minimum.id);
+        String table = store.engine.table + "_candidates";
+        store.db().execSQL("INSERT OR REPLACE INTO " + table + "(media_id,format,payload) VALUES(?,1,x'00')",
+                new Object[]{minimum.id});
+
+        AssistRank.Result result = forImages(minimum,lower,light,sixteen,eighteen);
+        Map<String,Set<Long>> ratings = new HashMap<>();
+        for (AssistRank.Row row : result.ratings) ratings.put(row.title,row.scores.keySet());
+        assertEquals(Map.of("R15",Set.of(minimum.id,light.id),"R16",Set.of(sixteen.id),"R18",Set.of(eighteen.id)),ratings);
+        try (Cursor c = store.db().rawQuery("SELECT format FROM " + table + " WHERE media_id=?",
+                new String[]{Long.toString(minimum.id)})) {
+            assertTrue(c.moveToFirst());
+            assertEquals(2,c.getInt(0));
+        }
+        assertArrayEquals(scores,store.cachedScore(minimum.id));
+        assertEquals(List.of("R15"),labels(forImages(minimum).ratings));
+        assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R15","R15",List.of(minimum)))));
+        long r15 = AssistRank.ratingTag(TagDraft.load(db,List.of()),"R15");
+        assertTrue(r15>0);
+        assertEquals(Set.of(r15),tags(minimum));
+    }
+
     @Test public void disjointBatchesFindUnseenTagsAndNeverUseRatingOrCharacterAsTag()throws Exception{
         long sky=db.createTag("蓝天");store.link("blue_sky",sky);
         Models.MediaItem a=picture("a","Pictures/Day/","blue_sky=244","twintails=230");
