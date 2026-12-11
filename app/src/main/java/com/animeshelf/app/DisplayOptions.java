@@ -33,8 +33,11 @@ public final class DisplayOptions {
     static PopupWindow show(Activity a,View anchor,LibraryQuery scope,Runnable reload){
         MediaSort order=new MediaSort(a,scope);
         SharedPreferences prefs=order.prefs;
-        String[] keys={"modified","name","rating","size","path","manual","custom"};
-        String[] labels={"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"};
+        boolean stack=scope!=null&&"stack".equals(scope.mode);
+        String[] keys=stack?new String[]{"stack","modified","name","rating","size","path","custom"}
+                :new String[]{"modified","name","rating","size","path","manual","custom"};
+        String[] labels=stack?new String[]{"主图优先","最后修改日期","文件名","评分","文件大小","完整路径","自定义排序"}
+                :new String[]{"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"};
         String[] units={"day","week","month","year"};
         String[] intervals={"按日分组","按周分组","按月分组","按年分组"};
         String[] prefixes={"首字符","前 2 个字符","前 3 个字符","前 4 个字符"};
@@ -111,7 +114,7 @@ public final class DisplayOptions {
         fit.setChecked(prefs.getBoolean("fit",false));
         fit.setOnCheckedChangeListener((button,checked)->{prefs.edit().putBoolean("fit",checked).apply();reload.run();});
         body.addView(fit,new LinearLayout.LayoutParams(-1,Ui.dp(a,44)));
-        if(scope!=null){
+        if(scope!=null&&!stack){
             CheckBox local=new CheckBox(a);
             local.setPadding(Ui.dp(a,8),0,0,0);
             local.setText("排序只在当前界面生效");

@@ -38,7 +38,7 @@ final class StackCoverQuickPicker {
         this.groups = groups;
         dialog = new Dialog(owner);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout body = StackUi.column(owner);
+        LinearLayout body = TagUi.column(owner);
         body.setPadding(Ui.dp(owner, 12), Ui.dp(owner, 12), Ui.dp(owner, 12), Ui.dp(owner, 12));
         body.setBackgroundColor(owner.getColor(R.color.surface2));
         heading = Ui.muted(owner, "");
@@ -73,7 +73,7 @@ final class StackCoverQuickPicker {
         int width = (owner.getResources().getDisplayMetrics().widthPixels - Ui.dp(owner, 38)) / images.getColumnCount();
         long current = pending.getOrDefault(group.id(), group.cover());
         for (Models.MediaItem image : group.images()) {
-            LinearLayout tile = StackUi.column(owner);
+            LinearLayout tile = TagUi.column(owner);
             tile.addView(StackUi.thumbnail(owner, image, 480), new LinearLayout.LayoutParams(-1, width));
             TextView label = Ui.muted(owner, (image.id == current ? "★ " : "") + StackUi.description(image));
             label.setMaxLines(3);

@@ -119,6 +119,7 @@ public final class LibraryQuery {
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
+            case "stack":w+=" AND m.stack_id=?";a.add(Long.toString(id));break;
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
             case "tag":w+=" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";a.add(""+id);break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
@@ -273,7 +274,12 @@ public final class LibraryQuery {
         return ascending!=null?ascending:Arrays.asList("name","oldest","manual").contains(sort);
     }
 
+    private boolean stackCoverOrder() {
+        return "stack".equals(mode) && ("stack".equals(sort) || "date".equals(sort));
+    }
+
     String order(){
+        if(stackCoverOrder())return "(m.id=stack_group.cover_media_id) DESC,stack_member.sort_order,m.date_modified DESC,m.id DESC";
         if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
         if(similarClusters())return "g.leader DESC,m.id DESC";
         boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
@@ -292,6 +298,8 @@ public final class LibraryQuery {
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN;
+        else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
+                +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";
         else base="media m";
         if(!"duplicates".equals(mode)&&!similarClusters()){
             if("custom".equals(sort)){
@@ -305,6 +313,7 @@ public final class LibraryQuery {
         return base;
     }
     String mediaColumns(){
+        if("stack".equals(mode))return "m.*,(m.id=stack_group.cover_media_id) AS stack_primary";
         if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
         return similarClusters()?"m.*,g.leader AS similar_leader":"m.*";
     }
@@ -323,7 +332,7 @@ public final class LibraryQuery {
     }
 
     public boolean supportsKeyset(){
-        if("duplicates".equals(mode)||similarClusters())return false;
+        if("duplicates".equals(mode)||similarClusters()||stackCoverOrder())return false;
         switch(sort){
             case "date":case "modified":case "oldest":case "taken":case "takenModified":case "size":case "rating":
                 return true;

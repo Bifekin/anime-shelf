@@ -88,7 +88,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         setContentView(R.layout.activity_viewer);
         ids = getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
-        if (stackScope.foldStacks && stackScope.canFoldStacks() && reviewSelection == null) {
+        if ((stackScope.canFoldStacks() || "stack".equals(stackScope.mode)) && getIntent().hasExtra("query")
+                && getIntent().getStringExtra(REVIEW_SELECTION)==null && !getIntent().getBooleanExtra("readOnlyReview",false)) {
             stackStrip = new ViewerStackStrip(this,findViewById(R.id.viewerBottom),stackScope,id -> {
                 if(media==null||media.id==id)return;
                 stackVersion=id;
@@ -96,6 +97,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             });
         }
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
+        long requestedVersion=savedInstanceState==null?getIntent().getLongExtra("stackVersion",0):savedInstanceState.getLong("stackVersion",0);
         pager=findViewById(R.id.photoPager);image=pager.image;previews=new ViewerPreviews(this,this::updatePreviews);pager.setOnPageSelected(delta->{index+=delta;load();});
         pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
         android.content.SharedPreferences viewer=getSharedPreferences("viewer",0);
@@ -159,6 +161,8 @@ public class ViewerActivity extends BaseGalleryActivity {
                         }
                     }
                     int chosen=matched;
+                    long allowedVersion=requestedVersion>0&&new StackRepository(db).selected(List.of(requestedVersion),stackScope).size()==1
+                            ?requestedVersion:0;
                     final java.util.Set<Long> marks;
                     if(reviewSelection==null){
                         marks=null;
@@ -173,7 +177,10 @@ public class ViewerActivity extends BaseGalleryActivity {
                         reviewPicks=marks;
                         ids=loadedIds;
                         if(chosen>=0)index=chosen;
-                        if(ids.length==0){finish();return;}index=Math.max(0,Math.min(index,ids.length-1));load();});
+                        if(ids.length==0){finish();return;}
+                        index=Math.max(0,Math.min(index,ids.length-1));
+                        if(allowedVersion>0&&allowedVersion!=ids[index]){lastIndex=index;stackVersion=allowedVersion;}
+                        load();});
                 }catch(Exception e){runOnUiThread(()->{Ui.toast(this,e.getMessage());finish();});}
             });
         }else if(ids!=null&&ids.length>0){index=Math.max(0,Math.min(index,ids.length-1));load();}else finish();
@@ -597,6 +604,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         out.putBoolean("controlsVisible",controlsVisible);
         out.putBoolean("informationVisible",informationVisible);
         out.putInt("index",index);
+        out.putLong("stackVersion",stackVersion);
         if(reviewSelection!=null)try{out.putString(REVIEW_SELECTION,saveReviewPicks());}
         catch(IllegalStateException error){out.putString(REVIEW_SELECTION,reviewSelection);}
         if(videoPlayer!=null)out.putFloat("videoSpeed",videoPlayer.speed());
@@ -621,7 +629,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         long[] snapshot=ids;
         if(snapshot==null||snapshot.length==0)return;
         long requestedId=stackVersion>0?stackVersion:snapshot[index];
-        if(stackStrip!=null){
+        if(stackStrip!=null&&media!=null&&media.stackId>0&&!getIntent().getBooleanExtra("slideshow",false)){
             stackVersion=0;
             long displayed=media==null?0:media.id;
             refreshStackFiles(snapshot,displayed);
@@ -663,9 +671,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         int previous=index;
         fileRefresh=filesWorker.submit(()->{
             Models.MediaItem item=viewerItem(displayed);
-            List<Long> visible=getIntent().getBooleanExtra("standaloneStackVersion",false)
-                    ?new StackRepository(db).selected(List.of(displayed),source).stream().map(m->m.id).collect(java.util.stream.Collectors.toList())
-                    :source.ids(db);
+            List<Long> visible=source.ids(db);
             int found=visible.indexOf(displayed);
             long alternative=0;
             if(found<0&&item!=null&&item.stackId>0){

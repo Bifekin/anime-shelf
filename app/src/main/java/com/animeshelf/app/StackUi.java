@@ -6,40 +6,12 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
 public final class StackUi {
-    static android.content.Intent attach(android.content.Intent intent, List<Long> ids, LibraryQuery query) {
-        StackSelection.Targets selection = targets(ids);
-        if (selection != null) {
-            intent.putExtra("stackIds", selection.stacks.stream().mapToLong(Long::longValue).toArray());
-            intent.putExtra("stackQuery", query.json()).putExtra("stackCount", selection.expandedSize);
-        }
-        return intent;
-    }
-
-    public static CheckBox intentRange(Activity activity, boolean wholeGroup) {
-        int count = activity.getIntent().getIntExtra("stackCount",0);
-        if (count <= 0) return null;
-        CheckBox range = new CheckBox(activity);
-        range.setText("整组可见版本（" + count + " 张）");
-        range.setChecked(wholeGroup);
-        return range;
-    }
-
-    public static List<Long> intentSelection(Activity activity, List<Long> ids, boolean wholeGroup) {
-        long[] stacks = activity.getIntent().getLongArrayExtra("stackIds");
-        if (!wholeGroup || stacks == null || stacks.length == 0) return ids;
-        LibraryQuery source = LibraryQuery.parse(activity.getIntent().getStringExtra("stackQuery"));
-        return new StackRepository(AppDatabase.get(activity)).expand(ids,
-                java.util.Arrays.stream(stacks).boxed().collect(java.util.stream.Collectors.toList()), source);
-    }
-
     static CheckBox copyOption(Activity activity) {
         CheckBox toggle = new CheckBox(activity);
         toggle.setText("与原图组成版本堆叠");
@@ -89,52 +61,55 @@ public final class StackUi {
         return ids instanceof StackSelection.Targets targets ? targets : null;
     }
 
-    static CheckBox range(Activity activity, List<Long> ids, boolean wholeGroup) {
-        StackSelection.Targets targets = targets(ids);
-        if (targets == null) return null;
-        CheckBox range = new CheckBox(activity);
-        range.setText("整组可见版本（" + targets.expandedSize + " 张）");
-        range.setChecked(wholeGroup);
-        range.setPadding(Ui.dp(activity, 20), 0, Ui.dp(activity, 12), 0);
-        return range;
+    static boolean wholeGroupEnabled(Activity activity) {
+        return activity.getSharedPreferences("display",0).getBoolean("selectionStackWholeGroup",true);
     }
 
-    static void resolve(Activity a, List<Long> ids, LibraryQuery query, boolean all, Consumer<List<Long>> action) {
-        StackSelection.Targets targets = targets(ids);
-        if (!all || targets == null) {
-            action.accept(ids);
+    static void setWholeGroupEnabled(Activity activity, boolean whole) {
+        activity.getSharedPreferences("display",0).edit().putBoolean("selectionStackWholeGroup",whole).apply();
+    }
+
+    static void withScope(Activity activity, List<Long> ids, LibraryQuery query, Consumer<List<Long>> action) {
+        StackSelection.Targets selection = targets(ids);
+        if (selection == null || !wholeGroupEnabled(activity)) {
+            action.accept(selection == null ? ids : new java.util.ArrayList<>(ids));
             return;
         }
         LibraryQuery scope = LibraryQuery.parse(query.json());
-        TaskUi.load(a, "读取所选版本", () -> {
-            StackRepository repository = new StackRepository(AppDatabase.get(a));
-            return repository.expand(ids, targets.stacks, scope);
-        }, resolved -> {
-            if (resolved.isEmpty()) Ui.toast(a, "所选版本已变化，请刷新后重试");
-            else action.accept(resolved);
+        TaskUi.interactionWorker.execute(() -> {
+            try {
+                List<Long> resolved = new StackRepository(AppDatabase.get(activity)).expand(ids, selection.stacks, scope);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (resolved.isEmpty()) Ui.toast(activity, "所选版本已变化，请刷新后重试");
+                    else action.accept(resolved);
+                });
+            } catch (Exception error) {
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) Ui.toast(activity,SidecarManager.message(error));
+                });
+            }
         });
     }
 
-    static void confirm(Activity a, String title, String content, List<Long> ids, LibraryQuery query,
-                        boolean defaultAll, Consumer<List<Long>> action) {
-        CheckBox range = range(a, ids, defaultAll);
-        if (range == null) {
-            Ui.confirm(a, title, content, () -> action.accept(ids));
-            return;
-        }
-        LinearLayout body = column(a);
-        TextView message = Ui.muted(a, content + "\n仅所选代表图（" + ids.size() + " 张）");
-        message.setPadding(Ui.dp(a, 24), Ui.dp(a, 12), Ui.dp(a, 24), 0);
-        body.addView(message);
-        body.addView(range);
-        new AlertDialog.Builder(a).setTitle(title).setView(body).setNegativeButton("取消", null)
-                .setPositiveButton("确认", (d, which) -> resolve(a, ids, query, range.isChecked(), action)).show();
+    static void openStackGrid(Activity activity, long stack, LibraryQuery source) {
+        if (stack <= 0) return;
+        LibraryQuery query = new LibraryQuery();
+        query.mode = "stack";
+        query.id = stack;
+        query.filter = source.filter;
+        query.sort = "stack";
+        query.grouping = "none";
+        activity.startActivity(new android.content.Intent(activity,GalleryActivity.class)
+                .putExtra("query",query.json()).putExtra("title","版本组"));
     }
 
-    static LinearLayout column(Activity a) {
-        LinearLayout root = new LinearLayout(a);
-        root.setOrientation(LinearLayout.VERTICAL);
-        return root;
+    static void dissolve(Activity activity, List<Long> stacks, Runnable done) {
+        TaskUi.notice(activity,"解散版本组",progress -> {
+            new StackRepository(AppDatabase.get(activity)).dissolve(stacks);
+            StackRepository.changed(activity);
+            return "已解散版本组";
+        },done);
     }
 
     static Button action(Activity a, String label, Runnable action) {

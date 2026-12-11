@@ -362,7 +362,7 @@ public class MainActivity extends BaseGalleryActivity {
     private void moreCurrent(){
         if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,photosGrid::refreshPresentation,()->{
             CustomOrder.show(this,photosPager.query,java.util.Collections.emptyList(),this::loadPhotos);
-        });}
+        },photosPager,null);}
         else if(albumBrowser!=null)albumBrowser.more();
         else if(tagBrowser!=null)tagBrowser.more();
         else if(folderBrowser!=null&&!folderBrowser.nested)folderBrowser.more();
@@ -682,11 +682,11 @@ public class MainActivity extends BaseGalleryActivity {
             SlideChrome.vertical(selectionBar,false,1);
             if(modeChanged&&!hideHomeShortcuts())setBottomNavAutoHidden(true,false);
         }
-        if(photoSelectionTop!=null){photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(photoSelectionTop,!photosAdapter.getSelected().isEmpty());}
+        if(photoSelectionTop!=null){SelectionUi.updateScope(photoSelectionTop,photosAdapter.selected);photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(photoSelectionTop,!photosAdapter.getSelected().isEmpty());}
         SelectionUi.buttonsEnabled(selectionBar,!photosAdapter.getSelected().isEmpty());
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         String label="favorites".equals(filter)?"收藏夹":"videos".equals(filter)?"视频":"untagged".equals(filter)?"无标签":"rated".equals(filter)?"已评分":"offline".equals(filter)?"离线媒体":"pending".equals(filter)?"更新元数据":"trash".equals(filter)?"回收站":"全部媒体";
-        if(mode)SelectionUi.count(title,photosAdapter.selected,photoTotal);else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
+        if(mode)SelectionUi.count(title,photosAdapter.selected,photosPager==null?photoTotal:photosPager.displayedTotal());else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
         TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
         nav.setContentDescription(mode?"取消选择":"分类导航");
         if (mode && photosAdapter.getSelected().isEmpty()) {
@@ -696,7 +696,9 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void openViewer(int position) {
         Intent it=new Intent(this,ViewerActivity.class);
-        it.putExtra("query",photosPager.query.json());it.putExtra("selection",photosPager.selectionToken);it.putExtra("selectedId",photosAdapter.getItem(position).id);it.putExtra("index",photosPager.absolutePosition(position));
+        long itemId=photosAdapter.getItem(position).id, representative=photosPager.representativeId(itemId);
+        it.putExtra("query",photosPager.query.json());it.putExtra("selection",photosPager.selectionToken);it.putExtra("selectedId",representative);it.putExtra("index",photosPager.absolutePosition(position));
+        if(itemId!=representative)it.putExtra("stackVersion",itemId);
         View thumb=photosGrid!=null?photosGrid.findViewWithTag(photosAdapter.getItem(position).id):null;
         android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
         if(transition!=null)startActivity(it,transition);else startActivity(it);

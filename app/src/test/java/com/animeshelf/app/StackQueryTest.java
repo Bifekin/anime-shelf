@@ -73,6 +73,29 @@ public class StackQueryTest {
         assertTrue(stacks.groups(List.of(group),browse).isEmpty());
     }
 
+    @Test public void stackGridKeepsCoverFirstAndUsesCurrentVisibility() throws Exception {
+        var a=fixture.image("a.jpg","A/",10,4,5,10);
+        var b=fixture.image("b.png","A/",30,6,7,30);
+        var c=fixture.image("c.jpg","A/",20,5,5,20);
+        var outside=fixture.image("outside.jpg","A/",40,5,5,20);
+        long group=stacks.group(List.of(a.id,b.id,c.id),null);
+        LibraryQuery grid=new LibraryQuery();
+        grid.mode="stack";grid.id=group;grid.foldStacks=true;grid.sort="stack";
+        assertFalse(grid.canFoldStacks());
+        assertEquals(List.of(b.id,a.id,c.id),grid.ids(db));
+        assertFalse(grid.ids(db).contains(outside.id));
+        assertTrue(grid.page(db,0,10).get(0).stackPrimary);
+        assertFalse(grid.page(db,0,10).get(1).stackPrimary);
+        stacks.covers(Map.of(group,c.id),grid);
+        assertEquals(List.of(c.id,a.id,b.id),grid.ids(db));
+        grid.sort="name";
+        assertEquals(List.of(a.id,b.id,c.id),grid.ids(db));
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{c.id});
+        assertEquals(List.of(a.id,b.id),grid.ids(db));
+        grid.filter="hidden";
+        assertEquals(List.of(c.id),grid.ids(db));
+    }
+
     @Test public void countersTrackMixedAddRemoveAndAllSelection() {
         StackSelection selection=new StackSelection();
         selection.use(Map.of(10L,new StackSelection.Card(6,4),20L,new StackSelection.Card(8,2)));

@@ -34,6 +34,10 @@ final class ViewerStackStrip {
         shell.addView(StackUi.action(activity, "设主图", () -> {
             if (current != null && selected > 0) StackUi.cover(activity, current.id(), selected, query, null);
         }), new LinearLayout.LayoutParams(-2, -1));
+        var grid=ToolbarIcons.button(activity,"grid","打开版本组网格",()->{
+            if(current!=null)StackUi.openStackGrid(activity,current.id(),query);
+        });
+        shell.addView(grid,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
         bottom.addView(shell, Math.max(0, bottom.getChildCount() - 1));
         shell.setVisibility(View.GONE);
     }
@@ -43,7 +47,7 @@ final class ViewerStackStrip {
 
     void load(Models.MediaItem image) {
         int token = ++generation;
-        if (image == null || image.stackId == 0 || image.offline || image.video || !query.foldStacks) {
+        if (image == null || image.stackId == 0 || image.offline || image.video) {
             current = null;
             updateVisibility();
             return;

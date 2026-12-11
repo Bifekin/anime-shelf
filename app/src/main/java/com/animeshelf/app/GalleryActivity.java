@@ -120,9 +120,9 @@ public class GalleryActivity extends BaseGalleryActivity {
         selectBtn.setOnClickListener(v->viewMenu());
         android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->DisplayOptions.show(this,v,browseQuery(),this::load));getWindow().setStatusBarColor(getColor(R.color.toolbar));
 
-        findViewById(R.id.btnAddAlbum).setOnClickListener(v -> addToAlbum(adapter.getSelectedList()));
-        findViewById(R.id.btnTag).setOnClickListener(v -> tagMedia(adapter.getSelectedList()));
-        findViewById(R.id.btnDelete).setOnClickListener(v -> deleteMedia(adapter.getSelectedList()));
+        findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
+        findViewById(R.id.btnTag).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::tagMedia));
+        findViewById(R.id.btnDelete).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::deleteMedia));
         findViewById(R.id.btnCancel).setOnClickListener(v -> {
             adapter.setSelectionMode(false);
             Ui.setVectorIcon(selectBtn, R.drawable.ic_nav_more);
@@ -369,7 +369,14 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(pager==null||pager.query==null)return;
         MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
             CustomOrder.show(this,pager.query,java.util.Collections.emptyList(),this::load);
-        },menu->{
+        },pager,menu->{
+            if("stack".equals(mode)){
+                menu.getMenu().add(3,92,25,"解散此版本组").setOnMenuItemClickListener(item->{
+                    Ui.confirm(this,"解散此版本组","将解除整组的版本关联，保留所有图片。",()->
+                            StackUi.dissolve(this,List.of(id),this::finish));
+                    return true;
+                });
+            }
             if("hidden".equals(pager.query.filter)){
                 menu.getMenu().add(2,38,19,"按规则隐藏").setOnMenuItemClickListener(item->{
                     com.animeshelf.app.hidden.HiddenUi.rules(this);return true;
@@ -481,6 +488,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             pager=new PagedGrid(this,grid,adapter,count->{
                 if(checkingDuplicates||duplicateResults()&&!pager.ready())return;
                 ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
+                if("stack".equals(mode)&&count<2&&pager.ready())checkStackExists();
                 if(duplicateResults()){
                     if(count==0){
                         duplicateStatus(filename.isEmpty()?"没有找到完全相同的文件":"没有符合搜索条件的文件",
@@ -510,6 +518,20 @@ public class GalleryActivity extends BaseGalleryActivity {
             restoreFolderPosition=false;
             pager.load(q,q.filename.isEmpty()?FolderPosition.read(this,q.folder,nestedFolder):null);
         }else pager.filter(q);
+    }
+
+    private boolean checkingStack;
+
+    private void checkStackExists(){
+        if(checkingStack)return;
+        checkingStack=true;
+        TaskUi.interactionWorker.execute(()->{
+            boolean exists=new StackRepository(db).exists(id);
+            runOnUiThread(()->{
+                checkingStack=false;
+                if(!exists&&!isFinishing()&&!isDestroyed())finish();
+            });
+        });
     }
 
     private void saveFolderPosition(){
@@ -547,7 +569,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(mode){
             if(titleCount!=null)titleCount.setVisibility(View.GONE);
             MarqueeTitleUi.disable(heading);
-            SelectionUi.count(heading,adapter.selected,pager==null?0:pager.total);
+            SelectionUi.count(heading,adapter.selected,pager==null?0:pager.displayedTotal());
         }else{
             String name=titleText==null?"照片":titleText;
             boolean changed=!name.contentEquals(heading.getText());
@@ -560,6 +582,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 titleCount.setVisibility(View.VISIBLE);
             }
         }
+        SelectionUi.updateScope(selectionTop,adapter.selected);
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.buttonsEnabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
@@ -577,7 +600,8 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void openViewer(int position) {
         if(folderSelection!=null&&folderSelection.active()||albumSelection!=null&&albumSelection.active())return;
         long itemId=adapter.getItem(position).id;
-        Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",itemId);it.putExtra("index",pager.absolutePosition(position));
+        Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",pager.representativeId(itemId));it.putExtra("index",pager.absolutePosition(position));
+        if(pager.representativeId(itemId)!=itemId)it.putExtra("stackVersion",itemId);
         View thumb=grid!=null?grid.findViewWithTag(itemId):null;
         android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
         if(transition!=null)startActivity(it,transition);else startActivity(it);

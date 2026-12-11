@@ -15,6 +15,7 @@ public final class Models {
 
     public static class MediaItem {
         public long stackId;
+        public boolean stackPrimary;
         public int stackVisibleCount = 1;
         public long id;
         public String hash;

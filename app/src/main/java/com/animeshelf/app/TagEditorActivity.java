@@ -18,7 +18,6 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     private static final int ASYNC_SEARCH_THRESHOLD=250;
     private static final long SEARCH_DEBOUNCE_MS=100L;
     private record RankedTag(long id,int rank) {}
-    android.widget.CheckBox stackScope;
     TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;RecyclerView strip;PreviewAdapter previewAdapter;
     TextView status;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
@@ -32,11 +31,11 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     private String renderedQuery="";
     private int renderedWidth=-1,renderedCurrentLayout=-1,renderedGroupLayout=-1,renderedAllLayout=-1;
     static void open(Activity a,List<Long> selection){open(a,selection,0,false);}
-    static void open(Activity a,List<Long> selection,long previous,boolean remove){open(a,selection,previous,remove,new LibraryQuery());}
-    static void open(Activity a,List<Long> selection,long previous,boolean remove,LibraryQuery query){
-        if(selection.isEmpty())return;String token=SelectionStore.save(a,new ArrayList<>(new LinkedHashSet<>(selection)));
-        a.startActivityForResult(StackUi.attach(new Intent(a,TagEditorActivity.class).putExtra("selection",token)
-                .putExtra("previous",previous).putExtra("remove",remove),selection,query),REQUEST);
+    static void open(Activity a,List<Long> selection,long previous,boolean remove){
+        if(selection.isEmpty())return;
+        String token=SelectionStore.save(a,new ArrayList<>(new LinkedHashSet<>(selection)));
+        a.startActivityForResult(new Intent(a,TagEditorActivity.class).putExtra("selection",token)
+                .putExtra("previous",previous).putExtra("remove",remove),REQUEST);
     }
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);try{ids=SelectionStore.read(this,getIntent().getStringExtra("selection"));if(ids.isEmpty())throw new IllegalArgumentException("没有选择图片");}catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
@@ -68,9 +67,6 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
         list=new SafeFastScrollListView(this);list.setDivider(null);list.setPadding(0,0,0,0);list.setClipToPadding(false);list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.onLongClick=this::openTagGallery;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        stackScope=StackUi.intentRange(this,getSharedPreferences("display",0).getBoolean("syncStackMetadata",false));
-        if(stackScope!=null){root.addView(stackScope);stackScope.setOnCheckedChangeListener((button,checked)->
-                getSharedPreferences("display",0).edit().putBoolean("syncStackMetadata",checked).apply());}
         setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSearchUi();if(draft==null||saving||!alive())return;if(draft.tags.size()<=ASYNC_SEARCH_THRESHOLD){rebuild();list.setSelection(0);}else scheduleSearchRebuild();}});
         list.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{if(r-l!=oldR-oldL)rebuild();});load();
@@ -459,15 +455,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     void commit(){
         if(draft==null||!draft.dirty()||saving)return;saving=true;save.setEnabled(false);cancelPendingSearch();
         ProgressDialog dialog=new ProgressDialog(this);dialog.setTitle("保存标签");dialog.setMessage("正在保存到图库…");dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,n)->{});dialog.show();TaskUi.Progress progress=new TaskUi.Progress(this,dialog);dialog.getButton(-2).setOnClickListener(v->{progress.cancelled=true;dialog.setMessage("正在取消，尚未提交的更改将撤回…");});
-        boolean entire=stackScope!=null&&stackScope.isChecked();
-        TaskUi.worker.execute(()->{try{
-            TagDraft savingDraft=draft;
-            if(entire){
-                savingDraft=new TagDraft(StackUi.intentSelection(this,ids,true),draft.counts);
-                savingDraft.tags.putAll(draft.tags);
-                savingDraft.changes.putAll(draft.changes);
-            }
-            savingDraft.commit(this,progress);MetadataQueue.changed(this);runOnUiThread(()->{if(alive()){dialog.dismiss();setResult(RESULT_OK);Ui.toast(this,"元数据已保存");finish();}});}catch(Exception error){runOnUiThread(()->{if(alive()){dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");}});}});
+        TaskUi.worker.execute(()->{try{draft.commit(this,progress);MetadataQueue.changed(this);runOnUiThread(()->{if(alive()){dialog.dismiss();setResult(RESULT_OK);Ui.toast(this,"元数据已保存");finish();}});}catch(Exception error){runOnUiThread(()->{if(alive()){dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");}});}});
     }
     @Override public void onBackPressed(){
         if(saving)return;
