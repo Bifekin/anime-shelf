@@ -1137,6 +1137,7 @@ public final class LibraryBackup {
     public static void restore(Context c,JSONObject backup)throws Exception{
         File target=stageFile(c,backup);
         synchronized(SidecarManager.LOCK){
+            ImageEditStorage.requireNoActiveBatch();
             AppDatabase library=AppDatabase.get(c);
             SQLiteDatabase db=library.getWritableDatabase();
             requireSupportedMediaStates(db,"media",false);

@@ -1066,6 +1066,10 @@ public class FileOperations {
         for(Object[] row:jobs){
             if(p!=null)p.check();JSONObject data=new JSONObject((String)row[3]);String status=(String)row[2],operation=(String)row[1];
             if(ImageEditStorage.EDIT.equals(operation)){
+                if(ImageEditStorage.heldForBatch((Long)row[0])){
+                    if(mediaId!=0)throw new IOException("图片正在批量旋转");
+                    continue;
+                }
                 ImageEditStorage.recover(context,this,(Long)row[4],(Long)row[0],data);
                 recovered++;
                 continue;
