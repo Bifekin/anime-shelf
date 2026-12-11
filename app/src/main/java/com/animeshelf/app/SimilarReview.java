@@ -31,19 +31,22 @@ public final class SimilarReview {
     }
 
     static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly){
-        String visible=eligible(filter);
         String restrict=leaders.isEmpty()?"":" AND p.leader IN("
                 +leaders.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))+")";
-        String decision=pendingOnly?", (NOT (low_stack>0 AND low_stack=high_stack) AND NOT EXISTS("
-                +"SELECT 1 FROM similar_ignored_groups ig WHERE ig.signature=signatures.signature)) pending":"";
-        String aggregate=pendingOnly?",group_concat(media_id) signature,MIN(stack_id) low_stack,MAX(stack_id) high_stack":"";
-        return "SELECT signatures.*, (SELECT p.media_id FROM similar_image_members p JOIN media m ON m.id=p.media_id"
-                +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+" AND p.leader=signatures.leader AND "+visible
-                +" ORDER BY m.date_modified DESC,m.id DESC LIMIT 1) representative"+decision
-                +" FROM (SELECT leader"+aggregate
-                +" FROM (SELECT p.leader,p.media_id,m.stack_id FROM similar_image_members p JOIN media m ON m.id=p.media_id"
-                +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+visible
-                +(pendingOnly?" ORDER BY p.leader,p.media_id LIMIT -1":"")+") GROUP BY leader HAVING COUNT(*)>=2) signatures";
+        String source="SELECT p.leader,p.media_id,m.date_modified,m.stack_id"
+                +" FROM similar_image_members p JOIN media m ON m.id=p.media_id"
+                +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+eligible(filter);
+        // Fixed-width numeric fields preserve newest-date and highest-ID precedence in one aggregate.
+        String representative="CAST(substr(MAX(printf('%020d:%020d',"
+                +"CASE WHEN date_modified>0 THEN date_modified ELSE 0 END,media_id)),22) AS INTEGER) representative";
+        if(!pendingOnly)return "SELECT leader,"+representative+" FROM ("+source+") GROUP BY leader HAVING COUNT(*)>=2";
+
+        String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
+        return "SELECT signatures.*, (NOT (low_stack>0 AND low_stack=high_stack) AND ig.signature IS NULL) pending"
+                +" FROM (SELECT leader,"+representative+",group_concat(media_id) signature,"
+                +" MIN(stack_id) low_stack,MAX(stack_id) high_stack FROM ("+ordered+")"
+                +" GROUP BY leader HAVING COUNT(*)>=2) signatures"
+                +" LEFT JOIN similar_ignored_groups ig ON ig.signature=signatures.signature";
     }
 
     public List<Group> forLeaders(Collection<Long> leaders,LibraryQuery scope){
@@ -76,17 +79,29 @@ public final class SimilarReview {
                     +" AND p.leader IN("+StackRepository.marks(page.size())+") ORDER BY p.leader,p.media_id",StackRepository.args(page))){
                 while(c.moveToNext())members.computeIfAbsent(c.getLong(0),k->new ArrayList<>()).add(c.getLong(1));
             }
+            Map<Long,String> signatures=new LinkedHashMap<>();
             for(var entry:members.entrySet()){
-                List<Long> all=entry.getValue();
-                if(all.size()<2)continue;
-                List<Long> picked=selected==null?all:all.stream().filter(selected::contains).collect(java.util.stream.Collectors.toList());
-                if(picked.isEmpty())continue;
-                String signature=String.join(",",all.stream().map(String::valueOf).collect(java.util.stream.Collectors.toList()));
-                boolean ignored;
-                try(Cursor c=sql.rawQuery("SELECT 1 FROM similar_ignored_groups WHERE signature=?",new String[]{signature})){
-                    ignored=c.moveToFirst();
+                List<Long> ids=entry.getValue();
+                if(ids.size()<2)continue;
+                StringBuilder signature=new StringBuilder();
+                for(long id:ids){
+                    if(signature.length()>0)signature.append(',');
+                    signature.append(id);
                 }
-                groups.add(new Group(entry.getKey(),signature,List.copyOf(all),List.copyOf(picked),ignored));
+                signatures.put(entry.getKey(),signature.toString());
+            }
+            if(signatures.isEmpty())continue;
+            Set<String> ignored=new HashSet<>();
+            try(Cursor c=sql.rawQuery("SELECT signature FROM similar_ignored_groups WHERE signature IN ("
+                    +StackRepository.marks(signatures.size())+")",signatures.values().toArray(new String[0]))){
+                while(c.moveToNext())ignored.add(c.getString(0));
+            }
+            for(var entry:signatures.entrySet()){
+                List<Long> all=members.get(entry.getKey());
+                List<Long> picked=selected==null?all:all.stream().filter(selected::contains)
+                        .collect(java.util.stream.Collectors.toList());
+                if(!picked.isEmpty())groups.add(new Group(entry.getKey(),entry.getValue(),List.copyOf(all),
+                        List.copyOf(picked),ignored.contains(entry.getValue())));
             }
         }
         return groups;

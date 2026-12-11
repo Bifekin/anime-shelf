@@ -451,6 +451,11 @@ public final class MediaRecyclerView extends RecyclerView {
         inlineMembers=members;
     }
 
+    public void setInlineWindow(List<Models.MediaItem> base,Map<Long,List<Models.MediaItem>> members,boolean first){
+        firstWindow=first;
+        setInlineStacks(base,members);
+    }
+
     void rebuild() {
         lastPrefetchStart = -1;
         lastPrefetchEnd = -1;
@@ -613,11 +618,20 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     public void restoreAnchor(long[] anchor) {
+        restoreAnchor(anchor,true);
+    }
+
+    public void restoreWindowAnchor(long[] anchor){
+        restoreAnchor(anchor,false);
+    }
+
+    private void restoreAnchor(long[] anchor,boolean stop){
         if (anchor == null || anchor.length < 2) return;
         if (anchor[0] == Long.MIN_VALUE) {
             if (hasPrefix() && anchor.length >= 3) {
                 int target = Math.max(0, Math.min((int) anchor[1], prefixCount() - 1));
-                setSelectionFromTop(target, (int) anchor[2]);
+                if(stop)setSelectionFromTop(target,(int)anchor[2]);
+                else layoutManager.scrollToPositionWithOffset(target,(int)anchor[2]);
             }
             return;
         }
@@ -625,7 +639,8 @@ public final class MediaRecyclerView extends RecyclerView {
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (e.isMedia() && e.media.id == anchor[0]) {
-                setSelectionFromTop(i, (int) anchor[1]);
+                if(stop)setSelectionFromTop(i,(int)anchor[1]);
+                else layoutManager.scrollToPositionWithOffset(i,(int)anchor[1]);
                 return;
             }
         }

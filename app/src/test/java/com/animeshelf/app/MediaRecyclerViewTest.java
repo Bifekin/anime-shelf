@@ -110,6 +110,30 @@ public class MediaRecyclerViewTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
+    @Test public void rebindingAnUnchangedStackBadgeDoesNotRequestLayout(){
+        Context context=RuntimeEnvironment.getApplication();
+        class Badge extends android.widget.TextView {
+            int layoutRequests;
+            Badge(){super(context);}
+            @Override public void requestLayout(){
+                layoutRequests++;
+                super.requestLayout();
+            }
+        }
+        Badge badge=new Badge();
+        badge.setLayoutParams(new android.widget.FrameLayout.LayoutParams(-2,18));
+        badge.setBackground(new android.graphics.drawable.GradientDrawable());
+        ThumbnailDecorations.bindStackBadge(badge,132,"⧉ 5",false,false);
+        badge.layoutRequests=0;
+        ThumbnailDecorations.bindStackBadge(badge,132,"⧉ 5",false,false);
+        assertEquals(0,badge.layoutRequests);
+
+        ThumbnailDecorations.bindStackBadge(badge,132,"★",true,false);
+        assertEquals("★",badge.getText().toString());
+        assertEquals(0xffffe082,badge.getCurrentTextColor());
+        assertTrue(badge.layoutRequests>0);
+    }
+
     @Test public void stackBadgeScalesWithStatusIconsAndKeepsItsOwnTouchTarget(){
         try(var host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
             var activity=host.get();
@@ -568,6 +592,34 @@ public class MediaRecyclerViewTest {
         long[] anchorAfter = grid.scrollAnchor();
         assertNotNull(anchorAfter);
         assertEquals("Scroll anchor item ID must stay stable across append", anchorBefore[0], anchorAfter[0]);
+    }
+
+    @Test public void slidingWindowReusesTheSharedHeaderAndNotifiesOnlyTheChangedRanges(){
+        Context context=RuntimeEnvironment.getApplication();
+        MediaRecyclerAdapter adapter=new MediaRecyclerAdapter(context);
+        List<Models.MediaItem> items=sampleItems(20);
+        TimeZone zone=TimeZone.getTimeZone("UTC");
+        List<MediaRecyclerAdapter.Entry> old=MediaRecyclerAdapter.buildEntries(
+                items.subList(0,12),3,"day","modified",1,Collections.emptyMap(),zone);
+        adapter.submitList(old);
+        List<String> structural=new ArrayList<>();
+        List<String> changed=new ArrayList<>();
+        adapter.registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver(){
+            @Override public void onItemRangeRemoved(int start,int count){structural.add("remove "+start+" "+count);}
+            @Override public void onItemRangeInserted(int start,int count){structural.add("insert "+start+" "+count);}
+            @Override public void onItemRangeMoved(int from,int to,int count){fail("Retained items must not move");}
+            @Override public void onItemRangeChanged(int start,int count,Object payload){
+                changed.add(start+" "+count+" "+(payload!=null));
+            }
+        });
+        List<MediaRecyclerAdapter.Entry> next=MediaRecyclerAdapter.buildEntries(
+                items.subList(5,18),3,"day","modified",1,Collections.emptyMap(),zone);
+        adapter.submitList(next);
+        assertTrue(adapter.lastSubmitUsedFastPath());
+        assertEquals(List.of("remove 0 5","remove 1 1","insert 9 8"),structural);
+        assertEquals("0 1 false",changed.get(0));
+        assertTrue(changed.contains("1 3 true"));
+        assertEquals(items.get(5).id,adapter.getItem(1).media.id);
     }
 
     @Test

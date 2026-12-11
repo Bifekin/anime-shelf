@@ -112,7 +112,9 @@ public final class SelectionUi {
             restore.setOnClickListener(v->TrashUi.restore(a,ids.get()));
             purge.setOnClickListener(v->TrashUi.purge(a,ids.get()));
         }else{
-            row.addView(new StackScopePill(a),new LinearLayout.LayoutParams(-2,Ui.dp(a,40)));
+            LinearLayout.LayoutParams scope=new LinearLayout.LayoutParams(-2,Ui.dp(a,44));
+            scope.setMarginEnd(Ui.dp(a,4));
+            row.addView(new StackScopePill(a),scope);
             ViewerButton share=button(a,"share","分享所选图片"),delete=button(a,"trash","删除所选图片"),
                     slideshow=button(a,"play","播放所选图片");
             share.setId(R.id.btnShare);delete.setId(R.id.btnDelete);slideshow.setId(R.id.btnSlideshow);
@@ -133,36 +135,61 @@ public final class SelectionUi {
         if (row.getChildAt(0) instanceof StackScopePill pill) pill.bind(selection);
     }
 
-    private static final class StackScopePill extends TextView {
+    private static final class StackScopePill extends FrameLayout {
+        private final TextView label;
         private StackSelection selection;
-        StackScopePill(Activity a) {
-            super(a);
-            setGravity(Gravity.CENTER);
-            setTextSize(12);
-            setSingleLine(true);
-            setPadding(Ui.dp(a,10),0,Ui.dp(a,10),0);
+        private Boolean boundWhole;
+        private int boundCount=-1;
+
+        StackScopePill(Activity activity){
+            super(activity);
+            label=new TextView(activity);
+            label.setGravity(Gravity.CENTER);
+            label.setTextSize(12);
+            label.setSingleLine(true);
+            label.setIncludeFontPadding(false);
+            label.setCompoundDrawablePadding(Ui.dp(activity,4));
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(label,new FrameLayout.LayoutParams(-2,Ui.dp(activity,30),Gravity.CENTER));
             setVisibility(View.GONE);
+            setFocusable(true);
             setOnClickListener(v->{
-                StackUi.setWholeGroupEnabled(a,!StackUi.wholeGroupEnabled(a));
+                if(selection==null||selection.stacks()==0)return;
+                StackUi.setWholeGroupEnabled(activity,!StackUi.wholeGroupEnabled(activity));
                 bind(selection);
             });
         }
-        void bind(StackSelection selection) {
+
+        void bind(StackSelection selection){
             this.selection=selection;
             if(selection.stacks()==0){setVisibility(View.GONE);return;}
-            Activity activity=(Activity)getContext();
-            boolean whole=StackUi.wholeGroupEnabled(activity);
-            GradientDrawable shape=new GradientDrawable();
-            shape.setColor(whole?0x33ffffff:Color.TRANSPARENT);
-            shape.setStroke(Ui.dp(activity,1),whole?Color.WHITE:0x66ffffff);
-            shape.setCornerRadius(Ui.dp(activity,16));
-            int inset=Ui.dp(activity,4);
-            setBackground(new android.graphics.drawable.InsetDrawable(shape,0,inset,0,inset));
-            setTextColor(whole?Color.WHITE:0xffdde5ff);
-            setText(whole?"含整组 · "+selection.expandedSize():"仅主图");
-            setContentDescription(whole?"含整组，共 "+selection.expandedSize()+" 张；点击切换为仅主图"
-                    :"仅主图，共 "+selection.size()+" 张；点击切换为含整组");
             setVisibility(View.VISIBLE);
+            Context context=getContext();
+            boolean whole=StackUi.wholeGroupEnabled((Activity)context);
+            int count=whole?selection.expandedSize():selection.size();
+            if(boundWhole==null||boundWhole!=whole){
+                int color=whole?context.getColor(R.color.toolbar):0xe0ffffff;
+                GradientDrawable shape=new GradientDrawable();
+                shape.setColor(whole?0xebffffff:0x38000000);
+                shape.setCornerRadius(Ui.dp(context,7));
+                if(!whole)shape.setStroke(Ui.dp(context,1),0x38ffffff);
+                label.setBackground(shape);
+                int padding=Ui.dp(context,8);
+                label.setPaddingRelative(padding,0,padding,0);
+                label.setTextColor(color);
+                label.setTypeface(android.graphics.Typeface.create(whole?"sans-serif":"sans-serif-medium",
+                        whole?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL));
+                Drawable icon=new ToolbarIcons.Icon(whole?"copy":"singleImage",color);
+                int iconSize=Ui.dp(context,13);
+                icon.setBounds(0,0,iconSize,iconSize);
+                label.setCompoundDrawablesRelative(icon,null,null,null);
+            }else if(count==boundCount)return;
+            boundWhole=whole;
+            boundCount=count;
+            if(whole)label.setText("整组 "+count);
+            else if(!android.text.TextUtils.equals(label.getText(),"仅主图"))label.setText("仅主图");
+            setContentDescription(whole?"含整组，共 "+count+" 张；点击切换为仅主图"
+                    :"仅主图，共 "+count+" 张；点击切换为含整组");
         }
     }
 

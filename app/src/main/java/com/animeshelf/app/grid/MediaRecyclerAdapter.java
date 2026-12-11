@@ -320,7 +320,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             notifyItemRangeRemoved(0, oldSize);
             return;
         }
-        if (tryFastAppendOrContentUpdate(old, updated)) {
+        if (tryFastAppendOrContentUpdate(old, updated) || tryFastSlideWindow(old,updated)) {
             lastSubmitFastPath = true;
             return;
         }
@@ -372,6 +372,71 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             notifyItemRangeInserted(oldSize, newSize - oldSize);
         }
         return true;
+    }
+
+    /** The retained media keep their order when a window advances past its first page. */
+    private boolean tryFastSlideWindow(List<Entry> old,List<Entry> updated){
+        int newStart=updated.get(0).header?1:0;
+        if(newStart>=updated.size()||!updated.get(newStart).isMedia())return false;
+        long first=updated.get(newStart).media.id;
+        int oldStart=0,oldHeader=-1;
+        for(;oldStart<old.size();oldStart++){
+            Entry entry=old.get(oldStart);
+            if(entry.header)oldHeader=oldStart;
+            else if(entry.isMedia()&&entry.media.id==first)break;
+        }
+        if(oldStart==0||oldStart==old.size())return false;
+        boolean keepHeader=newStart==1;
+        if(keepHeader&&(oldHeader<0||!areEntriesSameItem(old.get(oldHeader),updated.get(0))))return false;
+        int overlap=old.size()-oldStart;
+        int tail=newStart+overlap;
+        if(tail>updated.size()||oldStart==newStart)return false;
+        for(int i=0;i<overlap;i++){
+            Entry previous=old.get(oldStart+i),next=updated.get(newStart+i);
+            if(!areEntriesSameItem(previous,next))return false;
+            if(next.isMedia()&&!sameMediaPresentation(previous,next))return false;
+        }
+
+        // An ID discarded at the head cannot reappear at the tail as part of a reorder.
+        if(tail<updated.size()){
+            Set<Long> oldMedia=new HashSet<>();
+            Set<String> oldHeaders=new HashSet<>();
+            for(Entry entry:old){
+                if(entry.isMedia())oldMedia.add(entry.media.id);
+                else if(entry.header)oldHeaders.add(entry.key);
+            }
+            for(int i=tail;i<updated.size();i++){
+                Entry entry=updated.get(i);
+                if(entry.isPrefix()||(entry.header?oldHeaders.contains(entry.key):oldMedia.contains(entry.media.id)))return false;
+            }
+        }
+        entries=updated;
+        if(keepHeader){
+            if(oldHeader>0)notifyItemRangeRemoved(0,oldHeader);
+            if(oldStart>oldHeader+1)notifyItemRangeRemoved(1,oldStart-oldHeader-1);
+            if(!areEntriesSameContent(old.get(oldHeader),updated.get(0)))notifyItemChanged(0);
+        }else notifyItemRangeRemoved(0,oldStart);
+        if(tail<updated.size())notifyItemRangeInserted(tail,updated.size()-tail);
+
+        int pos=newStart;
+        while(pos<tail){
+            Object payload=slidePayload(old.get(oldStart+pos-newStart),updated.get(pos));
+            if(payload==null){pos++;continue;}
+            int end=pos+1;
+            while(end<tail&&slidePayload(old.get(oldStart+end-newStart),updated.get(end))==payload)end++;
+            if(payload==HEADER_CHANGE)notifyItemRangeChanged(pos,end-pos);
+            else notifyItemRangeChanged(pos,end-pos,payload);
+            pos=end;
+        }
+        return true;
+    }
+
+    private static final Object HEADER_CHANGE=new Object();
+
+    private static Object slidePayload(Entry old,Entry next){
+        if(next.header)return areEntriesSameContent(old,next)?null:HEADER_CHANGE;
+        if(!sameBadges(old.media,next.media))return PAYLOAD_BADGES;
+        return old.mediaIndex==next.mediaIndex?null:PAYLOAD_POSITION;
     }
 
     public void setCellSide(int sidePx) {
