@@ -250,16 +250,31 @@ public final class ThumbnailLoader {
         for(int size:candidateSizes){
             if(size<minEdge)continue;
             try{
-                String key=item.uri+"@"+size+"@"+item.dateModified+":"+item.size;
+                String key=key(item.uri,size,mediaVersion(item),item.video);
                 File file=existingCacheFile(cacheName(item.uri,key));
+                if(file==null&&!item.video&&item.hash==null){
+                    String legacy=key(item.uri,size,item.dateModified+":"+item.size,false);
+                    file=existingCacheFile(cacheName(item.uri,legacy));
+                }
                 if(file!=null&&file.length()>0)return file;
             }catch(Exception ignored){}
         }
         return null;
     }
 
-    public record UriMove(String oldUri, String newUri, long modified, long size, boolean video) {
-        String version() { return modified + ":" + size; }
+    public record UriMove(String oldUri, String newUri, String version, boolean video) {
+        public UriMove(String oldUri, String newUri, long modified, long size, boolean video) {
+            this(oldUri,newUri,modified + ":" + size,video);
+        }
+    }
+
+    public static String mediaVersion(Models.MediaItem item) {
+        return mediaVersion(item.dateModified,item.size,item.width,item.height,item.hash,item.video);
+    }
+
+    static String mediaVersion(long modified,long size,int width,int height,String hash,boolean video) {
+        String version = modified + ":" + size;
+        return video ? version : version + ":" + width + "x" + height + (hash == null ? "" : ":" + hash);
     }
 
     public static void relocateCache(Context context, List<UriMove> moves) {
@@ -504,18 +519,18 @@ public final class ThumbnailLoader {
     }
 
     public void load(Models.MediaItem m,ImageView view,int size){
-        enqueue(m.uri,m.video,view,size,m.dateModified+":"+m.size);
+        enqueue(m.uri,m.video,view,size,mediaVersion(m));
     }
 
     public Bitmap peek(Models.MediaItem m,int size){
-        return memory.get(key(m.uri,size,m.dateModified+":"+m.size,m.video));
+        return memory.get(key(m.uri,size,mediaVersion(m),m.video));
     }
 
     public void prefetch(Models.MediaItem m,int size){
         if(m==null||m.offline||m.uri==null||size<=0)return;
         if(diskWorkers.isShutdown()||workers.isShutdown())return;
         if(diskWorkers.getQueue().size()>64||workers.getQueue().size()>48)return;
-        String version=m.dateModified+":"+m.size;
+        String version=mediaVersion(m);
         String key=key(m.uri,size,version,m.video);
         synchronized(requests){
             Bitmap cached=memory.get(key);
@@ -713,7 +728,7 @@ public final class ThumbnailLoader {
                 String name=cacheName(request.uri,request.key);
                 String hitName=name;
                 boolean reusedPrefix=false;
-                String previous = relocationCacheName(request);
+                String previous = alternateCacheName(request);
                 File file=existingCacheFile(name);
                 if (file == null && previous != null) {
                     file = existingCacheFile(previous);
@@ -755,13 +770,21 @@ public final class ThumbnailLoader {
         }
     }
 
-    private String relocationCacheName(Request request) throws Exception {
+    private String alternateCacheName(Request request) throws Exception {
         UriMove move;
         synchronized (movingCache) { move = movingCache.get(request.uri); }
-        if (move == null || move.video != request.video) return null;
-        if (!request.versionless && !request.key.equals(key(request.uri, request.size, move.version(), request.video)))
-            return null;
-        return cacheName(move.oldUri, key(move.oldUri, request.size, move.version(), request.video));
+        if (move != null && move.video == request.video
+                && (request.versionless || request.key.equals(key(request.uri,request.size,move.version(),request.video)))) {
+            return cacheName(move.oldUri,key(move.oldUri,request.size,move.version(),request.video));
+        }
+        // Accept pre-upgrade thumbnails only for an image without a verified content hash.
+        // An overwritten image always receives a new hash before its row is published.
+        if (request.video || request.versionless) return null;
+        String version = request.key.substring(request.key.lastIndexOf('@') + 1);
+        int first = version.indexOf(':');
+        int second = first < 0 ? -1 : version.indexOf(':',first+1);
+        if (second < 0 || version.indexOf(':',second+1) >= 0) return null;
+        return cacheName(request.uri,key(request.uri,request.size,version.substring(0,second),false));
     }
 
     private static Bitmap decodeCachedFile(File file){
@@ -802,7 +825,7 @@ public final class ThumbnailLoader {
             long writeEpoch=diskEpoch;
             try{
                 name=cacheName(uri,key);
-                String previous = relocationCacheName(this);
+                String previous = alternateCacheName(this);
                 File existing=existingCacheFile(name);
                 if(existing!=null){
                     bitmap=decodeCachedFile(existing);
@@ -1033,6 +1056,10 @@ public final class ThumbnailLoader {
         }else if(level>=ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN){
             loader.memory.trimToSize(Math.max(1,loader.memory.maxSize()/2));
         }
+    }
+
+    public void invalidateUri(String uri) throws Exception {
+        invalidate(context, Collections.singletonList(uri));
     }
 
     static void invalidate(Context context,Collection<String> uris)throws Exception{

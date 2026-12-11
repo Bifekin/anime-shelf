@@ -67,6 +67,31 @@ public class ThumbnailLoaderScaleTest {
     }
 
     @Test
+    public void editedImageInvalidatesSameSizeAndTimestampVariants() throws Exception {
+        ThumbnailLoader loader = ThumbnailLoader.get(context);
+        Models.MediaItem image = new Models.MediaItem();
+        image.uri = "file:///Pictures/edited.jpg";
+        image.dateModified = 1700000000000L;
+        image.size = 4096;
+        image.width = 640;
+        image.height = 480;
+
+        String first = ThumbnailLoader.key(image.uri, 320, ThumbnailLoader.mediaVersion(image), false);
+        Bitmap old = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        loader.memory.put(first, old);
+        File webp = loader.cacheFile(ThumbnailLoader.cacheName(image.uri, first));
+        loader.writeDisk(loader.new Request(first,image.uri,320),old,webp);
+        assertSame(old,loader.peek(image,320));
+        assertTrue(webp.isFile());
+
+        image.hash = "a".repeat(64);
+        assertNull(loader.peek(image,320));
+        loader.invalidateUri(image.uri);
+        assertNull(loader.memory.get(first));
+        assertFalse(webp.exists());
+    }
+
+    @Test
     public void hiddenVideoKeepsItsMemoryAndWebpThumbnailInBothDirections() throws Exception {
         ThumbnailLoader loader = ThumbnailLoader.get(context);
         Models.MediaItem video = new Models.MediaItem();

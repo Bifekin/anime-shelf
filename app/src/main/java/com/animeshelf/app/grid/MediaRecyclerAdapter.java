@@ -151,6 +151,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                 && x.id == y.id
                 && x.dateModified == y.dateModified
                 && x.size == y.size
+                && Objects.equals(x.hash, y.hash)
                 && x.width == y.width && x.height == y.height
                 && x.offline == y.offline && x.video == y.video
                 && Objects.equals(x.name, y.name)

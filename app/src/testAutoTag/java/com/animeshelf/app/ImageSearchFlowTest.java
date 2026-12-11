@@ -1099,7 +1099,7 @@ public class ImageSearchFlowTest {
             assertTrue(index.save(cand,new ImageSearchIndex.Features("sha-align-c-"+i,tweakedSummary,qFp.local(),dino,sscd)));
             // Pre-populate a 480px WebP disk thumbnail for candidate 0 to exercise fast thumbnail decode path.
             if (i==0) {
-                String key=cand.uri+"@480@"+cand.dateModified+":"+cand.size;
+                String key=cand.uri+"@480@"+ThumbnailLoader.mediaVersion(cand);
                 String cacheName=ReflectionHelpers.callStaticMethod(ThumbnailLoader.class,"cacheName",
                         ReflectionHelpers.ClassParameter.from(String.class,cand.uri),
                         ReflectionHelpers.ClassParameter.from(String.class,key));

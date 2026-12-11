@@ -10,6 +10,9 @@ import com.animeshelf.app.Models;
 import com.animeshelf.app.SidecarManager;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.util.UUID;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -55,6 +58,88 @@ public final class HiddenRepository {
     }
 
     public static void toggleInAppVisibility() { HiddenPrefs.toggle(); }
+
+    /** Called in the edit transaction after replacing the verified hidden file. */
+    public void refreshEditedIdentity(SQLiteDatabase sql, Models.MediaItem item) throws IOException {
+        HiddenEngine.Entry entry = HiddenEngine.load(sql, item.id);
+        if (entry == null || entry.state() != HiddenStore.HIDDEN || !entry.hidden().getPath().equals(item.path))
+            throw new IOException("隐藏图片位置待核对");
+        HiddenEngine.verifyPaths(entry);
+        String identity = HiddenStorage.identity(entry.hidden());
+        if (identity == null) throw new IOException("无法核对编辑后的隐藏图片");
+        ContentValues values = new ContentValues();
+        values.put("image_key", identity);
+        if (sql.update("hidden_records", values, "media_id=? AND state=1", HiddenStore.args(item.id)) != 1)
+            throw new IOException("无法更新隐藏图片记录");
+    }
+
+    /** Registers the copy directly in its original volume's hidden bucket. */
+    public void createEditedCopy(Models.MediaItem original, Models.MediaItem copy, File encoded, byte[] metadata)
+            throws Exception {
+        synchronized (SidecarManager.LOCK) {
+            verifiedHiddenFile(original);
+            SQLiteDatabase sql = library.getWritableDatabase();
+            HiddenEngine.Entry source = HiddenEngine.load(sql, original.id);
+            File root = HiddenEngine.verifyPaths(source);
+            File logical = HiddenStorage.inside(root, new File(source.original().getParentFile(), copy.name));
+            if (HiddenStorage.isHiddenPath(logical) || HiddenMediaIntegration.catalogOwnsTarget(sql, 0, logical)
+                    || new HiddenMediaIntegration(library).targetOccupied(logical))
+                throw new IOException("副本的还原位置已被占用");
+            copy.volume = source.volume();
+            copy.uri = "edit-pending:" + UUID.randomUUID();
+            File image = null, xmp = null;
+            boolean imageCreated = false, xmpCreated = false, committed = false;
+            sql.beginTransactionNonExclusive();
+            try {
+                copy.id = library.upsertMedia(copy);
+                image = HiddenStorage.inside(root, HiddenStorage.hiddenPath(root, copy.id, ".asimg"));
+                xmp = HiddenStorage.inside(root, HiddenStorage.hiddenPath(root, copy.id, ".asxmp"));
+                HiddenStorage.prepareBucket(root, image.getParentFile());
+                if (HiddenStorage.stat(image) != null || HiddenStorage.stat(xmp) != null
+                        || HiddenStorage.stat(HiddenStorage.hiddenPath(root, copy.id, ".asvid")) != null)
+                    throw new IOException("隐藏仓已有同名副本，已保留原文件");
+                if (!image.createNewFile()) throw new IOException("隐藏图片位置已被占用");
+                imageCreated = true;
+                try (FileOutputStream out = new FileOutputStream(image)) {
+                    Files.copy(encoded.toPath(), out);
+                    out.getFD().sync();
+                }
+                if (image.length() != encoded.length()) throw new IOException("无法校验隐藏副本");
+                if (!xmp.createNewFile()) throw new IOException("隐藏标注位置已被占用");
+                xmpCreated = true;
+                try (FileOutputStream out = new FileOutputStream(xmp)) {
+                    out.write(metadata);
+                    out.getFD().sync();
+                }
+                if (!image.setLastModified(copy.dateModified)) throw new IOException("无法记录副本修改时间");
+                copy.path = image.getPath();
+                copy.uri = Uri.fromFile(image).toString();
+                copy.hidden = true;
+                ContentValues values = new ContentValues();
+                HiddenMediaIntegration.logicalLocation(values, source.volume(), root, logical);
+                values.put("uri", copy.uri);
+                values.put("path", copy.path);
+                values.put("hidden", 1);
+                values.put("hash", copy.hash);
+                sql.update("media", values, "id=?", HiddenStore.args(copy.id));
+                sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                                + "hidden_sidecar_path,volume_key,hidden_at,state,image_key,sidecar_key) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)",
+                        new Object[]{copy.id, Uri.fromFile(logical).toString(), logical.getPath(), logical.getParent(),
+                                copy.name, image.getPath(), xmp.getPath(), source.volume(), System.currentTimeMillis(),
+                                HiddenStorage.identity(image), HiddenStorage.identity(xmp)});
+                if (!new SidecarManager(library.appContext(), library).importSidecar(copy, true))
+                    throw new IOException("无法导入隐藏副本标注");
+                sql.setTransactionSuccessful();
+                committed = true;
+            } finally {
+                sql.endTransaction();
+                if (!committed) {
+                    if (xmpCreated) xmp.delete();
+                    if (imageCreated) image.delete();
+                }
+            }
+        }
+    }
 
     public void relocateHiddenMedia(Models.MediaItem item, File directory, String name) throws Exception {
         synchronized (SidecarManager.LOCK) {

@@ -99,7 +99,7 @@ public class LibraryBackupV4Test {
             assertEquals("保留标签",f.db.getTagsForMedia(live.id).get(0).name);
             assertEquals(1,f.db.getMediaByAlbum(album,10).size());
             String restoredThumbName=ThumbnailLoader.cacheName(restoredLive.uri,
-                    restoredLive.uri+"@320@"+restoredLive.dateModified+":"+restoredLive.size);
+                    ThumbnailLoader.key(restoredLive.uri,320,ThumbnailLoader.mediaVersion(restoredLive),false));
             assertArrayEquals(thumbBytes,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(restoredThumbName).toPath()));
             if (BuildConfig.AUTO_TAG) {
                 assertEquals(1,stage.getInt("modelRecommendationCount"));
@@ -204,7 +204,7 @@ public class LibraryBackupV4Test {
         byte[] thumb320={1,2,3,4,5,6};
         byte[] thumb640={9,8,7,6,5,4};
         String name320=ThumbnailLoader.cacheName(item.uri,ThumbnailLoader.key(item.uri,320,item.dateModified+":"+item.size,false));
-        String name640=ThumbnailLoader.cacheName(item.uri,ThumbnailLoader.key(item.uri,640,item.dateModified+":"+item.size,false));
+        String name640=ThumbnailLoader.cacheName(item.uri,ThumbnailLoader.key(item.uri,640,ThumbnailLoader.mediaVersion(item),false));
         File cacheDir=ThumbnailLoader.get(f.c).disk;
         Files.write(new File(cacheDir,name320).toPath(),thumb320);
         Files.write(new File(cacheDir,name640).toPath(),thumb640);
@@ -239,8 +239,8 @@ public class LibraryBackupV4Test {
             assertEquals(2,stage.getInt("restoredThumbnailCount"));
             assertFalse("Staged thumbnail dir must be cleaned up after atomic move",stageThumbsDir.exists());
             Models.MediaItem restored=f.db.getMedia(item.id);
-            String new320=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,320,restored.dateModified+":"+restored.size,false));
-            String new640=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,640,restored.dateModified+":"+restored.size,false));
+            String new320=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,320,ThumbnailLoader.mediaVersion(restored),false));
+            String new640=ThumbnailLoader.cacheName(restored.uri,ThumbnailLoader.key(restored.uri,640,ThumbnailLoader.mediaVersion(restored),false));
             assertArrayEquals(thumb320,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(new320).toPath()));
             assertArrayEquals(thumb640,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(new640).toPath()));
         } finally {

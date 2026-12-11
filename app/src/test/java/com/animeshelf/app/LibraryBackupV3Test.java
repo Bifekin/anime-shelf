@@ -198,7 +198,7 @@ public class LibraryBackupV3Test {
     }
 
     private static String cacheName(Models.MediaItem image)throws Exception{
-        return ThumbnailLoader.cacheName(image.uri,image.uri+"@320@"+image.dateModified+":"+image.size);
+        return ThumbnailLoader.cacheName(image.uri,ThumbnailLoader.key(image.uri,320,ThumbnailLoader.mediaVersion(image),false));
     }
 
     private Models.MediaItem similarCopy(Models.MediaItem from,String folder)throws Exception{

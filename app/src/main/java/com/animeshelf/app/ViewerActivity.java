@@ -344,8 +344,8 @@ public class ViewerActivity extends BaseGalleryActivity {
                 Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
                 return;
             }
-            image.setMemoryKey(uri+"@"+media.dateModified);
-            replaceImage(initial,false);
+            image.setMemoryKey(version);
+            if(initial!=null||previous==null||previous.id!=media.id)replaceImage(initial,false);
             updatePreviews();
             image.postDelayed(()->{if(token==loadGeneration&&!isFinishing()&&image.getDrawable()==null)progress.setVisibility(View.VISIBLE);},150);
             decodeRequest=new Runnable(){public void run(){
@@ -530,7 +530,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         items.add(2,4,12,"添加到普通相册");
         String coverAction=CategoryCovers.currentAction(source);
         if(coverAction!=null)items.add(2,7,13,coverAction);
-        if(!media.video)items.add(3,3,20,"裁剪与旋转（另存）");
+        if(!media.video&&!media.offline){
+            items.add(3,18,19,"旋转与翻转");
+            items.add(3,3,20,"裁剪");
+        }
         if(!media.offline)items.add(3,15,21,"修改时间");
         items.add(3,9,22,"在文件夹中显示");
         items.add(4,12,30,"幻灯片放映");
@@ -542,6 +545,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
             case 15:editModifiedTime();break;
+            case 18:
+                long rotatedId=media.id;
+                RotateSheet.show(this,media,image,()->{
+                    if(media!=null&&media.id==rotatedId)refreshFiles(false);
+                });
+                break;
             case 16:changeHidden(true);break;
             case 17:changeHidden(false);break;
             case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")

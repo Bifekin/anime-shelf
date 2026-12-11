@@ -30,7 +30,7 @@ import java.util.zip.ZipOutputStream;
 
 /** Cache payloads are bounded, staged, stored uncompressed (STORED) and moved atomically on restore. */
 final class ThumbnailArchive {
-    private static final int[] PRIORITY_SIZES={320,240,480,160,512,640,720};
+    private static final int[] PRIORITY_SIZES={320,240,480,160,512,640,720,200,256,384};
 
     static boolean valid(String name){return name.matches("[0-9a-f]{64}-[0-9a-f]{64}\\.webp");}
 
@@ -69,14 +69,16 @@ final class ThumbnailArchive {
         }
         // A restored image may never have been opened at its current URI.
         MessageDigest sha=MessageDigest.getInstance("SHA-256");
-        try(Cursor restored=db.rawQuery("SELECT m.uri,m.date_modified,m.size,m.is_video FROM media m "
+        try(Cursor restored=db.rawQuery("SELECT m.uri,m.date_modified,m.size,m.is_video,m.width,m.height,m.hash FROM media m "
                 +"JOIN (SELECT DISTINCT media_id FROM file_journal WHERE operation='TRASH' "
                 +"AND status IN('COMPLETE','BACKUP_COMPLETE')) j ON j.media_id=m.id WHERE m.deleted=0 AND m.offline=0",null)){
             while(restored.moveToNext()){
                 FolderMigration.check(progress);
                 String uri=restored.getString(0);
                 boolean video=restored.getInt(3)!=0;
-                String name=sha256Hex(sha,uri)+"-"+sha256Hex(sha,ThumbnailLoader.key(uri,320,restored.getLong(1)+":"+restored.getLong(2),video))+".webp";
+                String version=ThumbnailLoader.mediaVersion(restored.getLong(1),restored.getLong(2),
+                        restored.getInt(4),restored.getInt(5),restored.getString(6),video);
+                String name=sha256Hex(sha,uri)+"-"+sha256Hex(sha,ThumbnailLoader.key(uri,320,version,video))+".webp";
                 if(written.contains(name))continue;
                 byte[] bytes=generate(loader,uri,video);
                 if(bytes==null)continue;
@@ -182,7 +184,8 @@ final class ThumbnailArchive {
         int count=0;
         MessageDigest sha=MessageDigest.getInstance("SHA-256");
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READONLY);
-            Cursor rows=db.rawQuery("SELECT s.uri,s.date_modified,s.size,m.uri,m.date_modified,m.size,m.scan_token,m.is_video"
+            Cursor rows=db.rawQuery("SELECT s.uri,s.date_modified,s.size,m.uri,m.date_modified,m.size,m.scan_token,m.is_video,"
+                    +" s.width,s.height,s.hash,m.width,m.height,m.hash"
                     +" FROM archive_thumbnail_sources s JOIN media m ON m.id=s.id",null)){
             while(rows.moveToNext()){
                 String old=rows.getString(0),current=rows.getString(3);
@@ -190,40 +193,51 @@ final class ThumbnailArchive {
                 List<File> candidates=bySource.get(oldPrefix);
                 if(candidates==null)continue;
                 boolean verified=rows.getInt(6)==BackupMedia.VERIFIED_TOKEN;
-                if(old.equals(current)&&rows.getLong(1)==rows.getLong(4)&&(!old.startsWith("content://media/")||verified)){
-                    for(File file:candidates){installFile(file,loader,file.getName());count++;}
-                }else if(verified){
-                    String currentPrefix=sha256Hex(sha,current);
-                    Map<String,File> remaining=new HashMap<>(candidates.size()*2);
-                    for(File file:candidates)remaining.put(file.getName(),file);
-                    String oldVersion=rows.getLong(1)+":"+rows.getLong(2);
-                    String newVersion=rows.getLong(4)+":"+rows.getLong(5);
-                    boolean[] modes=rows.getInt(7)!=0?new boolean[]{false,true}:new boolean[]{false};
-                    outer:
-                    for(int size:PRIORITY_SIZES){
-                        for(boolean firstFrame:modes){
-                            String oldTimed=oldPrefix+"-"+sha256Hex(sha,ThumbnailLoader.key(old,size,oldVersion,firstFrame))+".webp";
-                            File hit=remaining.remove(oldTimed);
-                            if(hit!=null){
-                                String targetName=currentPrefix+"-"+sha256Hex(sha,ThumbnailLoader.key(current,size,newVersion,firstFrame))+".webp";
-                                installFile(hit,loader,targetName);
-                                count++;
-                                if(remaining.isEmpty())break outer;
-                            }
-                            String oldUntimed=oldPrefix+"-"+sha256Hex(sha,ThumbnailLoader.key(old,size,"",firstFrame))+".webp";
-                            File hitUntimed=remaining.remove(oldUntimed);
-                            if(hitUntimed!=null){
-                                String targetName=currentPrefix+"-"+sha256Hex(sha,ThumbnailLoader.key(current,size,"",firstFrame))+".webp";
-                                installFile(hitUntimed,loader,targetName);
-                                count++;
-                                if(remaining.isEmpty())break outer;
-                            }
+                boolean sameLocation=old.equals(current)&&rows.getLong(1)==rows.getLong(4)
+                        &&rows.getLong(2)==rows.getLong(5)&&(!old.startsWith("content://media/")||verified);
+                if(!sameLocation&&!verified)continue;
+
+                boolean video=rows.getInt(7)!=0;
+                String oldVersion=ThumbnailLoader.mediaVersion(rows.getLong(1),rows.getLong(2),
+                        rows.getInt(8),rows.getInt(9),rows.getString(10),video);
+                String newVersion=ThumbnailLoader.mediaVersion(rows.getLong(4),rows.getLong(5),
+                        rows.getInt(11),rows.getInt(12),rows.getString(13),video);
+                String oldLegacy=rows.getLong(1)+":"+rows.getLong(2);
+                String oldWithoutHash=ThumbnailLoader.mediaVersion(rows.getLong(1),rows.getLong(2),
+                        rows.getInt(8),rows.getInt(9),null,video);
+                String currentPrefix=sha256Hex(sha,current);
+                Map<String,File> remaining=new HashMap<>(candidates.size()*2);
+                for(File file:candidates)remaining.put(file.getName(),file);
+                boolean[] modes=video?new boolean[]{false,true}:new boolean[]{false};
+                for(int size:PRIORITY_SIZES){
+                    for(boolean firstFrame:modes){
+                        String source=thumbName(sha,oldPrefix,old,size,oldVersion,firstFrame);
+                        File hit=remaining.remove(source);
+                        File unverifiedKey=remaining.remove(thumbName(sha,oldPrefix,old,size,oldWithoutHash,firstFrame));
+                        File legacy=remaining.remove(thumbName(sha,oldPrefix,old,size,oldLegacy,firstFrame));
+                        if(hit==null)hit=unverifiedKey!=null?unverifiedKey:legacy;
+                        if(hit!=null){
+                            installFile(hit,loader,thumbName(sha,currentPrefix,current,size,newVersion,firstFrame));
+                            count++;
+                        }
+                        File untimed=remaining.remove(thumbName(sha,oldPrefix,old,size,"",firstFrame));
+                        if(untimed!=null){
+                            installFile(untimed,loader,thumbName(sha,currentPrefix,current,size,"",firstFrame));
+                            count++;
                         }
                     }
+                    if(remaining.isEmpty())break;
+                }
+                if(sameLocation){
+                    for(File file:remaining.values()){installFile(file,loader,file.getName());count++;}
                 }
             }
         }
         return count;
+    }
+
+    private static String thumbName(MessageDigest sha,String prefix,String uri,int size,String version,boolean video) {
+        return prefix+"-"+sha256Hex(sha,ThumbnailLoader.key(uri,size,version,video))+".webp";
     }
 
     private static void installFile(File from,ThumbnailLoader loader,String target)throws IOException{

@@ -19,7 +19,7 @@ public class ThumbnailStatesTest {
         ThumbnailLoader loader=ThumbnailLoader.get(c);
         Models.MediaItem item=read(a);
         int size=160;
-        String key=ThumbnailLoader.key(item.uri,size,item.dateModified+":"+item.size,false);
+        String key=ThumbnailLoader.key(item.uri,size,ThumbnailLoader.mediaVersion(item),false);
         java.io.File cached=new java.io.File(loader.disk,ThumbnailLoader.cacheName(item.uri,key));
         android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(4,4,android.graphics.Bitmap.Config.ARGB_8888);
         try(java.io.OutputStream bytes=new java.io.FileOutputStream(cached)){

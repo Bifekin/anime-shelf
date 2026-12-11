@@ -81,7 +81,7 @@ public final class ViewerPreviews implements AutoCloseable {
             decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
         });
     }
-    static String key(Models.MediaItem item){return item.uri+"@"+item.dateModified+":"+item.size;}
+    static String key(Models.MediaItem item){return item.uri+"@"+ThumbnailLoader.mediaVersion(item);}
     public Bitmap get(Models.MediaItem item){return item==null?null:cache.get(key(item));}
     public void retain(List<Models.MediaItem> items){
         if(closed)return;
