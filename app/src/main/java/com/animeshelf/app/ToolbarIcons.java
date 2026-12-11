@@ -40,6 +40,7 @@ public final class ToolbarIcons {
             else if("close".equals(type)){canvas.drawLine(5,5,19,19,p);canvas.drawLine(19,5,5,19,p);}
             else if("down".equals(type)){Path path=new Path();path.moveTo(5,9);path.lineTo(19,9);path.lineTo(12,16);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("submenu".equals(type)){canvas.drawLine(9,6,15,12,p);canvas.drawLine(15,12,9,18,p);}
+            else if("singleImage".equals(type))canvas.drawRoundRect(3,4,21,20,2,2,p);
             else if("copy".equals(type)){canvas.drawRoundRect(8,7,21,21,2,2,p);Path back=new Path();back.moveTo(16,4);back.lineTo(16,2);back.lineTo(3,2);back.lineTo(3,16);back.lineTo(5,16);canvas.drawPath(back,p);}
             else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}
             else if("sort".equals(type)){canvas.drawLine(3,6,21,6,p);canvas.drawLine(3,12,16,12,p);canvas.drawLine(3,18,10,18,p);}

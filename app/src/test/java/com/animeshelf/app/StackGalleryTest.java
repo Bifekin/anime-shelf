@@ -48,10 +48,11 @@ public class StackGalleryTest {
                 adapter.setSelectionMode(true);
                 LinearLayout top=SelectionUi.top(activity,adapter::getSelectedList,()->pager.query);
                 SelectionUi.updateScope(top,adapter.selected);
-                TextView pill=(TextView)top.getChildAt(0);
-                assertEquals("含整组 · 18",pill.getText().toString());
+                android.widget.FrameLayout pill=(android.widget.FrameLayout)top.getChildAt(0);
+                TextView label=(TextView)pill.getChildAt(0);
+                assertEquals("整组 18",label.getText().toString());
                 pill.performClick();
-                assertEquals("仅主图",pill.getText().toString());
+                assertEquals("仅主图",label.getText().toString());
 
                 pager.toggleStackExpand(first);
                 idleInteraction();
@@ -150,6 +151,8 @@ public class StackGalleryTest {
                 assertFalse(adapter.isSelectionMode());
 
                 // The next window appends its auto-expanded groups without dropping the current window.
+                grid.scrollToMedia(adapter.getCount()-1,false,true);
+                GalleryInteractionTest.layout(grid,360,540);
                 int count=grid.recyclerAdapter().getItemCount();
                 pager.onMediaScroll(count-1,1,count,false);
                 idlePager(pager);
@@ -202,8 +205,65 @@ public class StackGalleryTest {
         }
     }
 
+    @Test public void denseInlinePaginationTrimsWholeStacksAndUsesTheSlideFastPath() throws Exception {
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        var db=fixture.db.getWritableDatabase();
+        db.beginTransaction();
+        try{
+            db.execSQL("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<4100)"
+                    +" INSERT INTO media(id,uri,name,date_modified,relative_path)"
+                    +" SELECT n,'content://dense/'||n,'image-'||n,1+n,'Dense/' FROM ids");
+            db.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at)"
+                    +" SELECT (id+4)/5,id,0,0 FROM media WHERE (id-1)%5=0");
+            db.execSQL("INSERT INTO media_stack_items(media_id,stack_id) SELECT id,(id+4)/5 FROM media");
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            MediaRecyclerView grid=new MediaRecyclerView(activity);
+            MediaAdapter adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            activity.setContentView(grid);
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,ignored->{})){
+                LibraryQuery scope=new LibraryQuery();
+                scope.sort="modified";
+                scope.grouping="none";
+                pager.load(scope);
+                idlePager(pager);
+                pager.expandAllInlineStacks();
+                idlePager(pager);
+                assertEquals(PagedGrid.MAX_INLINE_DISPLAY,adapter.getCount());
+                assertEquals(4100,pager.displayedTotal());
+                long tail=adapter.getItem(adapter.getCount()-1).id;
+                for(int page=0;page<5;page++){
+                    int rows=grid.recyclerAdapter().getItemCount();
+                    grid.scrollToMedia(adapter.getCount()-1,false,true);
+                    GalleryInteractionTest.layout(grid,360,540);
+                    long[] anchor=grid.scrollAnchor();
+                    assertNotNull(anchor);
+                    pager.onMediaScroll(rows-1,1,rows,false);
+                    idlePager(pager);
+                    assertTrue("page "+page,grid.recyclerAdapter().lastSubmitUsedFastPath());
+                    assertTrue("page "+page+" contains "+adapter.getCount()+" images",
+                            adapter.getCount()<=PagedGrid.MAX_INLINE_DISPLAY);
+                    assertTrue(adapter.getItems().stream().anyMatch(item->item.id==anchor[0]));
+                    assertEquals(0,adapter.getCount()%5);
+                    long next=adapter.getItem(adapter.getCount()-1).id;
+                    assertTrue(next<tail);
+                    tail=next;
+                }
+                assertTrue("the last stack is present",tail>=1&&tail<=5);
+                pager.seek(410);
+                idlePager(pager);
+                assertTrue(adapter.getCount()<=PagedGrid.MAX_INLINE_DISPLAY);
+            }
+        }
+    }
+
     private static void idlePager(PagedGrid pager) throws Exception {
-        pager.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+        pager.worker.submit(()->{}).get(35,TimeUnit.SECONDS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 

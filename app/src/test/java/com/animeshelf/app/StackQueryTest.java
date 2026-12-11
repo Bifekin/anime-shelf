@@ -117,6 +117,40 @@ public class StackQueryTest {
                 .stream().map(m->m.id).collect(java.util.stream.Collectors.toList()));
     }
 
+    @Test public void batchedExpansionUsesSharedAndLocalOrdersAndFallsBackWithoutACustomList() throws Exception {
+        var prefs=RuntimeEnvironment.getApplication().getSharedPreferences("display",0);
+        java.util.List<Long> groups=new java.util.ArrayList<>();
+        for(int i=0;i<4;i++){
+            String folder="Order-"+i+"/";
+            long first=fixture.image("z.jpg",folder,20,4,5,10).id;
+            long second=fixture.image("a.png",folder,10,6,7,30).id;
+            long third=fixture.image("m.png",folder,30,5,5,20).id;
+            long id=stacks.group(List.of(first,second,third),null);
+            groups.add(id);
+            if(i==0||i==3){
+                LibraryQuery custom=new LibraryQuery();
+                custom.mode="stack";custom.id=id;
+                CustomOrder.save(db,custom,List.of(first,third,second));
+                assertEquals(CustomOrder.scope(custom),CustomOrder.stackScope(id));
+            }
+        }
+        prefs.edit().putString("stackSort:sort","custom")
+                .putBoolean("mediaSort:stack:"+groups.get(2)+":enabled",true)
+                .putString("mediaSort:stack:"+groups.get(2)+":sort","name")
+                .putBoolean("mediaSort:stack:"+groups.get(3)+":enabled",true)
+                .putString("mediaSort:stack:"+groups.get(3)+":sort","custom").apply();
+        assertEquals(java.util.Set.of(CustomOrder.stackScope(groups.get(0)),CustomOrder.stackScope(groups.get(3))),
+                CustomOrder.existingScopes(db,groups.stream().map(CustomOrder::stackScope)
+                        .collect(java.util.stream.Collectors.toList())));
+        var ordered=stacks.expandedGroups(groups,browse);
+        for(long id:groups){
+            LibraryQuery stack=new LibraryQuery();
+            stack.mode="stack";stack.id=id;
+            DisplayOptions.applyMedia(fixture.context,stack);
+            assertEquals(stack.ids(db),ordered.get(id).stream().map(m->m.id).collect(java.util.stream.Collectors.toList()));
+        }
+    }
+
     @Test public void stackSortUsesSharedDefaultsAndCanOverrideOneGroup(){
         var context=RuntimeEnvironment.getApplication();
         var prefs=context.getSharedPreferences("display",0);

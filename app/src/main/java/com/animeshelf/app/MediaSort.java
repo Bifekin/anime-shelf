@@ -11,12 +11,37 @@ final class MediaSort {
     private final boolean stack,album,similar;
 
     MediaSort(Context context,LibraryQuery scope){
-        prefs=context.getSharedPreferences("display",0);
+        this(context.getSharedPreferences("display",0),scope,true);
+    }
+
+    private MediaSort(SharedPreferences prefs,LibraryQuery scope,boolean useLocal){
+        this.prefs=prefs;
         stack=scope!=null&&"stack".equals(scope.mode);
         album=scope!=null&&"album".equals(scope.mode);
         similar=scope!=null&&"similarClusters".equals(scope.mode);
         prefix=scope==null?null:stack?"mediaSort:stack:"+scope.id+":":"mediaSort:"+scopeKey(scope)+":";
-        local=prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+        local=useLocal&&prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+    }
+
+    record StackOrders(LibraryQuery shared,java.util.Map<Long,LibraryQuery> overrides) {
+        LibraryQuery forStack(long id){return overrides.getOrDefault(id,shared);}
+    }
+
+    static StackOrders stackOrders(Context context,java.util.Collection<Long> ids){
+        SharedPreferences prefs=context.getSharedPreferences("display",0);
+        LibraryQuery shared=new LibraryQuery();
+        shared.mode="stack";
+        new MediaSort(prefs,shared,false).read(shared);
+        java.util.Map<Long,LibraryQuery> overrides=new java.util.HashMap<>();
+        for(long id:ids){
+            if(!prefs.getBoolean("mediaSort:stack:"+id+":enabled",false))continue;
+            LibraryQuery local=new LibraryQuery();
+            local.mode="stack";
+            local.id=id;
+            new MediaSort(prefs,local,true).read(local);
+            overrides.put(id,local);
+        }
+        return new StackOrders(shared,overrides);
     }
 
     private static String scopeKey(LibraryQuery source){

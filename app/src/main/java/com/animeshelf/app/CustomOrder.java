@@ -11,14 +11,40 @@ final class CustomOrder {
     static final int LOAD_BATCH_SIZE = 240;
 
     static String scope(LibraryQuery source){LibraryQuery q=LibraryQuery.parse(source.json());q.categoryCover=true;q.nestedFolderView=false;q.foldStacks=false;q.sort="";q.grouping="";q.ascending=null;q.namePrefixChars=1;return q.json();}
-    static String scopeForTagColumn(String column){
-        LibraryQuery tag=new LibraryQuery();
-        tag.mode="tag";
-        tag.id=Long.MAX_VALUE;
-        String canonical=scope(tag),placeholder=Long.toString(tag.id);
+    private static final ScopePattern STACK_SCOPE=scopePattern("stack");
+
+    private record ScopePattern(String prefix,String suffix) {
+        String forId(long id){return prefix+id+suffix;}
+        String forColumn(String column){
+            return "("+DatabaseUtils.sqlEscapeString(prefix)+"||"+column+"||"+DatabaseUtils.sqlEscapeString(suffix)+")";
+        }
+    }
+
+    private static ScopePattern scopePattern(String mode){
+        LibraryQuery target=new LibraryQuery();
+        target.mode=mode;
+        target.id=Long.MAX_VALUE;
+        String canonical=scope(target),placeholder=Long.toString(target.id);
         int at=canonical.indexOf(placeholder);
-        return "("+DatabaseUtils.sqlEscapeString(canonical.substring(0,at))+"||"+column+"||"
-                +DatabaseUtils.sqlEscapeString(canonical.substring(at+placeholder.length()))+")";
+        return new ScopePattern(canonical.substring(0,at),canonical.substring(at+placeholder.length()));
+    }
+
+    static String scopeForTagColumn(String column){return scopePattern("tag").forColumn(column);}
+    static String stackScope(long id){return STACK_SCOPE.forId(id);}
+    static String scopeForStackColumn(String column){return STACK_SCOPE.forColumn(column);}
+
+    static Set<String> existingScopes(AppDatabase db,Collection<String> scopes){
+        if(scopes.isEmpty())return Set.of();
+        List<String> keys=new ArrayList<>(scopes);
+        Set<String> found=new HashSet<>();
+        for(int start=0;start<keys.size();start+=SAVE_BATCH_SIZE){
+            List<String> batch=keys.subList(start,Math.min(keys.size(),start+SAVE_BATCH_SIZE));
+            try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT DISTINCT scope FROM custom_media_order"
+                    +" WHERE scope IN ("+BulkMetadataEdit.marks(batch.size())+")",batch.toArray(new String[0]))){
+                while(rows.moveToNext())found.add(rows.getString(0));
+            }
+        }
+        return found;
     }
     static boolean exists(AppDatabase db,LibraryQuery q){try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM custom_media_order WHERE scope=? LIMIT 1",new String[]{scope(q)})){return c.moveToFirst();}}
 

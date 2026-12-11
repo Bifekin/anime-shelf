@@ -387,6 +387,68 @@ public class SimilarImageClustersTest {
         }
     }
 
+    @Test public void representativeAndIgnoredSignaturesMatchAcrossLargePublishedIndex()throws Exception{
+        int groupCount=2050,ignoredCount=501;
+        var sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            sql.execSQL("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<"
+                    +(groupCount*2)+") INSERT INTO media(id,uri,name,date_modified)"
+                    +" SELECT 3000000000+n,'content://bulk/'||n,'file-'||n,CASE WHEN ((n-1)/2)%5=0 THEN 0"
+                    +" WHEN ((n-1)/2)%5=1 THEN 9876543210000+n%2 ELSE 1234567890000+(n-1)/2 END FROM ids");
+            sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,summary,sscd)"
+                    +" SELECT id,"+ImageSearchIndex.VERSION+",uri,size,date_modified,width,height,X'00',"
+                    +"zeroblob("+ImageSearchIndex.SSCD_DIMS+") FROM media");
+            sql.execSQL("INSERT INTO similar_image_state VALUES(1,'bulk',"+(groupCount*2)+")");
+            sql.execSQL("INSERT INTO similar_image_members(run,media_id,leader)"
+                    +" SELECT 'bulk',id,id-(id+1)%2 FROM media");
+            sql.execSQL("INSERT INTO similar_ignored_groups(signature,created_at)"
+                    +" SELECT leader||','||(leader+1),1 FROM similar_image_members WHERE media_id=leader ORDER BY leader LIMIT "
+                    +ignoredCount);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+
+        List<Long> leaders=new java.util.ArrayList<>();
+        String original="SELECT g.leader,(SELECT p.media_id FROM similar_image_members p JOIN media m ON m.id=p.media_id"
+                +" WHERE p.run=g.run AND p.leader=g.leader ORDER BY m.date_modified DESC,m.id DESC LIMIT 1)"
+                +" FROM similar_image_members g WHERE g.media_id=g.leader ORDER BY g.leader";
+        String optimized=SimilarReview.clusterSql("all",List.of(),true);
+        try(var before=sql.rawQuery(original,null);
+            var after=sql.rawQuery("SELECT leader,representative,pending FROM ("+optimized+") ORDER BY leader",null)){
+            while(before.moveToNext()){
+                assertTrue(after.moveToNext());
+                assertEquals(before.getLong(0),after.getLong(0));
+                assertEquals(before.getLong(1),after.getLong(1));
+                assertEquals(leaders.size()>=ignoredCount?1:0,after.getInt(2));
+                leaders.add(after.getLong(0));
+            }
+            assertFalse(after.moveToNext());
+        }
+        assertEquals(groupCount,leaders.size());
+        SimilarReview review=new SimilarReview(context);
+        LibraryQuery pending=SimilarImageClusters.gridQuery();
+        pending.onlyPendingSimilar=true;
+        var groups=review.forLeaders(leaders,pending);
+        assertEquals(groupCount,groups.size());
+        assertEquals(ignoredCount,groups.stream().filter(SimilarReview.Group::ignored).count());
+        assertEquals((groupCount-ignoredCount)*2,pending.count(db));
+
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            drain(host.get());
+            PagedGrid pager=ReflectionHelpers.getField(host.get(),"pager");
+            MediaRecyclerView grid=ReflectionHelpers.getField(host.get(),"grid");
+            pager.filter(pending);
+            new MediaBrowseTest().drain(pager);
+            assertEquals(groupCount-ignoredCount,grid.sectionCount());
+            assertEquals((groupCount-ignoredCount)*2,pager.total);
+            pending.filename="file-2000";
+            pager.filter(pending);
+            new MediaBrowseTest().drain(pager);
+            assertEquals(1,grid.sectionCount());
+            assertEquals(1,pager.total);
+        }
+    }
+
     private long add(int n,int x,int y){
         byte[] dino=new byte[6*ImageSearchIndex.DINO_DIMS];
         dino[0]=(byte)x;dino[1]=(byte)y;

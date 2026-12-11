@@ -12,6 +12,7 @@ import com.animeshelf.app.hidden.HiddenSql;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -248,13 +249,25 @@ final class StackRepository {
     Map<Long,List<Models.MediaItem>> expandedGroups(Collection<Long> stackIds,LibraryQuery source) {
         if(stackIds.isEmpty())return Map.of();
         SmartRule.Sql visible=scope(source);
+        Set<Long> unique=new LinkedHashSet<>(stackIds);
+        MediaSort.StackOrders options=MediaSort.stackOrders(db.context(),unique);
+        Map<Long,String> customScopes=new HashMap<>();
+        for(long id:unique)if("custom".equals(options.forStack(id).sort))customScopes.put(id,CustomOrder.stackScope(id));
+        Set<String> available=CustomOrder.existingScopes(db,customScopes.values());
         Map<ExpansionOrder,List<Long>> byOrder=new LinkedHashMap<>();
-        for(long id:new LinkedHashSet<>(stackIds)){
-            LibraryQuery stack=new LibraryQuery();
-            stack.mode="stack";
-            stack.id=id;
-            DisplayOptions.applyMedia(db.context(),stack);
-            ExpansionOrder order=new ExpansionOrder(stack.from(),stack.order());
+        ExpansionOrder shared=expansionOrder(options.shared());
+        ExpansionOrder custom=null;
+        if(!available.isEmpty()){
+            LibraryQuery configured=new LibraryQuery();
+            configured.sort="custom";
+            custom=new ExpansionOrder(shared.from()+" LEFT JOIN custom_media_order co ON co.scope="
+                    +CustomOrder.scopeForStackColumn("m.stack_id")+" AND co.media_id=m.id",configured.order());
+        }
+        for(long id:unique){
+            LibraryQuery stack=options.forStack(id);
+            String scopeKey=customScopes.get(id);
+            ExpansionOrder order=scopeKey!=null&&available.contains(scopeKey)?custom
+                    :stack==options.shared()?shared:expansionOrder(stack);
             byOrder.computeIfAbsent(order,key->new ArrayList<>()).add(id);
         }
         Map<Long,List<Models.MediaItem>> result=new LinkedHashMap<>();
@@ -276,6 +289,13 @@ final class StackRepository {
         }
         result.values().removeIf(group->group.size()<2);
         return result;
+    }
+
+    private static ExpansionOrder expansionOrder(LibraryQuery scope){
+        if(!"custom".equals(scope.sort))return new ExpansionOrder(scope.from(),scope.order());
+        LibraryQuery fallback=LibraryQuery.parse(scope.json());
+        fallback.sort="modified";
+        return new ExpansionOrder(fallback.from(),fallback.order());
     }
 
     List<VersionGroup> groups(Collection<Long> stackIds, LibraryQuery query) {
