@@ -32,6 +32,29 @@ final class StackRepository {
 
     StackRepository(AppDatabase db) { this.db = db; }
 
+    boolean exists(long stack) {
+        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT 1 FROM media_stacks WHERE id=?",args(List.of(stack)))) {
+            return rows.moveToFirst();
+        }
+    }
+
+    void dissolve(Collection<Long> ids) {
+        synchronized (SidecarManager.LOCK) {
+            SQLiteDatabase sql = db.getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try {
+                for(long id : new LinkedHashSet<>(ids)) {
+                    sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id=?",new Object[]{id});
+                    sql.delete("media_stacks","id=?",args(List.of(id)));
+                }
+                LibrarySchema.bumpLibraryRevision(sql);
+                sql.setTransactionSuccessful();
+            } finally {
+                sql.endTransaction();
+            }
+        }
+    }
+
     static boolean hasStacks(AppDatabase db) {
         try (Cursor c = db.getReadableDatabase().rawQuery("SELECT 1 FROM media_stacks LIMIT 1", null)) {
             return c.moveToFirst();
@@ -70,7 +93,7 @@ final class StackRepository {
     }
 
     private SmartRule.Sql scope(LibraryQuery query) {
-        SmartRule.Sql filter = query != null && query.canFoldStacks() ? query.where(db) :
+        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "stack".equals(query.mode)) ? query.where(db) :
                 new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all"), List.of());
         return new SmartRule.Sql("(" + filter.where + ") AND m.deleted=0 AND m.offline=0 AND m.is_video=0"
                 + HiddenSql.notPending("m"), filter.args);

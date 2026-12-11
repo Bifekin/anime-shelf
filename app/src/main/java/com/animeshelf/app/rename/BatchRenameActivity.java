@@ -30,7 +30,6 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     public List<Long> ids;
     public EditText pattern, start, step, digits, find, replace;
     public CheckBox useRegex, ignoreCase;
-    private CheckBox stackScope;
     public Spinner caseSpinner;
     public TextView livePreview;
     public ImageButton insertVariableButton;
@@ -172,8 +171,6 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         ctaLp.topMargin = Ui.dp(this, 4);
         body.addView(previewButton, ctaLp);
 
-        stackScope=com.animeshelf.app.StackUi.intentRange(this,false);
-        if(stackScope!=null)body.addView(stackScope);
         body.addView(SettingsUi.note(this, "例如：作品_{n}_{tags} 或 {name}_{tags}。点击预览将先检查全部目标名称与冲突，确认后图片及关联 XMP 一起重命名。"));
         setContentView(page);
         Ui.blueChrome(this, page);
@@ -368,10 +365,9 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
             return;
         }
         busy = true;
-        boolean entire=stackScope!=null&&stackScope.isChecked();
         TaskUi.worker.execute(() -> {
             try {
-                RenamePlan plan = RenamePlan.preview(this,com.animeshelf.app.StackUi.intentSelection(this,ids,entire),spec);
+                RenamePlan plan = RenamePlan.preview(this,ids,spec);
                 runOnUiThread(() -> {
                     busy = false;
                     if (isDestroyed()) return;

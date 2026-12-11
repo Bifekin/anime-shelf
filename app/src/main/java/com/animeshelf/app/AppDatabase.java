@@ -1179,6 +1179,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
         int stack=c.getColumnIndex("stack_id");
         m.stackId=stack<0?0:c.getLong(stack);
+        int stackPrimary=c.getColumnIndex("stack_primary");
+        m.stackPrimary=stackPrimary>=0&&c.getInt(stackPrimary)!=0;
         int hidden=c.getColumnIndex("hidden");
         m.hidden=hidden>=0&&c.getInt(hidden)!=0;
         m.metadataRead=c.getInt(c.getColumnIndexOrThrow("metadata_done"))!=0;

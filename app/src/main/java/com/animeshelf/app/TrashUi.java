@@ -8,14 +8,7 @@ import java.util.*;
 public final class TrashUi {
     private static final int SELECTION_PAGE=400;
 
-    public static void confirm(Activity activity,List<Long> selection){confirm(activity,selection,new LibraryQuery());}
-
-    static void confirm(Activity activity,List<Long> selection,LibraryQuery query){
-        if(StackUi.targets(selection)!=null){
-            StackUi.confirm(activity,"移入回收站","将移动所选图片及其标注文件，可从回收站恢复。",selection,query,false,
-                    chosen->submitDelete(activity,chosen,"TRASH"));
-            return;
-        }
+    public static void confirm(Activity activity,List<Long> selection){
         List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
         AppDatabase db=AppDatabase.get(activity);
         int offline=0,trashed=0;

@@ -29,6 +29,39 @@ import static org.junit.Assert.*;
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class MediaRecyclerViewTest {
 
+    @Test public void largeExpandedGroupStaysWithRepresentativeAndFooterUsesOneCell() {
+        Context context=RuntimeEnvironment.getApplication();
+        MediaRecyclerView grid=new MediaRecyclerView(context);
+        MediaAdapter data=new MediaAdapter(context);
+        grid.setMediaAdapter(data);
+        List<Models.MediaItem> images=sampleItems(20);
+        Models.MediaItem cover=images.get(0), next=images.get(19);
+        cover.stackId=5;
+        next.dateModified=cover.dateModified-6*86_400_000L;
+        grid.setInlineStacks(List.of(cover,next),Map.of(5L,images.subList(0,19)));
+        data.setItems(images);
+        var adapter=grid.recyclerAdapter();
+        var entries=adapter.getCurrentList();
+        int shown=0,footer=-1;
+        for(int i=0;i<entries.size();i++){
+            var entry=entries.get(i);
+            if(entry.isMedia()&&entry.expandedStackId==5){
+                assertEquals(shown,entry.mediaIndex);
+                assertEquals(shown==0,entry.expandedStackCover);
+                shown++;
+            }
+            if(entry.isStackFooter()){
+                footer=i;
+                assertEquals(19,entry.count);
+                assertEquals(19,shown);
+                assertEquals(1,adapter.createSpanLookup(3).getSpanSize(i));
+            }
+        }
+        assertTrue(footer>=19);
+        assertEquals(19,shown);
+        assertEquals(next.id,entries.get(entries.size()-1).media.id);
+    }
+
     private static List<Models.MediaItem> sampleItems(int count) {
         List<Models.MediaItem> items = new ArrayList<>(count);
         long baseTime = 1710000000000L;

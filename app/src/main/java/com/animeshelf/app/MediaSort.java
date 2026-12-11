@@ -8,11 +8,13 @@ final class MediaSort {
     final SharedPreferences prefs;
     private final String prefix;
     private boolean local;
+    private final boolean stack;
 
     MediaSort(Context context,LibraryQuery scope){
         prefs=context.getSharedPreferences("display",0);
         prefix=scope==null?null:"mediaSort:"+scopeKey(scope)+":";
-        local=prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+        stack=scope!=null&&"stack".equals(scope.mode);
+        local=stack||prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
     }
 
     private static String scopeKey(LibraryQuery source){
@@ -30,7 +32,7 @@ final class MediaSort {
     boolean bool(String name,boolean fallback){return prefs.getBoolean(key(name),fallback);}
 
     String sort(){
-        return DisplayOptions.normalizedSort(string("sort","modified"));
+        return DisplayOptions.normalizedSort(string("sort",stack?"stack":"modified"));
     }
 
     void setLocal(boolean enabled){
@@ -56,6 +58,7 @@ final class MediaSort {
         q.namePrefixChars=Math.max(1,Math.min(4,number("namePrefixChars",1)));
         q.grouping=DisplayOptions.showGroupHeaders(prefs)?string("dateGrouping","day"):"none";
         q.sort=sort();
+        if("stack".equals(q.sort))q.grouping="none";
         q.ascending=prefs.contains(key("sortAscending"))?bool("sortAscending",false):null;
     }
 }

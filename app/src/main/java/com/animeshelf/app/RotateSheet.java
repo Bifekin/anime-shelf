@@ -181,28 +181,8 @@ final class RotateSheet {
     }
 
     static void batch(Activity activity, List<Long> ids, Runnable updated) {
-        batch(activity,ids,new LibraryQuery(),updated);
-    }
-
-    static void batch(Activity activity, List<Long> ids, LibraryQuery query, Runnable updated) {
         String[] labels = {"向左旋转 90°", "向右旋转 90°", "旋转 180°"};
         ImageOrientation[] actions = {ImageOrientation.LEFT, ImageOrientation.RIGHT, ImageOrientation.HALF};
-        CheckBox scope=StackUi.range(activity,ids,false);
-        if(scope!=null){
-            LinearLayout body=StackUi.column(activity);
-            body.addView(scope);
-            AlertDialog rotations=new AlertDialog.Builder(activity).setTitle("旋转所选图片（覆盖原图）")
-                    .setView(body).setNegativeButton("取消",null).create();
-            for(int i=0;i<labels.length;i++){
-                ImageOrientation direction=actions[i];
-                body.addView(StackUi.action(activity,labels[i],()->{
-                    rotations.dismiss();
-                    StackUi.resolve(activity,ids,query,scope.isChecked(),chosen->rotateBatch(activity,chosen,direction,updated));
-                }));
-            }
-            rotations.show();
-            return;
-        }
         new AlertDialog.Builder(activity).setTitle("旋转所选图片（覆盖原图）")
                 .setItems(labels, (dialog, which) -> rotateBatch(activity, ids, actions[which], updated))
                 .setNegativeButton("取消", null).show();

@@ -443,13 +443,22 @@ public final class MediaRecyclerView extends RecyclerView {
         recyclerAdapter.setSelectionState(media.isSelectionMode(), media.getSelected());
     }
 
+    private List<Models.MediaItem> inlineBase;
+    private Map<Long,List<Models.MediaItem>> inlineMembers=Collections.emptyMap();
+
+    public void setInlineStacks(List<Models.MediaItem> base,Map<Long,List<Models.MediaItem>> members){
+        inlineBase=base;
+        inlineMembers=members;
+    }
+
     void rebuild() {
         lastPrefetchStart = -1;
         lastPrefetchEnd = -1;
         List<Models.MediaItem> items = media == null ? Collections.emptyList() : media.getItems();
         int prefixes = prefixCount();
         List<MediaRecyclerAdapter.Entry> entries = MediaRecyclerAdapter.buildEntries(
-                prefixes, prefix, items, columns, grouping, sort, namePrefixChars, totals, TimeZone.getDefault());
+                prefixes,prefix,inlineBase==null?items:inlineBase,columns,grouping,sort,namePrefixChars,totals,
+                TimeZone.getDefault(),inlineMembers);
         recyclerAdapter.submitList(entries);
     }
 
@@ -541,7 +550,7 @@ public final class MediaRecyclerView extends RecyclerView {
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (!e.isMedia()) {
-                col = 0;
+                col=e.isStackFooter()?(col+1)%Math.max(1,columns):0;
                 continue;
             }
             if (col == 0 && e.mediaIndex >= minimum) return e.mediaIndex;
@@ -642,7 +651,7 @@ public final class MediaRecyclerView extends RecyclerView {
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (!e.isMedia()) {
-                col = 0;
+                col=e.isStackFooter()?(col+1)%Math.max(1,columns):0;
                 continue;
             }
             if (col == 0) currentRowStart = e.mediaIndex;
@@ -682,7 +691,7 @@ public final class MediaRecyclerView extends RecyclerView {
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (!e.isMedia()) {
-                col = 0;
+                col=e.isStackFooter()?(col+1)%Math.max(1,columns):0;
                 continue;
             }
             if (col == 0) currentRowStartAdapter = i;
@@ -704,7 +713,7 @@ public final class MediaRecyclerView extends RecyclerView {
         for (int i = 0; i < list.size(); i++) {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (!e.isMedia()) {
-                col = 0;
+                col=e.isStackFooter()?(col+1)%Math.max(1,columns):0;
                 continue;
             }
             if (col == 0) currentRowStartAdapter = i;

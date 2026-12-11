@@ -14,6 +14,7 @@ final class StackSelection extends AbstractSet<Long> {
     private final LinkedHashSet<Long> ids = new LinkedHashSet<>();
     private final Map<Long, Card> selectedStacks = new LinkedHashMap<>();
     private Map<Long, Card> visibleStacks = Map.of();
+    private java.util.Set<Long> expanded = java.util.Set.of();
     private int extra;
 
     int stacks() { return selectedStacks.size(); }
@@ -28,9 +29,15 @@ final class StackSelection extends AbstractSet<Long> {
         for (long id : ids) track(id);
     }
 
+    void setExpandedStacks(java.util.Set<Long> stacks) {
+        if (expanded.equals(stacks)) return;
+        expanded = java.util.Set.copyOf(stacks);
+        use(visibleStacks);
+    }
+
     private void track(long id) {
         Card card = visibleStacks.get(id);
-        if (card != null) {
+        if (card != null && !expanded.contains(card.stack)) {
             selectedStacks.put(id, card);
             extra += card.count - 1;
         }

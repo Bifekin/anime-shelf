@@ -69,60 +69,82 @@ final class SelectionActions {
             menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);
         }
         StackSelection.Targets stacks=StackUi.targets(ids);
-        if(ids.size()>=2&&canEdit) {
-            String groupLabel=groupedMode&&"similarClusters".equals(q.mode)?"合并为版本堆叠":"堆叠为版本组";
-            menu.add(5,40,40,sameDirectory?groupLabel:"仅支持同目录内堆叠").setEnabled(sameDirectory);
+        boolean stackGrid="stack".equals(q.mode);
+        long viewedStack=0;
+        if(single&&!stackGrid&&q.canFoldStacks()){
+            Models.MediaItem selected=library.getMedia(ids.get(0));
+            if(selected!=null)viewedStack=selected.stackId;
         }
-        if(stacks!=null){
-            if(single)menu.add(5,41,41,"查看版本组");
-            menu.add(5,42,42,"逐组快选主图");
-            menu.add(5,43,43,"取消堆叠");
+        if(stackGrid){
+            if(single)menu.add(5,45,40,"设为主图");
+            menu.add(5,46,41,"移出此版本组");
+        }else{
+            if(ids.size()>=2&&canEdit) {
+                String groupLabel="similarClusters".equals(q.mode)?"合并为版本堆叠":"堆叠为版本组";
+                menu.add(5,40,40,sameDirectory?groupLabel:"仅支持同目录内堆叠").setEnabled(sameDirectory);
+            }
+            if(viewedStack>0)menu.add(5,41,41,"查看版本组");
+            if(stacks!=null){
+                menu.add(5,42,42,"逐组快选主图");
+                menu.add(5,43,43,"取消堆叠");
+            }
         }
-        popup.setOnMenuItemClickListener(item->{int n=item.getItemId();AppDatabase db=AppDatabase.get(a);
-            if(n==44){
-                StackUi.confirm(a,"移出当前相册","将解除所选图片与当前相册的关联。",ids,q,true,chosen->
-                        TaskUi.notice(a,"移出相册",p->{db.removeFromAlbum(q.id,chosen);return "已移出 "+chosen.size()+" 张";},done));
-                return true;
+        long openStack=viewedStack;
+        popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
+            switch(n){
+                case 40:StackUi.form(a,ids,q,done);break;
+                case 41:StackUi.openStackGrid(a,openStack,q);break;
+                case 42:if(stacks!=null)StackCoverQuickPicker.show(a,stacks.stacks,q);break;
+                case 43:if(stacks!=null)StackUi.dissolve(a,stacks.stacks,done);break;
+                case 45:StackUi.cover(a,q.id,ids.get(0),q,done);break;
+                case 46:StackUi.remove(a,ids,q,done);break;
+                case 2:CustomOrder.show(a,q,ids,done);break;
+                case 6:CategoryCovers.current(a,q,ids.get(0),done);break;
+                case 7:if(single)MediaDetails.show(a,ids.get(0),q);else details(a,ids);break;
+                case 8:
+                    Models.MediaItem media=library.getMedia(ids.get(0));
+                    if(media!=null){
+                        LibraryQuery folder=new LibraryQuery();
+                        folder.mode="folder";folder.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);
+                        a.startActivity(new Intent(a,GalleryActivity.class).putExtra("query",folder.json()).putExtra("title",media.relativePath));
+                    }
+                    break;
+                case 9:a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));break;
+                default:StackUi.withScope(a,ids,q,chosen->scopedAction(a,q,n,chosen,done));
             }
-            if(n==40){StackUi.form(a,ids,q,done);return true;}
-            if(n==41){Models.MediaItem media=db.getMedia(ids.get(0));if(media!=null)StackBottomSheet.show(a,media,q);return true;}
-            if(n==42){StackCoverQuickPicker.show(a,stacks.stacks,q);return true;}
-            if(n==43){StackUi.resolve(a,ids,q,true,expanded->StackUi.remove(a,expanded,q,done));return true;}
-            if(n==12||n==13){
-                if(stacks==null)com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,n==12,done);
-                else {
-                    String title=n==12?"隐藏所选媒体":"取消隐藏（恢复外部可见）";
-                    StackUi.confirm(a,title,n==12?"媒体隐藏后可从主菜单找回。":"媒体将恢复到记录的文件夹。",ids,q,true,
-                            chosen->com.animeshelf.app.hidden.HiddenUi.execute(a,title,chosen,n==12,null,done,null));
-                }
-            }
-            else if(n==10)VaultActivity.fromGallery(a,ids,q);
-            else if(n==9){a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));}
-            else if(n==14)RotateSheet.batch(a,ids,q,done);
-            else if(n<2)FileActionUi.perform(a,ids,n==0?"copy":"move",q);
-            else if(n==2)CustomOrder.show(a,q,ids,done);else if(n==3)AsyncBatch.album(a,ids,q,done);else if(n==4||n==5)metadata(a,ids,q,n==5,done);
-            else if(n==6)CategoryCovers.current(a,q,ids.get(0),done);
-            else if(n==7){if(single)MediaDetails.show(a,ids.get(0),q);else details(a,ids);}
-            else if(n==8){Models.MediaItem m=db.getMedia(ids.get(0));if(m!=null){LibraryQuery folder=new LibraryQuery();folder.mode="folder";folder.folder=m.volume+"|"+FolderUtils.normalize(m.relativePath);a.startActivity(new Intent(a,GalleryActivity.class).putExtra("query",folder.json()).putExtra("title",m.relativePath));}}
             return true;
         });popup.show();return popup;
     }
-    static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){metadata(a,ids,new LibraryQuery(),restore,done);}
-    static void metadata(Activity a,List<Long> ids,LibraryQuery query,boolean restore,Runnable done){
-        if(!restore){StackUi.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP。外部冲突保留供核对。",ids,query,true,chosen->MetadataSave.start(a,chosen,false));return;}
-        StackUi.confirm(a,"还原磁盘上的元数据","将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。",ids,query,true,chosen->{
+
+    private static void scopedAction(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){
+        switch(action){
+            case 0:case 1:FileActionUi.perform(a,ids,action==0?"copy":"move");break;
+            case 3:AsyncBatch.album(a,ids,done);break;
+            case 4:case 5:metadata(a,ids,action==5,done);break;
+            case 10:VaultActivity.fromGallery(a,ids);break;
+            case 12:case 13:com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,action==12,done);break;
+            case 14:RotateSheet.batch(a,ids,done);break;
+            case 44:Ui.confirm(a,"移出当前相册","将解除所选图片与当前相册的关联。",()->
+                    TaskUi.notice(a,"移出相册",p->{AppDatabase.get(a).removeFromAlbum(q.id,ids);return "已移出 "+ids.size()+" 张";},done));
+                break;
+        }
+    }
+
+    static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){
+        if(!restore){Ui.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP。外部冲突保留供核对。",()->MetadataSave.start(a,ids,false));return;}
+        Ui.confirm(a,"还原磁盘上的元数据","将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。",()->{
             android.content.Context context=a.getApplicationContext();
             String task=UUID.randomUUID().toString();
             TaskFeedback.started(a,task,"正在还原元数据");
             TaskUi.result(a,"还原元数据",p->{
-                int saved=0,processed=0,total=chosen.size();
+                int saved=0,processed=0,total=ids.size();
                 long lastReport=0;
                 List<String> errors=new ArrayList<>();
                 MetadataWriteService.report(context,task,"正在还原元数据",true);
                 try{
                     AppDatabase db=AppDatabase.get(context);
                     SidecarManager sidecar=new SidecarManager(context,db);
-                    for(long id:chosen){
+                    for(long id:ids){
                         p.check();
                         Models.MediaItem media=db.getMedia(id);
                         if(media!=null&&sidecar.importSidecar(media,true))saved++;
