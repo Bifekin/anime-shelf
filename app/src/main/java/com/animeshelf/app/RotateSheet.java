@@ -163,35 +163,7 @@ final class RotateSheet {
     private static void rotateBatch(Activity activity, List<Long> ids, ImageOrientation operation, Runnable updated) {
         Context context = activity.getApplicationContext();
         List<Long> selected = new ArrayList<>(ids);
-        TaskUi.run(activity, "批量旋转", progress -> {
-            AppDatabase db = AppDatabase.get(context);
-            int done = 0, skipped = 0;
-            List<String> errors = new ArrayList<>();
-            for (int i = 0; i < selected.size() && !progress.cancelled; i++) {
-                Models.MediaItem item = db.getMedia(selected.get(i));
-                progress.set("正在处理 " + (i + 1) + " / " + selected.size());
-                if (item == null || item.offline || item.video || db.mediaState(item.id) != 0) {
-                    skipped++;
-                    continue;
-                }
-                try {
-                    ImageTransformEngine.Source source = ImageTransformEngine.inspect(context, item);
-                    if (!source.canOverwrite(source.format())) {
-                        skipped++;
-                        continue;
-                    }
-                    ImageTransformEngine.save(context, source, new RectF(ImageTransformEngine.FULL), operation,
-                            source.format(), true, false, true, "rotate", progress);
-                    done++;
-                } catch (Exception error) {
-                    if (progress.cancelled) break;
-                    skipped++;
-                    if (errors.size() < 3) errors.add(item.name + "：" + SidecarManager.message(error));
-                }
-            }
-            String summary = "已旋转 " + done + " 张，跳过 " + skipped + " 项";
-            if (progress.cancelled) summary += "，已停止";
-            return errors.isEmpty() ? summary : summary + "\n" + String.join("\n", errors);
-        }, updated);
+        TaskUi.run(activity, "批量旋转",
+                progress -> ImageTransformEngine.rotateBatch(context, selected, operation, progress), updated);
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
@@ -22,31 +23,66 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Publishes encoded files and keeps file identity, metadata and indexes in sync. */
 final class ImageEditStorage {
     static final String EDIT = "EDIT_IMAGE";
     private static final String STAGE_PREFIX = ".animeshelf-edit-";
+    private static final ThreadLocal<byte[]> COPY_BUFFER = ThreadLocal.withInitial(() -> new byte[256 * 1024]);
 
-    static Models.MediaItem requireCurrent(Context context, Models.MediaItem original, long epoch, String proof) throws Exception {
-        AppDatabase db = AppDatabase.get(context);
-        Models.MediaItem item = db.getMedia(original.id);
-        if (epoch != FileJobs.epoch(context) || item == null || db.mediaState(original.id) != 0
-                || item.offline || item.video || !Objects.equals(item.uri, original.uri)
-                || !Objects.equals(item.path, original.path) || item.hidden != original.hidden)
-            throw new IOException("源图片位置或图库已变化，请重新打开图片");
-        if (HiddenStore.protects(db.getReadableDatabase(), item.id))
-            throw new IOException("图片的隐藏操作尚未完成");
-        if (new SidecarManager(context, db).fileTaskPending(item.id))
-            throw new IOException("图片有未完成的文件任务，请先恢复任务");
+    record PendingCommit(Models.MediaItem item, long job, JSONObject data, String uri) {}
+
+    // All accesses use SidecarManager.LOCK. After a process restart, these jobs are recoverable.
+    private static final Set<Long> ACTIVE_BATCH_JOBS = new HashSet<>();
+
+    static void requireNoActiveBatch() throws IOException {
+        if (!ACTIVE_BATCH_JOBS.isEmpty()) throw new IOException("图片正在批量旋转，请完成后再还原图库");
+    }
+
+    static boolean heldForBatch(long job) {
+        return ACTIVE_BATCH_JOBS.contains(job);
+    }
+
+    static void holdForBatch(PendingCommit pending) {
+        ACTIVE_BATCH_JOBS.add(pending.job);
+    }
+
+    static void releaseBatch(List<PendingCommit> pending) {
+        for (PendingCommit entry : pending) ACTIVE_BATCH_JOBS.remove(entry.job);
+    }
+
+    static Models.MediaItem requireCurrent(Context context, Models.MediaItem original, long epoch, String proof)
+            throws Exception {
+        List<Models.MediaItem> current = AppDatabase.get(context).rawMedia(
+                "SELECT * FROM media WHERE id=? AND deleted=0", new String[]{Long.toString(original.id)}, false);
+        Models.MediaItem item = requireCurrent(context, original, epoch, current.isEmpty() ? null : current.get(0));
         new FileOperations(context).requireSourceSnapshot(item, proof);
+        return item;
+    }
+
+    static Models.MediaItem requireCurrent(Context context, Models.MediaItem original, long epoch,
+                                           Models.MediaItem item) throws Exception {
+        if (epoch != FileJobs.epoch(context) || item == null || item.offline || item.video
+                || !Objects.equals(item.uri, original.uri) || !Objects.equals(item.path, original.path)
+                || item.hidden != original.hidden)
+            throw new IOException("源图片位置或图库已变化，请重新打开图片");
+        AppDatabase db = AppDatabase.get(context);
+        if (new SidecarManager(context, db).fileTaskPending(item.id)) {
+            if (HiddenStore.protects(db.getReadableDatabase(), item.id))
+                throw new IOException("图片的隐藏操作尚未完成");
+            throw new IOException("图片有未完成的文件任务，请先恢复任务");
+        }
         return item;
     }
 
@@ -65,76 +101,103 @@ final class ImageEditStorage {
     }
 
     static File stage(Context context, StorageAccess.Ref overwrite) throws IOException {
+        return stagingFile(context, overwrite, ".part");
+    }
+
+    static File documentBackup(Context context) throws IOException {
+        return stagingFile(context, null, ".bak");
+    }
+
+    private static File stagingFile(Context context, StorageAccess.Ref overwrite, String suffix) throws IOException {
         File dir = overwrite != null && overwrite.file != null ? overwrite.file.getParentFile()
                 : new File(context.getFilesDir(), "image-edit-staging");
         if (dir == null || !dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory())
             throw new IOException("无法创建图片编辑暂存目录");
-        return File.createTempFile(STAGE_PREFIX, ".part", dir);
+        return File.createTempFile(STAGE_PREFIX, suffix, dir);
     }
 
     static void copy(InputStream input, OutputStream output, TaskUi.Progress progress) throws Exception {
-        if (input == null || output == null) throw new IOException("无法读写图片文件");
-        byte[] buffer = new byte[256 * 1024];
+        copy(input, output, true, progress);
+    }
+
+    static void copy(InputStream input, OutputStream output, boolean sync, TaskUi.Progress progress) throws Exception {
+        if (output == null) throw new IOException("无法写入图片文件");
+        transfer(input, output, sync, progress, null);
+    }
+
+    static String copyAndDigest(InputStream input, OutputStream output, boolean sync,
+                                TaskUi.Progress progress) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        transfer(input, output, sync, progress, digest);
+        return FileOperations.hex(digest.digest());
+    }
+
+    static String digest(InputStream input, TaskUi.Progress progress) throws Exception {
+        return copyAndDigest(input, null, false, progress);
+    }
+
+    private static void transfer(InputStream input, OutputStream output, boolean sync,
+                                 TaskUi.Progress progress, MessageDigest digest) throws Exception {
+        if (input == null) throw new IOException("无法读取图片文件");
+        byte[] buffer = Objects.requireNonNull(COPY_BUFFER.get());
         int count;
         while ((count = input.read(buffer)) != -1) {
             if (progress != null) progress.check();
-            output.write(buffer, 0, count);
+            if (output != null) output.write(buffer, 0, count);
+            if (digest != null) digest.update(buffer, 0, count);
         }
-        output.flush();
-        if (output instanceof FileOutputStream file) file.getFD().sync();
+        if (output != null) output.flush();
+        if (sync && output instanceof FileOutputStream file) file.getFD().sync();
     }
 
-    static Models.MediaItem replace(Context context, FileOperations files, Models.MediaItem item,
-                                    StorageAccess.Ref target, File stage, int width, int height,
-                                    String proof, TaskUi.Progress progress) throws Exception {
-        AppDatabase db = AppDatabase.get(context);
-        StorageAccess.Ref staged = new StorageAccess.Ref(null, stage);
-        String before = files.digest(target), after = files.digest(staged);
+    static PendingCommit journal(FileOperations files, Models.MediaItem item, ImageTransformEngine.PreparedEdit edit)
+            throws Exception {
+        StorageAccess.Ref target = edit.source().ref();
+        File stage = edit.stage();
         long modified = target.file == null ? item.dateModified : target.file.lastModified();
         if (target.file != null && (modified <= 0 || !stage.setLastModified(modified)))
             throw new IOException("无法保留图片修改时间");
 
-        File backup = null;
+        JSONObject data = new JSONObject().put("uri", item.uri).put("path", item.path)
+                .put("editTarget", target.token()).put("editStage", stage.getPath())
+                .put("previousHash", edit.beforeHash()).put("hash", edit.afterHash()).put("bytes", stage.length())
+                .put("width", edit.width()).put("height", edit.height()).put("modified", item.dateModified);
+        if (edit.backup() != null) data.put("editBackup", edit.backup().getPath());
+        long job = files.journal(item.id, EDIT, target, target, data);
+        return new PendingCommit(item, job, data, item.uri);
+    }
+
+    static void publish(Context context, FileOperations files, PendingCommit pending,
+                           ImageTransformEngine.PreparedEdit edit) throws Exception {
         try {
-            if (target.file == null) {
-                backup = stage(context, null);
-                try (InputStream input = files.input(target); FileOutputStream output = new FileOutputStream(backup)) {
-                    copy(input, output, progress);
-                }
-                if (!before.equals(files.digest(new StorageAccess.Ref(null, backup))))
-                    throw new IOException("源图片已变化，请重新打开图片");
+            files.requireSourceSnapshot(pending.item, edit.source().proof());
+        } catch (Exception stale) {
+            files.state(pending.job, "ROLLED_BACK");
+            throw stale;
+        }
+        StorageAccess.Ref target = edit.source().ref();
+        try {
+            if (target.file != null) {
+                Files.move(edit.stage().toPath(), target.file.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                writeDocument(context, target.uri, edit.stage());
+                if (!edit.afterHash().equals(files.digest(target))) throw new IOException("无法校验文档写入");
             }
-            progress.check();
-            files.requireSourceSnapshot(item, proof);
-            JSONObject data = new JSONObject().put("uri", item.uri).put("path", item.path)
-                    .put("editTarget", target.token()).put("editStage", stage.getPath())
-                    .put("previousHash", before).put("hash", after).put("bytes", stage.length())
-                    .put("width", width).put("height", height).put("modified", item.dateModified);
-            if (backup != null) data.put("editBackup", backup.getPath());
-            long job = files.journal(item.id, EDIT, target, target, data);
+        } catch (Exception failure) {
             try {
-                files.requireSourceSnapshot(item,proof);
-                if (target.file != null) {
-                    Files.move(stage.toPath(), target.file.toPath(),
-                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } else {
-                    writeDocument(context, target.uri, stage);
-                    if (!after.equals(files.digest(target))) throw new IOException("无法校验文档写入");
-                }
-                complete(context, files, item, job, data);
-            } catch (Exception failure) {
-                try {
-                    boolean edited = recover(context, files, item.id, job, data);
-                    if (edited) return db.getMedia(item.id);
-                } catch (Exception recovery) {
-                    failure.addSuppressed(recovery);
-                    throw new IOException("编辑任务待恢复，原始数据已保留供核对", failure);
-                }
-                throw failure;
+                if (resolvePublication(context, files, pending)) return;
+            } catch (Exception recovery) {
+                failure.addSuppressed(recovery);
+                throw new UnresolvedEdit(failure);
             }
-            return db.getMedia(item.id);
-        } finally {
-            if (backup != null) removeStageUnlessJournaled(context, backup);
+            throw failure;
+        }
+    }
+
+    static final class UnresolvedEdit extends IOException {
+        UnresolvedEdit(Exception cause) {
+            super("编辑任务待恢复，原始数据已保留供核对", cause);
         }
     }
 
@@ -163,34 +226,39 @@ final class ImageEditStorage {
         }
     }
 
-    static boolean recover(Context context, FileOperations files, long mediaId, long job, JSONObject data) throws Exception {
+    static void recover(Context context, FileOperations files, long mediaId, long job, JSONObject data) throws Exception {
         Models.MediaItem item = AppDatabase.get(context).getMedia(mediaId);
         if (item == null || !Objects.equals(item.uri, data.getString("uri"))
                 || !Objects.equals(item.path, data.getString("path")))
             throw new IOException("图片位置已变化，请核对编辑暂存文件");
+        PendingCommit pending = new PendingCommit(item, job, data, item.uri);
+        boolean published = resolvePublication(context, files, pending);
+        if (published) {
+            commitBatch(files, List.of(pending));
+            notifyChanged(context, List.of(item.uri));
+        }
+        removeStageUnlessJournaled(context, new File(data.getString("editStage")));
+        if (data.has("editBackup")) removeStageUnlessJournaled(context, new File(data.getString("editBackup")));
+    }
+
+    private static boolean resolvePublication(Context context, FileOperations files, PendingCommit pending) throws Exception {
+        JSONObject data = pending.data;
         StorageAccess.Ref target = files.storage.fromToken(data.getString("editTarget"));
         String current = files.digest(target);
-        File staged = new File(data.getString("editStage"));
-        File backup = data.has("editBackup") ? new File(data.getString("editBackup")) : null;
-        if (current.equals(data.getString("hash")) && !current.equals(data.getString("previousHash"))) {
-            complete(context, files, item, job, data);
-            removeStageUnlessJournaled(context, staged);
-            if (backup != null) removeStageUnlessJournaled(context, backup);
-            return true;
-        }
-        if (!current.equals(data.getString("previousHash"))) {
+        String after = data.getString("hash"), before = data.getString("previousHash");
+        if (current.equals(after) && !current.equals(before)) return true;
+        if (!current.equals(before)) {
+            File staged = new File(data.getString("editStage"));
+            File backup = data.has("editBackup") ? new File(data.getString("editBackup")) : null;
             if (target.file != null || backup == null
-                    || !data.getString("previousHash").equals(files.digest(new StorageAccess.Ref(null, backup)))
-                    || !data.getString("hash").equals(files.digest(new StorageAccess.Ref(null, staged)))
+                    || !before.equals(files.digest(new StorageAccess.Ref(null, backup)))
+                    || !after.equals(files.digest(new StorageAccess.Ref(null, staged)))
                     || !isPrefix(files, target, staged))
                 throw new IOException("图片包含任务之外的修改，已保留暂存文件和原始副本");
             writeDocument(context, target.uri, backup);
-            if (!data.getString("previousHash").equals(files.digest(target)))
-                throw new IOException("无法核对恢复后的图片");
+            if (!before.equals(files.digest(target))) throw new IOException("无法核对恢复后的图片");
         }
-        files.state(job, "ROLLED_BACK");
-        removeStageUnlessJournaled(context, staged);
-        if (backup != null) removeStageUnlessJournaled(context, backup);
+        files.state(pending.job, "ROLLED_BACK");
         return false;
     }
 
@@ -205,48 +273,75 @@ final class ImageEditStorage {
         }
     }
 
-    private static void complete(Context context, FileOperations files, Models.MediaItem item,
-                                 long job, JSONObject data) throws Exception {
-        AppDatabase db = AppDatabase.get(context);
-        SQLiteDatabase sql = db.getWritableDatabase();
+    static void rollBackUnattempted(FileOperations files, List<PendingCommit> pending) {
+        if (!pending.isEmpty()) updateJobs(files.db.getWritableDatabase(), pending, "ROLLED_BACK");
+    }
+
+    private static int updateJobs(SQLiteDatabase sql, List<PendingCommit> pending, String state) {
+        String[] ids = pending.stream().map(entry -> Long.toString(entry.job)).toArray(String[]::new);
+        ContentValues values = new ContentValues();
+        values.put("status", state);
+        int updated = sql.update("file_journal", values,
+                "status='STAGING' AND id IN (" + BulkMetadataEdit.marks(ids.length) + ")", ids);
+        FileOperations.journalGeneration++;
+        return updated;
+    }
+
+    static void commitBatch(FileOperations files, List<PendingCommit> batch) throws Exception {
+        if (batch.isEmpty()) return;
+        SQLiteDatabase sql = files.db.getWritableDatabase();
+        HiddenRepository hidden = new HiddenRepository(files.db);
+        String[] mediaIds = new String[batch.size()];
         sql.beginTransactionNonExclusive();
-        try {
-            ContentValues values = new ContentValues();
-            values.put("size", data.getLong("bytes"));
-            values.put("width", data.getInt("width"));
-            values.put("height", data.getInt("height"));
-            values.put("date_modified", data.getLong("modified"));
-            values.put("hash", data.getString("hash"));
-            if (sql.update("media", values, "id=? AND deleted=0 AND uri=?",
-                    new String[]{Long.toString(item.id), item.uri}) != 1)
-                throw new IOException("图库记录已变化");
-            if (item.hidden) new HiddenRepository(db).refreshEditedIdentity(sql, item);
-            clearDerived(sql, item.id);
-            files.state(job, "COMPLETE");
+        try (SQLiteStatement update = sql.compileStatement(
+                "UPDATE media SET size=?,width=?,height=?,date_modified=?,hash=? WHERE id=? AND deleted=0 AND uri=?")) {
+            for (int i = 0; i < batch.size(); i++) {
+                PendingCommit entry = batch.get(i);
+                JSONObject data = entry.data;
+                update.bindLong(1, data.getLong("bytes"));
+                update.bindLong(2, data.getInt("width"));
+                update.bindLong(3, data.getInt("height"));
+                update.bindLong(4, data.getLong("modified"));
+                update.bindString(5, data.getString("hash"));
+                update.bindLong(6, entry.item.id);
+                update.bindString(7, entry.uri);
+                if (update.executeUpdateDelete() != 1) throw new IOException("图库记录已变化");
+                if (entry.item.hidden) hidden.refreshEditedIdentity(sql, entry.item);
+                mediaIds[i] = Long.toString(entry.item.id);
+            }
+            clearDerived(sql, mediaIds);
+            if (updateJobs(sql, batch, "COMPLETE") != batch.size()) throw new IOException("编辑任务记录已变化");
             sql.setTransactionSuccessful();
         } finally {
             sql.endTransaction();
         }
+    }
+
+    static void notifyChanged(Context context, Collection<String> uris) {
+        if (uris.isEmpty()) return;
         if (BuildConfig.IMAGE_SEARCH) ImageSearchIndex.notifyVectorCacheDirty();
         try {
-            ThumbnailLoader.get(context).invalidateUri(item.uri);
+            ThumbnailLoader.invalidate(context, uris);
         } catch (Exception failure) {
             android.util.Log.w("AnimeShelf", "Thumbnail cache invalidation failed", failure);
         }
         changed(context);
     }
 
-    private static void clearDerived(SQLiteDatabase sql, long id) {
-        String[] args = {Long.toString(id)};
-        sql.delete("duplicate_checks", "media_id=?", args);
+    private static void clearDerived(SQLiteDatabase sql, String[] ids) {
+        String marks = BulkMetadataEdit.marks(ids.length);
+        String byMedia = "media_id IN (" + marks + ")";
+        sql.delete("duplicate_checks", byMedia, ids);
         if (BuildConfig.AUTO_TAG) {
-            for (AssistEngine engine : AssistEngine.values())
-                sql.delete(engine.table, "media_id=?", args);
-            sql.delete("autotag_embedding", "media_id=?", args);
+            for (AssistEngine engine : AssistEngine.values()) sql.delete(engine.table, byMedia, ids);
+            sql.delete("autotag_embedding", byMedia, ids);
         }
         if (BuildConfig.IMAGE_SEARCH) {
-            sql.delete("image_search_features", "media_id=?", args);
-            sql.delete("similar_image_members", "media_id=? OR leader=?", new String[]{args[0], args[0]});
+            sql.delete("image_search_features", byMedia, ids);
+            String[] members = new String[ids.length * 2];
+            System.arraycopy(ids, 0, members, 0, ids.length);
+            System.arraycopy(ids, 0, members, ids.length, ids.length);
+            sql.delete("similar_image_members", byMedia + " OR leader IN (" + marks + ")", members);
         }
     }
 

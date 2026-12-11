@@ -19,6 +19,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -230,6 +231,185 @@ public class ImageTransformEngineTest {
         assertEquals(55,db.getMedia(original.id).width);
         assertEquals(journal.getString("hash"),db.getMedia(original.id).hash);
         assertEquals(0,FileOperations.recoverableCount(context));
+    }
+
+    @Test public void mixedBatchRotatesEligibleImagesAndInvalidatesTheirThumbnailsOnce() throws Exception {
+        List<Models.MediaItem> photos = new ArrayList<>();
+        ImageTransformEngine.Format[] formats = ImageTransformEngine.Format.values();
+        ThumbnailLoader thumbnails = ThumbnailLoader.get(context);
+        List<File> cachedFiles = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            ImageTransformEngine.Format format = formats[i % formats.length];
+            Models.MediaItem item = image("batch-" + i + "." + format.extension, 96, 60, format, 1);
+            photos.add(item);
+            String key = ThumbnailLoader.key(item.uri, 128, ThumbnailLoader.mediaVersion(item), false);
+            Bitmap thumbnail = Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888);
+            thumbnails.memory.put(key, thumbnail);
+            File cached = thumbnails.cacheFile(ThumbnailLoader.cacheName(item.uri, key));
+            thumbnails.writeDisk(thumbnails.new Request(key, item.uri, 128), thumbnail, cached);
+            assertTrue(cached.isFile());
+            cachedFiles.add(cached);
+        }
+        Models.MediaItem offline = image("offline.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        Models.MediaItem video = image("video.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        Models.MediaItem deleted = image("deleted.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?", new Object[]{offline.id});
+        db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?", new Object[]{video.id});
+        db.softDelete(deleted.id);
+        List<Long> ids = new ArrayList<>();
+        for (Models.MediaItem photo : photos) ids.add(photo.id);
+        ids.addAll(List.of(offline.id, video.id, deleted.id, photos.get(0).id));
+        List<String> progress = new ArrayList<>();
+        long broadcasts = fileChanges();
+
+        String summary = ImageTransformEngine.rotateBatch(context, ids, ImageOrientation.RIGHT,
+                new TaskUi.Progress(progress::add));
+
+        assertEquals("已旋转 20 张，跳过 3 项", summary);
+        assertEquals("正在处理 23 / 23", progress.get(progress.size() - 1));
+        assertEquals(broadcasts + 1, fileChanges());
+        for (Models.MediaItem photo : photos) {
+            assertRotated(photo, 60, 96);
+            if (photo.mime.equals("image/jpeg")) {
+                assertEquals(ExifInterface.ORIENTATION_ROTATE_90,
+                        new ExifInterface(photo.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0));
+            } else {
+                Bitmap pixels = BitmapFactory.decodeFile(photo.path);
+                try {
+                    assertEquals(60, pixels.getWidth());
+                    assertEquals(96, pixels.getHeight());
+                    assertTrue(Color.red(pixels.getPixel(15, 10)) > 225);
+                    assertTrue(Color.blue(pixels.getPixel(15, 80)) > 225);
+                } finally {
+                    pixels.recycle();
+                }
+            }
+            assertNull(thumbnails.peek(photo, 128));
+        }
+        for (File cached : cachedFiles) assertFalse(cached.getPath(), cached.exists());
+        for (Models.MediaItem skipped : List.of(offline, video, deleted)) {
+            assertEquals(ExifInterface.ORIENTATION_NORMAL,
+                    new ExifInterface(skipped.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0));
+        }
+        assertEquals(0, FileOperations.recoverableCount(context));
+        assertNoStages();
+    }
+
+    @Test public void commitsFullGroupsBeforePublishingTheRest() throws Exception {
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < 65; i++)
+            ids.add(image("group-" + i + ".jpg", 24, 16, ImageTransformEngine.Format.JPEG, 1).id);
+        FileOperations files = new FileOperations(context);
+        int[] published = {0};
+        files.checkpoint = (point, job) -> {
+            if (point.equals("EDIT_PUBLISHED") && ++published[0] == 65) {
+                assertEquals(64, completedEdits());
+                assertEquals(1, FileOperations.recoverableCount(context));
+            }
+        };
+
+        assertEquals("已旋转 65 张，跳过 0 项", ImageTransformEngine.rotateBatch(context, ids,
+                ImageOrientation.RIGHT, new TaskUi.Progress(null), files));
+
+        assertEquals(65, completedEdits());
+        assertEquals(0, FileOperations.recoverableCount(context));
+        assertNoStages();
+    }
+
+    @Test public void cancellingAfterFivePublicationsFlushesOnlyThoseFiveAndRemovesUnusedStages() throws Exception {
+        List<Models.MediaItem> photos = new ArrayList<>();
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            Models.MediaItem item = image("cancel-" + i + ".jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+            photos.add(item);
+            ids.add(item.id);
+        }
+        FileOperations files = new FileOperations(context);
+        TaskUi.Progress progress = new TaskUi.Progress(null);
+        long broadcasts = fileChanges();
+        int[] published = {0};
+        files.checkpoint = (point, job) -> {
+            if (!point.equals("EDIT_PUBLISHED")) return;
+            assertTrue(ImageEditStorage.heldForBatch(job));
+            if (++published[0] == 5) progress.cancelled = true;
+        };
+
+        String summary = ImageTransformEngine.rotateBatch(context, ids, ImageOrientation.RIGHT, progress, files);
+
+        assertEquals("已旋转 5 张，跳过 0 项，已停止", summary);
+        assertEquals(5, published[0]);
+        assertEquals(broadcasts + 1, fileChanges());
+        for (int i = 0; i < photos.size(); i++) {
+            Models.MediaItem original = photos.get(i);
+            if (i < 5) assertRotated(original, 60, 96);
+            else {
+                Models.MediaItem current = db.getMedia(original.id);
+                assertEquals(original.width, current.width);
+                assertEquals(original.height, current.height);
+                assertEquals(original.hash, current.hash);
+            }
+            assertEquals(i < 5 ? ExifInterface.ORIENTATION_ROTATE_90 : ExifInterface.ORIENTATION_NORMAL,
+                    new ExifInterface(original.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0));
+        }
+        assertEquals(5, completedEdits());
+        assertEquals(0, FileOperations.recoverableCount(context));
+        assertNoStages();
+    }
+
+    @Test
+    @Config(shadows = {DecodingRegion.class, com.animeshelf.app.hidden.HiddenMediaTest.LocalRename.class,
+            com.animeshelf.app.hidden.HiddenMediaTest.FileStat.class},
+            instrumentedPackages = {"com.animeshelf.app"})
+    public void batchRotationPreservesTheHiddenPathAndRefreshesItsIdentity() throws Exception {
+        Models.MediaItem secret = image("batch-secret.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        Models.MediaItem visible = image("batch-visible.png", 96, 60, ImageTransformEngine.Format.PNG, 1);
+        HiddenRepository repository = new HiddenRepository(db);
+        HiddenRepository.Result hiddenResult = repository.hideMedia(List.of(secret.id), null, () -> false);
+        assertEquals(hiddenResult.reason(), 1, hiddenResult.succeeded());
+        Models.MediaItem hidden = db.getMedia(secret.id);
+        assertTrue(hidden.path.endsWith(".asimg"));
+
+        assertEquals("已旋转 2 张，跳过 0 项", ImageTransformEngine.rotateBatch(context,
+                List.of(hidden.id, visible.id), ImageOrientation.RIGHT, new TaskUi.Progress(null)));
+
+        assertRotated(hidden, 60, 96);
+        assertRotated(visible, 60, 96);
+        Models.MediaItem updated = db.getMedia(hidden.id);
+        assertTrue(updated.hidden);
+        assertEquals(hidden.path, repository.verifiedHiddenFile(updated).getPath());
+        assertFalse(new File(secret.path).exists());
+        assertEquals(0, FileOperations.recoverableCount(context));
+        assertEquals(1, repository.unhideMedia(List.of(hidden.id), null, () -> false).succeeded());
+        assertEquals(ExifInterface.ORIENTATION_ROTATE_90,
+                new ExifInterface(secret.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0));
+    }
+
+    private long completedEdits() {
+        return DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM file_journal WHERE operation='EDIT_IMAGE' AND status='COMPLETE'", null);
+    }
+
+    private void assertRotated(Models.MediaItem original, int width, int height) throws Exception {
+        Models.MediaItem current = db.getMedia(original.id);
+        File file = new File(current.path);
+        assertEquals(original.path, current.path);
+        assertEquals(original.dateModified, current.dateModified);
+        assertEquals(MODIFIED, file.lastModified());
+        assertEquals(width, current.width);
+        assertEquals(height, current.height);
+        assertEquals(file.length(), current.size);
+        assertEquals(new FileOperations(context).digest(new StorageAccess.Ref(null, file)), current.hash);
+    }
+
+    private long fileChanges() {
+        return org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents().stream()
+                .filter(intent -> (context.getPackageName() + ".FILES_CHANGED").equals(intent.getAction())).count();
+    }
+
+    private void assertNoStages() throws IOException {
+        try (var paths = Files.walk(directory.getParentFile().toPath())) {
+            assertFalse(paths.anyMatch(path -> path.getFileName().toString().startsWith(".animeshelf-edit-")));
+        }
     }
 
     // Robolectric 4.14's region decoder creates a correctly sized but empty bitmap.
