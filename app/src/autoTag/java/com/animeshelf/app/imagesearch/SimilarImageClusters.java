@@ -60,7 +60,7 @@ public final class SimilarImageClusters {
         LibraryQuery query=new LibraryQuery();
         query.mode="similarClusters";
         query.grouping=MediaSections.SIMILAR_GROUPS;
-        query.sort=MediaSections.SIMILAR_GROUPS;
+        query.sort="modified";
         query.categoryCover=false;
         return query;
     }

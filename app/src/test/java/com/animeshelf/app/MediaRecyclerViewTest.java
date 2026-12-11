@@ -29,7 +29,7 @@ import static org.junit.Assert.*;
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class MediaRecyclerViewTest {
 
-    @Test public void largeExpandedGroupStaysWithRepresentativeAndFooterUsesOneCell() {
+    @Test public void largeExpandedGroupStaysWithRepresentativeWithoutExtraCells() {
         Context context=RuntimeEnvironment.getApplication();
         MediaRecyclerView grid=new MediaRecyclerView(context);
         MediaAdapter data=new MediaAdapter(context);
@@ -42,22 +42,19 @@ public class MediaRecyclerViewTest {
         data.setItems(images);
         var adapter=grid.recyclerAdapter();
         var entries=adapter.getCurrentList();
-        int shown=0,footer=-1;
+        int shown=0;
+        int mediaCount=0;
         for(int i=0;i<entries.size();i++){
             var entry=entries.get(i);
+            assertTrue(entry.header||entry.isMedia());
+            if(entry.isMedia())mediaCount++;
             if(entry.isMedia()&&entry.expandedStackId==5){
                 assertEquals(shown,entry.mediaIndex);
                 assertEquals(shown==0,entry.expandedStackCover);
                 shown++;
             }
-            if(entry.isStackFooter()){
-                footer=i;
-                assertEquals(19,entry.count);
-                assertEquals(19,shown);
-                assertEquals(1,adapter.createSpanLookup(3).getSpanSize(i));
-            }
         }
-        assertTrue(footer>=19);
+        assertEquals(20,mediaCount);
         assertEquals(19,shown);
         assertEquals(next.id,entries.get(entries.size()-1).media.id);
     }
@@ -100,23 +97,24 @@ public class MediaRecyclerViewTest {
     }
 
     @Test
-    public void buildEntriesNumbersSimilarGroups() {
+    public void buildEntriesShowsSimilarGroupRepresentatives() {
         List<Models.MediaItem> items = sampleItems(4);
         items.get(0).similarLeader = 10L;
         items.get(1).similarLeader = 10L;
         items.get(2).similarLeader = 20L;
         items.get(3).similarLeader = 20L;
+        for(var item:items)item.similarName=item.similarLeader==10L?"新图 A.png":"新图 B.png";
         Map<String, Integer> counts = new LinkedHashMap<>();
         counts.put("10", 2);
         counts.put("20", 2);
 
         List<MediaRecyclerAdapter.Entry> entries = MediaRecyclerAdapter.buildEntries(
-                items, 3, "day", MediaSections.SIMILAR_GROUPS, 1, counts, TimeZone.getTimeZone("UTC"));
+                items, 3, MediaSections.SIMILAR_GROUPS, "name", 1, counts, TimeZone.getTimeZone("UTC"));
         List<MediaRecyclerAdapter.Entry> headers = new ArrayList<>();
         for (MediaRecyclerAdapter.Entry e : entries) if (e.header) headers.add(e);
         assertEquals(2, headers.size());
-        assertEquals("1", headers.get(0).label);
-        assertEquals("2", headers.get(1).label);
+        assertEquals("新图 A.png", headers.get(0).label);
+        assertEquals("新图 B.png", headers.get(1).label);
     }
 
     @Test

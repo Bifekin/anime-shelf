@@ -11,12 +11,16 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageButton;
+import android.graphics.Color;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.BaseGalleryActivity;
 import com.animeshelf.app.BuildConfig;
+import com.animeshelf.app.DisplayOptions;
+import com.animeshelf.app.ToolbarIcons;
 import com.animeshelf.app.FileTaskBanner;
 import com.animeshelf.app.Haptics;
 import com.animeshelf.app.LibraryQuery;
@@ -66,7 +70,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private LinearLayout empty, selectionBar, selectionTop;
     private TextView status, emptyTitle, emptyHint;
     private String filename = "";
-    private boolean filterExpanded;
+    private boolean filterExpanded,similarReviewMode,prevOnlyPending;
+    private static final String ONLY_PENDING="onlyPendingSimilar";
+    private SimilarReviewUi review;
+    private TextView exitReview;
+    private LinearLayout reviewActions;
+    private Button stackSelected,ignoreSelected;
     private String resultError;
     private volatile int request;
     private boolean active, resultsLoaded, indexReloadScheduled;
@@ -97,6 +106,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             return;
         }
         clusters = new SimilarImageClusters(this);
+        review = new SimilarReviewUi(this);
+        if(savedState!=null){
+            similarReviewMode=savedState.getBoolean("similarReviewMode");
+            prevOnlyPending=savedState.getBoolean("prevOnlyPending",pendingPreference());
+        }
         setContentView(R.layout.activity_gallery);
         LinearLayout root = (LinearLayout) ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
         Ui.blueChrome(this, root);
@@ -125,7 +139,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         selectBtn = findViewById(R.id.btnSelect);
         Ui.setVectorIcon(selectBtn, R.drawable.ic_nav_more);
         selectBtn.setOnClickListener(v -> showMenu());
-        findViewById(R.id.btnSort).setVisibility(View.GONE);
+        ImageButton sort = findViewById(R.id.btnSort);
+        sort.setImageDrawable(new ToolbarIcons.Icon("sort",Color.WHITE));
+        sort.setOnClickListener(v->DisplayOptions.show(this,sort,currentQuery(),()->{
+            grid.refreshPresentation();
+            reload(true);
+        }));
+        exitReview=reviewButton("退出整理",()->setReviewMode(false));
+        exitReview.setMinHeight(dp(36));
+        ((LinearLayout)selectBtn.getParent()).addView(exitReview,
+                ((LinearLayout)selectBtn.getParent()).indexOfChild(selectBtn),new LinearLayout.LayoutParams(-2,dp(36)));
+
 
         adapter = new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
@@ -144,7 +168,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         grid.setOnGroupLongClickListener((groupKey, headerView) -> {
             if (pager == null || !pager.ready()) return;
             Haptics.perform(headerView, HapticFeedbackConstants.LONG_PRESS);
-            pager.selectGroup(groupKey, this::updateSelection);
+            if(similarReviewMode)selectGroup(groupKey);
+            else review.headerMenu(groupKey,headerView);
         });
         drag = new SelectionDrag(grid, adapter, this::updateSelection);
         ((PullScanLayout) grid.getParent()).bind(this, grid, adapter::isSelectionMode);
@@ -164,6 +189,14 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         selectionBar.addView(
                 SelectionUi.bar(this, adapter::getSelectedList, this::currentQuery, () -> reload(true)),
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        reviewActions=new LinearLayout(this);
+        reviewActions.setGravity(android.view.Gravity.CENTER);
+        Ui.bg(reviewActions,getColor(R.color.toolbar),26);
+        stackSelected=reviewButton("堆叠",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),true));
+        ignoreSelected=reviewButton("忽略",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),false));
+        reviewActions.addView(stackSelected);
+        reviewActions.addView(ignoreSelected);
+        selectionBar.addView(reviewActions);
         selectionTop = SelectionUi.top(this, adapter::getSelectedList, this::currentQuery);
         ((ViewGroup) TitleCountLayout.toolbarOf(title)).addView(selectionTop);
 
@@ -197,10 +230,45 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         return Ui.dp(this, value);
     }
 
-    private LibraryQuery currentQuery() {
+    LibraryQuery currentQuery() {
         LibraryQuery q = SimilarImageClusters.gridQuery();
+        DisplayOptions.applyMedia(this,q);
+        q.grouping="similarGroups";
+        q.onlyPendingSimilar=similarReviewMode||pendingPreference();
         q.filename = filename;
         return q;
+    }
+
+    private boolean pendingPreference(){
+        return getSharedPreferences("display",0).getBoolean(ONLY_PENDING,false);
+    }
+
+    private void setReviewMode(boolean enabled){
+        if(similarReviewMode==enabled)return;
+        if(enabled)prevOnlyPending=pendingPreference();
+        else getSharedPreferences("display",0).edit().putBoolean(ONLY_PENDING,prevOnlyPending).apply();
+        similarReviewMode=enabled;
+        refreshReview(true);
+    }
+
+    void selectGroup(String key){
+        if(pager!=null&&pager.ready())pager.selectGroup(key,this::updateSelection);
+    }
+
+    void refreshReview(boolean clearSelection){
+        if(clearSelection&&adapter.isSelectionMode())adapter.setSelectionMode(false);
+        updateSelection();
+        reload(true);
+    }
+
+    private Button reviewButton(String label,Runnable action){
+        Button button=Ui.button(this,label);
+        button.setMinWidth(dp(48));
+        button.setTextSize(13);
+        button.setTextColor(Color.WHITE);
+        Ui.bg(button,0x33ffffff,18);
+        button.setOnClickListener(v->action.run());
+        return button;
     }
 
     @Override
@@ -292,7 +360,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String detail;
         if (indexing != null && indexing.scope().equals(scope.json())) detail = indexing.summary(this);
         else detail = saved == null ? "正在读取索引…" : "已索引 " + saved.coverage().ready() + " / " + saved.coverage().total() + " 张";
-        if (resultsLoaded && resultError == null) detail += " · " + grid.sectionCount() + " 组相似图像";
+        if (resultsLoaded && resultError == null) detail += similarReviewMode?" · 整理模式 · 剩 "+grid.sectionCount()+" 组"
+                :" · "+grid.sectionCount()+" 组相似图像";
         if (running) {
             if (stopping) detail += "\n正在停止查找…";
             else if (current == null) detail += "\n正在准备查找…";
@@ -312,7 +381,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         else if (saved.coverage().ready() == 0) emptyMsg = "从右上角菜单补建索引后即可查找";
         else if (saved.compared() == 0) emptyMsg = "从右上角菜单开始查找";
         else if (!filename.isEmpty()) emptyMsg = "没有符合搜索条件的相似图像";
-        else emptyMsg = "没有找到符合条件的相似图像";
+        else emptyMsg = similarReviewMode?"没有待整理的相似组":"没有找到符合条件的相似图像";
         emptyTitle.setText(emptyMsg);
         emptyHint.setText("");
         emptyHint.setVisibility(View.GONE);
@@ -339,11 +408,23 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 titleCount.setVisibility(View.VISIBLE);
             }
         }
-        selectionTop.setVisibility(mode ? View.VISIBLE : View.GONE);
+        selectionTop.setVisibility(mode&&!similarReviewMode?View.VISIBLE:View.GONE);
         boolean hasSelected = !adapter.getSelected().isEmpty();
         SelectionUi.enabled(selectionTop, hasSelected);
-        SelectionUi.enabled((LinearLayout) selectionBar.getChildAt(0), hasSelected);
-        findViewById(R.id.btnSort).setVisibility(View.GONE);
+        LinearLayout ordinary=(LinearLayout)selectionBar.getChildAt(0);
+        ordinary.setVisibility(similarReviewMode?View.GONE:View.VISIBLE);
+        SelectionUi.enabled(ordinary,hasSelected);
+        reviewActions.setVisibility(similarReviewMode?View.VISIBLE:View.GONE);
+        var counts=similarReviewMode&&pager!=null?pager.selectedSimilarGroups():java.util.Map.<Long,Integer>of();
+        int stackable=0;
+        for(int count:counts.values())if(count>=2)stackable++;
+        stackSelected.setText(counts.size()>1?"按组堆叠 ("+stackable+" 组)":"堆叠");
+        stackSelected.setEnabled(stackable>0);
+        ignoreSelected.setText(counts.size()>1?"忽略所选组 ("+counts.size()+" 组)":"忽略");
+        ignoreSelected.setEnabled(!counts.isEmpty());
+        grid.recyclerAdapter().setGroupReview(similarReviewMode?review:null,mode,counts);
+        exitReview.setVisibility(similarReviewMode?View.VISIBLE:View.GONE);
+        findViewById(R.id.btnSort).setVisibility(mode?View.GONE:View.VISIBLE);
         selectBtn.setVisibility(mode ? View.GONE : View.VISIBLE);
         Button back = findViewById(R.id.btnBack);
         Ui.setVectorIcon(back, mode ? R.drawable.ic_nav_close : R.drawable.ic_nav_back);
@@ -355,6 +436,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         if (adapter != null && adapter.isSelectionMode()) {
             adapter.setSelectionMode(false);
             updateSelection();
+        } else if(similarReviewMode){
+            setReviewMode(false);
         } else if (browseUi != null && browseUi.expanded()) {
             browseUi.toggle();
         } else {
@@ -367,6 +450,14 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         return MediaBrowseUi.menu(this, selectBtn, currentQuery(), this::presentation, () -> {}, menu -> {
             var items = menu.getMenu();
             items.removeItem(2);
+            items.add(3,40,22,similarReviewMode?"退出整理":"快速整理堆叠")
+                    .setOnMenuItemClickListener(item->{setReviewMode(!similarReviewMode);return true;});
+            items.add(3,41,23,"仅显示待处理相似组").setCheckable(true)
+                    .setChecked(similarReviewMode||pendingPreference()).setEnabled(!similarReviewMode)
+                    .setOnMenuItemClickListener(item->{display.edit().putBoolean(ONLY_PENDING,!pendingPreference()).apply();reload(true);return true;});
+            int ignored=review.ignoredCount();
+            items.add(3,42,24,"重置已忽略的相似组（"+ignored+"）").setEnabled(ignored>0)
+                    .setOnMenuItemClickListener(item->{review.resetIgnored(ignored);return true;});
             items.add(1, 12, 3, "切换文件短路径可见").setOnMenuItemClickListener(item -> {
                 display.edit().putBoolean(PATHS, !display.getBoolean(PATHS, false)).apply();
                 presentation();
@@ -474,6 +565,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("similarReviewMode",similarReviewMode);
+        out.putBoolean("prevOnlyPending",prevOnlyPending);
         out.putString("filename", filename);
         out.putBoolean("filterExpanded", browseUi != null && browseUi.expanded());
         super.onSaveInstanceState(out);

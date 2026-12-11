@@ -66,6 +66,8 @@ public class LibraryBackupV4Test {
                             AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
         }
 
+        f.db.getWritableDatabase().execSQL("INSERT INTO similar_ignored_groups VALUES(?,?)",
+                new Object[]{live.id+","+trashed.id,123L});
         File archive=new File(f.dir,"v4-full.zip");
         LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(true,true,true),null);
 
@@ -92,7 +94,10 @@ public class LibraryBackupV4Test {
         try {
             assertEquals(4,stage.getInt("archiveVersion"));
             BackupMedia.resolve(f.c,stage,null);
+            f.db.getWritableDatabase().delete("similar_ignored_groups",null,null);
             LibraryBackup.restore(f.c,stage);
+            assertEquals(live.id+","+trashed.id,f.db.getReadableDatabase()
+                    .compileStatement("SELECT signature FROM similar_ignored_groups").simpleQueryForString());
             Models.MediaItem restoredLive=f.db.getMedia(live.id);
             assertNotNull(restoredLive);
             assertNull(f.db.getMedia(trashed.id));
@@ -112,6 +117,31 @@ public class LibraryBackupV4Test {
         } finally {
             LibraryBackup.discardStage(f.c,stage);
         }
+    }
+
+    @Test public void backupFromBeforeSimilarIgnoreTableStillRestores() throws Exception {
+        File archive=new File(f.dir,"current.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(false,false,false),null);
+        File oldDb=new File(f.dir,"without-ignored-groups.db");
+        JSONObject manifest;
+        try(ZipFile source=new ZipFile(archive)){
+            Files.write(oldDb.toPath(),source.getInputStream(source.getEntry("library.db")).readAllBytes());
+            manifest=new JSONObject(new String(source.getInputStream(source.getEntry("manifest.json")).readAllBytes(),
+                    StandardCharsets.UTF_8));
+        }
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(oldDb.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            db.execSQL("DROP TABLE similar_ignored_groups");
+        }
+        manifest.getJSONObject("counts").remove("similar_ignored_groups");
+        File legacy=new File(f.dir,"old-v4.zip");
+        writeV4Zip(legacy,manifest.toString().getBytes(StandardCharsets.UTF_8),Files.readAllBytes(oldDb.toPath()),true,null);
+        JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(legacy));
+        try{
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            assertNotNull(f.db.getMedia(fixture.item.id));
+            assertEquals(0,new SimilarReview(f.c).ignoredCount());
+        }finally{LibraryBackup.discardStage(f.c,stage);}
     }
 
     @Test public void backupV4_rejectsCorruptOrTamperedDatabase() throws Exception {

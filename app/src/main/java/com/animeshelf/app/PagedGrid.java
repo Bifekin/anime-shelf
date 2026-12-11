@@ -161,6 +161,7 @@ public final class PagedGrid implements AutoCloseable {
                 0,new long[0],null,null,null,null,
                 0L,null,0L);
         Map<Long, StackSelection.Card> stacks = Map.of();
+        Map<Long,Long> similarLeaders=Map.of();
         final long[] ids;
         final int size;
         private final LongIntMap positions;
@@ -314,7 +315,6 @@ public final class PagedGrid implements AutoCloseable {
         grid.setPagedHost(this);
         grid.recyclerAdapter().setOnStackClick(this::toggleStackExpand);
         grid.recyclerAdapter().setOnStackOpen(stack -> StackUi.openStackGrid(activity,stack,query));
-        grid.recyclerAdapter().setOnStackCollapse(this::collapseStack);
         grid.setSectionFallbackProvider(()->label(firstVisibleIndex()));
         adapter.selectionOrder=this::orderedSelection;
         grid.setVerticalScrollBarEnabled(false);
@@ -496,9 +496,9 @@ public final class PagedGrid implements AutoCloseable {
         int token=generation;
         LibraryQuery source=LibraryQuery.parse(query.json());
         TaskUi.interactionWorker.execute(()->{
-            List<StackRepository.VersionGroup> groups;
+            List<Models.MediaItem> members;
             try{
-                groups=new StackRepository(db).groups(List.of(stack),source);
+                members=new StackRepository(db).expandedGroups(List.of(stack),source).getOrDefault(stack,List.of());
             }catch(Exception failure){
                 activity.runOnUiThread(()->{
                     if(token==generation&&!closed){
@@ -509,9 +509,9 @@ public final class PagedGrid implements AutoCloseable {
                 return;
             }
             activity.runOnUiThread(()->{
-                if(closed||token!=generation||!loadingStacks.remove(stack)||groups.isEmpty())return;
+                if(closed||token!=generation||!loadingStacks.remove(stack)||members.size()<2)return;
                 long[] anchor=grid.scrollAnchor();
-                expandedMembers.put(stack,groups.get(0).images());
+                expandedMembers.put(stack,members);
                 expandedCovers.put(stack,cover.id);
                 expandedStacks.add(stack);
                 renderInline(anchor);
@@ -579,8 +579,13 @@ public final class PagedGrid implements AutoCloseable {
     private void reload(LibraryQuery source,Position position){
         int token=++generation;
         boolean hadInline=!expandedStacks.isEmpty();
-        clearInline();
-        if(hadInline)installWindow(baseWindow);
+        LibraryQuery spec=LibraryQuery.parse(source.json());
+        spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&!sessionExpandAll;
+        Set<Long> restore=spec.foldStacks&&spec.json().equals(query.json())?Set.copyOf(expandedStacks):Set.of();
+        if(restore.isEmpty()){
+            clearInline();
+            if(hadInline)installWindow(baseWindow);
+        }else loadingStacks.clear();
         worker.getQueue().clear();
         pendingSeek=-1;
         pendingSmoothSeek=false;
@@ -588,8 +593,6 @@ public final class PagedGrid implements AutoCloseable {
         lastScrollFirst=-1;lastPrefetchStart=-1;lastPrefetchEnd=-1;
         fastScroll.reset();
         busy=true;initialized=false;
-        LibraryQuery spec=LibraryQuery.parse(source.json());
-        spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&!sessionExpandAll;
         pendingQuery=spec;
         pendingPosition=position;
         int previousStart=windowStart;
@@ -610,6 +613,13 @@ public final class PagedGrid implements AutoCloseable {
                     List<Models.MediaItem> page=readPage(spec,loaded,start,end,null);
                     if(token!=generation)return;
                     if(page.size()!=end-start)continue;
+                    Map<Long,Long> covers=new HashMap<>();
+                    for(var entry:loaded.stacks.entrySet()){
+                        long stack=entry.getValue().stack();
+                        if(restore.contains(stack))covers.put(stack,entry.getKey());
+                    }
+                    Map<Long,List<Models.MediaItem>> members=covers.isEmpty()?Map.of()
+                            :new StackRepository(db).expandedGroups(covers.keySet(),spec);
                     Map<String,Integer> sections=MediaSections.counts(db,spec);
                     if(token!=generation)return;
                     String saved=(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
@@ -624,14 +634,30 @@ public final class PagedGrid implements AutoCloseable {
                         dateLabel=dateFormat(spec);
                         grid.setFirstWindow(start==0);
                         grid.configure(spec);grid.setSectionCounts(sections);
-                        adapter.getSelected().removeIf(id->loaded.position(id)<0);
+                        expandedCovers.clear();
+                        expandedMembers.clear();
+                        expandedStacks.clear();
+                        for(var entry:members.entrySet()){
+                            long stack=entry.getKey();
+                            if(entry.getValue().size()<2)continue;
+                            expandedMembers.put(stack,entry.getValue());
+                            expandedCovers.put(stack,covers.get(stack));
+                            expandedStacks.add(stack);
+                        }
+                        expandedOrder=expandedStacks.isEmpty()?null:new InlineStackOrder(loaded,expandedMembers,expandedCovers);
+                        adapter.getSelected().removeIf(id->displayOrder().position(id)<0);
                         adapter.selected.use(loaded.stacks);
+                        adapter.selected.setExpandedStacks(expandedStacks);
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                         installWindow(page);
                         if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
-                        else if(position!=null&&position.ids().length>0&&!page.isEmpty())
-                            grid.restoreAnchor(new long[]{loaded.idAt(fallback),position.offset()});
+                        else if(position!=null&&position.ids().length>0&&!page.isEmpty()){
+                            long oldTop=position.ids()[0];
+                            long top=expandedOrder!=null&&expandedOrder.representative(oldTop)==loaded.idAt(fallback)
+                                    &&expandedOrder.position(oldTop)>=0?oldTop:loaded.idAt(fallback);
+                            grid.restoreAnchor(new long[]{top,position.offset()});
+                        }
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         busy=false;initialized=true;
                         changed.accept(total);
@@ -643,16 +669,25 @@ public final class PagedGrid implements AutoCloseable {
         });
     }
 
+    public Map<Long,Integer> selectedSimilarGroups(){
+        Map<Long,Integer> groups=new java.util.LinkedHashMap<>();
+        for(long id:adapter.getSelected()){
+            Long leader=index.similarLeaders.get(id);
+            if(leader!=null)groups.merge(leader,1,Integer::sum);
+        }
+        return groups;
+    }
+
     private ScrollIndex readIndex(LibraryQuery spec,int token){
         boolean numericSort;
         String selectCols;
         boolean keysetName="name".equals(spec.sort)&&spec.supportsKeyset();
         if(MediaSections.chronological(spec.sort)){
-            selectCols="m.id,"+MediaSections.expression(spec.sort);
+            selectCols="m.id,"+(spec.similarClusters()?"rep.date_modified":MediaSections.expression(spec.sort));
             numericSort=true;
         }else switch(spec.sort){
-            case "rating":selectCols="m.id,m.rating";numericSort=true;break;
-            case "size":selectCols="m.id,m.size";numericSort=true;break;
+            case "rating":selectCols=spec.similarClusters()?"m.id,rep.rating":"m.id,m.rating";numericSort=true;break;
+            case "size":selectCols=spec.similarClusters()?"m.id,rep.size":"m.id,m.size";numericSort=true;break;
             default:
                 selectCols=keysetName?"m.id,m.sort_name":"m.id";
                 numericSort=false;
@@ -662,6 +697,9 @@ public final class PagedGrid implements AutoCloseable {
         Map<Long, Integer> stackSizes=spec.folds(db)?spec.stackCounts(db,null):Map.of();
         Map<Long, StackSelection.Card> stackCards=new HashMap<>();
         if(!stackSizes.isEmpty())selectCols+=",m.stack_id AS card_stack";
+        boolean similar=spec.similarClusters();
+        Map<Long,Long> leaders=similar?new HashMap<>():Map.of();
+        if(similar)selectCols+=",g.leader";
         long[] ids;
         LongIntMap positions;
         long[] anchorIds;
@@ -690,6 +728,7 @@ public final class PagedGrid implements AutoCloseable {
                     ids=Arrays.copyOf(ids,grow);
                 }
                 long id=rows.getLong(0);
+                if(similar)leaders.put(id,rows.getLong(rows.getColumnCount()-1));
                 if(!stackSizes.isEmpty()){
                     long stack=rows.getLong(rows.getColumnCount()-1);
                     Integer count=stackSizes.get(stack);
@@ -751,6 +790,7 @@ public final class PagedGrid implements AutoCloseable {
         ScrollIndex result=new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
                 anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
         result.stacks=stackCards;
+        result.similarLeaders=leaders;
         return result;
     }
 
@@ -829,11 +869,22 @@ public final class PagedGrid implements AutoCloseable {
         if(start==end)return ordered;
         SmartRule.Sql scope=spec.browseWhere(db);
         int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
-        String select="SELECT "+spec.mediaColumns()+" FROM "+spec.from()+" WHERE ("+scope.where+") AND m.id IN(";
+        String filter=" WHERE ("+scope.where+") AND m.id IN(";
+        String normalFrom=spec.similarClusters()?null:spec.from();
         for(int offset=start;offset<end;offset+=batchSize){
             int stop=Math.min(end,offset+batchSize);
             List<String> args=new ArrayList<>(scope.args);
-            for(int i=offset;i<stop;i++)args.add(Long.toString(source.idAt(i)));
+            Set<Long> leaders=spec.similarClusters()?new HashSet<>():null;
+            for(int i=offset;i<stop;i++){
+                long id=source.idAt(i);
+                args.add(Long.toString(id));
+                if(leaders!=null){
+                    Long leader=source.similarLeaders.get(id);
+                    if(leader!=null)leaders.add(leader);
+                }
+            }
+            String from=leaders==null?normalFrom:spec.from(leaders);
+            String select="SELECT "+spec.mediaColumns()+" FROM "+from+filter;
             String marks=String.join(",",Collections.nCopies(stop-offset,"?"));
             Map<Long,Models.MediaItem> found=new HashMap<>();
             for(Models.MediaItem item:spec.browseRows(db,select+marks+")",args))

@@ -19,7 +19,9 @@ public final class Models {
         public int stackVisibleCount = 1;
         public long id;
         public String hash;
-        public long similarLeader;
+        public long similarLeader,similarDate,similarSize;
+        public int similarRating;
+        public String similarName,similarPath;
         public String uri = "";
         public String path = "";
         public String name = "";

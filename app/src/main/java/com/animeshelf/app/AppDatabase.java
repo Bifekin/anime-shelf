@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 28;
+    static final int DB_VERSION = 29;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -287,6 +287,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         TagGroups.migrateLegacy(db);
         com.animeshelf.app.hidden.HiddenStore.install(db);
         StackSchema.install(db);
+        StackSchema.installReview(db);
     }
 
     @Override
@@ -350,6 +351,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         if(oldVersion<27)com.animeshelf.app.hidden.HiddenStore.install(db);
         if(oldVersion<28)StackSchema.install(db);
+        if(oldVersion<29)StackSchema.installReview(db);
     }
 
     // ------------------------------------------------------------
@@ -1171,7 +1173,14 @@ public class AppDatabase extends SQLiteOpenHelper {
             if(mediaHash>=0)m.hash=c.getString(mediaHash);
         }
         int similarLeader=c.getColumnIndex("similar_leader");
-        if(similarLeader>=0)m.similarLeader=c.getLong(similarLeader);
+        if(similarLeader>=0){
+            m.similarLeader=c.getLong(similarLeader);
+            m.similarDate=c.getLong(c.getColumnIndexOrThrow("rep_date"));
+            m.similarSize=c.getLong(c.getColumnIndexOrThrow("rep_size"));
+            m.similarRating=c.getInt(c.getColumnIndexOrThrow("rep_rating"));
+            m.similarName=c.getString(c.getColumnIndexOrThrow("rep_name"));
+            m.similarPath=c.getString(c.getColumnIndexOrThrow("rep_path"));
+        }
         m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
         m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
         m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));

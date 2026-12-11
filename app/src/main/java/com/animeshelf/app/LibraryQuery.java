@@ -15,11 +15,11 @@ public final class LibraryQuery {
     public boolean descendants;
     boolean nestedFolderView;
     public boolean categoryCover=true;
-    public boolean foldStacks;
+    public boolean foldStacks, onlyPendingSimilar;
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -27,7 +27,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     public static LibraryQuery forMediaIds(AppDatabase db,Collection<Long> ids){
@@ -53,7 +53,7 @@ public final class LibraryQuery {
         args.addAll(scope.args);
         String representative = "SELECT m.id FROM media_stack_items si JOIN media m ON m.id=si.media_id"
                 + " JOIN media_stacks own ON own.id=si.stack_id WHERE si.stack_id=s.id AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")"
-                + " ORDER BY (m.id=own.cover_media_id) DESC,si.sort_order,m.date_modified DESC,m.id DESC LIMIT 1";
+                + " ORDER BY (m.id=own.cover_media_id) DESC,(m.date_modified<=0),m.date_modified,m.id LIMIT 1";
         // The extra SELECT keeps the outer card and the filtered member aliases in separate scopes.
         String group = "SELECT (" + representative + ") FROM media_stacks s WHERE s.id=m.stack_id";
         return new SmartRule.Sql("(" + scope.where + ") AND (m.stack_id=0 OR m.deleted<>0 OR m.offline<>0"
@@ -139,11 +139,8 @@ public final class LibraryQuery {
             case "duplicates":w+=" AND "+DuplicateFiles.match();if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "similarClusters":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
-                w+=" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
-                        +" AND g.leader IN(SELECT peers.leader FROM similar_image_members peers"
-                        +" CROSS JOIN media m WHERE peers.run="+ImageSearchIndex.SIMILAR_RUN+" AND m.id=peers.media_id"
-                        +" AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
-                        +HiddenSql.visibilityClause("m",filter)+HiddenSql.notPending("m")+" GROUP BY peers.leader HAVING COUNT(*)>=2)";
+                w+=" AND "+SimilarReview.eligible(filter);
+                if(onlyPendingSimilar)w+=" AND clusters.pending=1";
                 break;
             case "similarImages":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
@@ -279,9 +276,22 @@ public final class LibraryQuery {
     }
 
     String order(){
-        if(stackCoverOrder())return "(m.id=stack_group.cover_media_id) DESC,stack_member.sort_order,m.date_modified DESC,m.id DESC";
+        if(stackCoverOrder()){
+            String d=Boolean.FALSE.equals(ascending)?" DESC":" ASC";
+            return "(m.id=stack_group.cover_media_id) DESC,(m.date_modified<=0),m.date_modified"+d+",m.id"+d;
+        }
         if("duplicates".equals(mode))return "d.hash,m.sort_name COLLATE BINARY,m.id";
-        if(similarClusters())return "g.leader DESC,m.id DESC";
+        if(similarClusters()){
+            String dir=isAscending()?" ASC":" DESC";
+            String rep=switch(sort){
+                case "name" -> "rep.sort_name COLLATE BINARY";
+                case "path" -> "rep.volume COLLATE NOCASE"+dir+",rep.relative_path COLLATE NOCASE"+dir+",rep.sort_name COLLATE BINARY";
+                case "size" -> "rep.size";
+                case "rating" -> "rep.rating";
+                default -> "rep.date_modified";
+            };
+            return rep+dir+",g.leader DESC,(m.date_modified<=0),m.date_modified,m.id";
+        }
         boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
         switch(sort){
             case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
@@ -293,11 +303,14 @@ public final class LibraryQuery {
             default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
-    private boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
-    String from(){
+    boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
+    String from(){return from(List.of());}
+    String from(Collection<Long> similarLeaders){
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
-        else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN;
+        else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN
+                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar)+") clusters ON clusters.leader=g.leader"
+                +" JOIN media rep ON rep.id=clusters.representative";
         else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
                 +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";
         else base="media m";
@@ -315,7 +328,8 @@ public final class LibraryQuery {
     String mediaColumns(){
         if("stack".equals(mode))return "m.*,(m.id=stack_group.cover_media_id) AS stack_primary";
         if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
-        return similarClusters()?"m.*,g.leader AS similar_leader":"m.*";
+        return similarClusters()?"m.*,g.leader AS similar_leader,rep.date_modified AS rep_date,rep.name AS rep_name,"
+                +"rep.relative_path AS rep_path,rep.size AS rep_size,rep.rating AS rep_rating":"m.*";
     }
 
     /** Immutable keyset pagination cursor avoiding O(offset) SQLite row skipping on deep pages. */

@@ -33,6 +33,8 @@ public class StackQueryTest {
         var later=fixture.image("z.png","A/",30,6,7,30);
         var other=fixture.image("m.png","A/",20,5,5,20);
         long group=stacks.group(List.of(earlier.id,later.id),null);
+        assertEquals(List.of(other.id,earlier.id),browse.ids(db));
+        stacks.covers(Map.of(group,later.id),browse);
         db.setRating(later.id,5);
         db.setRating(other.id,3);
         assertEquals(List.of(later.id,other.id),browse.ids(db));
@@ -82,7 +84,10 @@ public class StackQueryTest {
         LibraryQuery grid=new LibraryQuery();
         grid.mode="stack";grid.id=group;grid.foldStacks=true;grid.sort="stack";
         assertFalse(grid.canFoldStacks());
-        assertEquals(List.of(b.id,a.id,c.id),grid.ids(db));
+        assertEquals(List.of(a.id,c.id,b.id),grid.ids(db));
+        grid.ascending=false;
+        assertEquals(List.of(a.id,b.id,c.id),grid.ids(db));
+        grid.ascending=null;
         assertFalse(grid.ids(db).contains(outside.id));
         assertTrue(grid.page(db,0,10).get(0).stackPrimary);
         assertFalse(grid.page(db,0,10).get(1).stackPrimary);
@@ -94,6 +99,73 @@ public class StackQueryTest {
         assertEquals(List.of(a.id,b.id),grid.ids(db));
         grid.filter="hidden";
         assertEquals(List.of(c.id),grid.ids(db));
+    }
+
+    @Test public void sameScopeUsesEarliestVisibleMemberWithoutReplacingCover() throws Exception {
+        var a=fixture.image("a.jpg","A/",10,4,5,10);
+        var b=fixture.image("b.png","A/",30,6,7,30);
+        var c=fixture.image("c.jpg","A/",20,5,5,20);
+        long group=stacks.group(List.of(a.id,b.id,c.id),null);
+        db.setRating(b.id,5);
+        db.setRating(c.id,4);
+        browse.filter="rated";
+        assertEquals(List.of(c.id),browse.ids(db));
+        assertEquals(a.id,stacks.groups(List.of(group),null).get(0).cover());
+        var prefs=RuntimeEnvironment.getApplication().getSharedPreferences("display",0);
+        prefs.edit().putString("stackSort:sort","name").putBoolean("stackSort:sortAscending",true).apply();
+        assertEquals(List.of(b.id,c.id),stacks.expandedGroups(List.of(group),browse).get(group)
+                .stream().map(m->m.id).collect(java.util.stream.Collectors.toList()));
+    }
+
+    @Test public void stackSortUsesSharedDefaultsAndCanOverrideOneGroup(){
+        var context=RuntimeEnvironment.getApplication();
+        var prefs=context.getSharedPreferences("display",0);
+        prefs.edit().clear().putString("sort","manual").apply();
+        LibraryQuery first=new LibraryQuery();first.mode="stack";first.id=1;
+        LibraryQuery second=LibraryQuery.parse(first.json());second.id=2;
+        assertEquals("modified",new MediaSort(context,browse).sort());
+        MediaSort order=new MediaSort(context,first);
+        assertEquals("stack",order.sort());
+        prefs.edit().putString(order.key("sort"),"size").apply();
+        assertEquals("size",new MediaSort(context,second).sort());
+        order.setLocal(true);
+        assertEquals("size",order.sort());
+        prefs.edit().putString(order.key("sort"),"name").apply();
+        assertEquals("name",order.sort());
+        assertEquals("size",new MediaSort(context,second).sort());
+        order.setLocal(false);
+        assertEquals("size",order.sort());
+    }
+
+    @Test public void foldedSmartAlbumCanBindHiddenSourceWithRepeatedParameters() throws Exception {
+        var a=fixture.image("hidden-a.jpg","A/",10,4,5,10);
+        var b=fixture.image("hidden-b.png","A/",30,6,7,30);
+        long group=stacks.group(List.of(a.id,b.id),null);
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE stack_id=?",new Object[]{group});
+        LibraryQuery hidden=new LibraryQuery();
+        hidden.filter="hidden";
+        hidden.volume="primary";
+        hidden.filename="hidden";
+        browse.mode="smart";
+        browse.rule=SmartSource.convert(hidden).toJson();
+        var toggle=com.animeshelf.app.hidden.HiddenPrefs.class.getDeclaredMethod("toggle");
+        toggle.setAccessible(true);
+        boolean wasVisible=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
+        if(!wasVisible)toggle.invoke(null);
+        try{
+            assertEquals(List.of(a.id),browse.ids(db));
+            assertEquals(1,browse.count(db));
+            assertEquals(2,browse.pageAfter(db,null,10).get(0).stackVisibleCount);
+        }finally{
+            if(!wasVisible)toggle.invoke(null);
+        }
+    }
+
+    @Test public void flattenedParametersRetainLiteralsAndOccurrenceOrder(){
+        SmartRule.Sql sql=SmartRule.flattenIndexedBindings("m.name='it''s ?2' OR m.id=?2 OR m.id=?1 OR m.name=?2",
+                List.of("one","two"));
+        assertEquals("m.name='it''s ?2' OR m.id=? OR m.id=? OR m.name=?",sql.where);
+        assertEquals(List.of("two","one","two"),sql.args);
     }
 
     @Test public void countersTrackMixedAddRemoveAndAllSelection() {

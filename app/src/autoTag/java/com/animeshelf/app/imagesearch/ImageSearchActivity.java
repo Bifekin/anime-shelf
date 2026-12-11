@@ -45,6 +45,7 @@ import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
+import com.animeshelf.app.SelectionUi;
 import com.animeshelf.app.SettingsUi;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.StoragePaths;
@@ -88,7 +89,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private boolean canScan;
     private long comparisonId,restoreComparisonId;
     private TextView resultsStatus;
-    private LinearLayout queryActions,tabs;
+    private LinearLayout queryActions,tabs,resultSelection;
+    private TextView resultSelectionCount;
     private List<ImageSearchEngine.Hit> allMatches=java.util.Collections.emptyList();
     private List<ImageSearchEngine.Hit> results=new ArrayList<>(), visible=new ArrayList<>();
     private boolean onlyCopies,active,wasIndexing,needsModels;
@@ -191,13 +193,31 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         resultsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(resultsStatus);
         grid=new ImageSearchGrid(this);
-        grid.setOnItemClickListener((parent,tile,position,id)->compare(position));
+        grid.setOnItemClickListener((parent,tile,position,id)->{
+            if(grid.images.isSelectionMode()){grid.images.toggle(id);updateResultSelection();}
+            else compare(position);
+        });
         grid.setOnItemLongClickListener((parent,tile,position,id)->{
             if (!active||position<0||position>=visible.size()||visible.get(position).media().id!=id) return false;
-            openViewer(resultIds(),position);
+            if(grid.images.isSelectionMode()){grid.images.toggle(id);updateResultSelection();}
+            else openViewer(resultIds(),position);
             return true;
         });
-        root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+        FrameLayout resultsFrame=new FrameLayout(this);
+        resultsFrame.addView(grid,new FrameLayout.LayoutParams(-1,-1));
+        resultSelection=SelectionUi.bar(this,grid.images::getSelectedList,()->scope,()->search(true));
+        resultSelection.setId(R.id.selectionBar);
+        FrameLayout.LayoutParams selectionLayout=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        selectionLayout.bottomMargin=dp(12);
+        resultsFrame.addView(resultSelection,selectionLayout);
+        resultSelectionCount=new TextView(this);
+        resultSelectionCount.setTextColor(Color.WHITE);
+        resultSelectionCount.setTextSize(14);
+        resultSelectionCount.setGravity(Gravity.CENTER);
+        resultSelectionCount.setMinWidth(dp(64));
+        resultSelectionCount.setOnClickListener(v->endResultSelection());
+        bar.addView(resultSelectionCount,bar.indexOfChild(moreButton),new LinearLayout.LayoutParams(-2,-1));
+        root.addView(resultsFrame,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);
         SettingsUi.chrome(this,root);
         showPreview();
@@ -261,6 +281,12 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             chooseSimilarity();
             return true;
         });
+        items.add(2,6,8,grid.images.isSelectionMode()?"退出选择":"选择结果").setEnabled(!visible.isEmpty())
+                .setOnMenuItemClickListener(item->{
+                    if(grid.images.isSelectionMode())endResultSelection();
+                    else{grid.images.setSelectionMode(true);updateResultSelection();}
+                    return true;
+                });
         items.add(2,4,9,R.string.image_search_open_results_gallery).setEnabled(!visible.isEmpty())
                 .setOnMenuItemClickListener(item->{ openResultsInGallery(onlyCopies); return true; });
         var display=getSharedPreferences("display",0);
@@ -831,6 +857,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void switchTab(boolean copies) {
+        if(onlyCopies!=copies&&grid.images.isSelectionMode())endResultSelection();
         onlyCopies=copies;
         render(null);
     }
@@ -855,9 +882,41 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         styleButton(copiesButton,onlyCopies?R.color.accent:R.color.surface2,onlyCopies?R.color.ink:R.color.text);
         tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
         grid.images.setBadgeLabels(badges);
+        if(grid.images.isSelectionMode()){
+            java.util.Set<Long> current=new java.util.HashSet<>();
+            for(Models.MediaItem item:items)current.add(item.id);
+            grid.images.getSelected().retainAll(current);
+        }
         grid.images.setItems(items);
+        updateResultSelection();
         grid.restoreAnchor(anchor);
         updateSearchStatus();
+    }
+
+    private void endResultSelection(){
+        grid.images.setSelectionMode(false);
+        updateResultSelection();
+    }
+
+    private void updateResultSelection(){
+        boolean selecting=grid.images.isSelectionMode();
+        int visibility=selecting?View.VISIBLE:View.GONE;
+        resultSelection.setVisibility(visibility);
+        resultSelectionCount.setVisibility(visibility);
+        int selected=grid.images.getSelected().size();
+        resultSelectionCount.setText("已选 "+selected);
+        resultSelectionCount.setContentDescription("已选 "+selected+" 张，点击退出选择");
+        SelectionUi.enabled(resultSelection,selected>0);
+        grid.setPadding(grid.getPaddingLeft(),grid.getPaddingTop(),grid.getPaddingRight(),selecting?dp(60):0);
+    }
+
+    @Override protected void clearSubmittedSelection(java.util.Set<Long> ids){
+        if(grid!=null&&grid.images.removeSubmittedSelection(ids))updateResultSelection();
+    }
+
+    @Override public void onBackPressed(){
+        if(grid!=null&&grid.images.isSelectionMode())endResultSelection();
+        else super.onBackPressed();
     }
 
     private void updateSearchStatus() {

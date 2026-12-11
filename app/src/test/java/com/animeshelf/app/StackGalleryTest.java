@@ -63,17 +63,23 @@ public class StackGalleryTest {
                 pager.toggleStackExpand(second);
                 idleInteraction();
                 assertEquals(20,adapter.getCount());
-                assertEquals(2,grid.recyclerAdapter().getCurrentList().stream().filter(e->e.isStackFooter()).count());
+                assertEquals(2,grid.recyclerAdapter().getCurrentList().stream().filter(e->e.expandedStackCover).count());
                 assertEquals(first.id,pager.representativeId(adapter.getItem(1).id));
                 pager.toggleStackExpand(second);
                 assertEquals(19,adapter.getCount());
                 assertTrue(pager.hasExpandedStacks());
+                fixture.db.setRating(first.id,4);
+                pager.refreshVisible(grid);
+                idlePager(pager);
+                assertTrue(pager.hasExpandedStacks());
+                assertEquals(19,adapter.getCount());
+                assertEquals(4,adapter.getItem(0).rating);
 
                 pager.expandAllStacks();
                 idlePager(pager);
                 assertFalse(pager.query.foldStacks);
                 assertEquals(20,pager.total);
-                assertFalse(grid.recyclerAdapter().getCurrentList().stream().anyMatch(e->e.isStackFooter()));
+                assertFalse(grid.recyclerAdapter().getCurrentList().stream().anyMatch(e->e.expandedStackCover));
                 pager.collapseAllStacks();
                 idlePager(pager);
                 assertTrue(pager.query.foldStacks);

@@ -27,16 +27,19 @@ final class SelectionActions {
         boolean canHide=false,canRestore=false,canEdit=false;
         boolean sameDirectory=ids.size()>1;
         String directory=null;
+        int validImages=0;
         AppDatabase library=AppDatabase.get(a);
-        for(int start=0;start<ids.size()&&!(canHide&&canRestore&&canEdit&&!sameDirectory);start+=400){
+        for(int start=0;start<ids.size();start+=400){
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
-            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT hidden,is_video,excluded,volume,folder_key,document_parent FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
                     if(rows.getInt(2)==0){
                         if(rows.getInt(0)==0)canHide=true;else canRestore=true;
                     }
-                    if(rows.getInt(1)==0)canEdit=true;else sameDirectory=false;
-                    String next=Objects.toString(rows.getString(3),"").toLowerCase(Locale.ROOT)+"|"+rows.getString(4);
+                    if(rows.getInt(1)!=0)continue;
+                    canEdit=true;validImages++;
+                    String next=StackRepository.key(rows.getString(3),rows.getString(4),
+                            rows.getString(5),rows.getString(6),rows.getInt(0)!=0);
                     if(directory==null)directory=next;else if(!directory.equals(next))sameDirectory=false;
                 }
             }
@@ -79,9 +82,10 @@ final class SelectionActions {
             if(single)menu.add(5,45,40,"设为主图");
             menu.add(5,46,41,"移出此版本组");
         }else{
-            if(ids.size()>=2&&canEdit) {
-                String groupLabel="similarClusters".equals(q.mode)?"合并为版本堆叠":"堆叠为版本组";
-                menu.add(5,40,40,sameDirectory?groupLabel:"仅支持同目录内堆叠").setEnabled(sameDirectory);
+            if(validImages>=2){
+                boolean similar="similarClusters".equals(q.mode);
+                if(sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
+                else if(!"hidden".equals(q.filter))menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
             }
             if(viewedStack>0)menu.add(5,41,41,"查看版本组");
             if(stacks!=null){
@@ -92,7 +96,8 @@ final class SelectionActions {
         long openStack=viewedStack;
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
-                case 40:StackUi.form(a,ids,q,done);break;
+                case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
+                case 47:StackUi.withScope(a,ids,q,chosen->StackConvergeDialog.show(a,chosen,q,null));break;
                 case 41:StackUi.openStackGrid(a,openStack,q);break;
                 case 42:if(stacks!=null)StackCoverQuickPicker.show(a,stacks.stacks,q);break;
                 case 43:if(stacks!=null)StackUi.dissolve(a,stacks.stacks,done);break;
