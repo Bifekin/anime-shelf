@@ -1,7 +1,7 @@
-package com.animeshelf.app.imagesearch;
+package com.animeshelf.app;
 
 import android.app.AlertDialog;
-import android.content.Intent;
+import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
@@ -16,34 +16,35 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.animeshelf.app.Models.MediaItem;
-import com.animeshelf.app.R;
 import com.animeshelf.app.SimilarReview.Annotations;
 import com.animeshelf.app.SimilarReview.Candidate;
-import com.animeshelf.app.ThumbnailLoader;
-import com.animeshelf.app.Ui;
-import com.animeshelf.app.ViewerActivity;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 /** Two equal-width columns. Only the visible comparison cards own thumbnail requests. */
-final class SimilarComparisonAdapter extends RecyclerView.Adapter<SimilarComparisonAdapter.Card> {
-    private final SimilarImagesActivity owner;
+final class StackComparisonAdapter extends RecyclerView.Adapter<StackComparisonAdapter.Card> {
+    private final Activity owner;
+    private final Consumer<MediaItem> openPreview;
     private final LongConsumer choose;
     private final int height;
     private List<Candidate> items=List.of();
     private Map<Long,Annotations> annotations=Map.of();
     private Set<String> keptTags=Set.of(), keptAlbums=Set.of();
     private long selected;
+    private boolean keptFavorite;
+    private int keptRating;
     private boolean automatic;
     private boolean enabled;
 
-    SimilarComparisonAdapter(SimilarImagesActivity activity, LongConsumer choose, int height){
+    StackComparisonAdapter(Activity activity,LongConsumer choose,Consumer<MediaItem> preview,int height){
         owner=activity;
+        openPreview=preview;
         this.choose=choose;
         this.height=height;
         setHasStableIds(true);
@@ -60,6 +61,14 @@ final class SimilarComparisonAdapter extends RecyclerView.Adapter<SimilarCompari
 
     void select(long id,boolean byDefault){
         selected=id;
+        for(Candidate candidate:items){
+            MediaItem kept=candidate.image();
+            if(kept.id==id){
+                keptFavorite=kept.favorite;
+                keptRating=kept.rating;
+                break;
+            }
+        }
         automatic=byDefault;
         Annotations keep=annotations.get(id);
         keptTags=new HashSet<>(keep.tags());
@@ -91,8 +100,7 @@ final class SimilarComparisonAdapter extends RecyclerView.Adapter<SimilarCompari
                 +"\n"+(image.favorite?"已收藏":"未收藏")+" · "+(image.rating>0?image.rating+" 星":"未评分"));
         card.itemView.setOnClickListener(v->{if(enabled)choose.accept(image.id);});
         card.itemView.setOnLongClickListener(v->{
-            if(enabled)owner.startActivity(new Intent(owner,ViewerActivity.class)
-                    .putExtra("ids",new long[]{image.id}).putExtra("readOnlyReview",true));
+            if(enabled)openPreview.accept(image);
             return true;
         });
         ThumbnailLoader.get(owner).load(image,card.preview,480);
@@ -116,6 +124,8 @@ final class SimilarComparisonAdapter extends RecyclerView.Adapter<SimilarCompari
         if(!keep){
             for(String tag:details.tags())if(!keptTags.contains(tag))additions.add("+"+tag);
             for(String album:details.albums())if(!keptAlbums.contains(album))additions.add("+相册 · "+album);
+            if(image.favorite&&!keptFavorite)additions.add("+收藏");
+            if(image.rating>keptRating)additions.add("评分提升至 "+image.rating+" 星");
         }
         for(int i=0;i<Math.min(2,additions.size());i++){
             TextView chip=Ui.muted(owner,additions.get(i));

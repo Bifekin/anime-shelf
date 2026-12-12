@@ -5,4 +5,5 @@
 - 版本与 APK 命名规则（自本规则写入后的下一次代码改动起生效）：每次修改作为一个单独的 Commit 交付时，必须同步更新版本号与 APK 输出名称：
   - 在 `app/build.gradle` 中递增 `versionCode` 与 `versionName`（若涉及 `autoTag` / `autoTagGpu` / `imageSearch` 等构建变体，同步递增对应变体的 `versionNameSuffix` 与 `androidComponents` 中的 `versionCode`）。
   - 产出 APK 时修改 APK 文件名使其包含当前变体与版本号（如 `AnimeShelf-<buildType>-v<versionName>.apk`），避免与历史 APK 重名覆盖。
+- APP 说明同步规则：如果增加一个新的模块、功能或变更核心交互流程，必须将新功能的使用方式、适用范围、具体行为与边界限制同步补充到 APP 说明中（同时更新 `app/src/main/java/com/animeshelf/app/AppGuideActivity.java` 与 `docs/APP指南.md`）。
 

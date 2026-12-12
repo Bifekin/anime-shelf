@@ -143,6 +143,37 @@ public class GlobalSearchTest {
     }
 
     @Test
+    public void twoCharacterSearchUsesRowIdsBeforeSortingAndFolding() throws Exception {
+        long byName=addMedia("星空.png","Sky/");
+        long byTag=addMedia("night.jpg","Sky/");
+        long excluded=addMedia("星空.jpg","Other/");
+        db.addTagToMedia(byTag,"星空","MANUAL",1);
+        db.getWritableDatabase().execSQL("UPDATE media SET excluded=1 WHERE id=?",new Object[]{excluded});
+        new StackRepository(db).group(List.of(byName,byTag),null);
+        LibraryQuery query=new LibraryQuery();
+        query.text="星空";
+        assertEquals(java.util.Set.of(byName,byTag),new HashSet<>(query.ids(db)));
+        var source=query.browse(db);
+        StringBuilder plan=new StringBuilder();
+        try(Cursor rows=db.getReadableDatabase().rawQuery(
+                "EXPLAIN QUERY PLAN "+source.select("m.id")+" ORDER BY "+query.order(),
+                source.args().toArray(new String[0]))){
+            while(rows.moveToNext())plan.append(rows.getString(rows.getColumnCount()-1)).append('\n');
+        }
+        assertTrue(plan.toString(),plan.toString().contains("media_bigrams"));
+        assertTrue(plan.toString(),plan.toString().contains(" m USING INTEGER PRIMARY KEY"));
+        query.foldStacks=true;
+        assertEquals(1,query.count(db));
+        assertEquals(2,query.page(db,0,8).get(0).stackVisibleCount);
+        query.text="";
+        query.filename="星空";
+        assertEquals(List.of(byName),query.ids(db));
+        LibraryQuery snapshot=GlobalSearch.snapshot(db,"星空",
+                EnumSet.of(GlobalSearch.Category.FILES,GlobalSearch.Category.TAGS));
+        assertEquals(java.util.Set.of(byName,byTag),new HashSet<>(snapshot.ids(db)));
+    }
+
+    @Test
     public void twoCharCjkBigramsAndTagIndexStayConsistentAcrossRenamesAndDeletes() {
         long m1 = addMedia("原神_刻晴.png", "Pictures/角色/");
         long m2 = addMedia("plain_01.png", "Pictures/角色/");

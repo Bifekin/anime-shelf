@@ -275,21 +275,43 @@ public class AssistNavigationTest {
         try(var host=f.open()){
             View root=host.get().findViewById(android.R.id.content);
             Rows rows=recommendationRows(root);
-            row(rows,"蓝天 · ");
-            settle();
-            assertConfidenceBadge("94%",false);
+            assertConfidence(rows,"蓝天","94%",true);
             row(rows,"角色候选");
             row(rows,"画师候选");
             for(boolean show:new boolean[]{true,false}){
+                assertConfidence(rows,"蓝天","94%",show);
                 assertConfidence(rows,"初音未来","94%",show);
                 assertConfidence(rows,"kantoku","88%",show);
                 description(root,"辅助标注选项").performClick();
                 assertEquals(show,item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"显示置信度").isChecked());
                 popup("显示置信度");
             }
+            assertConfidence(rows,"蓝天","94%",true);
             assertConfidence(rows,"初音未来","94%",true);
             assertConfidence(rows,"kantoku","88%",true);
         }
+    }
+
+    @Test public void ordinaryTagShowsTheMeanAndEachIndividualScore()throws Exception{
+        long sky=f.db.createTag("蓝天");
+        f.store.link("blue_sky",sky);
+        f.image("a","blue_sky=240");
+        f.image("b","blue_sky=200");
+        try(var host=f.open()){
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            View line=rows.bind(indexOf(rows,"蓝天 · "),null);
+            assertNotNull(ActivitySmokeTest.text(line,"86%"));
+            row(rows,"蓝天 · ");settle();
+            Grid images=reviewGrid(dialog().getWindow().getDecorView());
+            assertNotNull(ActivitySmokeTest.text(images.bind(0),"94%"));
+            assertNotNull(ActivitySmokeTest.text(images.bind(1),"78%"));
+            dialog().dismiss();
+        }
+        var empty=new AssistRank.Row(0,new AssistRank.Feature(0,"blue_sky",0),"Blue sky");
+        assertFalse(AssistReviewController.scoredCandidate(empty));
+        var rating=new AssistRank.Row(0,AssistRank.R16,"R16");
+        rating.add(1,250);
+        assertFalse(AssistReviewController.scoredCandidate(rating));
     }
 
     private static void assertConfidence(Rows rows,String title,String percent,boolean show){
@@ -729,16 +751,26 @@ public class AssistNavigationTest {
         f.image("a","blue_sky=220","cloud=210","hatsune_miku=230","kantoku=100");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));assertNotNull(f.db.getTag(general));
-            assertExistingName(host.get(),rows,"蓝天 · ");row(rows,"角色候选");assertExistingName(host.get(),rows,"初音未来 · ");row(rows,"画师候选");TextView recycled=assertExistingName(host.get(),rows,"kantoku · ");
-            row(rows,"发现新特征");TextView unknown=(TextView)rows.bind(indexOf(rows,"cloud · "),recycled);
+            assertExistingName(host.get(),rows,"蓝天 · ");
+            row(rows,"角色候选");
+            assertExistingName(host.get(),rows,"初音未来 · ");
+            row(rows,"画师候选");
+            View recycled=assertExistingName(host.get(),rows,"kantoku · ");
+            row(rows,"发现新特征");
+            View novel=rows.bind(indexOf(rows,"cloud · "),recycled);
+            assertSame(recycled,novel);
+            TextView unknown=candidateTitle(novel);
             assertFalse(unknown.getText() instanceof android.text.Spanned);assertEquals(host.get().getColor(R.color.text),unknown.getCurrentTextColor());
         }
     }
-    private static TextView assertExistingName(Activity activity,Rows rows,String prefix){
+    private static TextView candidateTitle(View cell){
+        return (TextView)(cell instanceof ViewGroup group?group.getChildAt(0):cell);
+    }
+    private static View assertExistingName(Activity activity,Rows rows,String prefix){
         View cell=rows.bind(indexOf(rows,prefix),null);
-        TextView text=(TextView)(cell instanceof ViewGroup group?group.getChildAt(0):cell);
+        TextView text=candidateTitle(cell);
         assertTrue(text.getText() instanceof android.text.Spanned);
-        var value=(android.text.Spanned)text.getText();var spans=value.getSpans(0,value.length(),android.text.style.ForegroundColorSpan.class);assertEquals(1,spans.length);assertEquals(activity.getColor(R.color.dialog_action),spans[0].getForegroundColor());assertEquals(prefix.indexOf(" ·"),value.getSpanEnd(spans[0]));return text;
+        var value=(android.text.Spanned)text.getText();var spans=value.getSpans(0,value.length(),android.text.style.ForegroundColorSpan.class);assertEquals(1,spans.length);assertEquals(activity.getColor(R.color.dialog_action),spans[0].getForegroundColor());assertEquals(prefix.indexOf(" ·"),value.getSpanEnd(spans[0]));return cell;
     }
     @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");try(var host=f.open()){

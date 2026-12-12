@@ -107,7 +107,8 @@ final class SelectionActions {
             if(options.images>=2){
                 boolean similar="similarClusters".equals(q.mode);
                 if(options.sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
-                else if(!"hidden".equals(q.filter))menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
+                else if(!"hidden".equals(q.filter)&&!options.canRestore&&options.images==ids.size())
+                    menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
             }
             if(viewedStack>0){
                 menu.add(5,45,40,"设为主图");
@@ -122,7 +123,7 @@ final class SelectionActions {
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
-                case 47:StackUi.withScope(a,ids,q,chosen->StackConvergeDialog.show(a,chosen,q,null));break;
+                case 47:StackUi.withScope(a,ids,q,chosen->StackConflictWorkbenchDialog.showSingle(a,chosen,q,done));break;
                 case 41:StackUi.openStackGrid(a,openStack,q);break;
                 case 42:if(stacks!=null)StackCoverQuickPicker.show(a,stacks.stacks,q);break;
                 case 43:if(stacks!=null)StackUi.dissolve(a,stacks.stacks,done);break;

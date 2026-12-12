@@ -223,6 +223,12 @@
     <string name="image_search_scope_descendants">%1$s（サブフォルダを含む）</string>
     <string name="image_search_scope_smart_album">%1$s · スマートアルバム</string>
     <string name="image_search_scope_album_deleted">削除されたアルバム</string>
+    <string name="image_search_scope_filter">名前またはパスで検索</string>
+    <string name="image_search_scope_no_match">一致する項目がありません</string>
+    <string name="scope_tree_expand">%1$s を展開</string>
+    <string name="scope_tree_collapse">%1$s を折りたたむ</string>
+    <string name="image_search_scope_selected">選択中 · %1$s</string>
+    <string name="image_search_scope_folder_hint">選択したフォルダのサブフォルダも含まれます。</string>
     <string name="rename_preview_filter_changed">変更 %1$d</string>
     <string name="rename_preview_filter_unchanged">変更なし %1$d</string>
     <string name="rename_preview_filter_all">すべて %1$d</string>

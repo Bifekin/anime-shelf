@@ -174,6 +174,66 @@ public final class SimilarReview {
         return groups;
     }
 
+    /** A normal gallery selection has no similarity run. Snapshot it in the user's order. */
+    record SingleSelection(Group group,List<Candidate> items,Map<Long,Annotations> details) {}
+
+    SingleSelection singleCrossDirectoryGroup(List<Long> selected,LibraryQuery scope) throws IOException {
+        List<Long> ids=List.copyOf(new java.util.LinkedHashSet<>(selected));
+        if(ids.size()<2)throw new IOException("请选择至少两张图片");
+        if("hidden".equals(scope.filter))throw new IOException("请先取消隐藏，再处理跨目录图片");
+        StackRepository repository=new StackRepository(db);
+        List<Models.MediaItem> rows=repository.selected(ids,scope);
+        if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新选择可用图片");
+        if(repository.canGroup(rows))throw new IOException("图片已在同一目录，请直接堆叠");
+
+        Map<Long,Models.MediaItem> images=new LinkedHashMap<>();
+        Set<String> names=new HashSet<>();
+        boolean sameName=false;
+        for(Models.MediaItem item:rows){
+            if(item.hidden)throw new IOException("请先取消隐藏，再处理跨目录图片");
+            images.put(item.id,item);
+            if(!names.add(item.name.toLowerCase(java.util.Locale.ROOT)))sameName=true;
+        }
+        // Leader zero is reserved for an explicit selection. Never invent a similar run
+        // or query image_search_features in builds that have no search index.
+        String signature=ids.stream().sorted().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        Group group=new Group(0,signature,ids,ids,false,true,false,sameName);
+        var times=folderTimes();
+        var details=annotations(group);
+        List<Candidate> items=new ArrayList<>(ids.size());
+        for(long id:ids){
+            Models.MediaItem image=images.get(id);
+            items.add(candidate(image,details.get(id).tags().size(),times));
+        }
+        return new SingleSelection(group,items,details);
+    }
+
+    private static Candidate candidate(Models.MediaItem image,int tags,Map<String,Long> times){
+        String key=image.volume.toLowerCase(java.util.Locale.ROOT)+"|"
+                +(image.relativePath==null||image.relativePath.isEmpty()?"":FolderUtils.normalize(image.relativePath));
+        return new Candidate(image,tags,times.getOrDefault(key,0L));
+    }
+
+    /** Check bytes off the UI thread even when the gallery has no saved hashes.
+     * Only publish a digest after all files agreed. The merge rechecks the files. */
+    String commonDigest(List<Candidate> items,java.util.function.BooleanSupplier cancelled) {
+        long size=items.get(0).image().size;
+        for(Candidate item:items)if(item.image().hidden||item.image().size!=size)return null;
+        byte[] buffer=new byte[128*1024];
+        String expected=null;
+        try{
+            for(Candidate item:items){
+                if(cancelled.getAsBoolean())return null;
+                String hash=StorageAccess.hash(context,android.net.Uri.parse(item.image().uri),cancelled,buffer);
+                if(!MediaMetadataMerger.isValidSha256(hash)||expected!=null&&!expected.equals(hash))return null;
+                expected=hash;
+            }
+            return expected;
+        }catch(Exception unavailable){
+            return null;
+        }
+    }
+
     /** A review session snapshots folder activity once. No filesystem walk or per-card tag query. */
     public Map<String,Long> folderTimes(){
         return FolderStatsCache.folderModifiedMap(db);
@@ -202,9 +262,7 @@ public final class SimilarReview {
                     +" WHERE m.id IN("+marks+") AND "+visible("all"),args,false)){
                 Integer count=counts.get(m.id);
                 if(count==null)continue;
-                String key=m.volume.toLowerCase(java.util.Locale.ROOT)+"|"
-                        +(m.relativePath==null||m.relativePath.isEmpty()?"":FolderUtils.normalize(m.relativePath));
-                result.put(m.id,new Candidate(m,count,folderTimes.getOrDefault(key,0L)));
+                result.put(m.id,candidate(m,count,folderTimes));
             }
         }
         if(result.size()!=ids.size())throw new IOException("图片或相似组已变化，请重新选择");
@@ -288,7 +346,9 @@ public final class SimilarReview {
         }
     }
 
-    public void undoStack(StackResult result){
+    public void undoStack(StackResult result){undoStack(result,0L);}
+
+    public void undoStack(StackResult result,long source){
         synchronized(SidecarManager.LOCK){
             StackRepository repo=new StackRepository(db);
             var groups=repo.groups(List.of(result.newStack()),null);
@@ -296,8 +356,9 @@ public final class SimilarReview {
                     new HashSet<>(groups.get(0).images().stream().map(m->m.id).collect(java.util.stream.Collectors.toList()))))
                 repo.dissolve(List.of(result.newStack()));
         }
-        stacksChanged();
+        stacksChanged(source);
     }
 
-    public void stacksChanged(){StackRepository.changed(context);}
+    public void stacksChanged(){stacksChanged(0L);}
+    public void stacksChanged(long source){StackRepository.changed(context,source);}
 }

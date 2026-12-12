@@ -1,16 +1,15 @@
-package com.animeshelf.app.imagesearch;
+package com.animeshelf.app;
 
-import com.animeshelf.app.Models;
 import com.animeshelf.app.SimilarReview.Candidate;
 
 import org.junit.Test;
 
 import java.util.List;
 
-import static com.animeshelf.app.imagesearch.SimilarKeepPolicy.*;
+import static com.animeshelf.app.StackKeepPolicy.*;
 import static org.junit.Assert.*;
 
-public class SimilarKeepPolicyTest {
+public class StackKeepPolicyTest {
     private static Candidate row(long id, String path, long folderTime, long modified, long added, int tags) {
         var item = new Models.MediaItem();
         item.id = id;

@@ -45,6 +45,235 @@ public class StackConvergeTest {
         return fixture.db.getMedia(row.id);
     }
 
+    private static SimilarReview.Group ordinary(Models.MediaItem a,Models.MediaItem b){
+        List<Long> ids=List.of(b.id,a.id);
+        return new SimilarReview.Group(0,Math.min(a.id,b.id)+","+Math.max(a.id,b.id),ids,ids,false);
+    }
+
+    @Test public void ordinaryAlbumWorkbenchKeepsScopeAndNumbersSameNamesOnRetry()throws Exception{
+        var variant=image("pair.jpg","Source/",1700000000000L);
+        var primary=image("pair.jpg","Chosen/",1700000001000L);
+        File target=new File(primary.path);
+        byte[] original={4,5,6,7};
+        Files.write(target.toPath(),original);
+        assertTrue(target.setLastModified(primary.dateModified));
+        LibraryQuery scope=new LibraryQuery();
+        scope.mode="album";
+        scope.id=fixture.db.createAlbum("精选",null,false,null);
+        fixture.db.addToAlbum(scope.id,List.of(variant.id,primary.id));
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            int[] callbacks={0,0};
+            StackConvergeDialog.submit(host.get(),ordinary(variant,primary),scope,primary.id,
+                    ()->callbacks[0]++,()->callbacks[1]++);
+            TaskUi.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertArrayEquals(new int[]{1,0},callbacks);
+            Intent request=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+            assertTrue(request.getBooleanExtra("numberConflicts",false));
+            String task=request.getStringExtra("task");
+            assertEquals(1,jobs.items(task).size());
+            assertEquals(variant.id,jobs.items(task).get(0).media);
+            File away=new File(primary.path+".away");
+            Files.move(target.toPath(),away.toPath());
+            jobs.run(task,ignored->{});
+            assertEquals("PARTIAL",jobs.summary(task).status);
+            assertTrue(new File(variant.path).isFile());
+            Files.move(away.toPath(),target.toPath());
+            jobs.run(task,ignored->{},false);
+            assertEquals(jobs.items(task).get(0).error,"COMPLETE",jobs.summary(task).status);
+            var moved=fixture.db.getMedia(variant.id);
+            assertEquals("pair (1).jpg",moved.name);
+            assertArrayEquals(original,Files.readAllBytes(target.toPath()));
+            assertEquals(primary.id,fixture.stacks.groups(List.of(moved.stackId),null).get(0).cover());
+        }
+    }
+
+    @Test public void ordinaryMergeRechecksBytesAndRetriesWithoutSearchFeatures()throws Exception{
+        var keep=image("one.jpg","First/",1700000000000L);
+        var copy=image("two.jpg","Second/",1700000001000L);
+        File file=new File(copy.path);
+        byte[] content=Files.readAllBytes(file.toPath());
+        String hash=StorageAccess.hash(content);
+        assertTrue(MediaMetadataMerger.isValidSha256(hash));
+        assertTrue(MediaMetadataMerger.isValidSha256(hash.toUpperCase(java.util.Locale.ROOT)));
+        assertFalse(MediaMetadataMerger.isValidSha256("g"+hash.substring(1)));
+        assertFalse(MediaMetadataMerger.isValidSha256(hash.substring(1)));
+        assertFalse(MediaMetadataMerger.isValidSha256(null));
+        // Stale and absent database hashes must never take precedence over actual bytes.
+        var db=fixture.db;
+        db.getWritableDatabase().execSQL("UPDATE media SET hash=? WHERE id=?",new Object[]{"f".repeat(64),copy.id});
+        keep.hash=hash.toUpperCase(java.util.Locale.ROOT);
+        copy.hash=hash;
+        db.addTagToMedia(copy.id,"新增","MANUAL",1);
+        db.setRating(copy.id,5);
+        long album=db.createAlbum("普通",null,false,null);
+        db.addToAlbum(album,List.of(copy.id));
+        var choice=new MediaMetadataMerger.Choice(ordinary(keep,copy),keep.id,List.of(keep,copy));
+        long epoch=FileJobs.epoch(context);
+        Files.write(file.toPath(),new byte[]{9,8,7,6});
+        assertTrue(file.setLastModified(copy.dateModified));
+        assertThrows(java.io.IOException.class,()->MediaMetadataMerger.mergeUnion(context,List.of(choice),epoch));
+        assertTrue(jobs.list().isEmpty());
+        assertTrue(db.getTagsForMedia(keep.id).isEmpty());
+
+        Files.write(file.toPath(),content);
+        assertTrue(file.setLastModified(copy.dateModified));
+        String task=MediaMetadataMerger.mergeUnion(context,List.of(choice),epoch);
+        assertEquals("TRASH",jobs.summary(task).operation);
+        assertEquals(copy.id,jobs.items(task).get(0).media);
+        assertEquals(5,db.getMedia(keep.id).rating);
+        assertEquals("新增",db.getTagsForMedia(keep.id).get(0).name);
+        assertEquals(2,db.getAlbum(album).count);
+        assertEquals("PENDING",new SidecarManager(context,db).job(keep.id).status);
+        Files.write(file.toPath(),new byte[]{6,7,8,9});
+        assertTrue(file.setLastModified(copy.dateModified));
+        jobs.run(task,ignored->{});
+        assertEquals("PARTIAL",jobs.summary(task).status);
+        assertEquals(0,db.mediaState(copy.id));
+
+        Files.write(file.toPath(),content);
+        assertTrue(file.setLastModified(copy.dateModified));
+        jobs.run(task,ignored->{});
+        assertEquals(jobs.items(task).get(0).error,"COMPLETE",jobs.summary(task).status);
+        assertEquals(1,db.mediaState(copy.id));
+        assertEquals(0,db.mediaState(keep.id));
+        assertArrayEquals(content,Files.readAllBytes(new File(keep.path).toPath()));
+    }
+
+    @Test public void ordinaryWorkbenchRejectsPartialAndHiddenSelectionsBeforeEnqueue()throws Exception{
+        var keep=image("one.jpg","First/",1700000000000L);
+        var copy=image("two.jpg","Second/",1700000001000L);
+        keep.hash=copy.hash=StorageAccess.hash(Files.readAllBytes(new File(keep.path).toPath()));
+        long epoch=FileJobs.epoch(context);
+        var group=ordinary(keep,copy);
+        var partial=new SimilarReview.Group(0,group.signature(),group.members(),List.of(keep.id),false);
+        var invalid=new MediaMetadataMerger.Choice(partial,keep.id,List.of(keep,copy));
+        assertThrows(java.io.IOException.class,()->MediaMetadataMerger.mergeUnion(context,List.of(invalid),epoch));
+        assertThrows(java.io.IOException.class,()->StackConvergeCoordinator.submit(
+                context,partial,new LibraryQuery(),keep.id,epoch));
+        var choice=new MediaMetadataMerger.Choice(group,keep.id,List.of(keep,copy));
+        fixture.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{copy.id});
+        assertThrows(java.io.IOException.class,()->MediaMetadataMerger.mergeUnion(context,List.of(choice),epoch));
+        assertThrows(java.io.IOException.class,()->StackConvergeCoordinator.submit(
+                context,group,new LibraryQuery(),keep.id,epoch));
+        assertTrue(jobs.list().isEmpty());
+    }
+
+    private Intent pickOtherDirectory() {
+        File other=new File(context.getFilesDir(),"Third");
+        assertTrue(other.isDirectory()||other.mkdirs());
+        return new Intent().putExtra("directory",new StorageAccess.Ref(null,other).token());
+    }
+
+    private static void drainPicker()throws Exception{
+        TaskUi.interactionWorker.submit(()->{}).get(10,TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void changeScope(boolean restoreLibrary){
+        if(restoreLibrary)FileJobs.invalidateLibrary(context);
+        else{
+            com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+            com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        }
+    }
+
+    @Test public void pickerPreservesOriginalVersionAcrossProcessRecreation()throws Exception{
+        var first=image("first.jpg","First/",1700000000000L);
+        var second=image("second.jpg","Second/",1700000001000L);
+        for(boolean restoreLibrary:new boolean[]{true,false}){
+            android.os.Bundle state=new android.os.Bundle();
+            try(var host=Robolectric.buildActivity(Activity.class).setup()){
+                FileActionUi.get(host.get()).chooseConverge(List.of(first.id,second.id),new LibraryQuery(),null);
+                host.saveInstanceState(state);
+            }
+            changeScope(restoreLibrary);
+            try(var host=Robolectric.buildActivity(Activity.class).create(state).start().resume().visible()){
+                var picker=FileActionUi.get(host.get());
+                assertTrue(picker.pending);
+                picker.onActivityResult(FileActionUi.DIRECTORY,Activity.RESULT_OK,pickOtherDirectory());
+                assertFalse(picker.pending);
+                assertTrue(String.valueOf(org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+                        .contains("图库或显隐范围已变化"));
+                assertTrue(jobs.list().isEmpty());
+            }
+        }
+    }
+
+    @Test public void pickerDoesNotSilentlyDropOneOfThreeOriginalImages()throws Exception{
+        var one=image("one.jpg","A/",1700000000000L);
+        var two=image("two.jpg","B/",1700000001000L);
+        var missing=image("three.jpg","C/",1700000002000L);
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            int[] closed={0};
+            var picker=FileActionUi.get(host.get());
+            picker.chooseConverge(List.of(one.id,two.id,missing.id),new LibraryQuery(),()->closed[0]++);
+            fixture.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{missing.id});
+            picker.onActivityResult(FileActionUi.DIRECTORY,Activity.RESULT_OK,pickOtherDirectory());
+            drainPicker();
+            assertEquals(1,closed[0]);
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
+    @Test public void pickerRechecksOriginalVersionAfterConfirmationBeforeWorkerCreatesTask()throws Exception{
+        var first=image("one.jpg","First/",1700000000000L);
+        var second=image("two.jpg","Second/",1700000001000L);
+        for(boolean restoreLibrary:new boolean[]{true,false}){
+            try(var host=Robolectric.buildActivity(Activity.class).setup()){
+                var picker=FileActionUi.get(host.get());
+                picker.chooseConverge(List.of(first.id,second.id),new LibraryQuery(),null);
+                picker.onActivityResult(FileActionUi.DIRECTORY,Activity.RESULT_OK,pickOtherDirectory());
+                drainPicker();
+                var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(dialog);
+                assertTrue(dialog.isShowing());
+                CountDownLatch release=new CountDownLatch(1);
+                TaskUi.worker.execute(()->{
+                    try{release.await(10,TimeUnit.SECONDS);}
+                    catch(InterruptedException error){Thread.currentThread().interrupt();}
+                });
+                try{
+                    assertTrue(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick());
+                    changeScope(restoreLibrary);
+                }finally{release.countDown();}
+                TaskUi.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(jobs.list().isEmpty());
+            }
+        }
+    }
+
+    @Test public void ordinarySelectionCanMoveBothImagesIntoAThirdDirectory()throws Exception{
+        var a=image("same.jpg","First/",1700000000000L);
+        var b=image("same.jpg","Second/",1700000001000L);
+        File other=new File(context.getFilesDir(),"Third");
+        assertTrue(other.isDirectory()||other.mkdirs());
+        String task;
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            var picker=FileActionUi.get(host.get());
+            picker.chooseConverge(List.of(a.id,b.id),new LibraryQuery(),null);
+            picker.onActivityResult(FileActionUi.DIRECTORY,Activity.RESULT_OK,pickOtherDirectory());
+            drainPicker();
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick());
+            TaskUi.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1,jobs.list().size());
+            task=jobs.list().get(0).id;
+        }
+        jobs.run(task,ignored->{});
+        assertEquals("COMPLETE",jobs.summary(task).status);
+        var first=fixture.db.getMedia(a.id);
+        var second=fixture.db.getMedia(b.id);
+        assertEquals(other.getCanonicalFile(),new File(first.path).getCanonicalFile().getParentFile());
+        assertEquals(other.getCanonicalFile(),new File(second.path).getCanonicalFile().getParentFile());
+        assertNotEquals(first.name,second.name);
+        assertTrue(first.stackId>0);
+        assertEquals(first.stackId,second.stackId);
+    }
+
     private SimilarReview.Group publish(LibraryQuery scope,Models.MediaItem... images){
         var sql=fixture.db.getWritableDatabase();
         scope.mode="similarClusters";

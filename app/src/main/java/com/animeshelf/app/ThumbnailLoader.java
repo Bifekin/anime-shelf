@@ -19,6 +19,7 @@ public final class ThumbnailLoader {
     private static final long MAX_DISK_BYTES=1024L*1024*1024;
     private static final java.util.regex.Pattern LEGACY_CACHE=java.util.regex.Pattern.compile("[0-9a-f]{64}\\.webp(\\.tmp)?");
     private static final java.util.concurrent.atomic.AtomicLong TEMP_SEQ=new java.util.concurrent.atomic.AtomicLong();
+    private static final Set<File> activeTemps=new HashSet<>();
     private static final java.util.concurrent.atomic.AtomicLong TASK_SEQ=new java.util.concurrent.atomic.AtomicLong();
     private int cachedPlaceholderColor;
     private ColorDrawable cachedPlaceholderDrawable;
@@ -337,6 +338,17 @@ public final class ThumbnailLoader {
         return parent!=null&&parent.equals(disk);
     }
 
+    // Indexing may race the first WebP encodes. Only clean abandoned temporary files.
+    private static void collectDiskFile(List<File> found,File file){
+        if(!file.getName().endsWith(".tmp")){
+            found.add(file);
+            return;
+        }
+        synchronized(activeTemps){
+            if(!activeTemps.contains(file))file.delete();
+        }
+    }
+
     private List<File> scanDiskFiles(){
         directoryScanCount.incrementAndGet();
         List<File> found=new ArrayList<>();
@@ -344,15 +356,13 @@ public final class ThumbnailLoader {
         if(top==null)return found;
         for(File entry:top){
             if(entry.isFile()){
-                if(entry.getName().endsWith(".tmp"))entry.delete();
-                else found.add(entry);
+                collectDiskFile(found,entry);
             }else if(entry.isDirectory()&&isShardDirName(entry.getName())){
                 File[] sub=entry.listFiles();
                 if(sub!=null){
                     for(File child:sub){
                         if(!child.isFile())continue;
-                        if(child.getName().endsWith(".tmp"))child.delete();
-                        else found.add(child);
+                        collectDiskFile(found,child);
                     }
                 }
             }
@@ -999,6 +1009,7 @@ public final class ThumbnailLoader {
         File temp=new File(parent!=null?parent:disk,
                 file.getName()+"."+TEMP_SEQ.incrementAndGet()+".tmp");
         boolean moved=false;
+        synchronized(activeTemps){activeTemps.add(temp);}
         try{
             // Compress WebP completely outside diskLock so multiple worker threads encode in parallel.
             try(FileOutputStream out=new FileOutputStream(temp)){
@@ -1021,6 +1032,7 @@ public final class ThumbnailLoader {
                 lastKnownDiskMod=disk.lastModified();
             }
         }finally{
+            synchronized(activeTemps){activeTemps.remove(temp);}
             if(!moved&&temp.exists())temp.delete();
         }
     }

@@ -190,7 +190,7 @@ public class AssistReviewTest {
             View root=host.get().findViewById(android.R.id.content);
             Rows list=recommendationRows(root);
             row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
-            assertTrue(recommendationCell(list,"1girl · ") instanceof TextView);
+            assertSideText((ViewGroup)recommendationCell(list,"1girl · "),2,"98%");
             MenuItem confidence=settingMenuItem(root,"显示置信度");
             assertEquals(2,confidence.getGroupId());
             assertTrue(confidence.isCheckable());
@@ -224,10 +224,12 @@ public class AssistReviewTest {
             assertTrue(reference.getTextSize()<title.getTextSize());
             GalleryInteractionTest.layout(normal,360,80);
             assertTrue(reference.getLeft()>title.getLeft());
-            assertEquals(360,reference.getRight());
+            assertSideText(normal,2,"98%");
+            assertTrue(reference.getRight()<=normal.getChildAt(2).getLeft());
+            assertEquals(360,normal.getChildAt(2).getRight());
             assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"dutch angle · "),"倾斜视角"));
             assertNotNull(ActivitySmokeTest.text(recommendationCell(list,"remilia scarlet · "),"蕾米莉亚·斯卡雷特"));
-            assertTrue(recommendationCell(list,"我的蓝天 · ") instanceof TextView);
+            assertSideText((ViewGroup)recommendationCell(list,"我的蓝天 · "),2,"96%");
             assertSideText((ViewGroup)recommendationCell(list,"c.c. · "),1,null);
             assertSideText((ViewGroup)recommendationCell(list,"dairi · "),1,null);
 
@@ -238,6 +240,8 @@ public class AssistReviewTest {
             GalleryInteractionTest.layout(roleRow,360,80);
             assertEquals(360,translated.getRight());
             assertTrue(recommendationCell(list,"dairi · ") instanceof TextView);
+            assertTrue(recommendationCell(list,"我的蓝天 · ") instanceof TextView);
+            assertSideText((ViewGroup)recommendationCell(list,"1girl · "),2,null);
 
             toggleSetting(settingMenuItem(root,"翻译模型标签"));
             View plain=list.bind(role,roleRow);

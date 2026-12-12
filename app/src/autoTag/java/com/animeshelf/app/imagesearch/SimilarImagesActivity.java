@@ -46,6 +46,7 @@ import com.animeshelf.app.rename.BatchRenameActivity;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Shows the published similar-image groups with unified media browsing and multi-selection. */
 public final class SimilarImagesActivity extends BaseGalleryActivity {
@@ -56,6 +57,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private static volatile boolean running, stopping;
     private static volatile String message;
     private static volatile SimilarImageClusters.Progress progress;
+
+    // Only a change already applied by this activity's review callback may skip the grid reload.
+    private static final AtomicLong NEXT_STACK_SOURCE = new AtomicLong();
+    private final long stackChangeSource = NEXT_STACK_SOURCE.incrementAndGet();
+
+    long stackChangeSource() { return stackChangeSource; }
 
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final LibraryQuery scope = new LibraryQuery();
@@ -300,6 +307,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        refreshFileBanner();
+    }
+
+    private void refreshFileBanner() {
         View rootView = ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
         if (rootView instanceof ViewGroup) FileTaskBanner.refresh(this, (ViewGroup) rootView, 1);
     }
@@ -335,19 +346,18 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     @Override
-    protected void onFilesChanged() {
-        View rootView = ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
-        if (rootView instanceof ViewGroup) FileTaskBanner.refresh(this, (ViewGroup) rootView, 1);
-        reload(true);
+    protected void onFilesChanged(long stackSource) {
+        refreshFileBanner();
+        if (stackSource != stackChangeSource) reload(true);
     }
 
     private void reload(boolean results) {
         if (!active || isDestroyed()) return;
         if (results) {
             LibraryQuery q = currentQuery();
-            if (pager.ready() && pager.query != null && pager.query.json().equals(q.json())) {
+            if (pager.hasLoadedOrPending() && pager.activeQuery().json().equals(q.json())) {
                 pager.refreshVisible(grid);
-            } else if (pager.ready()) {
+            } else if (pager.hasLoadedOrPending()) {
                 pager.filter(q);
             } else {
                 pager.load(q);

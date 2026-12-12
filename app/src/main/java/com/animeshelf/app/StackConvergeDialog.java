@@ -15,13 +15,24 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class StackConvergeDialog {
+    /** Keep the original library and visibility scope across directory picker round trips. */
+    record SelectionVersion(long epoch,long visibility){
+        static SelectionVersion capture(Context context){
+            return new SelectionVersion(FileJobs.epoch(context),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+        }
+        void check(Context context)throws java.io.IOException{
+            if(!equals(capture(context)))throw new java.io.IOException("图库或显隐范围已变化，请重新选择图片");
+        }
+    }
+
     /** Direct workbench action. Never open a second destination picker. */
     public static void submit(Activity activity,SimilarReview.Group group,LibraryQuery scope,long primaryId,
                               Runnable accepted,Runnable failed){
         Context app=activity.getApplicationContext();
         long epoch=FileJobs.epoch(app);
-        LibraryQuery restricted=LibraryQuery.parse(scope.json());
-        restricted.id=group.leader();
+        LibraryQuery restricted=scope==null?new LibraryQuery():LibraryQuery.parse(scope.json());
+        // An ordinary selection still needs its original album, tag or smart rule ID.
+        if(group.leader()>0)restricted.id=group.leader();
         FileWorkUi.submit(activity,"移动并堆叠",true,
                 ()->StackConvergeCoordinator.submit(app,group,restricted,primaryId,epoch),accepted,failed);
     }
@@ -31,13 +42,25 @@ public final class StackConvergeDialog {
     }
 
     static void show(Activity activity,List<Long> ids,LibraryQuery scope,StorageAccess.Ref chosen,Runnable closed){
+        show(activity,ids,scope,chosen,closed,SelectionVersion.capture(activity));
+    }
+
+    static void show(Activity activity,List<Long> selection,LibraryQuery scope,StorageAccess.Ref chosen,
+                     Runnable closed,SelectionVersion version){
         Context app=activity.getApplicationContext();
+        List<Long> ids=List.copyOf(selection);
         TaskUi.interactionWorker.execute(()->{
             try{
+                version.check(app);
                 var plan=StackConvergeCoordinator.plan(app,ids,scope);
+                if(plan.ids().size()!=ids.size()||!java.util.Set.copyOf(ids).equals(java.util.Set.copyOf(plan.ids())))
+                    throw new java.io.IOException("所选图片已变化，请重新核对");
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()){if(closed!=null)closed.run();return;}
-                    try{render(activity,scope,plan,chosen,closed);}
+                    try{
+                        version.check(app);
+                        render(activity,scope,plan,chosen,closed,version);
+                    }
                     catch(Exception error){Ui.toast(activity,SidecarManager.message(error));if(closed!=null)closed.run();}
                 });
             }catch(Exception error){
@@ -47,7 +70,7 @@ public final class StackConvergeDialog {
     }
 
     private static void render(Activity activity,LibraryQuery scope,StackConvergeCoordinator.Plan plan,
-                               StorageAccess.Ref chosen,Runnable closed)throws Exception{
+                               StorageAccess.Ref chosen,Runnable closed,SelectionVersion version)throws Exception{
         LinearLayout body=TagUi.column(activity);
         TextView summary=Ui.muted(activity,"");
         int padding=Ui.dp(activity,16);
@@ -111,7 +134,7 @@ public final class StackConvergeDialog {
         other.setOnClickListener(v->{
             choosingOther[0]=true;
             dialog.dismiss();
-            FileActionUi.get(activity).chooseConverge(plan.ids(),scope,closed);
+            FileActionUi.get(activity).chooseConverge(plan.ids(),scope,closed,version);
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             var destination=choices.get(rowIds.indexOf(options.getCheckedRadioButtonId()));
@@ -119,7 +142,12 @@ public final class StackConvergeDialog {
             Context app=activity.getApplicationContext();
             dialog.dismiss();
             FileWorkUi.submit(activity,"移动并堆叠",numberConflicts,
-                    ()->StackConvergeCoordinator.submit(app,plan.ids(),scope,destination.ref(),numberConflicts),
+                    ()->{
+                        synchronized(SidecarManager.LOCK){
+                            version.check(app);
+                            return StackConvergeCoordinator.submit(app,plan.ids(),scope,destination.ref(),numberConflicts);
+                        }
+                    },
                     ()->BaseGalleryActivity.clearSubmittedSelection(activity,plan.ids()));
         });
     }

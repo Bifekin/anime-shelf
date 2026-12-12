@@ -26,6 +26,18 @@ public class SmartTagConditionsTest {
  Set<Long> ids(SmartRule r){LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=SmartRule.fromJson(r.toJson()).toJson();return new HashSet<>(q.ids(f.db));}
  long media(String name){Models.MediaItem m=new Models.MediaItem();m.uri="content://multi-tags/"+name;m.name=name;return f.db.upsertMedia(m);}
  ListView list(RulePage page){return (ListView)page.root.getChildAt(1);}
+ RulePage chooseTags(SmartAlbumActivity.ConditionForm form)throws Exception{
+  assertTrue(form.choose.performClick());
+  // SmartTagRules.choose uses TaskUi.loadRead, which posts the picker from interactionWorker.
+  TaskUi.interactionWorker.submit(()->{}).get(10,TimeUnit.SECONDS);
+  Shadows.shadowOf(Looper.getMainLooper()).idle();
+  assertEquals(1,form.dialogs.size());
+  assertTrue(form.dialogs.get(0) instanceof RulePage);
+  RulePage page=(RulePage)form.dialogs.get(0);
+  assertTrue(page.isShowing());
+  assertSame(page,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+  return page;
+ }
  @Test public void threeRelationsAndNestedBooleanGroupsKeepTheirDistinctMeanings(){
   long b=f.db.createTag("第二标签"),onlyB=media("onlyB.jpg"),none=media("none.jpg");f.db.addTagToMedia(f.first,b,"MANUAL",1);f.db.addTagToMedia(onlyB,b,"MANUAL",1);String selection=SmartTagRules.value(Arrays.asList(f.tag,b,f.tag));assertEquals(2,SmartTagRules.ids(selection).size());
   assertEquals(Collections.singleton(f.first),ids(rule("allTags",selection)));assertEquals(new HashSet<>(Arrays.asList(f.first,f.second,onlyB)),ids(rule("anyTags",selection)));assertEquals(Collections.singleton(none),ids(rule("noTags",selection)));SmartRule nested=new SmartRule();nested.conditions.add(new SmartRule.Condition("rating","gte","4"));SmartRule.Group choices=new SmartRule.Group();choices.conditions.add(new SmartRule.Condition("tag","anyTags",selection));nested.groups.add(choices);assertEquals(Collections.singleton(f.first),ids(nested));nested.not=true;assertEquals(new HashSet<>(Arrays.asList(f.second,onlyB,none)),ids(nested));
@@ -36,12 +48,50 @@ public class SmartTagConditionsTest {
  }
  @Test public void fullPageSelectionIsStagedKeepsChecksAndSummarizesNames()throws Exception{
   try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-   SmartAlbumActivity a=host.get();SmartAlbumActivity.ConditionForm form=open(a,"allTags","");assertEquals(View.GONE,form.value.getVisibility());assertEquals("全部包括",form.op.getSelectedItem());form.choose.performClick();settle();RulePage child=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();assertEquals(-1,child.getWindow().getAttributes().width);assertEquals(1,list(child).getCount());child.confirm.performClick();assertTrue(child.isShowing());list(child).performItemClick(null,0,0);assertEquals("",form.value().value);child.confirm.performClick();assertEquals(Collections.singleton(f.tag),SmartTagRules.ids(form.value().value));assertEquals("abc",form.folderPreview.getText().toString());assertTrue(a.draft().conditions.isEmpty());form.choose.performClick();settle();child=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();assertTrue(list(child).isItemChecked(0));list(child).performItemClick(null,0,0);child.close.performClick();a.activeDialog.confirm.performClick();assertTrue(a.editor.cs.get(0).summary.getText().toString().contains("abc"));assertEquals(15,form.field.getCount());assertEquals(1,f.db.getAlbums().size());
+   SmartAlbumActivity a=host.get();
+   SmartAlbumActivity.ConditionForm form=open(a,"allTags","");
+   assertEquals(View.GONE,form.value.getVisibility());
+   assertEquals("全部包括",form.op.getSelectedItem());
+   RulePage child=chooseTags(form);
+   assertEquals(-1,child.getWindow().getAttributes().width);
+   assertEquals(1,list(child).getCount());
+   child.confirm.performClick();
+   assertTrue(child.isShowing());
+   list(child).performItemClick(null,0,0);
+   assertEquals("",form.value().value);
+   child.confirm.performClick();
+   assertEquals(Collections.singleton(f.tag),SmartTagRules.ids(form.value().value));
+   assertEquals("abc",form.folderPreview.getText().toString());
+   assertTrue(a.draft().conditions.isEmpty());
+   child=chooseTags(form);
+   assertTrue(list(child).isItemChecked(0));
+   list(child).performItemClick(null,0,0);
+   child.close.performClick();
+   a.activeDialog.confirm.performClick();
+   assertTrue(a.editor.cs.get(0).summary.getText().toString().contains("abc"));
+   assertEquals(15,form.field.getCount());
+   assertEquals(1,f.db.getAlbums().size());
   }
  }
  @Test public void changingToTextComparisonClearsIdsAndOldSelectionsCannotWriteBack()throws Exception{
   try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
-   SmartAlbumActivity a=host.get();SmartAlbumActivity.ConditionForm form=open(a,"allTags",SmartTagRules.value(Collections.singleton(f.tag)));form.choose.performClick();settle();RulePage child=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();form.selectOp("contains");settle();assertEquals("",form.value().value);assertEquals(View.VISIBLE,form.value.getVisibility());child.confirm.performClick();assertEquals("",form.value().value);form.value.setText("a_%");form.selectOp("allTags");settle();assertEquals("",form.value().value);form.choose.performClick();settle();child=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();a.activeDialog.close.performClick();assertFalse(child.isShowing());assertTrue(a.draft().conditions.isEmpty());
+   SmartAlbumActivity a=host.get();
+   SmartAlbumActivity.ConditionForm form=open(a,"allTags",SmartTagRules.value(Collections.singleton(f.tag)));
+   RulePage child=chooseTags(form);
+   form.selectOp("contains");
+   settle();
+   assertEquals("",form.value().value);
+   assertEquals(View.VISIBLE,form.value.getVisibility());
+   child.confirm.performClick();
+   assertEquals("",form.value().value);
+   form.value.setText("a_%");
+   form.selectOp("allTags");
+   settle();
+   assertEquals("",form.value().value);
+   child=chooseTags(form);
+   a.activeDialog.close.performClick();
+   assertFalse(child.isShowing());
+   assertTrue(a.draft().conditions.isEmpty());
   }
  }
  @Test public void unconfirmedTagSetRestoresOnRotationAndLegacySingleTagStaysEditable()throws Exception{

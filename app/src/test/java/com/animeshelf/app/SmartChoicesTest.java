@@ -39,9 +39,13 @@ public class SmartChoicesTest {
             SettingsLayoutTest.settle();
             android.widget.LinearLayout body=form.scopeFields.root;
             android.widget.Spinner range=(android.widget.Spinner)body.getChildAt(1);
-            assertEquals(4,range.getCount());
+            assertEquals(5,range.getCount());
             assertEquals("全部媒体",range.getItemAtPosition(0));assertEquals("回收站",range.getItemAtPosition(1));
             assertEquals("待保存元数据",range.getItemAtPosition(2));assertEquals("离线媒体",range.getItemAtPosition(3));
+            assertEquals("隐藏媒体",range.getItemAtPosition(4));
+            range.setSelection(4);
+            LibraryQuery hidden=SmartSource.parse(form.value().value);
+            assertEquals("hidden",hidden.filter);assertEquals("abc",hidden.filename);
             range.setSelection(2);
             a.activeDialog.confirm.performClick();
             LibraryQuery scoped=SmartSource.parse(a.collect().conditions.get(0).value);

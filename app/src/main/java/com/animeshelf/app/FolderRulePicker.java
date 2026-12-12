@@ -164,24 +164,31 @@ final class FolderRulePicker {
     private View bind(Row row,View recycled){
         View choice=TagUi.choiceRow(activity,new TagUi.Choice(0,row.title(),""),
                 selection(row).contains(row.key),true,recycled);
-        LinearLayout view=(LinearLayout)choice;
-        ImageButton arrow;
-        if(view.getChildAt(0) instanceof ImageButton existing)arrow=existing;
-        else{
-            arrow=ToolbarIcons.button(activity,"down","展开文件夹",()->{});
-            arrow.setFocusable(false);
-            view.addView(arrow,0,new LinearLayout.LayoutParams(Ui.dp(activity,40),Ui.dp(activity,44)));
-        }
-        view.setPaddingRelative(Ui.dp(activity,4+Math.min(row.depth,6)*14),0,Ui.dp(activity,8),0);
-        boolean folded=collapsed.contains(row.key);
-        arrow.setVisibility(row.children.isEmpty()?View.INVISIBLE:View.VISIBLE);
-        arrow.setRotation(folded?-90:0);
-        arrow.setContentDescription((folded?"展开 ":"折叠 ")+row.title());
-        arrow.setOnClickListener(v->{
+        bindBranch(activity,choice,row.title(),row.depth,!row.children.isEmpty(),collapsed.contains(row.key),()->{
             if(!collapsed.remove(row.key))collapsed.add(row.key);
             render();
         });
         choice.setContentDescription(SmartValues.folderLabel(row.key)+(selection(row).contains(row.key)?"，已选":"，未选"));
-        return view;
+        return choice;
+    }
+
+    /** Shared disclosure control for rule editing and the single-selection image search tree. */
+    static void bindBranch(Activity activity,View choice,String title,int depth,boolean branch,
+                           boolean folded,Runnable toggle){
+        LinearLayout view=(LinearLayout)choice;
+        ImageButton arrow;
+        if(view.getChildAt(0) instanceof ImageButton existing)arrow=existing;
+        else{
+            arrow=ToolbarIcons.button(activity,"down","",()->{});
+            arrow.setFocusable(false);
+            view.addView(arrow,0,new LinearLayout.LayoutParams(Ui.dp(activity,40),Ui.dp(activity,44)));
+        }
+        view.setPaddingRelative(Ui.dp(activity,4+Math.min(depth,6)*14),0,Ui.dp(activity,8),0);
+        arrow.setVisibility(branch?View.VISIBLE:View.INVISIBLE);
+        arrow.setRotation(folded?-90:0);
+        String action=activity.getString(folded?R.string.scope_tree_expand:R.string.scope_tree_collapse,title);
+        arrow.setContentDescription(action);
+        arrow.setTooltipText(action);
+        arrow.setOnClickListener(v->toggle.run());
     }
 }

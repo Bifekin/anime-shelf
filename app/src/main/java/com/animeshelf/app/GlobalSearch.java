@@ -12,6 +12,16 @@ final class GlobalSearch {
     private static String live(){return "m.deleted=0 AND m.excluded=0"
             +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
             +com.animeshelf.app.hidden.HiddenSql.notPending("m");}
+    // SQLite can otherwise walk every visible row via idx_media_hidden_state before
+    // checking a short list of matching IDs. NOT INDEXED still permits rowid lookups.
+    static final class IdFilter extends SmartRule.Sql {
+        IdFilter(String where,List<String> args){super(where,args);}
+    }
+
+    static String mediaSource(SmartRule.Sql filter){
+        return filter instanceof IdFilter?"media m NOT INDEXED":"media m";
+    }
+
     private static final String LIKE=" LIKE ? ESCAPE '\\'";
     private static final String TAGS="SELECT mt.media_id FROM media_tags mt";
     private static final String FOLDERS="COALESCE(NULLIF(m.path,''),m.volume||'/'||COALESCE(m.relative_path,''))";
@@ -335,7 +345,7 @@ final class GlobalSearch {
                     SmartRule.Sql filter=predicate(sql,category,trimmed,pattern,ftsTerm,bigramTerm,child);
                     if(filter==null)return 0;
                     checkCanceled(child);
-                    try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM media m WHERE "+live()+" AND ("+filter.where+")",
+                    try(Cursor c=sql.rawQuery("SELECT COUNT(*) FROM "+mediaSource(filter)+" WHERE "+live()+" AND ("+filter.where+")",
                             filter.args.toArray(new String[0]),child)){
                         return c.moveToFirst()?c.getInt(0):0;
                     }
@@ -488,7 +498,7 @@ final class GlobalSearch {
                     in.append(matchedTags[i]);
                 }
                 in.append("))");
-                return new SmartRule.Sql(in.toString(),Collections.emptyList());
+                return new IdFilter(in.toString(),Collections.emptyList());
             }
             return new SmartRule.Sql(category.predicate,Arrays.asList(category.args(pattern)));
         }
@@ -496,7 +506,7 @@ final class GlobalSearch {
             List<Long> groupIds=matchingIds(sql,"SELECT id FROM tag_groups WHERE name"+LIKE,pattern,cancellation);
             if(groupIds.isEmpty())return null;
             if(groupIds.size()<=200){
-                return new SmartRule.Sql(
+                return new IdFilter(
                         "m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id IN("
                                 +joinIds(groupIds)+"))",Collections.emptyList());
             }
@@ -506,7 +516,7 @@ final class GlobalSearch {
             List<Long> albumIds=matchingIds(sql,"SELECT id FROM albums WHERE is_smart=0 AND name"+LIKE,pattern,cancellation);
             if(albumIds.isEmpty())return null;
             if(albumIds.size()<=200){
-                return new SmartRule.Sql(
+                return new IdFilter(
                         "m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id IN("
                                 +joinIds(albumIds)+"))",Collections.emptyList());
             }
@@ -519,7 +529,7 @@ final class GlobalSearch {
                         Arrays.asList(ftsTerm,pattern));
             }
             if(bigramTerm!=null){
-                return new SmartRule.Sql(
+                return new IdFilter(
                         "m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND m.name"+LIKE,
                         Arrays.asList(bigramTerm,pattern));
             }
@@ -531,7 +541,7 @@ final class GlobalSearch {
                         Arrays.asList(ftsTerm,pattern,pattern,pattern,pattern));
             }
             if(bigramTerm!=null){
-                return new SmartRule.Sql(
+                return new IdFilter(
                         "m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND "+category.predicate,
                         Arrays.asList(bigramTerm,pattern,pattern,pattern));
             }
@@ -574,7 +584,7 @@ final class GlobalSearch {
     }
 
     private static void collectMatches(SQLiteDatabase sql,SmartRule.Sql filter,CancellationSignal cancellation,Set<Long> ids){
-        try(Cursor c=sql.rawQuery("SELECT m.id FROM media m WHERE "+live()+" AND ("+filter.where+")",
+        try(Cursor c=sql.rawQuery("SELECT m.id FROM "+mediaSource(filter)+" WHERE "+live()+" AND ("+filter.where+")",
                 filter.args.toArray(new String[0]),cancellation)){
             int visited=0;
             while(c.moveToNext()){

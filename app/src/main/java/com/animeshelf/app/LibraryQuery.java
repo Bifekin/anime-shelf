@@ -58,8 +58,13 @@ public final class LibraryQuery {
 
     Browse browse(AppDatabase db) { return browse(where(db), folds(db)); }
 
+    private String browseFrom(SmartRule.Sql scope) {
+        String source=from();
+        return "media m".equals(source)?GlobalSearch.mediaSource(scope):source;
+    }
+
     Browse browse(SmartRule.Sql scope, boolean folded) {
-        if (!folded) return new Browse(from(), scope.where, scope.args, false);
+        if (!folded) return new Browse(browseFrom(scope), scope.where, scope.args, false);
         // Aggregate only narrow fields. Fetch the representative by rowid before applying
         // the display order, group key or page boundary. Bind the user's scope just once.
         return new Browse("(" + foldedCards(scope, false) + ") cards CROSS JOIN " + from(),
@@ -78,7 +83,7 @@ public final class LibraryQuery {
         // deleted and moving members keep their individual identity and a count of one.
         String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL THEN m.id ELSE " + rank
                 + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
-        return "SELECT " + columns + " FROM media m LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
+        return "SELECT " + columns + " FROM " + GlobalSearch.mediaSource(scope) + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
                 + " AND m.deleted=0 AND m.offline=0"
                 + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
                 + " WHERE (" + scope.where + ")"
@@ -195,10 +200,12 @@ public final class LibraryQuery {
         String ftsText=db!=null&&hasText?GlobalSearch.ftsTrigramQuery(trimmedText):null;
         String ftsFile=db!=null&&hasFilename?GlobalSearch.ftsTrigramQuery(filename):null;
         boolean ftsReady=db!=null&&(ftsText!=null||ftsFile!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
+        boolean bySearchIds=false;
         if(hasText){
             SmartRule.Sql textFilter=textFilterSql(db,trimmedText,ftsReady?ftsText:null);
             w+=" AND "+textFilter.where;
             a.addAll(textFilter.args);
+            bySearchIds=textFilter instanceof GlobalSearch.IdFilter;
         }
         if(hasFilename){
             if(ftsReady&&ftsFile!=null){
@@ -209,13 +216,14 @@ public final class LibraryQuery {
                 if(fileBigram!=null&&GlobalSearch.ensureBigramsSynced(db)){
                     w+=" AND m.id IN(SELECT media_id FROM media_bigrams WHERE gram=?) AND m.name LIKE ? ESCAPE '\\'";
                     a.add(fileBigram);
+                    bySearchIds=true;
                 }else{
                     w+=" AND m.name LIKE ? ESCAPE '\\'";
                 }
             }
             a.add("%"+escape(filename)+"%");
         }
-        return new SmartRule.Sql(w,a);
+        return bySearchIds?new GlobalSearch.IdFilter(w,a):new SmartRule.Sql(w,a);
     }
 
     static SmartRule.Sql textFilterSql(String trimmedText,String ftsText){
@@ -273,7 +281,7 @@ public final class LibraryQuery {
                 args.addAll(tagArgs);
             }
             clause.append(')');
-            return new SmartRule.Sql(clause.toString(),args);
+            return new GlobalSearch.IdFilter(clause.toString(),args);
         }
 
         List<String> args=new ArrayList<>(4);
@@ -487,7 +495,7 @@ public final class LibraryQuery {
     public int count(AppDatabase db){
         SmartRule.Sql scope=where(db);
         String sql=folds(db)?"SELECT COUNT(*) FROM ("+foldedCards(scope,true)+")"
-                :"SELECT COUNT(*) FROM "+from()+" WHERE "+scope.where;
+                :"SELECT COUNT(*) FROM "+browseFrom(scope)+" WHERE "+scope.where;
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,scope.args.toArray(new String[0]))){
             c.moveToFirst();return c.getInt(0);
         }

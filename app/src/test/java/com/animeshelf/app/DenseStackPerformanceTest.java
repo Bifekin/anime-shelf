@@ -139,8 +139,14 @@ public class DenseStackPerformanceTest {
     }
 
     private static PagedGrid.ScrollIndex drain(PagedGrid pager) throws Exception {
-        pager.worker.submit(()->{}).get(60,TimeUnit.SECONDS);
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        // A seek requested during adjacent-page prefetch is queued by that page's UI callback.
+        // Allow exactly one handoff back to the worker, within the original timeout.
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
+        for(int pass=0;pass<2;pass++){
+            pager.worker.submit(()->{}).get(deadline-System.nanoTime(),TimeUnit.NANOSECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            if(!pager.waitingForSeek())break;
+        }
         assertTrue(pager.ready());
         assertFalse(pager.waitingForSeek());
         return ReflectionHelpers.getField(pager,"index");

@@ -91,7 +91,8 @@ public class VaultRepositoryTest {
             grid.layout(0,0,640,640);
 
             MediaGroupHeader header=(MediaGroupHeader)grid.getChildAt(0);
-            assertTrue(((android.widget.TextView)header.getChildAt(0)).getText().toString().matches("\\d{4}/\\d{2}/\\d{2}"));
+            android.view.ViewGroup heading=(android.view.ViewGroup)header.getChildAt(0);
+            assertTrue(((android.widget.TextView)heading.getChildAt(0)).getText().toString().matches("\\d{4}/\\d{2}/\\d{2}"));
             android.view.View first=grid.getChildAt(1);
             android.view.View second=grid.getChildAt(2);
             android.view.View check=first.findViewById(R.id.selectionOverlay);

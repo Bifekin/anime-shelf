@@ -43,6 +43,14 @@ public class Feedback45Test {
   String id=FileJobs.get(f.c).create("COPY",Arrays.asList(f.first,f.second),null);List<FileJobs.Item> items=FileJobs.get(f.c).items(id);FileJobs.get(f.c).itemState(items.get(0).id,"DONE","");FileJobs.get(f.c).itemState(items.get(1).id,"FAILED","没有写入权限");FileJobs.get(f.c).state(id,"PARTIAL");
   try(ActivityController<FileJobsActivity> h=Robolectric.buildActivity(FileJobsActivity.class).setup()){FileJobsActivity a=h.get();SettingsLayoutTest.settle();View task=SettingsLayoutTest.text(a.body,"复制文件");assertNotNull(task);assertFalse(task instanceof Button);((View)task.getParent()).performClick();SettingsLayoutTest.settle();assertEquals(id,a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"● 未完成：没有写入权限"));View filter=SettingsLayoutTest.text(a.body,"冲突与失败 (1)");assertNotNull(filter);filter.performClick();SettingsLayoutTest.settle();assertNull(SettingsLayoutTest.text(a.body,"abc_100%.jpg"));assertNotNull(SettingsLayoutTest.text(a.body,"other.jpg"));a.onBackPressed();SettingsLayoutTest.settle();assertFalse(a.isFinishing());assertNull(a.selected);assertNotNull(SettingsLayoutTest.text(a.body,"复制文件"));}
  }
+ private static void assertPendingFileTasks(Activity activity,Dialog drawer,int count){
+  View files=drawer.findViewById(R.id.navigationFileTasks);
+  String label=activity.getString(R.string.nav_dest_file_tasks);
+  String badge=LocaleFormat.integer(activity,count);
+  assertNotNull(SettingsLayoutTest.text(files,label));
+  assertNotNull(SettingsLayoutTest.text(files,badge));
+  assertEquals(activity.getString(R.string.nav_desc_pending_tasks,label,badge),files.getContentDescription());
+ }
  @Test public void reopeningShowsInterruptedWorkAndDrawerCountsUnfinishedTasks()throws Exception{
   FileJobs jobs=FileJobs.get(f.c);
   String interrupted=jobs.create("MOVE",Collections.singletonList(f.first),null);
@@ -63,7 +71,7 @@ public class Feedback45Test {
    NavigationMenu.show(host.get(),NavigationMenu.FOLDERS,index->{});
    Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
    SettingsLayoutTest.settle();
-   assertEquals("文件任务，2 项未完成",drawer.findViewById(R.id.navigationFileTasks).getContentDescription());
+   assertPendingFileTasks(host.get(),drawer,2);
    drawer.dismiss();
   }
  }
@@ -93,7 +101,7 @@ public class Feedback45Test {
    NavigationMenu.show(activity,NavigationMenu.FILE_TASKS,index->{});
    Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
    SettingsLayoutTest.settle();
-   assertEquals("文件任务，1 项未完成",drawer.findViewById(R.id.navigationFileTasks).getContentDescription());
+   assertPendingFileTasks(activity,drawer,1);
    drawer.dismiss();
   }
  }

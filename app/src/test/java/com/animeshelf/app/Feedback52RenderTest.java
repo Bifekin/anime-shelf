@@ -14,7 +14,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class) @Config(sdk=34,qualifiers="w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class Feedback52RenderTest {
  void draw(View root,String name,int w,int h)throws Exception{GalleryInteractionTest.layout(root,w,h);SettingsLayoutTest.settle();GalleryInteractionTest.layout(root,w,h);Bitmap image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);root.draw(new Canvas(image));File dir=new File("build/reports/feedback52-previews");dir.mkdirs();try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,out);}image.recycle();}
- @Test public void drawMultiSelectionAndNavigationWithoutExtraEntries()throws Exception{MediaBrowseTest f=new MediaBrowseTest();f.setup();try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class).setup()){GalleryActivity a=h.get();SettingsLayoutTest.settle();MediaAdapter adapter=ReflectionHelpers.getField(a,"adapter");adapter.setSelectionMode(true);adapter.toggle(f.first);ReflectionHelpers.callInstanceMethod(a,"updateSelection");draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),"selection-bar",360,800);a.findViewById(R.id.btnRating).performClick();PopupMenu p=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(6,p.getMenu().size());p.dismiss();NavigationMenu.show(a,NavigationMenu.ALL,n->{});Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();assertNull(drawer.findViewById(R.id.navigationUntagged));assertNull(SettingsLayoutTest.text(drawer.getWindow().getDecorView(),"次元相册"));draw(drawer.getWindow().getDecorView(),"navigation",304,800);drawer.dismiss();}}
+ @Test public void drawMultiSelectionAndNavigationWithoutExtraEntries()throws Exception{MediaBrowseTest f=new MediaBrowseTest();f.setup();try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class).setup()){GalleryActivity a=h.get();SettingsLayoutTest.settle();MediaAdapter adapter=ReflectionHelpers.getField(a,"adapter");adapter.setSelectionMode(true);adapter.toggle(f.first);ReflectionHelpers.callInstanceMethod(a,"updateSelection");draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),"selection-bar",360,800);a.findViewById(R.id.btnRating).performClick();PopupMenu p=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(6,p.getMenu().size());p.dismiss();NavigationMenu.show(a,NavigationMenu.ALL,n->{});Dialog drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();assertNull(drawer.findViewById(R.id.navigationUntagged));assertNull(SettingsLayoutTest.text(drawer.getWindow().getDecorView(),a.getString(R.string.app_name)));draw(drawer.getWindow().getDecorView(),"navigation",304,800);drawer.dismiss();}}
  @Test public void navigationGroupsUseEqualColumnsAndKeepStandaloneRows()throws Exception{
   MediaBrowseTest fixture=new MediaBrowseTest();
   fixture.setup();
@@ -33,7 +33,12 @@ public class Feedback52RenderTest {
    assertTrue(tags.isSelected());
    assertEquals(bookmarks.getWidth(),settings.getWidth());
    assertTrue(bookmarks.getWidth()>albums.getWidth());
-   for(String title:new String[]{"集合","浏览","工具","任务"})assertNotNull(SettingsLayoutTest.text(root,title));
+   for(int title:new int[]{R.string.nav_section_collections,R.string.nav_section_browse,
+           R.string.nav_section_tools,R.string.nav_section_tasks}){
+    View heading=SettingsLayoutTest.text(root,host.get().getString(title));
+    assertNotNull(heading);
+    assertTrue(heading.isAccessibilityHeading());
+   }
    View metadata=drawer.findViewById(R.id.navigationMetadataTasks);
    View files=drawer.findViewById(R.id.navigationFileTasks);
    assertSame(metadata.getParent(),files.getParent());

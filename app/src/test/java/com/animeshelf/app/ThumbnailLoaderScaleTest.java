@@ -66,6 +66,43 @@ public class ThumbnailLoaderScaleTest {
         file.delete();
     }
 
+    @Test public void indexScanPreservesInProgressWriteButRemovesAbandonedTemp() throws Exception {
+        ThumbnailLoader loader=ThumbnailLoader.get(context);
+        loader.diskCacheStats();
+        String uri="content://concurrent-test/first.jpg";
+        String key=ThumbnailLoader.key(uri,160,"test",false);
+        File target=loader.cacheFile(ThumbnailLoader.cacheName(uri,key));
+        var parent=java.util.Objects.requireNonNull(target.getParentFile()).toPath();
+        Files.createDirectories(parent);
+        var abandoned=Files.createFile(parent.resolve("orphan.tmp"));
+        var request=loader.new Request(key,uri,160);
+        Bitmap bitmap=Bitmap.createBitmap(16,16,Bitmap.Config.ARGB_8888);
+        ExecutorService writer=Executors.newSingleThreadExecutor();
+        try(var watch=parent.getFileSystem().newWatchService()){
+            parent.register(watch,java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
+            Future<?> write;
+            synchronized(loader.diskLock){
+                // Hold publication, but let the encoder create its private temporary file.
+                write=writer.submit(()->{loader.writeDisk(request,bitmap,target);return null;});
+                var change=watch.poll(10,TimeUnit.SECONDS);
+                assertNotNull("WebP writer must create a temporary file before publishing",change);
+                var event=change.pollEvents().get(0);
+                var temp=parent.resolve((java.nio.file.Path)event.context());
+                assertTrue(temp.toString().endsWith(".tmp"));
+                loader.diskIndexed=false;
+                assertEquals(0,loader.diskCacheStats()[1]);
+                assertFalse(Files.exists(abandoned));
+                assertTrue("Indexing removed an active write",Files.exists(temp));
+            }
+            write.get(10,TimeUnit.SECONDS);
+            assertTrue(target.length()>0);
+            assertEquals(1,loader.diskCacheStats()[1]);
+        }finally{
+            writer.shutdownNow();
+            bitmap.recycle();
+        }
+    }
+
     @Test
     public void editedImageInvalidatesSameSizeAndTimestampVariants() throws Exception {
         ThumbnailLoader loader = ThumbnailLoader.get(context);

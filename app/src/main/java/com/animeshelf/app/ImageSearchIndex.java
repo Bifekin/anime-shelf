@@ -517,8 +517,24 @@ public final class ImageSearchIndex {
             return scope.descendants ? context.getString(R.string.image_search_scope_descendants,folder) : folder;
         }
         if ("album".equals(scope.mode) || "smart".equals(scope.mode)) {
-            Models.Album album = AlbumRules.definition(library, scope.id);
-            return album == null ? context.getString(R.string.image_search_scope_album_deleted) : album.name;
+            // UNION visits each ancestor once, even in a malformed cycle. Reconstruct
+            // the path by id rather than depending on the recursive query's row order.
+            String sql = "WITH RECURSIVE lineage(id,parent_id,name,is_smart) AS ("
+                    + "SELECT id,parent_id,name,is_smart FROM albums WHERE id=?"
+                    + " UNION SELECT a.id,a.parent_id,a.name,a.is_smart"
+                    + " FROM lineage p JOIN albums a ON a.id=p.parent_id) SELECT * FROM lineage";
+            record Ancestor(long parent, String name, boolean smart) {}
+            java.util.Map<Long,Ancestor> albums = new java.util.HashMap<>();
+            try (Cursor rows = library.getReadableDatabase().rawQuery(sql, new String[]{Long.toString(scope.id)})) {
+                while (rows.moveToNext())
+                    albums.put(rows.getLong(0), new Ancestor(rows.getLong(1), rows.getString(2), rows.getInt(3) != 0));
+            }
+            Ancestor selected = albums.remove(scope.id);
+            if (selected == null) return context.getString(R.string.image_search_scope_album_deleted);
+            java.util.ArrayDeque<String> names = new java.util.ArrayDeque<>();
+            for (Ancestor a = selected; a != null; a = albums.remove(a.parent())) names.addFirst(a.name());
+            String path = String.join(" / ", names);
+            return selected.smart() ? context.getString(R.string.image_search_scope_smart_album, path) : path;
         }
         return context.getString(R.string.image_search_scope_full_library);
     }

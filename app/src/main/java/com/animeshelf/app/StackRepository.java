@@ -504,7 +504,13 @@ final class StackRepository {
         }
     }
 
-    static void changed(Context context) {
-        context.sendBroadcast(new Intent(context.getPackageName() + ".FILES_CHANGED").setPackage(context.getPackageName()));
+    static final String EXTRA_CHANGE_SOURCE = "com.animeshelf.app.extra.STACK_CHANGE_SOURCE";
+
+    static void changed(Context context) { changed(context, 0L); }
+
+    static void changed(Context context, long source) {
+        Intent change = new Intent(context.getPackageName() + ".FILES_CHANGED").setPackage(context.getPackageName());
+        if (source != 0L) change.putExtra(EXTRA_CHANGE_SOURCE, source);
+        context.sendBroadcast(change);
     }
 }

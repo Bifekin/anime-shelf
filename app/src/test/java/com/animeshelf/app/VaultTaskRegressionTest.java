@@ -137,8 +137,9 @@ public class VaultTaskRegressionTest {
             androidx.recyclerview.widget.RecyclerView grid=ReflectionHelpers.getField(activity,"grid");
             GalleryInteractionTest.layout(grid,640,1200);
             MediaGroupHeader header=(MediaGroupHeader)grid.getChildAt(0);
-            assertEquals("A",((android.widget.TextView)header.getChildAt(0)).getText().toString());
-            assertEquals("2",((android.widget.TextView)header.getChildAt(1)).getText().toString());
+            android.view.ViewGroup heading=(android.view.ViewGroup)header.getChildAt(0);
+            assertEquals("A",((android.widget.TextView)heading.getChildAt(0)).getText().toString());
+            assertEquals("2",((android.widget.TextView)heading.getChildAt(1)).getText().toString());
             assertEquals(activity.getColor(R.color.toolbar),
                     ((android.graphics.drawable.ColorDrawable)header.getBackground()).getColor());
 

@@ -231,7 +231,7 @@ final class AssistReviewController {
     }
 
     static boolean scoredCandidate(AssistRank.Row row) {
-        return row.feature != null && (AssistRank.artist(row.feature) || AssistRank.role(row.feature));
+        return row.feature != null && !row.scores.isEmpty() && AssistRank.linkable(row.feature);
     }
 
     private AssistImageSheet candidateSheet(AssistRank.Row row, String title, List<Models.MediaItem> items, Set<Long> checked) {

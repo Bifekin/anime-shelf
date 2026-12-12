@@ -223,6 +223,12 @@
     <string name="image_search_scope_descendants">%1$s (including subfolders)</string>
     <string name="image_search_scope_smart_album">%1$s · Smart album</string>
     <string name="image_search_scope_album_deleted">Album deleted</string>
+    <string name="image_search_scope_filter">Search by name or path</string>
+    <string name="image_search_scope_no_match">No matches</string>
+    <string name="scope_tree_expand">Expand %1$s</string>
+    <string name="scope_tree_collapse">Collapse %1$s</string>
+    <string name="image_search_scope_selected">Selected · %1$s</string>
+    <string name="image_search_scope_folder_hint">Selecting a folder includes its subfolders.</string>
     <string name="rename_preview_filter_changed">Will change %1$d</string>
     <string name="rename_preview_filter_unchanged">Unchanged %1$d</string>
     <string name="rename_preview_filter_all">All %1$d</string>

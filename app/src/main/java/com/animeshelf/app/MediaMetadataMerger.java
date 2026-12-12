@@ -25,11 +25,20 @@ import java.util.stream.Collectors;
 public final class MediaMetadataMerger {
     private MediaMetadataMerger() {}
 
+    public static boolean isValidSha256(String hash) {
+        if (hash == null || hash.length() != 64) return false;
+        for (int i = 0; i < hash.length(); i++) {
+            char c = hash.charAt(i);
+            if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')) return false;
+        }
+        return true;
+    }
+
     private record Image(long id, String uri, String path, String volume, String folder, String parent,
                          String name, long size, long modified, long stack, String hash) {
-        Image(Models.MediaItem m) {
+        Image(Models.MediaItem m, String digest) {
             this(m.id, m.uri, m.path, m.volume, m.relativePath, m.documentParent,
-                    m.name, m.size, m.dateModified, m.stackId, m.hash);
+                    m.name, m.size, m.dateModified, m.stackId, digest);
         }
     }
 
@@ -44,22 +53,26 @@ public final class MediaMetadataMerger {
                     List.copyOf(group.selected()), group.ignored());
             this.keep = keepId;
             for (Models.MediaItem item : members) {
-                if (images.put(item.id, new Image(item)) != null) throw new IllegalArgumentException("图片重复");
+                if (images.put(item.id, new Image(item, item.hash)) != null) throw new IllegalArgumentException("图片重复");
             }
         }
 
         void validate(Set<Long> batch) throws IOException {
             String signature = images.keySet().stream().sorted().map(String::valueOf).collect(Collectors.joining(","));
             Image keeper = images.get(keep);
-            if (images.size() < 2 || keeper == null || group.ignored()
+            if (images.size() < 2 || keeper == null || group.ignored() || group.leader() < 0
                     || !signature.equals(group.signature()) || incomplete(group.members()) || incomplete(group.selected()))
-                throw new IOException("请选中完整且未忽略的相似组后再去重");
-            if (!BackupMedia.validDigest(keeper.hash)) throw new IOException("保留图缺少有效的 SHA-256");
+                throw new IOException("所选图片不完整或已被忽略，请重新核对");
+            if (!isValidSha256(keeper.hash)) throw new IOException("保留图缺少有效的 SHA-256");
             for (Image image : images.values()) {
-                if (!batch.add(image.id) || !keeper.hash.equals(image.hash))
+                if (!batch.add(image.id) || !isValidSha256(image.hash) || !keeper.hash.equalsIgnoreCase(image.hash))
                     throw new IOException("只支持整组文件哈希完全相同的图片，每张图片只能处理一次");
             }
         }
+
+        private boolean ordinary() { return group.leader() == 0; }
+
+        private String digest() { return Objects.requireNonNull(images.get(keep)).hash; }
 
         private boolean incomplete(List<Long> ids) {
             return ids.size() != images.size() || !images.keySet().equals(new HashSet<>(ids));
@@ -82,23 +95,47 @@ public final class MediaMetadataMerger {
         return new IOException("相似组、文件或元数据状态已变化，请刷新后重新核对");
     }
 
-    private static List<Models.MediaItem> current(AppDatabase db, Choice choice) throws IOException {
+    // Ordinary selections have no cluster or feature rows, even in the image-search build.
+    // A stored media.hash may describe a previous file. Only verifyImage can establish equality.
+    private static List<Models.MediaItem> ordinaryRows(AppDatabase db, List<Long> ids) {
+        List<Models.MediaItem> result = new ArrayList<>(ids.size());
+        for (int start = 0; start < ids.size(); start += 400) {
+            List<Long> page = ids.subList(start, Math.min(start + 400, ids.size()));
+            result.addAll(db.rawMedia("SELECT m.* FROM media m WHERE m.id IN("
+                    + BulkMetadataEdit.marks(page.size()) + ") AND " + LIVE, StackRepository.args(page), false));
+        }
+        return result;
+    }
+
+    private static List<Models.MediaItem> similarRows(AppDatabase db, Choice choice) throws IOException {
+        if (!BuildConfig.IMAGE_SEARCH) throw stale();
         SQLiteDatabase sql = db.getReadableDatabase();
         String leader = Long.toString(choice.group.leader());
         if (DatabaseUtils.longForQuery(sql, "SELECT COUNT(*) FROM similar_image_members WHERE run="
                 + ImageSearchIndex.SIMILAR_RUN + " AND leader=?", new String[]{leader}) != choice.images.size())
             throw stale();
-        List<Models.MediaItem> rows = db.rawMedia(INDEXED
+        return db.rawMedia(INDEXED
                 + " JOIN similar_image_members p ON p.media_id=m.id AND p.run=" + ImageSearchIndex.SIMILAR_RUN
                 + " WHERE p.leader=? AND NOT EXISTS(SELECT 1 FROM similar_ignored_groups WHERE signature=?) AND " + LIVE,
                 new String[]{leader, choice.group.signature()}, false);
+    }
+
+    private static List<Models.MediaItem> current(AppDatabase db, Choice choice) throws IOException {
+        SQLiteDatabase sql = db.getReadableDatabase();
+        List<Models.MediaItem> rows = choice.ordinary()
+                ? ordinaryRows(db, choice.group.members()) : similarRows(db, choice);
         if (rows.size() != choice.images.size()) throw stale();
         Map<Long, Integer> stacks = new HashMap<>();
         for (Models.MediaItem item : rows) {
-            if (!new Image(item).equals(choice.images.get(item.id))) throw stale();
+            Image expected = choice.images.get(item.id);
+            if (expected == null || !new Image(item, choice.ordinary() ? expected.hash : item.hash).equals(expected))
+                throw stale();
             if (item.stackId > 0) stacks.merge(item.stackId, 1, Integer::sum);
         }
         for (var stack : stacks.entrySet()) {
+            // Keeping a lone selected cover never removes a member from its original stack.
+            if (choice.ordinary() && stack.getValue() == 1
+                    && Objects.requireNonNull(choice.images.get(choice.keep)).stack == stack.getKey()) continue;
             if (DatabaseUtils.longForQuery(sql, "SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?",
                     new String[]{stack.getKey().toString()}) != stack.getValue())
                 throw new IOException("已有堆叠还包含其他图片，请先核对堆叠成员");
@@ -123,7 +160,7 @@ public final class MediaMetadataMerger {
     /** Called only after confirmation. Returns one TRASH task ID for FileWorkUi to start. */
     public static String mergeUnion(Context context, List<Choice> confirmed, long expectedEpoch) throws Exception {
         List<Choice> choices = List.copyOf(confirmed);
-        if (!BuildConfig.IMAGE_SEARCH || choices.isEmpty() || FileJobs.epoch(context) != expectedEpoch) throw stale();
+        if (choices.isEmpty() || FileJobs.epoch(context) != expectedEpoch) throw stale();
         FileOperations files = new FileOperations(context);
         FileJobs jobs = FileJobs.get(context);
         SQLiteDatabase sql = files.db.getWritableDatabase();
@@ -139,7 +176,7 @@ public final class MediaMetadataMerger {
         for (Choice choice : choices) {
             for (Models.MediaItem item : current(files.db, choice)) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("去重已取消");
-                proofs.put(item.id, verifyImage(files, item, owners));
+                proofs.put(item.id, verifyImage(files, item, owners, choice.digest()));
                 members.add(item);
             }
         }
@@ -159,7 +196,7 @@ public final class MediaMetadataMerger {
                 if (DatabaseUtils.longForQuery(sql, "SELECT CAST([value] AS INTEGER) FROM library_settings"
                         + " WHERE [key]='sync_import'", null) != 0) throw stale();
                 sql.execSQL("UPDATE library_settings SET [value]='1' WHERE [key]='sync_import'");
-                AssistRecommendationCache.beginBulkTags(sql);
+                if (BuildConfig.AUTO_TAG) AssistRecommendationCache.beginBulkTags(sql);
                 sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS merge_members(id INTEGER PRIMARY KEY)");
                 try (SQLiteStatement add = sql.compileStatement("INSERT INTO merge_members VALUES(?)")) {
                     for (Choice choice : choices) {
@@ -171,6 +208,7 @@ public final class MediaMetadataMerger {
                                 JSONObject proof = Objects.requireNonNull(proofs.get(image.id));
                                 redundant.put(image.id, proof.put("dedupKeepId", choice.keep)
                                         .put("dedupHash", image.hash)
+                                        .put("dedupOrdinary", choice.ordinary())
                                         .put("dedupKeepProof", proofs.get(choice.keep))
                                         .put("dedupStack", image.stack).toString());
                             }
@@ -179,7 +217,7 @@ public final class MediaMetadataMerger {
                         sql.execSQL("DELETE FROM merge_members");
                     }
                 }
-                AssistRecommendationCache.endBulkTags(sql);
+                if (BuildConfig.AUTO_TAG) AssistRecommendationCache.endBulkTags(sql);
                 sql.execSQL("UPDATE library_settings SET [value]='0' WHERE [key]='sync_import'");
                 LibrarySchema.bumpLibraryRevision(sql);
                 sql.setTransactionSuccessful();
@@ -215,8 +253,8 @@ public final class MediaMetadataMerger {
                 new Object[]{keep});
     }
 
-    private static JSONObject verifyImage(FileOperations files, Models.MediaItem item, Set<String> owners)
-            throws Exception {
+    private static JSONObject verifyImage(FileOperations files, Models.MediaItem item, Set<String> owners,
+                                          String expectedHash) throws Exception {
         StorageAccess access = files.storage;
         StorageAccess.Ref dir = access.requireOrdinaryLocation(access.directory(item), "无法处理隐藏目录中的图片");
         StorageAccess.Ref image = files.directories.get(dir).named(item.name);
@@ -232,7 +270,7 @@ public final class MediaMetadataMerger {
         JSONObject snapshot = files.sourceSnapshot(item);
         JSONObject proof = files.proof(image);
         FileOperations.compareProof(snapshot, proof);
-        if (!item.hash.equals(proof.getString("sha256"))) throw new IOException("图片内容已变化，已保留原文件");
+        if (!expectedHash.equalsIgnoreCase(proof.getString("sha256"))) throw new IOException("图片内容已变化，已保留原文件");
         String key = proof.has("owner") && !proof.optString("identity").startsWith("null|")
                 ? proof.getString("owner") : image.token();
         if (!owners.add(key)) throw new IOException("多条记录指向同一文件，无法安全去重");
@@ -263,21 +301,24 @@ public final class MediaMetadataMerger {
         JSONObject proof = new JSONObject(sourceProof);
         long keep = proof.getLong("dedupKeepId");
         String hash = proof.getString("dedupHash");
-        if (keep == media.id || !BackupMedia.validDigest(hash)) throw stale();
+        // Jobs created before ordinary-selection support always require the search index.
+        boolean ordinary = proof.optBoolean("dedupOrdinary", false);
+        if (keep == media.id || !isValidSha256(hash) || (!ordinary && !BuildConfig.IMAGE_SEARCH)) throw stale();
         // Share the task's directory listings and I/O buffer. Image hashes and XMP contents
         // are still read from disk for each pair, including retries.
         String[] args = {Long.toString(keep), Long.toString(media.id)};
-        List<Models.MediaItem> rows = files.db.rawMedia(INDEXED + " WHERE m.id IN(?,?) AND " + LIVE, args, false);
+        List<Models.MediaItem> rows = ordinary ? ordinaryRows(files.db, List.of(keep, media.id))
+                : files.db.rawMedia(INDEXED + " WHERE m.id IN(?,?) AND " + LIVE, args, false);
         if (rows.size() != 2) throw stale();
         Set<String> owners = new HashSet<>();
         // Verify the keeper last so a large, slow redundant image cannot postpone the
         // handoff to trash after the keeper has already been checked.
         if (rows.get(0).id == keep) java.util.Collections.swap(rows, 0, 1);
         for (Models.MediaItem item : rows) {
-            if (!hash.equals(item.hash)) throw stale();
+            if (!ordinary && !hash.equalsIgnoreCase(item.hash)) throw stale();
             if (item.id != keep && item.stackId != 0 && item.stackId != proof.getLong("dedupStack")) throw stale();
             JSONObject expected = item.id == keep ? proof.getJSONObject("dedupKeepProof") : proof;
-            FileOperations.compareProof(expected, verifyImage(files, item, owners));
+            FileOperations.compareProof(expected, verifyImage(files, item, owners, hash));
         }
         for (Models.MediaItem item : rows) checkXmp(files, item);
         // New edits to the redundant row, or removal of annotations on the keeper, must not

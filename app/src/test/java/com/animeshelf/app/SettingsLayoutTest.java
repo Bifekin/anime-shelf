@@ -25,7 +25,9 @@ public class SettingsLayoutTest {
     @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
-            int expectedActions=20+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?1:0);
+            int expectedActions=21+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?1:0);
+            assertNotNull(text(a.body,"同名多格式自动堆叠"));
+            assertEquals(BuildConfig.IMAGE_SEARCH,text(a.body,a.getString(R.string.settings_similar))!=null);
             assertEquals(expectedActions,actions(a.body).size());assertEquals(0,images(a.body));
             assertNotNull(text(a.body,a.getString(R.string.settings_section_privacy)));
             assertNotNull(text(a.body,a.getString(R.string.settings_app_lock)));

@@ -7,6 +7,8 @@ import com.animeshelf.app.ActionSnackbar;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.SimilarReview;
+import com.animeshelf.app.Models;
+import com.animeshelf.app.StackConflictWorkbenchDialog;
 import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.TaskUi;
 import com.animeshelf.app.Ui;
@@ -19,20 +21,25 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
-final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
+final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackConflictWorkbenchDialog.Host {
     private static final long UNDO_MS=3000;
     private final SimilarImagesActivity activity;
     private final SimilarReview store;
     private final Set<Long> inFlightClusters=new LinkedHashSet<>();
-    private SimilarConflictWorkbenchDialog.Queue pending;
-    private SimilarConflictWorkbenchDialog workbench;
+    private StackConflictWorkbenchDialog.Queue pending;
+    private StackConflictWorkbenchDialog workbench;
 
     SimilarReviewUi(SimilarImagesActivity activity){
         this.activity=activity;
         store=new SimilarReview(activity);
-        if(activity.getLastNonConfigurationInstance() instanceof SimilarConflictWorkbenchDialog.Queue queue)
+        if(activity.getLastNonConfigurationInstance() instanceof StackConflictWorkbenchDialog.Queue queue)
             pending=queue;
     }
+
+    @Override public void onChanged(boolean clearSelection){activity.refreshReview(clearSelection);}
+    @Override public boolean canIgnore(){return true;}
+    @Override public boolean isActive(){return activity.reviewing()&&!activity.isFinishing()&&!activity.isDestroyed();}
+    @Override public void openPreview(Models.MediaItem image){StackConflictWorkbenchDialog.preview(activity,image);}
 
     @Override public void select(String key){activity.selectGroup(key);}
     @Override public void stack(String key){groupAction(Long.parseLong(key),true);}
@@ -111,7 +118,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
                     else stacked.add(result);
                 }catch(Exception error){errors.add(SidecarManager.message(error));}
             }
-            if(!stacked.isEmpty())store.stacksChanged();
+            if(!stacked.isEmpty())store.stacksChanged(activity.stackChangeSource());
             return new Outcome(stacked,cross,Map.of(),errors);
         },out->{
             leaders.forEach(inFlightClusters::remove);
@@ -130,7 +137,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
             }
             activity.refreshReview(selection);
             if(epoch!=FileJobs.epoch(activity)||!activity.reviewing())return;
-            pending=new SimilarConflictWorkbenchDialog.Queue(out.crossDirectory(),scope,epoch);
+            pending=new StackConflictWorkbenchDialog.Queue(out.crossDirectory(),scope,epoch);
             if(out.stacked().isEmpty()){
                 openPending();
             }else{
@@ -163,7 +170,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     }
 
     private Runnable undoStack(SimilarReview.StackResult result){
-        return ()->run(()->{store.undoStack(result);return true;},done->activity.refreshReview(false));
+        return ()->run(()->{store.undoStack(result,activity.stackChangeSource());return true;},done->activity.refreshReview(false));
     }
 
     int pendingCount(){
@@ -171,20 +178,20 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     }
 
     void openPending(){
-        if(pendingCount()==0||pending.submitting||!activity.reviewing())return;
+        if(pendingCount()==0||pending.submitting()||!activity.reviewing())return;
         ActionSnackbar.dismiss(activity);
         if(workbench!=null)workbench.detach();
-        workbench=new SimilarConflictWorkbenchDialog(activity,store,pending);
+        workbench=new StackConflictWorkbenchDialog(activity,this,store,pending);
         workbench.show();
     }
 
     Object retain(){
         // No Activity, bitmap or consent dialog is retained. Never resubmit a file task on rotation.
-        return pending!=null&&!pending.submitting?pending:null;
+        return pending!=null&&!pending.submitting()?pending:null;
     }
 
     void resume(){
-        if(pending!=null&&pending.showing&&workbench==null)openPending();
+        if(pending!=null&&pending.showing()&&workbench==null)openPending();
     }
 
     void close(){

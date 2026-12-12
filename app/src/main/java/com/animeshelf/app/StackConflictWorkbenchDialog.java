@@ -1,6 +1,8 @@
-package com.animeshelf.app.imagesearch;
+package com.animeshelf.app;
 
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.Context;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Gravity;
@@ -14,20 +16,9 @@ import android.widget.TextView;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.animeshelf.app.FileJobs;
-import com.animeshelf.app.FileWorkUi;
-import com.animeshelf.app.MediaMetadataMerger;
 import com.animeshelf.app.Models.MediaItem;
-import com.animeshelf.app.LibraryQuery;
-import com.animeshelf.app.R;
-import com.animeshelf.app.SidecarManager;
-import com.animeshelf.app.SimilarReview;
 import com.animeshelf.app.SimilarReview.Candidate;
 import com.animeshelf.app.SimilarReview.Group;
-import com.animeshelf.app.StackConvergeDialog;
-import com.animeshelf.app.TaskUi;
-import com.animeshelf.app.ToolbarIcons;
-import com.animeshelf.app.Ui;
 import com.animeshelf.app.hidden.HiddenPrefs;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -38,8 +29,46 @@ import java.util.Map;
 import java.util.Set;
 
 /** A bounded two-column preview. Keep only IDs for other groups until they are needed. */
-final class SimilarConflictWorkbenchDialog {
-    static final class Queue {
+public final class StackConflictWorkbenchDialog {
+    public interface Host {
+        void onChanged(boolean clearSelection);
+        void openPreview(MediaItem image);
+        boolean canIgnore();
+        boolean isActive();
+    }
+
+    /** Ordinary multi-select uses no similarity tables and carries the original query ID. */
+    static void showSingle(Activity activity,List<Long> selected,LibraryQuery query,Runnable changed){
+        List<Long> ids=List.copyOf(selected);
+        LibraryQuery scope=LibraryQuery.parse(query.json());
+        SimilarReview store=new SimilarReview(activity);
+        long epoch=FileJobs.epoch(activity);
+        long visibility=HiddenPrefs.visibilityRevision();
+        TaskUi.loadRead(activity,"读取跨目录图片",()->store.singleCrossDirectoryGroup(ids,scope),snapshot->{
+            if(epoch!=FileJobs.epoch(activity)||visibility!=HiddenPrefs.visibilityRevision()){
+                Ui.toast(activity,"图库或显隐范围已变化，请重新选择");
+                return;
+            }
+            Queue queue=new Queue(List.of(snapshot.group()),scope,epoch);
+            Host host=new Host(){
+                @Override public void onChanged(boolean clearSelection){
+                    if(clearSelection)BaseGalleryActivity.clearSubmittedSelection(activity,ids);
+                    if(changed!=null)changed.run();
+                }
+                @Override public void openPreview(MediaItem image){preview(activity,image);}
+                @Override public boolean canIgnore(){return false;}
+                @Override public boolean isActive(){return !activity.isFinishing()&&!activity.isDestroyed();}
+            };
+            new StackConflictWorkbenchDialog(activity,host,store,queue,snapshot).show();
+        });
+    }
+
+    public static void preview(Activity owner,MediaItem image){
+        owner.startActivity(new Intent(owner,ViewerActivity.class)
+                .putExtra("ids",new long[]{image.id}).putExtra("readOnlyReview",true));
+    }
+
+    public static final class Queue {
         final List<Group> groups;
         final LibraryQuery scope;
         final long epoch,visibility;
@@ -50,7 +79,7 @@ final class SimilarConflictWorkbenchDialog {
         boolean showing,submitting;
         final java.util.NavigableSet<Integer> available=new java.util.TreeSet<>();
 
-        Queue(List<Group> groups,LibraryQuery scope,long epoch){
+        public Queue(List<Group> groups,LibraryQuery scope,long epoch){
             this.groups=List.copyOf(groups);
             this.scope=LibraryQuery.parse(scope.json());
             this.epoch=epoch;
@@ -62,8 +91,10 @@ final class SimilarConflictWorkbenchDialog {
             }
         }
 
-        int remaining(){return available.size();}
-        boolean valid(Context c){
+        public int remaining(){return available.size();}
+        public boolean showing(){return showing;}
+        public boolean submitting(){return submitting;}
+        public boolean valid(Context c){
             return epoch==FileJobs.epoch(c)&&visibility==HiddenPrefs.visibilityRevision();
         }
         int find(int start,int step){
@@ -72,14 +103,19 @@ final class SimilarConflictWorkbenchDialog {
         }
     }
 
-    private final SimilarImagesActivity owner;
+    private final Activity owner;
+    private final Host host;
+    private final SimilarReview.SingleSelection single;
+    // Long reads on removable storage must not block menus, previews or folder selection.
+    static final java.util.concurrent.ExecutorService contentChecks=TaskUi.serial("StackContentChecks");
+    private java.util.concurrent.Future<?> digestCheck;
     private final SimilarReview store;
     private final Queue queue;
     private final AlertDialog dialog;
-    private final SimilarComparisonAdapter cards;
+    private final StackComparisonAdapter cards;
     private final RecyclerView grid;
     private final TextView title,kind,hint;
-    private final Button previous,skip,ignore,merge,move,bulk;
+    private final Button previous,skip,ignore,merge,move,bulk,other;
     private AlertDialog confirmation;
     private Map<String,Long> folderTimes;
     private List<Candidate> candidates=List.of();
@@ -87,8 +123,15 @@ final class SimilarConflictWorkbenchDialog {
     private int generation;
     private boolean canMerge,changed,disposed;
 
-    SimilarConflictWorkbenchDialog(SimilarImagesActivity owner,SimilarReview store,Queue queue){
+    public StackConflictWorkbenchDialog(Activity owner,Host host,SimilarReview store,Queue queue){
+        this(owner,host,store,queue,null);
+    }
+
+    private StackConflictWorkbenchDialog(Activity owner,Host host,SimilarReview store,Queue queue,
+                                          SimilarReview.SingleSelection single){
         this.owner=owner;
+        this.host=host;
+        this.single=single;
         this.store=store;
         this.queue=queue;
         LinearLayout body=new LinearLayout(owner);
@@ -100,7 +143,7 @@ final class SimilarConflictWorkbenchDialog {
             if(disposed)return;
             queue.showing=false;
             disposeViews();
-            if(changed&&!owner.isDestroyed()&&!owner.isFinishing())owner.refreshReview(true);
+            if(changed&&host.isActive())host.onChanged(true);
         });
         LinearLayout head=row(body);
         title=Ui.title(owner,"",17);
@@ -112,9 +155,12 @@ final class SimilarConflictWorkbenchDialog {
         summary.addView(kind,new LinearLayout.LayoutParams(0,-2,1));
         bulk=action("一键去重同图",this::confirmBatch);
         summary.addView(bulk,new LinearLayout.LayoutParams(-2,dp(42)));
+        other=action("选其他目录…",this::chooseDirectory);
+        other.setVisibility(single==null?View.GONE:View.VISIBLE);
+        summary.addView(other,new LinearLayout.LayoutParams(-2,dp(44)));
 
         int width=Math.min(680,owner.getResources().getConfiguration().screenWidthDp-20);
-        cards=new SimilarComparisonAdapter(owner,this::select,dp(Math.max(96,Math.min(255,(width-62)/2))));
+        cards=new StackComparisonAdapter(owner,this::select,host::openPreview,dp(Math.max(96,Math.min(255,(width-62)/2))));
         grid=new RecyclerView(owner);
         grid.setLayoutManager(new GridLayoutManager(owner,2));
         grid.setItemAnimator(null);
@@ -127,9 +173,11 @@ final class SimilarConflictWorkbenchDialog {
         body.addView(hint,new LinearLayout.LayoutParams(-1,-2));
         body.addView(Ui.divider(owner));
         LinearLayout navigation=row(body);
+        if(single!=null)navigation.setVisibility(View.GONE);
         previous=action("上一组",()->navigate(-1));
         skip=action("跳过",()->{queue.mergeable.remove(current().leader());navigate(1);});
         ignore=action("忽略此组",this::ignore);
+        if(!host.canIgnore())ignore.setVisibility(View.GONE);
         for(Button b:List.of(previous,skip,ignore))navigation.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));
         LinearLayout actions=row(body);
         merge=action("合并并回收副本",this::confirmOne);
@@ -153,7 +201,7 @@ final class SimilarConflictWorkbenchDialog {
         return button;
     }
 
-    void show(){
+    public void show(){
         if(queue.remaining()==0||queue.submitting)return;
         int position=queue.find(queue.position,1);
         queue.position=position<0?queue.find(0,1):position;
@@ -165,20 +213,21 @@ final class SimilarConflictWorkbenchDialog {
             window.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             window.setLayout(dp(Math.min(680,config.screenWidthDp-20)),dp(Math.min(860,config.screenHeightDp-28)));
         }
-        load();
+        if(single!=null)showSingleSelection();else load();
     }
 
-    void detach(){
+    public void detach(){
         disposeViews();
         dialog.dismiss();
     }
     private void disposeViews(){
         disposed=true;
+        if(digestCheck!=null)digestCheck.cancel(true);
         generation++;
         if(confirmation!=null)confirmation.dismiss();
         grid.setAdapter(null);
     }
-    private boolean live(){return !disposed&&dialog.isShowing()&&!owner.isDestroyed()&&!owner.isFinishing();}
+    private boolean live(){return !disposed&&dialog.isShowing()&&host.isActive();}
     private boolean valid(){
         if(queue.valid(owner))return true;
         Ui.toast(owner,"图库或显隐范围已变化，请重新选择");
@@ -193,11 +242,50 @@ final class SimilarConflictWorkbenchDialog {
         cards.enabled(ready);
         previous.setEnabled(idle&&queue.find(queue.position-1,-1)>=0);
         skip.setEnabled(idle);
-        ignore.setEnabled(ready);
+        ignore.setEnabled(ready&&host.canIgnore());
+        other.setEnabled(ready);
         move.setEnabled(ready);
         merge.setEnabled(ready&&canMerge);
         bulk.setEnabled(ready);
         for(Button b:List.of(previous,skip,ignore,move,merge,bulk))b.setAlpha(b.isEnabled()?1f:.45f);
+    }
+
+    private void present(Group group,List<Candidate> items,Map<Long,SimilarReview.Annotations> annotations){
+        candidates=items;
+        long recommended=StackKeepPolicy.LATEST_FOLDER.choose(items);
+        chosen=queue.manual.getOrDefault(group.leader(),recommended);
+        cards.replace(items,annotations);
+        cards.select(chosen,!queue.manual.containsKey(group.leader()));
+        grid.scrollToPosition(0);
+        describe();
+        controls();
+    }
+
+    private void showSingleSelection(){
+        title.setText("跨目录堆叠处理");
+        kind.setText("正在核对内容 · "+single.items().size()+" 张");
+        bulk.setVisibility(View.GONE);
+        present(single.group(),single.items(),single.details());
+        // Display the comparison immediately. File reads must not hold up choosing a folder.
+        digestCheck=contentChecks.submit(()->{
+            String digest=store.commonDigest(single.items(),()->Thread.currentThread().isInterrupted());
+            if(Thread.currentThread().isInterrupted())return;
+            owner.runOnUiThread(()->{
+                if(!live()||!valid())return;
+                canMerge=digest!=null;
+                if(canMerge)for(Candidate c:candidates)c.image().hash=digest;
+                kind.setText((canMerge?"完全同图":"跨目录")+(single.group().sameName()?" · 同名":"")
+                        +" · "+single.items().size()+" 张");
+                if(!queue.submitting)describe();
+                controls();
+            });
+        });
+    }
+
+    private void chooseDirectory(){
+        if(!valid()||single==null)return;
+        dialog.dismiss();
+        FileActionUi.get(owner).chooseConverge(single.group().selected(),queue.scope,null);
     }
 
     private void load(){
@@ -221,7 +309,7 @@ final class SimilarConflictWorkbenchDialog {
                 var annotations=store.annotations(group);
                 owner.runOnUiThread(()->{
                     if(!live()||generation!=token||!valid())return;
-                    candidates=items;
+
                     canMerge=group.identical()&&!group.ignored()&&identical(items);
                     String label=canMerge?"完全同图":group.members().size()>items.size()?"部分选中":"跨目录相似";
                     kind.setText(label+(group.sameName()?" · 同名":"")+" · "+items.size()+" 张");
@@ -230,13 +318,7 @@ final class SimilarConflictWorkbenchDialog {
                     int count=queue.mergeable.size();
                     bulk.setVisibility(count>=2?View.VISIBLE:View.GONE);
                     bulk.setText("一键去重同图 ("+count+")");
-                    long recommended=SimilarKeepPolicy.LATEST_FOLDER.choose(items);
-                    chosen=queue.manual.getOrDefault(group.leader(),recommended);
-                    cards.replace(items,annotations);
-                    cards.select(chosen,!queue.manual.containsKey(group.leader()));
-                    grid.scrollToPosition(0);
-                    describe();
-                    controls();
+                    present(group,items,annotations);
                 });
             }catch(Exception error){
                 owner.runOnUiThread(()->{
@@ -254,8 +336,8 @@ final class SimilarConflictWorkbenchDialog {
 
     private static boolean identical(List<Candidate> items){
         String digest=items.get(0).image().hash;
-        if(!ImageSearchEngine.isValidSha256(digest))return false;
-        for(Candidate item:items)if(item.image().hidden||!digest.equals(item.image().hash))return false;
+        if(!MediaMetadataMerger.isValidSha256(digest))return false;
+        for(Candidate item:items)if(item.image().hidden||!digest.equalsIgnoreCase(item.image().hash))return false;
         return true;
     }
 
@@ -290,7 +372,7 @@ final class SimilarConflictWorkbenchDialog {
     private void failed(){
         queue.submitting=false;
         if(live()){
-            hint.setText("未完成，请检查任务提示或跳过此组。");
+            hint.setText(single==null?"未完成，请检查任务提示或跳过此组。":"未完成，请检查任务提示后重试。");
             controls();
         }
     }
@@ -304,7 +386,7 @@ final class SimilarConflictWorkbenchDialog {
         queue.submitting=false;
         changed=true;
         if(!live()){
-            if(!owner.isDestroyed()&&!owner.isFinishing())owner.refreshReview(false);
+            if(host.isActive())host.onChanged(single!=null);
             return;
         }
         if(queue.completed.contains(current().leader()))navigate(1);
@@ -312,7 +394,7 @@ final class SimilarConflictWorkbenchDialog {
     }
 
     private void ignore(){
-        if(!valid())return;
+        if(!valid()||!host.canIgnore())return;
         Group group=current();
         busy("正在忽略此组…");
         TaskUi.worker.execute(()->{
@@ -339,7 +421,7 @@ final class SimilarConflictWorkbenchDialog {
                 .setMessage("保留 "+keep.relativePath+keep.name+"\n合并标签、普通相册、收藏和最高评分。核对文件内容一致后，将其余 "
                         +(candidates.size()-1)+" 张移入回收站，保留图的 XMP 将标为待保存。")
                 .setNegativeButton("取消",null).setPositiveButton("合并并回收副本",(d,w)->
-                        submit(List.of(group),SimilarKeepPolicy.LATEST_FOLDER)).show();
+                        submit(List.of(group),StackKeepPolicy.LATEST_FOLDER)).show();
     }
 
     private void confirmBatch(){
@@ -353,7 +435,7 @@ final class SimilarConflictWorkbenchDialog {
         TextView note=Ui.muted(owner,"仅处理完整选中的 "+groups.size()+" 组同图。核验内容后合并标注与普通相册，将 "
                 +copies+" 张副本移入回收站。跳过的组不处理。手选保留图优先，其余按下列规则选择。");
         choices.addView(note);
-        SimilarKeepPolicy[] policies=SimilarKeepPolicy.values();
+        StackKeepPolicy[] policies=StackKeepPolicy.values();
         for(var policy:policies){
             RadioButton button=new RadioButton(owner);
             button.setId(View.generateViewId());
@@ -371,7 +453,7 @@ final class SimilarConflictWorkbenchDialog {
                 }).show();
     }
 
-    private void submit(List<Group> groups,SimilarKeepPolicy policy){
+    private void submit(List<Group> groups,StackKeepPolicy policy){
         if(!live()||queue.submitting||!valid())return;
         Map<Long,Long> manual=Map.copyOf(queue.manual);
         List<Candidate> viewed=candidates;
@@ -383,7 +465,7 @@ final class SimilarConflictWorkbenchDialog {
             List<MediaMetadataMerger.Choice> batch=new ArrayList<>();
             for(int start=0;start<groups.size();start+=100){
                 List<Group> part=groups.subList(start,Math.min(groups.size(),start+100));
-                var data=store.candidates(part,folderTimes);
+                Map<Long,Candidate> data=single==null?store.candidates(part,folderTimes):Map.of();
                 for(Group group:part){
                     List<Candidate> items=group==here?viewed:ordered(group,data);
                     if(!identical(items))throw new IOException("文件摘要已变化，请重新选择");

@@ -39,6 +39,7 @@ import com.animeshelf.app.BaseGalleryActivity;
 import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.GalleryActivity;
 import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.ImageSearchScopePicker;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
 import com.animeshelf.app.ModelTasks;
@@ -76,6 +77,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private Models.MediaItem sourceMedia;
     private LibraryQuery scope=new LibraryQuery();
     private String scopeName;
+    private AlertDialog scopeDialog;
+    private int scopeGeneration;
     private Uri pendingShare;
     private boolean importingModel;
     private RectF crop;
@@ -126,6 +129,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         pendingShare=saved==null?null:saved.getParcelable("pendingShare");
         crop=saved==null?null:saved.getParcelable("crop");
         if (saved!=null) {
+            scopeName=saved.getString("scopeName");
             onlyCopies=saved.getBoolean("copies");
             restoreComparisonId=saved.getLong("comparisonId");
             restoreAnchor=saved.getLongArray("scroll");
@@ -149,6 +153,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         root.addView(bar);
         indexProgress=SettingsUi.note(this,"");
         indexProgress.setPadding(dp(16),dp(6),dp(16),dp(6));
+        indexProgress.setMaxLines(4);
+        indexProgress.setEllipsize(TextUtils.TruncateAt.END);
         indexProgress.setVisibility(View.GONE);
         root.addView(indexProgress);
 
@@ -169,6 +175,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         Button pickButton=addButton(primaryActions,"选图",this::pick);
         styleButton(pickButton,R.color.accent,R.color.ink);
         scopeButton=addButton(primaryActions,"",this::chooseScope);
+        scopeButton.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         updateScopeButton();
         actions.addView(primaryActions,new LinearLayout.LayoutParams(-1,-2));
         queryActions=new LinearLayout(this);
@@ -352,6 +359,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     @Override protected void onStop() {
         if (active) unregisterReceiver(changes);
         active=false;
+        scopeGeneration++;
+        if (scopeDialog!=null) {
+            scopeDialog.dismiss();
+            scopeDialog=null;
+        }
         main.removeCallbacks(refreshCoverage);
         super.onStop();
     }
@@ -375,6 +387,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         out.putParcelable("source",source);
         out.putParcelable("pendingShare",pendingShare);
         out.putString("scope",scope.json());
+        out.putString("scopeName",scopeName);
         out.putParcelable("crop",crop);
         out.putBoolean("copies",onlyCopies);
         out.putLong("comparisonId",comparisonDialog!=null&&comparisonDialog.isShowing()?comparisonId:restoreComparisonId);
@@ -460,10 +473,18 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (label==null && "folder".equals(scope.mode))
             label=ImageSearchIndex.scopeLabel(engine.index.library,scope);
         if (label==null) label=getString(global?R.string.image_search_scope_full_library:R.string.image_search_scope_title);
-        String shortName=label.substring(label.lastIndexOf('/')+1);
-        scopeButton.setText(global?getString(R.string.image_search_scope_all):shortName+" ▾");
-        scopeButton.setContentDescription(getString(R.string.image_search_scope_title)+" · "+label);
+        scopeButton.setText(global?getString(R.string.image_search_scope_all):label+" ▾");
+        String title=getString(R.string.image_search_scope_title);
+        scopeButton.setContentDescription(title.equals(label)?title:title+" · "+label);
         styleButton(scopeButton,global?R.color.surface2:R.color.nav_pill_active,global?R.color.text:R.color.dialog_action);
+        showScopeStatus("");
+    }
+
+    private void showScopeStatus(String progress) {
+        String path="filter".equals(scope.mode)?"":scopeButton.getContentDescription().toString();
+        String status=progress.isEmpty()?path:path.isEmpty()?progress:path+"\n"+progress;
+        indexProgress.setText(status);
+        indexProgress.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);
     }
 
     private static LibraryQuery folderScope(String key,boolean descendants) {
@@ -474,7 +495,15 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         return next;
     }
 
+    private void trackScopeDialog(AlertDialog dialog) {
+        scopeDialog=dialog;
+        if (dialog!=null) dialog.setOnDismissListener(closed->{
+            if (scopeDialog==closed) scopeDialog=null;
+        });
+    }
+
     private void chooseScope() {
+        scopeGeneration++;
         List<String> labels=new ArrayList<>();
         List<Runnable> actions=new ArrayList<>();
         labels.add(getString(R.string.image_search_scope_full_library));
@@ -489,59 +518,44 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         actions.add(()->chooseScopeItem(true));
         labels.add(getString(R.string.image_search_scope_pick_album));
         actions.add(()->chooseScopeItem(false));
-        new AlertDialog.Builder(this).setTitle(scopeButton.getContentDescription())
+        trackScopeDialog(new AlertDialog.Builder(this).setTitle(scopeButton.getContentDescription())
                 .setItems(labels.toArray(new String[0]),(dialog,position)->actions.get(position).run())
-                .setNegativeButton(android.R.string.cancel,null).show();
+                .setNegativeButton(android.R.string.cancel,null).show());
     }
 
     private void chooseScopeItem(boolean folders) {
         LibraryQuery requested=scope;
+        int token=++scopeGeneration;
         metaWorker.execute(()->{
-            List<String> labels=new ArrayList<>();
-            List<LibraryQuery> choices=new ArrayList<>();
             try {
-                if (folders) {
-                    java.util.ArrayDeque<Models.FolderNode> nodes=new java.util.ArrayDeque<>(engine.index.library.getFolderTreeDefinitions());
-                    while (!nodes.isEmpty()) {
-                        Models.FolderNode node=nodes.removeFirst();
-                        nodes.addAll(node.children);
-                        LibraryQuery choice=folderScope(node.path,true);
-                        choices.add(choice);
-                        labels.add(ImageSearchIndex.scopeLabel(engine.index.library,choice));
-                    }
-                } else {
-                    for (Models.Album album:engine.index.library.getAlbumDefinitions(true)) {
-                        LibraryQuery choice=new LibraryQuery();
-                        choice.mode=album.smart?"smart":"album";
-                        choice.id=album.id;
-                        choice.rule=album.ruleJson==null?"":album.ruleJson;
-                        choices.add(choice);
-                        labels.add(album.smart?getString(R.string.image_search_scope_smart_album,album.name):album.name);
-                    }
-                }
+                ImageSearchScopePicker picker=new ImageSearchScopePicker(engine.index.library,folders);
                 runOnUiThread(()->{
-                    if (!active || isFinishing() || isDestroyed() || requested!=scope) return;
-                    if (choices.isEmpty()) {
-                        Ui.toast(this,getString(folders?R.string.image_search_scope_no_folders:R.string.image_search_scope_no_albums));
-                        return;
-                    }
-                    new AlertDialog.Builder(this).setTitle(folders?R.string.image_search_scope_pick_folder:R.string.image_search_scope_pick_album)
-                            .setItems(labels.toArray(new String[0]),(dialog,position)->changeScope(choices.get(position),labels.get(position)))
-                            .setNegativeButton(android.R.string.cancel,null).show();
+                    if (!active || isFinishing() || isDestroyed() || token!=scopeGeneration || requested!=scope) return;
+                    trackScopeDialog(picker.show(this,requested,(choice,label)->{
+                        if (active && !isFinishing() && !isDestroyed() && token==scopeGeneration && requested==scope)
+                            changeScope(choice,label);
+                    }));
                 });
             } catch (RuntimeException error) {
-                runOnUiThread(()->{ if (active && !isDestroyed()) Ui.toast(this,SidecarManager.message(error)); });
+                runOnUiThread(()->{
+                    if (active && !isDestroyed() && token==scopeGeneration && requested==scope)
+                        Ui.toast(this,SidecarManager.message(error));
+                });
             }
         });
     }
 
     private void changeScope(LibraryQuery next,String label) {
-        if (scope.json().equals(next.json())) return;
+        if (scope.json().equals(next.json())) {
+            if (label!=null && !label.equals(scopeName)) updateCoverage();
+            return;
+        }
+        if (grid.images.isSelectionMode()) endResultSelection();
         scope=next;
         scopeName=label;
         lastReady=lastTotal=-1;
         canScan=wasIndexing=false;
-        indexProgress.setVisibility(View.GONE);
+
         indexStatus.setVisibility(View.VISIBLE);
         indexStatus.setText(R.string.image_search_index);
         restoreAnchor=null;
@@ -732,10 +746,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     else if (task!=null&&task.failed>0&&count.ready()<count.total()) detail+=" · "+task.failed+" 张未能处理，可重试";
                     else if (count.ready()==0) detail+=" · 图库尚未扫描";
                     indexStatus.setText(getString(R.string.image_search_index_count,count.ready(),count.total()));
-                    indexStatus.setContentDescription(detail);
+                    indexStatus.setContentDescription("filter".equals(requested.mode)?detail:label+" · "+detail);
                     indexStatus.setVisibility(running?View.GONE:View.VISIBLE);
-                    indexProgress.setText(running?detail:"");
-                    indexProgress.setVisibility(running?View.VISIBLE:View.GONE);
+                    showScopeStatus(running?detail:"");
                     updateSearchStatus();
                     if (finished && preview!=null) search(true);
                 });
@@ -744,7 +757,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     coverageComplete();
                     if (isDestroyed() || !active || requested!=scope) return;
                     canScan=false;
-                    indexProgress.setVisibility(View.GONE);
+                    showScopeStatus("");
                     indexStatus.setVisibility(View.VISIBLE);
                     indexStatus.setText(R.string.image_search_index);
                     indexStatus.setContentDescription(getString(R.string.image_search_index_error,SidecarManager.message(error)));

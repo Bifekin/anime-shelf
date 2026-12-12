@@ -25,7 +25,7 @@ public abstract class BaseGalleryActivity extends Activity {
             if (!filesRegistered || isFinishing() || isDestroyed()) return;
             String action = intent.getAction();
             if ((getPackageName() + ".FILES_CHANGED").equals(action)) {
-                onFilesChanged();
+                onFilesChanged(intent.getLongExtra(StackRepository.EXTRA_CHANGE_SOURCE, 0L));
             } else if (BuildConfig.AUTO_TAG && (getPackageName() + ModelTasks.CHANGED).equals(action)) {
                 String source = intent.getStringExtra(ModelTasks.EXTRA_SOURCE);
                 if ((source == null || ModelTasks.ASSIST.equals(source) || "models".equals(source) || "tasks".equals(source))
@@ -39,6 +39,7 @@ public abstract class BaseGalleryActivity extends Activity {
         if(activity instanceof BaseGalleryActivity)((BaseGalleryActivity)activity).clearSubmittedSelection(new java.util.HashSet<>(ids));
     }
     protected void clearSubmittedSelection(java.util.Set<Long> ids){}
+    protected void onFilesChanged(long stackSource){onFilesChanged();}
     protected void onFilesChanged(){}
     protected void onModelStateChanged(){}
     protected boolean allowsAutoScan(){return true;}

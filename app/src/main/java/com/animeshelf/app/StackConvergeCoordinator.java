@@ -78,11 +78,18 @@ final class StackConvergeCoordinator {
                          long epoch)throws Exception{
         synchronized(SidecarManager.LOCK){
             if(epoch!=FileJobs.epoch(context))throw new IOException("图库已更换，请重新选择图片");
-            var current=new SimilarReview(context).forLeaders(List.of(group.leader()),scope);
-            if(!scope.similarClusters()||scope.id!=group.leader()||current.size()!=1
-                    ||!current.get(0).signature().equals(group.signature())
-                    ||!new java.util.HashSet<>(current.get(0).members()).containsAll(group.selected()))
-                throw new IOException("相似组已变化，请刷新后重试");
+            if(group.leader()==0){
+                if(group.ignored()||!selectionSignature(group.selected()).equals(group.signature())
+                        ||!selectionSignature(group.members()).equals(group.signature()))
+                    throw new IOException("所选图片已变化，请重新核对");
+            }else{
+                if(!BuildConfig.IMAGE_SEARCH||group.leader()<0||scope==null||!scope.similarClusters()
+                        ||scope.id!=group.leader())throw new IOException("相似组已变化，请刷新后重试");
+                var current=new SimilarReview(context).forLeaders(List.of(group.leader()),scope);
+                if(current.size()!=1||!current.get(0).signature().equals(group.signature())
+                        ||!new java.util.HashSet<>(current.get(0).members()).containsAll(group.selected()))
+                    throw new IOException("相似组已变化，请刷新后重试");
+            }
             Plan plan=plan(context,group.selected(),scope);
             for(Directory target:plan.directories){
                 for(Models.MediaItem row:target.images){
@@ -91,6 +98,10 @@ final class StackConvergeCoordinator {
             }
             throw new IOException("主图已变化，请重新选择");
         }
+    }
+
+    private static String selectionSignature(List<Long> ids){
+        return ids.stream().sorted().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
     }
 
     private static String enqueue(Context context,List<Long> ids,LibraryQuery scope,Plan plan,StorageAccess.Ref dest,
@@ -151,11 +162,17 @@ final class StackConvergeCoordinator {
                 var repo=new StackRepository(files.db);
                 var rows=repo.selected(ids,new LibraryQuery());
                 if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新核对");
-                repo.verifySimilarBoundary(files.db.getReadableDatabase(),rows,leader);
-                if(action.has("signature")){
-                    var groups=new SimilarReview(files.context).forLeaders(List.of(leader),new LibraryQuery());
-                    if(groups.size()!=1||!action.getString("signature").equals(groups.get(0).signature()))
-                        throw new IOException("相似组已变化，请重新核对");
+                if(leader==0){
+                    if(!selectionSignature(ids).equals(action.getString("signature")))
+                        throw new IOException("所选图片已变化，请重新核对");
+                }else{
+                    if(!BuildConfig.IMAGE_SEARCH||leader<0)throw new IOException("此版本无法核对相似组");
+                    repo.verifySimilarBoundary(files.db.getReadableDatabase(),rows,leader);
+                    if(action.has("signature")){
+                        var groups=new SimilarReview(files.context).forLeaders(List.of(leader),new LibraryQuery());
+                        if(groups.size()!=1||!action.getString("signature").equals(groups.get(0).signature()))
+                            throw new IOException("相似组已变化，请重新核对");
+                    }
                 }
                 Map<Long,FileJobs.Item> moving=new LinkedHashMap<>();
                 for(FileJobs.Item item:jobs.items(task))moving.put(item.media,item);

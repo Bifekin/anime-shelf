@@ -266,7 +266,23 @@ public class ActivitySmokeTest {
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).setup()){
             choose(main.get(),R.id.navigationTags);drain();TagBrowser browser=(TagBrowser)field.get(main.get());int position=0;for(int i=0;i<browser.adapter.getCount();i++)if(browser.adapter.getItem(i).id==a)position=i;
             assertTrue(browser.adapter.onLongClick.test(browser.adapter.getItem(position)));assertTrue(browser.isSelecting());assertTrue(browser.adapter.selected.contains(a));browser.toggle(0);assertFalse(browser.adapter.selected.contains(0L));
-            browser.toggleSearch();assertEquals(View.GONE,browser.search.getVisibility());browser.search.setText("作品乙");browser.reload();drain();browser.selectVisible();assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);assertEquals("2 / 2 ▾",((TextView)main.get().findViewById(R.id.title)).getText().toString());main.saveInstanceState(saved);
+            browser.toggleSearch();
+            assertEquals(View.GONE,browser.search.getVisibility());
+            browser.search.setText("作品乙");
+            browser.reload();
+            // Publishing the catalog on the main looper queues a second filter pass.
+            drain();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(
+                    java.time.Duration.ofMillis(TagBrowser.SEARCH_DEBOUNCE_MS));
+            TagBrowser.filterWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(browser.filtering());
+            assertEquals(1,browser.adapter.getCount());
+            assertEquals(b,browser.adapter.getItem(0).id);
+            browser.selectVisible();
+            assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList(a,b)),browser.adapter.selected);
+            assertEquals("2 / 2 ▾",((TextView)main.get().findViewById(R.id.title)).getText().toString());
+            main.saveInstanceState(saved);
         }
         try(ActivityController<MainActivity> main=Robolectric.buildActivity(MainActivity.class).create(saved).start().resume().visible()){
             drain();TagBrowser browser=(TagBrowser)field.get(main.get());assertTrue(browser.isSelecting());assertEquals(2,browser.adapter.selected.size());assertEquals("作品乙",browser.search.getText().toString());main.get().onBackPressed();assertFalse(main.get().isFinishing());assertFalse(browser.isSelecting());assertTrue(browser.adapter.selected.isEmpty());

@@ -423,10 +423,10 @@ public final class PagedGrid implements AutoCloseable {
 
     public void filter(LibraryQuery source){
         if(closed)return;
-        if(!initialized&&adapter.getCount()==0){load(source);return;}
+        if(!hasLoadedOrPending()&&adapter.getCount()==0){load(source);return;}
         adapter.setSelectionMode(false);
         changed.accept(total);
-        LibraryQuery previous=pendingQuery!=null?pendingQuery:query;
+        LibraryQuery previous=activeQuery();
         LibraryQuery comparison=LibraryQuery.parse(source.json());
         comparison.foldStacks=previous.foldStacks;
         boolean same=previous.json().equals(comparison.json());
@@ -438,7 +438,9 @@ public final class PagedGrid implements AutoCloseable {
         reload(source,anchor);
     }
 
-    public void refreshVisible(MediaRecyclerView grid){refreshAt(position());}
+    public void refreshVisible(MediaRecyclerView grid){
+        refreshAt(pendingQuery!=null?pendingPosition:position());
+    }
 
     void refreshAt(Position anchor){
         if(closed)return;
@@ -447,6 +449,8 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     public boolean ready(){return initialized;}
+    public boolean hasLoadedOrPending(){return initialized||pendingQuery!=null;}
+    public LibraryQuery activeQuery(){return pendingQuery!=null?pendingQuery:query;}
     public void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
 
     Position position(){
@@ -469,6 +473,13 @@ public final class PagedGrid implements AutoCloseable {
 
     private Position positionAt(int at,int offset){
         long[] ids=new long[Math.min(17,index.size())];
+        if(query.similarClusters()){
+            // Whole groups can disappear together. Fill the space from below before looking back.
+            int ahead=Math.min(ids.length,index.size()-at);
+            System.arraycopy(index.ids,at,ids,0,ahead);
+            for(int i=ahead;i<ids.length;i++)ids[i]=index.idAt(at-1-(i-ahead));
+            return new Position(ids,at,-1,offset);
+        }
         int used=0;
         ids[used++]=index.idAt(at);
         for(int distance=1;used<ids.length;distance++){

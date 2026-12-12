@@ -1,4 +1,4 @@
-package com.animeshelf.app.imagesearch;
+package com.animeshelf.app;
 
 import com.animeshelf.app.SimilarReview.Candidate;
 
@@ -6,7 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /** Ranks already loaded candidates without sorting the caller's list or opening any files. */
-enum SimilarKeepPolicy {
+enum StackKeepPolicy {
     LATEST_FOLDER("最新文件夹位置"),
     RICHEST_METADATA("标签与元数据更全"),
     SHALLOWEST_PATH("路径更浅");
@@ -25,7 +25,7 @@ enum SimilarKeepPolicy {
 
     private final String label;
 
-    SimilarKeepPolicy(String label) { this.label = label; }
+    StackKeepPolicy(String label) { this.label = label; }
     String label() { return label; }
 
     long choose(List<Candidate> candidates) {
