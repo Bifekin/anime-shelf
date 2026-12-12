@@ -282,6 +282,7 @@ public final class MediaScanner {
         boolean incremental=where!=null;
         String prefix=collection+"/";
         int[] skippedInIncremental={0};
+        Set<Long> unreadable=new HashSet<>();
         int found=0;SQLiteDatabase sql=db.getWritableDatabase();
         try(Cursor c=context.getContentResolver().query(collection,columns.toArray(new String[0]),where,args,"_id")){
             if(c==null)throw new IOException("无法读取系统媒体索引");int total=c.getCount();
@@ -299,9 +300,9 @@ public final class MediaScanner {
                     continue;
                 }
                 batch.add(m);
-                if(batch.size()==128){found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null);batch.clear();cb.onProgress(found,total);}
+                if(batch.size()==128){found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null,unreadable);batch.clear();cb.onProgress(found,total);}
             }
-            found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null);
+            found+=indexBatch(batch,token,affected,incremental,prefix,incremental?skippedInIncremental:null,unreadable);
         }
         // Reconcile access: reuse a single _id cursor so the count fast path incurs zero extra Binder queries.
         long[] accessibleIds;
@@ -317,34 +318,36 @@ public final class MediaScanner {
             accessibleIds=new long[Math.max(16,mediaStoreTotal)];
             while(c.moveToNext()){
                 check();
+                long mediaStoreId=c.getLong(0);
+                // The provider can still enumerate a stale row after opening its bytes failed.
+                if(!unreadable.isEmpty()&&unreadable.contains(mediaStoreId))continue;
                 if(accessibleCount==accessibleIds.length)accessibleIds=Arrays.copyOf(accessibleIds,accessibleIds.length*2);
-                accessibleIds[accessibleCount++]=c.getLong(0);
+                accessibleIds[accessibleCount++]=mediaStoreId;
             }
         }
         Arrays.sort(accessibleIds,0,accessibleCount);
         int prefixLen=prefix.length();
         List<Long> toOffline=new ArrayList<>();
-        List<Long> toOnline=new ArrayList<>();
-        try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,offline,relative_path FROM media WHERE volume=? AND is_video=? "
-                +"AND deleted=0 AND hidden=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",prefix+"%"})){
+        // Only a successful metadata/readability check in indexBatch may bring an offline row
+        // back online. An incremental ID-only query cannot establish file identity or access.
+        try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,relative_path FROM media WHERE volume=? AND is_video=? "
+                +"AND deleted=0 AND hidden=0 AND offline=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",prefix+"%"})){
             while(previous.moveToNext()){
                 check();
                 long id=previous.getLong(0);
                 if(transfers.protects(id))continue;
                 long mediaStoreId=parseTrailingLong(previous.getString(1),prefixLen);
                 boolean present=mediaStoreId>=0&&Arrays.binarySearch(accessibleIds,0,accessibleCount,mediaStoreId)>=0;
-                boolean offline=!present;
-                if(offline==(previous.getInt(2)!=0))continue;
-                if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(3)));
-                if(offline)toOffline.add(id);else toOnline.add(id);
+                if(present)continue;
+                if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(2)));
+                toOffline.add(id);
             }
         }
-        if(!toOffline.isEmpty()||!toOnline.isEmpty()){
+        if(!toOffline.isEmpty()){
             synchronized(SidecarManager.LOCK){
                 sql.beginTransactionNonExclusive();
                 try{
                     batchUpdateOffline(sql,toOffline,1);
-                    batchUpdateOffline(sql,toOnline,0);
                     sql.setTransactionSuccessful();
                 }finally{sql.endTransaction();}
             }
@@ -417,13 +420,15 @@ public final class MediaScanner {
         catch(FileNotFoundException|SecurityException missing){return false;}
     }
 
-    private List<Models.MediaItem> filterReadable(List<Models.MediaItem> batch,boolean allowParallel)throws Exception{
+    private List<Models.MediaItem> filterReadable(List<Models.MediaItem> batch,boolean allowParallel,
+                                                  Set<Long> unreadable)throws Exception{
         int size=batch.size();
         if(!allowParallel||size<16){
             List<Models.MediaItem> readable=new ArrayList<>(size);
             for(Models.MediaItem m:batch){
                 check();
                 if(readableNow(m))readable.add(m);
+                else if(unreadable!=null)unreadable.add(ContentUris.parseId(Uri.parse(m.uri)));
             }
             return readable;
         }
@@ -450,7 +455,11 @@ public final class MediaScanner {
         check();
         if(failure[0]!=null)throw failure[0];
         List<Models.MediaItem> readable=new ArrayList<>(size);
-        for(int i=0;i<size;i++)if(ok[i])readable.add(batch.get(i));
+        for(int i=0;i<size;i++){
+            Models.MediaItem item=batch.get(i);
+            if(ok[i])readable.add(item);
+            else if(unreadable!=null)unreadable.add(ContentUris.parseId(Uri.parse(item.uri)));
+        }
         return readable;
     }
 
@@ -466,12 +475,13 @@ public final class MediaScanner {
     }
 
     int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental)throws Exception{
-        return indexBatch(batch,token,affected,incremental,null,null);
+        return indexBatch(batch,token,affected,incremental,null,null,null);
     }
 
-    private int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental,String expectedPrefix,int[] skippedOut)throws Exception{
+    private int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental,
+                           String expectedPrefix,int[] skippedOut,Set<Long> unreadable)throws Exception{
         if(batch.isEmpty())return 0;
-        List<Models.MediaItem> readable=filterReadable(batch,true);
+        List<Models.MediaItem> readable=filterReadable(batch,true,unreadable);
         if(skippedOut!=null)skippedOut[0]+=(batch.size()-readable.size());
         if(readable.isEmpty())return 0;
         FolderRules.Matcher rules=folderRules();
@@ -556,7 +566,7 @@ public final class MediaScanner {
         }
     }
     int indexBatch(List<Models.MediaItem> batch,long token)throws Exception{
-        return indexBatch(batch,token,null,false,null,null);
+        return indexBatch(batch,token,null,false,null,null,null);
     }
     void reconcileIdentity(Models.MediaItem incoming){
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,name,size,date_modified,offline FROM media WHERE uri=?",new String[]{incoming.uri})){
@@ -610,7 +620,7 @@ public final class MediaScanner {
 
     private int indexSafBatch(String parentUri,String volume,String rel,List<Models.MediaItem> batch)throws Exception{
         if(batch.isEmpty())return 0;
-        List<Models.MediaItem> readable=filterReadable(batch,StorageAccess.allFilesAccess());
+        List<Models.MediaItem> readable=filterReadable(batch,StorageAccess.allFilesAccess(),null);
         if(readable.isEmpty())return 0;
         String folderKey=FolderUtils.normalize(rel);
         FolderRules.Matcher rules=folderRules();

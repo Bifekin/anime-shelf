@@ -11,6 +11,12 @@ public final class TrashUi {
     public static void confirm(Activity activity,List<Long> selection){
         List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
         AppDatabase db=AppDatabase.get(activity);
+        SelectionUi.check(activity,ids,()->inspect(db,ids),state->confirmChecked(activity,db,ids,state));
+    }
+
+    private record State(int offline,int trashed) {}
+
+    private static State inspect(AppDatabase db,List<Long> ids){
         int offline=0,trashed=0;
         for(int offset=0;offset<ids.size();offset+=SELECTION_PAGE){
             String[] args=selectionPage(ids,offset);
@@ -19,6 +25,11 @@ public final class TrashUi {
                 if(rows.moveToFirst()){offline+=rows.getInt(0);trashed+=rows.getInt(1);}
             }
         }
+        return new State(offline,trashed);
+    }
+
+    private static void confirmChecked(Activity activity,AppDatabase db,List<Long> ids,State state){
+        int offline=state.offline,trashed=state.trashed;
         if(offline>0&&offline<ids.size()){Ui.toast(activity,"请分别处理离线记录和可用媒体");return;}
         if(offline==ids.size()){
             Ui.confirm(activity,"删除离线记录","仅移除所选离线记录及其图库关联，不删除磁盘文件或已恢复的图片。",()->

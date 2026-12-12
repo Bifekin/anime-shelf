@@ -66,12 +66,30 @@ public final class SimilarImageClusters {
     }
 
     public Status status(){
-        int compared=scalar("SELECT COALESCE((SELECT compared FROM similar_image_state WHERE id=1),0)");
-        return new Status(compared,index.coverage(scope));
+        return new Status(index.visibleSimilarCount(),index.coverage(scope));
     }
 
-    private int scalar(String sql){
-        try(SQLiteStatement statement=db().compileStatement(sql)){return (int)statement.simpleQueryForLong();}
+    // The persistent run must survive visibility changes. Both readers visit media IDs in
+    // ascending order, so progress can skip hidden and pending rows with a single cursor.
+    private static final class RunProgress {
+        final long[] hidden;
+        final int total;
+        int nextHidden, compared, visible;
+
+        RunProgress(long[] hidden,int total){
+            this.hidden=hidden;
+            this.total=total;
+        }
+
+        void record(long id){
+            compared++;
+            while(nextHidden<hidden.length&&hidden[nextHidden]<id)nextHidden++;
+            if(nextHidden==hidden.length||hidden[nextHidden]!=id)visible++;
+        }
+
+        Progress snapshot(boolean saving){
+            return new Progress(visible,Math.max(total,visible),saving);
+        }
     }
 
     public void refresh(BooleanSupplier stopped,Consumer<Progress> progress)throws Exception{
@@ -80,8 +98,8 @@ public final class SimilarImageClusters {
 
     public void refresh(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap)throws Exception{
         long epoch=FileJobs.epoch(context),ceiling=index.ceiling();
-        int total=index.coverage(scope).ready();
-        progress.accept(new Progress(0,total,false));
+        RunProgress counts=new RunProgress(index.hiddenSearchIds(),index.coverage(scope).ready());
+        progress.accept(counts.snapshot(false));
         String run=UUID.randomUUID().toString();
         check(stopped,epoch);
         removeInactive(stopped,epoch);
@@ -89,25 +107,25 @@ public final class SimilarImageClusters {
         ImageSearchVectorCache.CacheSnapshot snapshot=allowMmap
                 ?ImageSearchVectorCache.openSnapshot(context,index,stopped)
                 :null;
-        int compared;
+
         File spool=new File(context.getCacheDir(),"similar-groups-"+UUID.randomUUID()+".bin");
         try{
             if(snapshot!=null&&snapshot.mapped!=null){
-                compared=refreshFromSnapshot(snapshot,run,ceiling,total,stopped,epoch,progress,spool);
+                refreshFromSnapshot(snapshot,run,ceiling,counts,stopped,epoch,progress,spool);
             }else{
-                compared=refreshFromSqlite(run,ceiling,total,stopped,epoch,progress,spool);
+                refreshFromSqlite(run,ceiling,counts,stopped,epoch,progress,spool);
             }
-            progress.accept(new Progress(compared,Math.max(total,compared),true));
+            progress.accept(counts.snapshot(true));
             synchronized(SidecarManager.LOCK){
                 check(stopped,epoch);
                 db().execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
-                        new Object[]{run,compared});
+                        new Object[]{run,counts.compared});
             }
         }finally{spool.delete();}
     }
 
-    private int refreshFromSnapshot(ImageSearchVectorCache.CacheSnapshot snapshot,String run,
-                                    long ceiling,int total,BooleanSupplier stopped,long epoch,
+    private void refreshFromSnapshot(ImageSearchVectorCache.CacheSnapshot snapshot,String run,
+                                    long ceiling,RunProgress counts,BooleanSupplier stopped,long epoch,
                                     Consumer<Progress> progress,File spool)throws Exception{
         ByteBuffer slice=snapshot.mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int mainCount=snapshot.mainCount;
@@ -116,7 +134,7 @@ public final class SimilarImageClusters {
         ImageSearchVectorCache.DeltaRecord[] deltas=snapshot.deltaUpserts.clone();
         Arrays.sort(deltas,Comparator.comparingLong(r->r.id));
 
-        int mainIdx=0, deltaIdx=0, compared=0;
+        int mainIdx=0, deltaIdx=0;
         List<RawMappedItem> rawBatch=new ArrayList<>(BATCH);
         List<Membership> stagedBatch=new ArrayList<>(BATCH);
         byte[][] dinoPool=new byte[BATCH][ImageSearchIndex.DINO_DIMS];
@@ -197,19 +215,17 @@ public final class SimilarImageClusters {
                     check(stopped,epoch);
                     SimilarImageMatcher.Leader leader=matcher.classifyPrepared(item);
                     stagedBatch.add(new Membership(item.id,leader.id()));
-                    compared++;
+                    counts.record(item.id);
                 }
                 stage(run,stagedBatch,stopped,epoch);
-                progress.accept(new Progress(compared,Math.max(total,compared),false));
+                progress.accept(counts.snapshot(false));
             }
         }
-        return compared;
     }
 
-    private int refreshFromSqlite(String run,long ceiling,int total,BooleanSupplier stopped,
+    private void refreshFromSqlite(String run,long ceiling,RunProgress counts,BooleanSupplier stopped,
                                   long epoch,Consumer<Progress> progress,File spool)throws Exception{
         long after=0;
-        int compared=0;
         List<SimilarImageMatcher.Image> rawBatch=new ArrayList<>(BATCH);
         List<Membership> stagedBatch=new ArrayList<>(BATCH);
         try(SimilarImageMatcher matcher=new SimilarImageMatcher(spool)){
@@ -238,13 +254,12 @@ public final class SimilarImageClusters {
                     check(stopped,epoch);
                     SimilarImageMatcher.Leader leader=matcher.classifyPrepared(item);
                     stagedBatch.add(new Membership(item.id,leader.id()));
-                    compared++;
+                    counts.record(item.id);
                 }
                 stage(run,stagedBatch,stopped,epoch);
-                progress.accept(new Progress(compared,Math.max(total,compared),false));
+                progress.accept(counts.snapshot(false));
             }
         }
-        return compared;
     }
 
     private static SimilarImageMatcher.Prepared[] prepareMappedBatch(List<RawMappedItem> raw,BooleanSupplier stopped)throws InterruptedException{

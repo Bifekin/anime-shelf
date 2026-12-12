@@ -448,6 +448,63 @@ public class ViewerRenderingTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
+    @Test public void stackRefreshKeepsTheUsersNewPhotoAndPrunesRemovedRows()throws Exception{
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        var cover=fixture.image("cover.jpg","Viewer/",10,10,10,10);
+        var alternate=fixture.image("alternate.jpg","Viewer/",20,10,10,10);
+        var removed=fixture.image("removed.jpg","Viewer/",30,10,10,10);
+        var target=fixture.image("target.jpg","Viewer/",40,10,10,10);
+        fixture.stacks.group(java.util.List.of(cover.id,alternate.id),null);
+        LibraryQuery query=new LibraryQuery();
+        query.foldStacks=true;
+        query.sort="modified";
+        query.ascending=true;
+        var intent=new android.content.Intent(fixture.context,ViewerActivity.class)
+                .putExtra("ids",new long[]{cover.id,removed.id,target.id}).putExtra("query",query.json());
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            var viewer=host.get();
+            settleFileUpdates(viewer);
+            var started=new java.util.concurrent.CountDownLatch(1);
+            var release=new java.util.concurrent.CountDownLatch(1);
+            fileUpdates(viewer).submit(()->{
+                started.countDown();
+                try{release.await();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+            });
+            try{
+                assertTrue(started.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                fixture.db.softDelete(removed.id);
+                viewer.onFilesChanged();
+                viewer.jumpTo(2);
+            }finally{release.countDown();}
+            settleFileUpdates(viewer);
+            settleFileUpdates(viewer);
+            assertEquals(target.name,((android.widget.TextView)viewer.findViewById(R.id.title)).getText().toString());
+            assertEquals("2 / 2",((android.widget.TextView)viewer.findViewById(R.id.counter)).getText().toString());
+        }
+    }
+
+    @Test public void hidingTheLastVisibleStackExitsTheViewer()throws Exception{
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        var a=fixture.image("first.jpg","Viewer/",10,10,10,10);
+        var b=fixture.image("second.jpg","Viewer/",20,10,10,10);
+        fixture.stacks.group(java.util.List.of(a.id,b.id),null);
+        LibraryQuery query=new LibraryQuery();
+        query.foldStacks=true;
+        var intent=new android.content.Intent(fixture.context,ViewerActivity.class)
+                .putExtra("ids",new long[]{a.id}).putExtra("query",query.json());
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            var viewer=host.get();
+            settleFileUpdates(viewer);
+            fixture.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1");
+            org.robolectric.util.ReflectionHelpers.setField(viewer,"finishIfHiddenEmptiesViewer",true);
+            viewer.onFilesChanged();
+            settleFileUpdates(viewer);
+            assertTrue(viewer.isFinishing());
+        }
+    }
+
     @Test public void aLargeSelectionKeepsTheNewCurrentPhotoWhenAnEarlierItemIsRemoved()throws Exception{
         new ActivitySmokeTest().setup();
         android.content.Context context=RuntimeEnvironment.getApplication();

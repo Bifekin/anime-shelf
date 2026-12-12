@@ -4,6 +4,8 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
+import com.animeshelf.app.hidden.HiddenPrefs;
+import com.animeshelf.app.hidden.HiddenSql;
 import java.lang.ref.WeakReference;
 import java.text.CollationKey;
 import java.text.Collator;
@@ -16,11 +18,24 @@ import java.util.concurrent.Future;
 public final class TagCatalog {
     static final int MEGA_TAG_THRESHOLD = 2000;
     static final int COVER_BATCH_SIZE = 16;
-    static final String STICKY_COVER_SORT_KEY = "sticky_max_id";
+    // Only non-hidden counts and URIs are persisted. Discard pre-filter cache rows
+    // even when upgrading the app leaves library_rev unchanged.
+    static final String STICKY_COVER_SORT_KEY = "sticky_visible_v2";
+    private static final String CACHE_JOIN = " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
+            + " AND c.sort_key='" + STICKY_COVER_SORT_KEY + "'";
 
-    private static final String VISIBLE = LibraryQuery.visibleMedia("all");
-    private static final String TAG_MEDIA = " FROM media_tags mt CROSS JOIN media m"
-            + " WHERE mt.tag_id=t.id AND m.id=mt.media_id AND " + VISIBLE;
+    private static String visible(String alias, boolean showHidden) {
+        return alias + ".deleted=0 AND " + alias + ".excluded=0 AND " + alias + ".offline=0"
+                + (showHidden ? "" : " AND " + alias + ".hidden=0") + HiddenSql.notPending(alias);
+    }
+
+    private static boolean canShowStale(SQLiteDatabase sql) {
+        // A previous URI can point to a now-hidden file, including one in transit.
+        try (Cursor c = sql.rawQuery("SELECT 1 FROM media WHERE deleted=0 AND excluded=0"
+                + " AND hidden=1 AND offline=0 UNION ALL SELECT 1 FROM hidden_records WHERE state<>1 LIMIT 1", null)) {
+            return !c.moveToFirst();
+        }
+    }
     private static final Object CACHE_WRITE_LOCK = new Object();
     private static final Object PENDING_LOCK = new Object();
     private static final Map<Long, PendingEntry> PENDING_CACHE = new HashMap<>();
@@ -116,6 +131,9 @@ public final class TagCatalog {
         SQLiteDatabase sql = db.getReadableDatabase();
         long currentRev = LibrarySchema.readLibraryRevision(sql);
         String sortKey = STICKY_COVER_SORT_KEY;
+        if (HiddenPrefs.showHiddenInApp()) {
+            return computeCountsAndCache(db, group, untagged, snap, sortKey, currentRev);
+        }
 
         List<Models.Tag> cachedRows = new ArrayList<>();
         int totalTags = 0;
@@ -127,16 +145,16 @@ public final class TagCatalog {
         if (group > 0) {
             cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
                     + " FROM tag_group_items gi JOIN tags t ON t.id=gi.tag_id"
-                    + " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id WHERE gi.group_id=?";
+                    + CACHE_JOIN + " WHERE gi.group_id=?";
             cacheArgs = new String[]{Long.toString(group)};
         } else if (group == TagGroups.UNGROUPED) {
             cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
-                    + " FROM tags t LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
+                    + " FROM tags t" + CACHE_JOIN
                     + " WHERE NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
             cacheArgs = null;
         } else {
             cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
-                    + " FROM tags t LEFT JOIN tag_stats_cache c ON c.tag_id=t.id";
+                    + " FROM tags t" + CACHE_JOIN;
             cacheArgs = null;
         }
 
@@ -194,7 +212,7 @@ public final class TagCatalog {
             return new CatalogResult(cachedRows, false, currentRev, sortKey);
         }
 
-        if (allowStale && cachedCount > 0) {
+        if (allowStale && cachedCount > 0 && canShowStale(sql)) {
             appendUntaggedIfNeeded(db, group, "", untagged, true, cachedRows, currentRev);
             return new CatalogResult(cachedRows, true, currentRev, sortKey);
         }
@@ -216,6 +234,8 @@ public final class TagCatalog {
                                                        TagCatalogCache.Snapshot snap, String sortKey, long revBefore) {
         SQLiteDatabase sql = db.getReadableDatabase();
         String effectiveSortKey = STICKY_COVER_SORT_KEY;
+        boolean showHidden = HiddenPrefs.showHiddenInApp();
+        String visible = visible("m", showHidden);
 
         // Resolve each candidate once for both the media id and URI. Skip the sticky lookup
         // when the manual candidate still belongs to the tag.
@@ -223,10 +243,10 @@ public final class TagCatalog {
         String coverJoins =
                 " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
                 + " LEFT JOIN media mm ON mm.id=t.cover_media_id AND t.cover_media_id>0"
-                + " AND mm.deleted=0 AND mm.excluded=0 AND mm.offline=0"
+                + " AND " + visible("mm", showHidden)
                 + " AND EXISTS(SELECT 1 FROM media_tags mtm WHERE mtm.tag_id=t.id AND mtm.media_id=mm.id)"
                 + " LEFT JOIN media ms ON ms.id=c.cover_media_id AND c.cover_media_id>0 AND mm.id IS NULL"
-                + " AND ms.deleted=0 AND ms.excluded=0 AND ms.offline=0"
+                + " AND " + visible("ms", showHidden)
                 + " AND EXISTS(SELECT 1 FROM media_tags mts WHERE mts.tag_id=t.id AND mts.media_id=ms.id)"
                 + " LEFT JOIN media ml ON ml.id=s.latest_id AND mm.id IS NULL AND ms.id IS NULL";
 
@@ -238,7 +258,7 @@ public final class TagCatalog {
             cteSql = "WITH stats AS (SELECT gi.tag_id,COUNT(m.id) AS cnt,MAX(m.id) AS latest_id"
                     + " FROM tag_group_items gi"
                     + " LEFT JOIN media_tags mt ON mt.tag_id=gi.tag_id"
-                    + " LEFT JOIN media m ON m.id=mt.media_id AND " + VISIBLE
+                    + " LEFT JOIN media m ON m.id=mt.media_id AND " + visible
                     + " WHERE gi.group_id=? GROUP BY gi.tag_id)"
                     + " SELECT t.id,t.name,t.color,t.created_at,s.cnt," + resolvedCoverCols
                     + " FROM stats s CROSS JOIN tags t ON t.id=s.tag_id" + coverJoins;
@@ -248,14 +268,14 @@ public final class TagCatalog {
                     + "  WHERE NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)),"
                     + " stats AS (SELECT mt.tag_id,COUNT(*) AS cnt,MAX(mt.media_id) AS latest_id"
                     + "  FROM scope sc CROSS JOIN media_tags mt ON mt.tag_id=sc.tag_id"
-                    + "  CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)"
+                    + "  CROSS JOIN media m ON m.id=mt.media_id WHERE " + visible + " GROUP BY mt.tag_id)"
                     + " SELECT t.id,t.name,t.color,t.created_at,COALESCE(s.cnt,0)," + resolvedCoverCols
                     + " FROM scope sc CROSS JOIN tags t ON t.id=sc.tag_id"
                     + " LEFT JOIN stats s ON s.tag_id=t.id" + coverJoins;
             cteArgs = null;
         } else {
             cteSql = "WITH stats AS (SELECT mt.tag_id,COUNT(*) AS cnt,MAX(mt.media_id) AS latest_id"
-                    + "  FROM media_tags mt CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)"
+                    + "  FROM media_tags mt CROSS JOIN media m ON m.id=mt.media_id WHERE " + visible + " GROUP BY mt.tag_id)"
                     + " SELECT t.id,t.name,t.color,t.created_at,COALESCE(s.cnt,0)," + resolvedCoverCols
                     + " FROM tags t LEFT JOIN stats s ON s.tag_id=t.id" + coverJoins;
             cteArgs = null;
@@ -273,8 +293,7 @@ public final class TagCatalog {
                 String coverUri = count > 0 ? cursor.getString(6) : null;
                 if (coverUri != null && coverUri.isEmpty()) coverUri = null;
                 if (coverUri == null) coverId = 0L;
-                String keptSort = coverUri != null ? effectiveSortKey : "";
-                toWrite.add(new PendingEntry(id, count, coverId, coverUri, revBefore, keptSort));
+                toWrite.add(new PendingEntry(id, count, coverId, coverUri, revBefore, effectiveSortKey));
                 if (count <= 0) continue;
                 Models.Tag tag = new Models.Tag();
                 tag.id = id;
@@ -288,7 +307,7 @@ public final class TagCatalog {
             }
         }
 
-        if (revBefore >= 0 && !toWrite.isEmpty()) {
+        if (!showHidden && revBefore >= 0 && !toWrite.isEmpty()) {
             final int dbId = System.identityHashCode(db);
             synchronized (PENDING_LOCK) {
                 if (pendingDbId != dbId) {
@@ -360,6 +379,8 @@ public final class TagCatalog {
 
     private static List<Models.Tag> read(AppDatabase db, long group, String search, boolean untagged,
                                          boolean includeCovers, TagCatalogCache.Snapshot snap) {
+        boolean showHidden = HiddenPrefs.showHiddenInApp();
+        String visible = visible("m", showHidden);
         List<String> args = new ArrayList<>();
         StringBuilder cte = new StringBuilder();
         String from;
@@ -368,18 +389,18 @@ public final class TagCatalog {
             args.add(Long.toString(group));
             cte.append(" counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM scope s"
                     + " CROSS JOIN media_tags mt ON mt.tag_id=s.tag_id"
-                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)");
+                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + visible + " GROUP BY mt.tag_id)");
             from = " FROM scope s CROSS JOIN tags t ON t.id=s.tag_id JOIN counts ON counts.tag_id=t.id";
         } else if (group == TagGroups.UNGROUPED) {
             cte.append("WITH scope AS (SELECT t.id AS tag_id FROM tags t"
                     + " WHERE NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)),"
                     + " counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM scope s"
                     + " CROSS JOIN media_tags mt ON mt.tag_id=s.tag_id"
-                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)");
+                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + visible + " GROUP BY mt.tag_id)");
             from = " FROM scope s CROSS JOIN tags t ON t.id=s.tag_id JOIN counts ON counts.tag_id=t.id";
         } else {
             cte.append("WITH counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM media_tags mt"
-                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)");
+                    + " CROSS JOIN media m ON m.id=mt.media_id WHERE " + visible + " GROUP BY mt.tag_id)");
             from = " FROM tags t JOIN counts ON counts.tag_id=t.id";
         }
 
@@ -391,7 +412,7 @@ public final class TagCatalog {
             args.add(term);
             args.add(term);
         }
-        String cover = includeCovers ? coverProjection(db) : "NULL";
+        String cover = includeCovers ? coverProjection(visible) : "NULL";
         String sql = cte + " SELECT t.id,t.name,t.color,t.created_at,counts.cnt," + cover + from + " WHERE " + where;
 
         Map<Long, String> groupNamesMap = snap != null ? snap.groupNamesByTagId : Collections.emptyMap();
@@ -466,13 +487,18 @@ public final class TagCatalog {
     }
 
     static String coverProjection(AppDatabase db) {
+        return coverProjection(visible("m", HiddenPrefs.showHiddenInApp()));
+    }
+
+    private static String coverProjection(String visible) {
         return "COALESCE("
-                + "(SELECT m.uri FROM media m WHERE m.id=t.cover_media_id AND " + VISIBLE
+                + "(SELECT m.uri FROM media m WHERE m.id=t.cover_media_id AND " + visible
                 + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
                 + "(SELECT m.uri FROM tag_stats_cache c JOIN media m ON m.id=c.cover_media_id"
-                + " WHERE c.tag_id=t.id AND c.cover_media_id>0 AND " + VISIBLE
+                + " WHERE c.tag_id=t.id AND c.cover_media_id>0 AND " + visible
                 + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
-                + "(SELECT m.uri" + TAG_MEDIA + " ORDER BY mt.media_id DESC LIMIT 1))";
+                + "(SELECT m.uri FROM media_tags mt CROSS JOIN media m WHERE mt.tag_id=t.id"
+                + " AND m.id=mt.media_id AND " + visible + " ORDER BY mt.media_id DESC LIMIT 1))";
     }
 
     static String coverUri(AppDatabase db, long tag, String coverProjection) {
@@ -521,6 +547,8 @@ public final class TagCatalog {
         SQLiteDatabase sql = db.getReadableDatabase();
         long revBefore = LibrarySchema.readLibraryRevision(sql);
         String effectiveSortKey = STICKY_COVER_SORT_KEY;
+        boolean showHidden = HiddenPrefs.showHiddenInApp();
+        String visible = visible("m", showHidden);
 
         // 1. Batch manual covers (tags.cover_media_id > 0)
         for (int start = 0; start < positive.size(); start += 400) {
@@ -528,7 +556,7 @@ public final class TagCatalog {
             String[] args = toStringArgs(chunk);
             String manualSql = "SELECT t.id,m.id,m.uri FROM tags t JOIN media m ON m.id=t.cover_media_id"
                     + " WHERE t.id IN (" + BulkMetadataEdit.marks(chunk.size()) + ")"
-                    + " AND t.cover_media_id>0 AND " + VISIBLE
+                    + " AND t.cover_media_id>0 AND " + visible
                     + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)";
             try (Cursor c = sql.rawQuery(manualSql, args)) {
                 while (c.moveToNext()) {
@@ -555,7 +583,7 @@ public final class TagCatalog {
                 String[] args = toStringArgs(chunk);
                 String stickySql = "SELECT c.tag_id,m.id,m.uri FROM tag_stats_cache c JOIN media m ON m.id=c.cover_media_id"
                         + " WHERE c.tag_id IN (" + BulkMetadataEdit.marks(chunk.size()) + ")"
-                        + " AND c.cover_media_id>0 AND " + VISIBLE
+                        + " AND c.cover_media_id>0 AND " + visible
                         + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=c.tag_id)";
                 try (Cursor c = sql.rawQuery(stickySql, args)) {
                     while (c.moveToNext()) {
@@ -584,7 +612,7 @@ public final class TagCatalog {
                 String maxIdSql = "SELECT agg.tag_id,agg.latest_id,m.uri FROM ("
                         + "SELECT mt.tag_id,MAX(mt.media_id) AS latest_id"
                         + " FROM media_tags mt CROSS JOIN media m ON m.id=mt.media_id"
-                        + " WHERE mt.tag_id IN (" + BulkMetadataEdit.marks(chunk.size()) + ") AND " + VISIBLE
+                        + " WHERE mt.tag_id IN (" + BulkMetadataEdit.marks(chunk.size()) + ") AND " + visible
                         + " GROUP BY mt.tag_id"
                         + ") agg JOIN media m ON m.id=agg.latest_id";
                 try (Cursor c = sql.rawQuery(maxIdSql, args)) {
@@ -602,7 +630,7 @@ public final class TagCatalog {
         }
 
         // 4. Writeback resolved covers to tag_stats_cache asynchronously when library_rev is still current
-        if (revBefore >= 0 && !resolvedMediaIds.isEmpty()) {
+        if (!showHidden && revBefore >= 0 && !resolvedMediaIds.isEmpty()) {
             Map<Long, Integer> countLookup = counts;
             final int dbId = System.identityHashCode(db);
             final Map<Long, String> toPersist = new HashMap<>(resolved);
@@ -671,7 +699,8 @@ public final class TagCatalog {
     }
 
     static String megaTagCoverSql(LibraryQuery order) {
-        return "SELECT m.uri FROM media m WHERE " + VISIBLE
+        String visible = visible("m", HiddenPrefs.showHiddenInApp());
+        return "SELECT m.uri FROM media m WHERE " + visible
                 + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)"
                 + " ORDER BY " + order.order() + " LIMIT 1";
     }

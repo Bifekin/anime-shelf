@@ -226,6 +226,9 @@
     <string name="image_search_open_results_gallery">在图库中打开当前结果</string>
     <string name="image_search_share_preview_title">外部查询图预览</string>
     <string name="image_search_share_failed">无法读取分享的图片</string>
+    <string name="image_search_scope_descendants">%1$s（含子目录）</string>
+    <string name="image_search_scope_smart_album">%1$s · 智能相册</string>
+    <string name="image_search_scope_album_deleted">相册已删除</string>
     <string name="rename_preview_filter_changed">将修改 %1$d</string>
     <string name="rename_preview_filter_unchanged">不变 %1$d</string>
     <string name="rename_preview_filter_all">全部 %1$d</string>

@@ -3,6 +3,8 @@ package com.animeshelf.app;
 import com.animeshelf.app.grid.MediaRecyclerAdapter;
 import com.animeshelf.app.grid.MediaRecyclerView;
 import com.animeshelf.app.imagesearch.*;
+import com.animeshelf.app.hidden.HiddenPrefs;
+import com.animeshelf.app.hidden.HiddenRepository;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
@@ -81,6 +83,43 @@ public class SimilarImageClustersTest {
             pager.seek(274);
             new MediaBrowseTest().drain(pager);
             assertTrue(pager.adapter.getItems().stream().anyMatch(item->item.id==ids.get(274)));
+        }
+    }
+
+    @Test public void progressAndSearchFollowVisibilityWithoutDiscardingSavedGroups()throws Exception{
+        long hidden=add(1,100,0), a=add(2,100,0), b=add(3,100,0);
+        assertNotNull(ImageSearchVectorCache.openSnapshot(context,index,()->false));
+        long pending=add(4,100,0);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{hidden});
+        sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                +"hidden_path,hidden_sidecar_path,volume_key,hidden_at,state,image_key)"
+                +" VALUES(?,'uri','path','dir','name','hidden','sidecar','primary',0,0,'key')",new Object[]{pending});
+        boolean before=HiddenPrefs.showHiddenInApp();
+        try{
+            if(before)HiddenRepository.toggleInAppVisibility();
+            for(boolean mmap:new boolean[]{false,true}){
+                assertArrayEquals(new long[]{hidden,pending},index.hiddenSearchIds());
+                clusters.refresh(()->false,progress->{
+                    assertEquals(2,progress.total());
+                    assertTrue(progress.compared()<=2);
+                    if(progress.saving())assertEquals(2,progress.compared());
+                },mmap);
+                assertEquals(2,clusters.status().compared());
+                assertEquals(List.of(a,b),group(hidden));
+
+                // Changing visibility must expose the saved member without running another scan.
+                HiddenRepository.toggleInAppVisibility();
+                assertArrayEquals(new long[]{pending},index.hiddenSearchIds());
+                assertEquals(3,clusters.status().compared());
+                assertEquals(List.of(hidden,a,b),group(hidden));
+                HiddenRepository.toggleInAppVisibility();
+            }
+            sql.execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{pending});
+            assertEquals(3,clusters.status().compared());
+            assertEquals(List.of(a,b,pending),group(hidden));
+        }finally{
+            if(before!=HiddenPrefs.showHiddenInApp())HiddenRepository.toggleInAppVisibility();
         }
     }
 

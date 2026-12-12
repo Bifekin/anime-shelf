@@ -14,6 +14,7 @@ public final class TiledDrawable extends Drawable implements AutoCloseable {
     final Handler main=new Handler(Looper.getMainLooper());final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
     final BitmapRegionDecoder decoder;final ParcelFileDescriptor descriptor;final Bitmap overview;
     final Matrix orientation=new Matrix();final int width,height,rawWidth,rawHeight;
+    private final int overviewSample;
     private final Rect drawBounds=new Rect();
     private final Rect visibleBounds=new Rect();
     private final float[] matrixValues=new float[9];
@@ -100,9 +101,26 @@ public final class TiledDrawable extends Drawable implements AutoCloseable {
             default:values=new float[]{1,0,0,0,1,0,0,0,1};
         }
         orientation.setValues(values);
-        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;
-        while(Math.max(rawWidth,rawHeight)/opts.inSampleSize>2048)opts.inSampleSize*=2;
+        overviewSample=overviewSample(rawWidth,rawHeight);
+        BitmapFactory.Options opts=new BitmapFactory.Options();
+        opts.inSampleSize=overviewSample;
         overview=d.decodeRegion(new Rect(0,0,rawWidth,rawHeight),opts);
+        if(overview==null)throw new IOException("无法读取图片预览");
+    }
+
+    static int overviewSample(int width,int height){
+        int sample=1;
+        while(Math.max(width,height)/sample>2048)sample*=2;
+        return sample;
+    }
+
+    // Compare with the power-of-two sample actually used for the overview.
+    static int regionSample(double scale,int width,int height,int overviewSample){
+        int sample=1;
+        while(scale>0&&sample<overviewSample&&sample*2*scale<1)sample*=2;
+        while(sample<overviewSample&&(long)Math.max(1,width/sample)*Math.max(1,height/sample)>3_000_000)
+            sample*=2;
+        return sample<overviewSample?sample:0;
     }
 
     @Override public void draw(Canvas canvas){
@@ -116,10 +134,9 @@ public final class TiledDrawable extends Drawable implements AutoCloseable {
         }
         if(!visibleBounds.isEmpty()){
             canvas.getMatrix().getValues(matrixValues);
-            double scale=Math.hypot(matrixValues[0],matrixValues[3]);int sample=1;
-            while(scale>0&&sample<(1<<20)&&sample*2*scale<1)sample*=2;
-            while((long)Math.max(1,visibleBounds.width()/sample)*Math.max(1,visibleBounds.height()/sample)>3_000_000)sample*=2;
-            if(sample<Math.max(1,Math.max(rawWidth,rawHeight)/2048))request(new Rect(visibleBounds),sample);
+            double scale=Math.hypot(matrixValues[0],matrixValues[3]);
+            int sample=regionSample(scale,visibleBounds.width(),visibleBounds.height(),overviewSample);
+            if(sample>0)request(new Rect(visibleBounds),sample);
         }
         canvas.restoreToCount(save);
     }
