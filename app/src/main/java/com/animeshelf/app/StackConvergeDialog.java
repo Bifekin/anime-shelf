@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -14,6 +15,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class StackConvergeDialog {
+    /** Direct workbench action. Never open a second destination picker. */
+    public static void submit(Activity activity,SimilarReview.Group group,LibraryQuery scope,long primaryId,
+                              Runnable accepted,Runnable failed){
+        Context app=activity.getApplicationContext();
+        long epoch=FileJobs.epoch(app);
+        LibraryQuery restricted=LibraryQuery.parse(scope.json());
+        restricted.id=group.leader();
+        FileWorkUi.submit(activity,"移动并堆叠",true,
+                ()->StackConvergeCoordinator.submit(app,group,restricted,primaryId,epoch),accepted,failed);
+    }
+
     public static void show(Activity activity,List<Long> ids,LibraryQuery scope,Runnable closed){
         show(activity,ids,scope,null,closed);
     }
@@ -73,6 +85,10 @@ public final class StackConvergeDialog {
             row.setMinHeight(Ui.dp(activity,56));
             options.addView(row,new RadioGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        CheckBox numbering=new CheckBox(activity);
+        numbering.setText("同名文件或 XMP 自动编号，保留原文件");
+        numbering.setChecked(true);
+        body.addView(numbering);
         TextView other=ToolbarChoices.row(activity,"选择其他目录…");
         body.addView(other);
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(StackConvergeCoordinator.TITLE)
@@ -99,9 +115,11 @@ public final class StackConvergeDialog {
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             var destination=choices.get(rowIds.indexOf(options.getCheckedRadioButtonId()));
+            boolean numberConflicts=numbering.isChecked();
+            Context app=activity.getApplicationContext();
             dialog.dismiss();
-            FileWorkUi.submit(activity,"移动并堆叠",
-                    ()->StackConvergeCoordinator.submit(activity.getApplicationContext(),plan.ids(),scope,destination.ref()),
+            FileWorkUi.submit(activity,"移动并堆叠",numberConflicts,
+                    ()->StackConvergeCoordinator.submit(app,plan.ids(),scope,destination.ref(),numberConflicts),
                     ()->BaseGalleryActivity.clearSubmittedSelection(activity,plan.ids()));
         });
     }

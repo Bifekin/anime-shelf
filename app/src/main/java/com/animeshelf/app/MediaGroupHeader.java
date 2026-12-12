@@ -16,6 +16,7 @@ public class MediaGroupHeader extends LinearLayout {
     private final LinearLayout leftArea;
     private LinearLayout rightActions;
     private TextView btnStack,btnIgnore,check;
+    private TextView crossDirectory,identical,sameName;
 
     public MediaGroupHeader(Context context){
         super(context);
@@ -89,8 +90,46 @@ public class MediaGroupHeader extends LinearLayout {
     }
 
     public void bind(String heading,int total,String action){
+        bind(heading,total,action,0);
+    }
+
+    public void bind(String heading,int total,String action,int flags){
         title.setText(heading);
         count.setText(String.format(Locale.getDefault(),"%d",total));
-        setContentDescription(heading+"，"+total+" 项"+action);
+        boolean cross=(flags&Models.MediaItem.CROSS_DIRECTORY)!=0;
+        boolean exact=cross&&(flags&Models.MediaItem.IDENTICAL)!=0;
+        boolean duplicateName=cross&&(flags&Models.MediaItem.SAME_NAME)!=0;
+        if(cross&&crossDirectory==null){
+            crossDirectory=statusBadge("跨目录",0xfffef3c7,0xff854d0e);
+            identical=statusBadge("完全同图",0xffd1fae5,0xff065f46);
+            sameName=statusBadge("同名",0xffe0e7ff,0xff3730a3);
+        }
+        if(crossDirectory!=null){
+            crossDirectory.setVisibility(cross?VISIBLE:GONE);
+            identical.setVisibility(exact?VISIBLE:GONE);
+            sameName.setVisibility(duplicateName?VISIBLE:GONE);
+        }
+        setContentDescription(heading+"，"+total+" 项"+(cross?"，跨目录":"")
+                +(exact?"，完全同图":"")+(duplicateName?"，同名":"")+action);
+    }
+
+    private TextView statusBadge(String label,int background,int textColor){
+        Context context=getContext();
+        TextView badge=new TextView(context);
+        badge.setText(label);
+        badge.setSingleLine();
+        badge.setIncludeFontPadding(false);
+        badge.setGravity(Gravity.CENTER);
+        badge.setTextSize(12);
+        badge.setTextColor(textColor);
+        badge.setMinHeight(Ui.dp(context,18));
+        int inset=Ui.dp(context,4);
+        badge.setPadding(inset,0,inset,0);
+        badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        Ui.bg(badge,background,5);
+        LayoutParams lp=new LayoutParams(-2,-2);
+        lp.setMarginStart(inset);
+        leftArea.addView(badge,lp);
+        return badge;
     }
 }

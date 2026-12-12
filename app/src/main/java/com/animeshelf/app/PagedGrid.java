@@ -908,7 +908,7 @@ public final class PagedGrid implements AutoCloseable {
         String revision=indexedStacks?BrowseIndexCache.revision(db):null;
         ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
         if(cached!=null)return cached;
-        LibraryQuery.Browse source=spec.browse(spec.where(db),indexedStacks);
+        LibraryQuery.Browse source=spec.indexBrowse(spec.where(db),indexedStacks);
         if(token!=generation)return null;
         Map<Long,StackSelection.Card> stackCards=indexedStacks?new HashMap<>():Map.of();
         Map<Long,Integer> stackSizes=indexedStacks?new HashMap<>():Map.of();

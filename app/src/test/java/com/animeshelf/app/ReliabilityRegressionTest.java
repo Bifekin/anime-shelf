@@ -121,9 +121,33 @@ public class ReliabilityRegressionTest {
         assertEquals(1,scalar("SELECT deleted FROM media WHERE id="+m.id));assertTrue(new File(archived.path).isFile());assertArrayEquals(external,Files.readAllBytes(new File(m.path).toPath()));
     }
     @Test public void backupCannotReactivatePhysicalFileJournals()throws Exception{
-        Models.MediaItem m=media("backup.png");File other=new File(dir,"later.png");Files.write(other.toPath(),new byte[]{8});new FileOperations(context).journal(m.id,"MOVE",new StorageAccess.Ref(null,dir),new StorageAccess.Ref(null,dir),new JSONObject().put("destImage",new StorageAccess.Ref(null,other).token()));long before=FileJobs.epoch(context);
-        ByteArrayOutputStream out=new ByteArrayOutputStream();LibraryBackup.write(db.getReadableDatabase(),out);File archive=new File(dir,"library.zip");Files.write(archive.toPath(),out.toByteArray());LibraryBackup.restore(context,LibraryBackup.inspect(context,Uri.fromFile(archive)));
-        assertEquals(0,new FileOperations(context).recover(null));assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE status='BACKUP_HISTORY'"));assertTrue(FileJobs.epoch(context)>before);assertArrayEquals(new byte[]{8},Files.readAllBytes(other.toPath()));
+        Models.MediaItem m=media("backup.png");
+        File destination=new File(dir,"pending");
+        assertTrue(destination.mkdir());
+        File other=new File(destination,m.name);
+        FileOperations files=new StreamedMove();
+        files.checkpoint=(point,id)->{if("IMAGE_COPIED".equals(point))throw new Death();};
+        assertThrows(Death.class,()->files.transfer(m,new StorageAccess.Ref(null,destination),m.name,true,false,null));
+        long before=FileJobs.epoch(context);
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        LibraryBackup.write(db.getReadableDatabase(),out);
+        File archive=new File(dir,"library.zip");
+        Files.write(archive.toPath(),out.toByteArray());
+        JSONObject stage=LibraryBackup.inspect(context,Uri.fromFile(archive));
+        try{
+            // Live operations must be recovered first. The same entry in the archive
+            // must be inert even when another file later occupies its destination.
+            assertThrows(IOException.class,()->LibraryBackup.restore(context,stage));
+            assertEquals(before,FileJobs.epoch(context));
+            assertEquals(1,new FileOperations(context).recoverFor(m.id,null));
+            assertFalse(other.exists());
+            Files.write(other.toPath(),new byte[]{8});
+            LibraryBackup.restore(context,stage);
+            assertEquals(0,new FileOperations(context).recover(null));
+            assertEquals(1,scalar("SELECT COUNT(*) FROM file_journal WHERE status='BACKUP_HISTORY'"));
+            assertTrue(FileJobs.epoch(context)>before);
+            assertArrayEquals(new byte[]{8},Files.readAllBytes(other.toPath()));
+        }finally{LibraryBackup.discardStage(context,stage);}
     }
     List<Long> matching(String field,String op,String value){SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition(field,op,value));LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=r.toJson();return q.ids(db);}
     @Test public void computedNumericFiltersUseNumericComparisonForEveryOperator()throws Exception{

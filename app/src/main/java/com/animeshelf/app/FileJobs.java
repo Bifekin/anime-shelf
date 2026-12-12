@@ -78,7 +78,15 @@ public final class FileJobs extends SQLiteOpenHelper {
     String createConverge(List<Long> moving,StorageAccess.Ref destination,String post)throws Exception{
         return create("MOVE",moving,destination,UUID.randomUUID().toString(),post);
     }
+    String createVerifiedTrash(Map<Long,String> sourceProofs)throws Exception{
+        Map<Long,String> proofs=new LinkedHashMap<>(sourceProofs);
+        return create("TRASH",new ArrayList<>(proofs.keySet()),null,UUID.randomUUID().toString(),null,proofs);
+    }
     private String create(String operation,List<Long> ids,StorageAccess.Ref destination,String request,String post)throws Exception{
+        return create(operation,ids,destination,request,post,null);
+    }
+    private String create(String operation,List<Long> ids,StorageAccess.Ref destination,String request,String post,
+                          Map<Long,String> verifiedTrash)throws Exception{
         synchronized(SidecarManager.LOCK){
             List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
             List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
@@ -94,8 +102,19 @@ public final class FileJobs extends SQLiteOpenHelper {
                     if(m==null)throw new IOException("选择中的图片记录已变化，请重新选择");
                     Item item=new Item();item.media=id;item.uri=m.uri;item.name=m.name;item.sourcePath=m.path;
                     item.target=m.name;item.dir=targetDirectory;
-                    if(!"PURGE".equals(operation))try{item.sourceProof=files.sourceSnapshot(m).toString();}
-                    catch(Exception inaccessible){item.error=SidecarManager.message(inaccessible);}
+                    if(verifiedTrash!=null){
+                        String proof=verifiedTrash.get(id);
+                        if(proof==null||new JSONObject(proof).optLong("dedupKeepId")<=0)
+                            throw new IOException("缺少保留图或副本的核对记录");
+                        files.requireSourceSnapshot(m,proof);
+                        item.sourceProof=proof;
+                    }else if(!"PURGE".equals(operation)){
+                        try{item.sourceProof=files.sourceSnapshot(m).toString();}
+                        catch(Exception inaccessible){
+                            if(post!=null)throw inaccessible;
+                            item.error=SidecarManager.message(inaccessible);
+                        }
+                    }
                     items.add(item);
                 }
             }
@@ -133,10 +152,22 @@ public final class FileJobs extends SQLiteOpenHelper {
         try{
             try(Cursor c=sql.rawQuery("SELECT 1 FROM tasks WHERE id=?",new String[]{task})){if(c.moveToFirst()){sql.setTransactionSuccessful();return task;}}
             if(post!=null){
-                try(Cursor existing=sql.rawQuery("SELECT 1 FROM tasks WHERE epoch=? AND post_action=?"
-                        +" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL') LIMIT 1",
-                        new String[]{Long.toString(epoch(context)),post})){
-                    if(existing.moveToFirst())throw new IOException("该批图片已有汇聚任务，请在文件任务中查看");
+                // A second tap with a different primary or numbering option must not race
+                // the first move. Include completed moves whose stack is awaiting recovery.
+                JSONObject request=new JSONObject(post);
+                Set<Long> members=new HashSet<>(StackConvergeCoordinator.members(request));
+                try(Cursor existing=sql.rawQuery("SELECT post_action FROM tasks WHERE epoch=? AND post_action IS NOT NULL"
+                        +" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL','COMPLETE')",
+                        new String[]{Long.toString(epoch(context))})){
+                    while(existing.moveToNext()){
+                        JSONObject action=new JSONObject(existing.getString(0));
+                        if(!"CONVERGE_STACK".equals(action.optString("action")))continue;
+                        List<Long> other=StackConvergeCoordinator.members(action);
+                        boolean workbench=request.optLong("primaryId")>0||action.optLong("primaryId")>0;
+                        if(workbench?!Collections.disjoint(members,other)
+                                :members.size()==other.size()&&members.containsAll(other))
+                            throw new IOException("该批图片已有汇聚任务，请在文件任务中查看");
+                    }
                 }
             }
             long now=System.currentTimeMillis();ContentValues v=new ContentValues();v.put("id",task);v.put("operation",operation);v.put("status","PENDING");v.put("epoch",epoch(context));v.put("created",now);v.put("updated",now);v.put("post_action",post);sql.insertOrThrow("tasks",null,v);
@@ -392,11 +423,14 @@ public final class FileJobs extends SQLiteOpenHelper {
             while(c.moveToNext()){
                 JSONObject payload=new JSONObject(c.getString(1));
                 if(!item.id.equals(payload.optString("taskItem")))continue;
-                if("COMMITTED".equals(c.getString(0))){
-                    files.recoverFor(item.media,p);
+                String state=c.getString(0);
+                if("COMMITTED".equals(state)||"COMPLETE".equals(state)){
+                    if("COMMITTED".equals(state))files.recoverFor(item.media,p);
+                    // Recover the final numbered name if the process stopped between the
+                    // file journal commit and the task receipt. Failed attempts keep the original.
+                    if(!payload.optBoolean("archive"))recordTarget(item,payload.optString("destName"));
                     return true;
                 }
-                if("COMPLETE".equals(c.getString(0)))return true;
                 if("STAGING".equals(c.getString(0))){found=true;}
             }
         }
@@ -446,13 +480,23 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds)throws Exception{
         String operation,initialStatus;long taskEpoch;
+        boolean convergence;
+        StackConvergeCoordinator.MoveCheck check=null;
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
             if(active.containsKey(task))return;
             if(stopRequested(task)){cancel(task);return;}
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled,status FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
+            try(Cursor c=getReadableDatabase().rawQuery("SELECT operation,epoch,cancelled,status,post_action FROM tasks WHERE id=? AND operation IN"+OPERATIONS,new String[]{task})){
                 if(!c.moveToFirst()||c.getInt(2)!=0)return;
                 operation=c.getString(0);taskEpoch=c.getLong(1);initialStatus=c.getString(3);
+                if("COMPLETE".equals(initialStatus)||"LIBRARY_CHANGED".equals(initialStatus))return;
+                convergence="MOVE".equals(operation)&&!c.isNull(4);
+                // Reopening a paused task must preserve the workbench's collision policy.
+                if(convergence){
+                    JSONObject post=new JSONObject(c.getString(4));
+                    numberConflicts|=post.optBoolean("numberConflicts");
+                    if(post.optLong("primaryId")>0)check=new StackConvergeCoordinator.MoveCheck(task,post);
+                }
             }
             active.put(task,p);
         }
@@ -462,6 +506,7 @@ public final class FileJobs extends SQLiteOpenHelper {
             return;
         }
         FileOperations files=new FileOperations(context);
+        files.isolateConvergence=convergence&&numberConflicts;
         if("COPY".equals(operation))files.stackCopyTask=task;
         TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
         Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
@@ -526,7 +571,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                         changed.accept((item.position+1)+" / "+total+" · "+item.name);
                         if(!bulk)itemState(item.id,"RUNNING","");
                         try{
-                            runItem(item,operation,taskEpoch,files,purger,p,numberConflicts,freshTaskRun);
+                            runItem(item,operation,taskEpoch,files,purger,p,numberConflicts,freshTaskRun,check);
                             item.status="DONE";item.error="";
                         }catch(FileOperations.SkipItemException skip){
                             item.status="SKIPPED";item.error=skip.getMessage()==null?"已跳过":skip.getMessage();
@@ -610,12 +655,14 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
 
     private void runItem(Item item,String operation,long taskEpoch,FileOperations files,
-                         TrashPurger purger,TaskUi.Progress progress,boolean numberConflicts,boolean freshTaskRun)throws Exception{
+                         TrashPurger purger,TaskUi.Progress progress,boolean numberConflicts,boolean freshTaskRun,
+                         StackConvergeCoordinator.MoveCheck check)throws Exception{
         synchronized(SidecarManager.LOCK){
             if(taskEpoch!=epoch(context))throw new IOException("图库已更换，旧任务已停用");
             files.taskItem=item.id;
             files.expectedSource=item.sourceProof;
             if(!freshTaskRun&&completedJournal(item,files,progress))return;
+            if(check!=null)check.verify(this,files);
             Models.MediaItem media=files.db.getMedia(item.media);
             if(purger!=null&&media==null&&"RUNNING".equals(item.status))return;
             if(media==null||!Objects.equals(item.uri,media.uri)||!Objects.equals(item.name,media.name)
@@ -631,7 +678,10 @@ public final class FileJobs extends SQLiteOpenHelper {
                 case "COPY":case "MOVE":case "RENAME":
                     transferItem(files,media,item,operation,numberConflicts,progress);break;
                 case "TRASH":
-                    files.requireSourceSnapshot(media,item.sourceProof);files.trash(media,progress);break;
+                    files.requireSourceSnapshot(media,item.sourceProof);
+                    if(new JSONObject(item.sourceProof).has("dedupKeepId"))
+                        MediaMetadataMerger.verifyTaskItem(files,media,item.sourceProof);
+                    files.trash(media,progress);break;
                 case "RESTORE":
                     files.requireSourceSnapshot(media,item.sourceProof);
                     restoreItem(files,media,item,numberConflicts,progress);break;
@@ -673,9 +723,14 @@ public final class FileJobs extends SQLiteOpenHelper {
             progress.check();
             String numbered=files.numberedName(directory,item.name);
             files.transferLocked(media,directory,numbered,move,0,operation,progress);
-            getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{numbered,item.id});
-            item.target=numbered;
+            recordTarget(item,numbered);
         }
+    }
+
+    private void recordTarget(Item item,String name){
+        if(name==null||name.isEmpty()||name.equals(item.target))return;
+        getWritableDatabase().execSQL("UPDATE items SET target_name=? WHERE id=?",new Object[]{name,item.id});
+        item.target=name;
     }
     private void restoreItem(FileOperations files,Models.MediaItem media,Item item,
                              boolean numberConflicts,TaskUi.Progress progress)throws Exception{

@@ -64,26 +64,127 @@ final class StackConvergeCoordinator {
     }
 
     static String submit(Context context,List<Long> ids,LibraryQuery scope,StorageAccess.Ref dest)throws Exception{
+        return submit(context,ids,scope,dest,false);
+    }
+
+    static String submit(Context context,List<Long> ids,LibraryQuery scope,StorageAccess.Ref dest,
+                         boolean numberConflicts)throws Exception{
         synchronized(SidecarManager.LOCK){
-            StorageAccess.Ref dir=writable(new StorageAccess(context),dest);
-            Plan plan=plan(context,ids,scope);
-            if(plan.ids.size()!=ids.size())throw new IOException("所选图片已变化，请刷新后重试");
-            List<Long> moving=plan.movingTo(key(dir));
-            if(moving.isEmpty())throw new IOException("图片已位于目标目录，请直接组成版本堆叠");
-            List<Long> members=new ArrayList<>(plan.ids);
-            members.sort(Long::compare);
-            String post=new JSONObject().put("action","CONVERGE_STACK").put("ids",new JSONArray(members))
-                    .put("directory",dir.token()).put("similarLeader",scope!=null&&scope.similarClusters()?scope.id:0).toString();
-            return FileJobs.get(context).createConverge(moving,dir,post);
+            return enqueue(context,ids,scope,plan(context,ids,scope),dest,null,null,numberConflicts);
+        }
+    }
+
+    static String submit(Context context,SimilarReview.Group group,LibraryQuery scope,long primaryId,
+                         long epoch)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            if(epoch!=FileJobs.epoch(context))throw new IOException("图库已更换，请重新选择图片");
+            var current=new SimilarReview(context).forLeaders(List.of(group.leader()),scope);
+            if(!scope.similarClusters()||scope.id!=group.leader()||current.size()!=1
+                    ||!current.get(0).signature().equals(group.signature())
+                    ||!new java.util.HashSet<>(current.get(0).members()).containsAll(group.selected()))
+                throw new IOException("相似组已变化，请刷新后重试");
+            Plan plan=plan(context,group.selected(),scope);
+            for(Directory target:plan.directories){
+                for(Models.MediaItem row:target.images){
+                    if(row.id==primaryId)return enqueue(context,group.selected(),scope,plan,target.ref,row,group.signature(),true);
+                }
+            }
+            throw new IOException("主图已变化，请重新选择");
+        }
+    }
+
+    private static String enqueue(Context context,List<Long> ids,LibraryQuery scope,Plan plan,StorageAccess.Ref dest,
+                                  Models.MediaItem primary,String signature,boolean numberConflicts)throws Exception{
+        if(plan.ids.size()!=ids.size())throw new IOException("所选图片已变化，请刷新后重试");
+        StorageAccess.Ref dir=writable(new StorageAccess(context),dest);
+        List<Long> moving=plan.movingTo(key(dir));
+        if(moving.isEmpty())throw new IOException("图片已位于目标目录，请直接组成版本堆叠");
+        List<Long> members=new ArrayList<>(plan.ids);
+        members.sort(Long::compare);
+        JSONObject post=new JSONObject().put("action","CONVERGE_STACK").put("ids",new JSONArray(members))
+                .put("directory",dir.token()).put("similarLeader",scope!=null&&scope.similarClusters()?scope.id:0);
+        if(primary!=null){
+            post.put("primaryId",primary.id).put("signature",signature)
+                    .put("primaryProof",new FileOperations(context).sourceSnapshot(primary));
+        }
+        if(numberConflicts)post.put("numberConflicts",true);
+        return FileJobs.get(context).createConverge(moving,dir,post.toString());
+    }
+
+    static List<Long> members(JSONObject action)throws Exception{
+        JSONArray stored=action.getJSONArray("ids");
+        List<Long> ids=new ArrayList<>(stored.length());
+        for(int i=0;i<stored.length();i++)ids.add(stored.getLong(i));
+        return ids;
+    }
+
+    private static void requirePrimary(FileOperations files,JSONObject action)throws Exception{
+        long primary=action.getLong("primaryId");
+        var rows=new StackRepository(files.db).selected(List.of(primary),new LibraryQuery());
+        StorageAccess storage=files.storage;
+        StorageAccess.Ref destination=writable(storage,storage.fromToken(action.getString("directory")));
+        if(rows.size()!=1||rows.get(0).hidden
+                ||!key(destination).equals(key(storage.resolved(storage.directory(rows.get(0))))))
+            throw new IOException("目标目录中的主图不可用，请核对后重试");
+        JSONObject proof=action.optJSONObject("primaryProof");
+        if(proof!=null)files.requireSourceSnapshot(rows.get(0),proof.toString());
+        else files.sourceSnapshot(rows.get(0));
+    }
+
+    /** Check the whole selection once per execution attempt, after journal recovery.
+     * The primary itself must still be present before each individual move. */
+    static final class MoveCheck {
+        private final String task;
+        private final JSONObject action;
+        private boolean checked;
+        private Exception failure;
+
+        MoveCheck(String task,JSONObject action){this.task=task;this.action=action;}
+
+        void verify(FileJobs jobs,FileOperations files)throws Exception{
+            if(failure!=null)throw failure;
+            try{
+                requirePrimary(files,action);
+                if(checked)return;
+                List<Long> ids=members(action);
+                long leader=action.getLong("similarLeader");
+                var repo=new StackRepository(files.db);
+                var rows=repo.selected(ids,new LibraryQuery());
+                if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新核对");
+                repo.verifySimilarBoundary(files.db.getReadableDatabase(),rows,leader);
+                if(action.has("signature")){
+                    var groups=new SimilarReview(files.context).forLeaders(List.of(leader),new LibraryQuery());
+                    if(groups.size()!=1||!action.getString("signature").equals(groups.get(0).signature()))
+                        throw new IOException("相似组已变化，请重新核对");
+                }
+                Map<Long,FileJobs.Item> moving=new LinkedHashMap<>();
+                for(FileJobs.Item item:jobs.items(task))moving.put(item.media,item);
+                StorageAccess storage=files.storage;
+                String destination=key(storage.resolved(storage.fromToken(action.getString("directory"))));
+                for(Models.MediaItem row:rows){
+                    if(row.hidden)throw new IOException("所选图片的隐藏状态已变化");
+                    FileJobs.Item item=moving.get(row.id);
+                    if(item!=null&&"SKIPPED".equals(item.status))continue;
+                    if(item!=null&&row.uri.equals(item.uri)){
+                        files.requireSourceSnapshot(row,item.sourceProof);
+                    }else if(!destination.equals(key(storage.resolved(storage.directory(row))))){
+                        throw new IOException("汇聚成员已离开目标目录，请重新核对");
+                    }
+                }
+                checked=true;
+            }catch(Exception error){
+                failure=error;
+                throw error;
+            }
         }
     }
 
     static int finish(Context context,String post)throws Exception{
         JSONObject action=new JSONObject(post);
         if(!"CONVERGE_STACK".equals(action.getString("action")))throw new IOException("未知文件任务后置操作");
-        JSONArray stored=action.getJSONArray("ids");
-        List<Long> ids=new ArrayList<>(stored.length());
-        for(int i=0;i<stored.length();i++)ids.add(stored.getLong(i));
+        List<Long> ids=members(action);
+        long primary=action.optLong("primaryId");
+        if(primary>0)requirePrimary(new FileOperations(context),action);
         StorageAccess storage=new StorageAccess(context);
         String destination=key(storage.resolved(storage.fromToken(action.getString("directory"))));
         StackRepository repository=new StackRepository(AppDatabase.get(context));
@@ -97,10 +198,20 @@ final class StackConvergeCoordinator {
                 // This member is no longer in an accessible target directory.
             }
         }
-        if(ready.size()<2)return 0;
         List<Long> readyIds=ready.stream().map(m->m.id).collect(java.util.stream.Collectors.toList());
+        if(primary>0&&!readyIds.contains(primary))throw new IOException("目标目录中的主图不可用，请核对后重试");
+        if(ready.size()<2)return 0;
         long leader=action.optLong("similarLeader");
-        long stack=leader>0?repository.groupSimilar(readyIds,leader):repository.group(readyIds,null);
+        long stack;
+        // Group and cover are one gallery transaction. A crash before the task receipt
+        // is written can safely replay the same group and primary.
+        var sql=AppDatabase.get(context).getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            stack=leader>0?repository.groupSimilar(readyIds,leader):repository.group(readyIds,null);
+            if(primary>0)repository.covers(Map.of(stack,primary),null);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
         StackRepository.changed(context);
         return repository.groups(List.of(stack),null).get(0).images().size();
     }

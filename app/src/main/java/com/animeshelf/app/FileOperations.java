@@ -33,6 +33,7 @@ public class FileOperations {
     final Set<Long> movingStacks=new HashSet<>();
     private static final int BUFFER_SIZE=256*1024;
     boolean bulk;
+    boolean isolateConvergence;
     public void setBulk(boolean bulk){this.bulk=bulk;}
     private byte[] ioBuffer;
     private byte[] buffer(){int target=bulk?4*BUFFER_SIZE:BUFFER_SIZE;if(ioBuffer==null||ioBuffer.length!=target)ioBuffer=new byte[target];return ioBuffer;}
@@ -528,6 +529,10 @@ public class FileOperations {
                 &&source.token().equals(dest.token())&&m.name.equals(name)){
             throw new SkipItemException("已在目标目录");
         }
+        // A workbench merge keeps independent variants. A matching stem would share
+        // the canonical XMP, even when the image extensions differ.
+        if(isolateConvergence&&(to.occupiedStem(SidecarManager.baseName(name))||to.named(fullName)!=null))
+            throw new TargetConflict("目标已有同名文件或 XMP，未覆盖："+name);
         StorageAccess.Ref existingDestImage=to.named(name);
         if(existingDestImage!=null){
             if(!m.hidden&&!move&&targetState==0&&"COPY".equals(operation)
@@ -597,6 +602,7 @@ public class FileOperations {
             if(xmp!=null){
                 newXmp=directories.get(dest).named(targetXmp);
                 if(newXmp!=null){
+                    if(isolateConvergence)throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
                     JSONObject sourceProof=proof(xmp);
                     boolean sameFile=newXmp.token().equals(xmp.token());
                     JSONObject targetProof=sameFile?sourceProof:proof(newXmp);
@@ -657,6 +663,7 @@ public class FileOperations {
             }else{
                 StorageAccess.Ref existingDestXmp=directories.get(dest).named(targetXmp);
                 if(existingDestXmp!=null&&!archive){
+                    if(isolateConvergence)throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
                     boolean hasLiveSibling=directories.get(dest).sharesCanonicalXmp(name);
                     byte[] targetBytes=storage.read(existingDestXmp,16*1024*1024);
                     List<String> srcTags=new ArrayList<>();

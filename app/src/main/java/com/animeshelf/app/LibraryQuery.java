@@ -15,11 +15,11 @@ public final class LibraryQuery {
     public boolean descendants;
     boolean nestedFolderView;
     public boolean categoryCover=true;
-    public boolean foldStacks, onlyPendingSimilar;
+    public boolean foldStacks, onlyPendingSimilar, onlyCrossDirectory;
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -27,7 +27,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     public static LibraryQuery forMediaIds(AppDatabase db,Collection<Long> ids){
@@ -323,11 +323,15 @@ public final class LibraryQuery {
     }
     boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
     String from(){return from(List.of());}
-    String from(Collection<Long> similarLeaders){
+    String from(Collection<Long> similarLeaders){return from(similarLeaders,true);}
+    Browse indexBrowse(SmartRule.Sql scope,boolean folded){
+        return similarClusters()?new Browse(from(List.of(),false),scope.where,scope.args,false):browse(scope,folded);
+    }
+    private String from(Collection<Long> similarLeaders,boolean badges){
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN
-                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar)+") clusters ON clusters.leader=g.leader"
+                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar,onlyCrossDirectory,badges)+") clusters ON clusters.leader=g.leader"
                 +" JOIN media rep ON rep.id=clusters.representative";
         else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
                 +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";
@@ -346,7 +350,9 @@ public final class LibraryQuery {
     String mediaColumns(){
         if("stack".equals(mode))return "m.*,(m.id=stack_group.cover_media_id) AS stack_primary";
         if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
-        return similarClusters()?"m.*,g.leader AS similar_leader,rep.date_modified AS rep_date,rep.name AS rep_name,"
+        return similarClusters()?"m.*,clusters.review_flags AS similar_flags,"
+                +"CASE WHEN m.stack_id>0 THEN (SELECT s.cover_media_id=m.id FROM media_stacks s WHERE s.id=m.stack_id)"
+                +" ELSE 0 END AS stack_primary,g.leader AS similar_leader,rep.date_modified AS rep_date,rep.name AS rep_name,"
                 +"rep.relative_path AS rep_path,rep.size AS rep_size,rep.rating AS rep_rating":"m.*";
     }
 

@@ -21,6 +21,9 @@ public final class Models {
         public String hash;
         public long similarLeader,similarDate,similarSize;
         public int similarRating;
+        /** Group hints for the similar-image browser, independent of stack membership. */
+        public static final int CROSS_DIRECTORY=1, IDENTICAL=2, SAME_NAME=4;
+        public int similarFlags;
         public String similarName,similarPath;
         public String uri = "";
         public String path = "";

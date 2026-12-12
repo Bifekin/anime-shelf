@@ -49,10 +49,15 @@ public final class ThumbnailDecorations {
     }
 
     public static void bindStackBadge(TextView badge,int cellSide,String label,boolean primary,boolean expanded){
-        int stateKey=(cellSide<<2)|(primary?2:0)|(expanded?1:0);
+        bindStackBadge(badge,cellSide,label,primary,expanded,0);
+    }
+
+    public static void bindStackBadge(TextView badge,int cellSide,String label,boolean primary,boolean expanded,int memberColor){
+        boolean member=memberColor!=0;
+        int stateKey=(cellSide<<3)|(member?4:0)|(primary?2:0)|(expanded?1:0);
         if(!(badge.getTag() instanceof Integer previous)||previous!=stateKey){
             badge.setTag(stateKey);
-            boolean compact=primary||expanded;
+            boolean compact=primary||expanded||member;
             int height=scale(badge,cellSide,18);
             FrameLayout.LayoutParams position=(FrameLayout.LayoutParams)badge.getLayoutParams();
             int width=compact?height:ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -65,11 +70,12 @@ public final class ThumbnailDecorations {
             if(badge.getPaddingLeft()!=padding)badge.setPadding(padding,0,padding,0);
             float scale=(float)height/Ui.dp(badge.getContext(),18);
             badge.setTextSize((primary?11:10)*scale);
-            badge.setTextColor(primary?0xffffe082:Color.WHITE);
-            badge.setContentDescription(primary?"主图":null);
-            badge.setImportantForAccessibility(primary?View.IMPORTANT_FOR_ACCESSIBILITY_YES:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if(!member)badge.setTextColor(primary?0xffffe082:Color.WHITE);
+            badge.setContentDescription(primary?"主图":member?"堆叠成员":null);
+            badge.setImportantForAccessibility(primary||member?View.IMPORTANT_FOR_ACCESSIBILITY_YES:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             ((GradientDrawable)badge.getBackground()).setCornerRadius(height/2f);
         }
+        if(member&&badge.getCurrentTextColor()!=memberColor)badge.setTextColor(memberColor);
         if(!TextUtils.equals(badge.getText(),label))badge.setText(label);
     }
 

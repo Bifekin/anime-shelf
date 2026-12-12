@@ -12,15 +12,29 @@ import java.util.WeakHashMap;
 /** Confirm background submission separately from the eventual file result. */
 public final class FileWorkUi {
     private static final Set<Activity> submitting=Collections.newSetFromMap(new WeakHashMap<>());
-
     enum StartNotice { PREPARING, SUBMITTED, NONE }
 
     public static void submit(Activity a,String label,TaskUi.Load<String> create,Runnable accepted){
         submit(a,label,StartNotice.PREPARING,create,accepted);
     }
 
+    /** The workbench locks each group separately. TaskUi.worker serializes independent requests. */
+    public static void submit(Activity a,String label,boolean numberConflicts,TaskUi.Load<String> create,
+                              Runnable accepted,Runnable failed){
+        submit(a,label,StartNotice.PREPARING,numberConflicts,create,accepted,failed,true);
+    }
+
     static void submit(Activity a,String label,StartNotice notice,TaskUi.Load<String> create,Runnable accepted){
-        if(!submitting.add(a))return;
+        submit(a,label,notice,false,create,accepted,null,false);
+    }
+
+    static void submit(Activity a,String label,boolean numberConflicts,TaskUi.Load<String> create,Runnable accepted){
+        submit(a,label,StartNotice.PREPARING,numberConflicts,create,accepted,null,false);
+    }
+
+    private static void submit(Activity a,String label,StartNotice notice,boolean numberConflicts,
+                               TaskUi.Load<String> create,Runnable accepted,Runnable failed,boolean workbench){
+        if(!workbench&&!submitting.add(a))return;
         Context app=a.getApplicationContext();
         WeakReference<Activity> owner=new WeakReference<>(a);
         Handler main=new Handler(Looper.getMainLooper());
@@ -29,20 +43,26 @@ public final class FileWorkUi {
         if(notice==StartNotice.PREPARING)main.postDelayed(showStart,300);
         Runnable finishSubmitting=()->{
             main.removeCallbacks(showStart);
-            Activity activity=owner.get();if(activity!=null)submitting.remove(activity);
+            Activity activity=owner.get();
+            if(!workbench&&activity!=null)submitting.remove(activity);
+        };
+        Runnable reportFailure=()->{
+            Activity activity=owner.get();
+            if(failed!=null&&activity!=null&&!activity.isFinishing()&&!activity.isDestroyed())failed.run();
         };
         TaskUi.worker.execute(()->{
             try{
                 String id=create.run();
                 main.post(()->{
                     finishSubmitting.run();
-                    try{FileJobService.start(app,id,false,feedback);}
+                    try{FileJobService.start(app,id,numberConflicts,feedback);}
                     catch(Exception error){
                         TaskUi.worker.execute(()->{
                             String reason=SidecarManager.message(error);
                             FileJobs.get(app).startFailed(id,reason);
                             FileJobService.resultNotice(app,id,feedback,reason);
                         });
+                        reportFailure.run();
                         return;
                     }
                     Activity activity=owner.get();
@@ -59,6 +79,7 @@ public final class FileWorkUi {
                 main.post(()->{
                     finishSubmitting.run();
                     TaskFeedback.finished(app,feedback,label+"任务创建失败："+SidecarManager.message(error),Toast.LENGTH_LONG);
+                    reportFailure.run();
                 });
             }
         });

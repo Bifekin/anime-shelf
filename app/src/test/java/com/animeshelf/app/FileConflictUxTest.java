@@ -396,6 +396,19 @@ public class FileConflictUxTest {
 
         FileJobs.Item afterFailure = jobs.items(taskId, true, 0, 10).get(0);
         assertEquals("Failed numbered retry must NOT overwrite items.target_name", "keepname.jpg", afterFailure.target);
+
+        // If the file commit succeeded but the receipt was lost, use the journal's
+        // actual destination instead of attempting a second copy.
+        jobs.run(taskId, ignored -> {}, true);
+        assertEquals("COMPLETE", jobs.summary(taskId).status);
+        FileJobs.Item copied = jobs.items(taskId).get(0);
+        assertEquals("keepname (1).jpg", copied.target);
+        jobs.getWritableDatabase().execSQL("UPDATE items SET target_name=?,status='RUNNING' WHERE id=?",
+                new Object[]{"keepname.jpg", copied.id});
+        jobs.state(taskId, "PARTIAL");
+        jobs.run(taskId, ignored -> {}, true);
+        assertEquals("keepname (1).jpg", jobs.items(taskId).get(0).target);
+        assertFalse(new File(targetDir, "keepname (2).jpg").exists());
     }
 
     @Test
