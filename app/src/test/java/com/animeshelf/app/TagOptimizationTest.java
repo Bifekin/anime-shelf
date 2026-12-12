@@ -190,6 +190,65 @@ public class TagOptimizationTest {
     }
 
     @Test
+    public void tagCoversNeverRevealHiddenOrPendingImagesThroughCachedCountsOrSearch() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long visible = seedMedia("public.png", 100L);
+        long privateId = seedMedia("private.png", 200L);
+        long both = db.createTag("shared");
+        long privateOnly = db.createTag("private");
+        db.addTagToMedia(visible, both, "MANUAL", 1);
+        db.addTagToMedia(privateId, both, "MANUAL", 1);
+        db.addTagToMedia(privateId, privateOnly, "MANUAL", 1);
+        boolean original = HiddenPrefs.showHiddenInApp();
+        if (original) HiddenRepository.toggleInAppVisibility();
+        try {
+            TagCatalog.cover(db, both, privateId);
+            assertEquals(2, TagCatalog.readCatalog(db, TagGroups.ALL, false).size());
+            TagCatalog.flushPendingCacheWrites();
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id=?", new Object[]{privateId});
+            TagCatalog.CatalogResult immediate = TagCatalog.readCatalogFast(db, TagGroups.ALL, false,
+                    TagCatalogCache.snapshot(db), true);
+            for (Models.Tag tag : immediate.rows) assertNotEquals("content://tag-opt/private.png", tag.coverUri);
+            assertVisibleTag(both, privateOnly);
+            TagCatalog.flushPendingCacheWrites();
+
+            HiddenRepository.toggleInAppVisibility();
+            assertEquals(2, TagCatalog.readCatalog(db, TagGroups.ALL, false).size());
+            assertEquals("content://tag-opt/private.png",
+                    TagCatalog.resolveCoversBatch(db, List.of(both)).get(both));
+            TagCatalog.flushPendingCacheWrites();
+            HiddenRepository.toggleInAppVisibility();
+            assertVisibleTag(both, privateOnly);
+
+            sql.execSQL("UPDATE media SET hidden=0 WHERE id=?", new Object[]{privateId});
+            sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                    + "hidden_path,hidden_sidecar_path,volume_key,hidden_at,state,image_key)"
+                    + " VALUES(?,'uri','path','dir','name','hidden','sidecar','primary',0,0,'key')",
+                    new Object[]{privateId});
+            assertVisibleTag(both, privateOnly);
+            sql.execSQL("DELETE FROM hidden_records WHERE media_id=?", new Object[]{privateId});
+            assertEquals("content://tag-opt/private.png",
+                    TagCatalog.resolveCoversBatch(db, List.of(both)).get(both));
+        } finally {
+            if (HiddenPrefs.showHiddenInApp() != original) HiddenRepository.toggleInAppVisibility();
+            TagCatalog.flushPendingCacheWrites();
+        }
+    }
+
+    private void assertVisibleTag(long both, long privateOnly) {
+        String uri = "content://tag-opt/public.png";
+        List<Models.Tag> catalog = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals(1, catalog.size());
+        assertEquals(both, catalog.get(0).id);
+        assertEquals(1, catalog.get(0).count);
+        assertEquals(uri, catalog.get(0).coverUri);
+        assertEquals(Map.of(both, uri), TagCatalog.resolveCoversBatch(db, List.of(both, privateOnly)));
+        assertEquals(uri, TagCatalog.coverUri(db, both, TagCatalog.coverProjection(db)));
+        assertTrue(TagCatalog.load(db, TagGroups.ALL, "private", "name", true, false).isEmpty());
+    }
+
+    @Test
     public void untaggedCountAndCoverFollowVisibilityAndPendingChanges() {
         db = AppDatabase.get(ctx);
         SQLiteDatabase sql = db.getWritableDatabase();

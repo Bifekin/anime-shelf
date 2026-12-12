@@ -53,6 +53,17 @@ public final class SelectionUi {
         title.setText(selected+" / "+total+" ▾");
         title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或取消全选");
     }
+    // Stack selections are already detached snapshots and carry the whole-group target IDs.
+    static List<Long> snapshot(List<Long> ids){
+        return ids instanceof StackSelection.Targets ? ids : new ArrayList<>(ids);
+    }
+
+    static <T> void check(Activity activity,List<Long> ids,java.util.function.Supplier<T> read,
+                          java.util.function.Consumer<T> ready){
+        if(ids.size()>=BulkMetadataEdit.PAGE)TaskUi.loadRead(activity,"检查所选媒体",read::get,ready);
+        else ready.accept(read.get());
+    }
+
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         GradientDrawable capsule=new GradientDrawable();
@@ -67,11 +78,17 @@ public final class SelectionUi {
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
         String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
         for(int i=0;i<keys.length;i++){final int n=i;ViewerButton button=button(a,icons[i],labels[i]);button.setId(keys[i]);row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));
-            button.setOnClickListener(v->{List<Long> chosen=ids.get();if(chosen.isEmpty())return;
-                if(n<5&&"smart".equals(query.get().mode)&&TrashUi.archivedCount(AppDatabase.get(a),chosen)>0){Ui.toast(a,"请先从回收站恢复所选媒体");return;}
-                LibraryQuery scope=query.get();
-                if(n==5){menu(a,button,chosen,scope,changed);return;}
-                StackUi.withScope(a,chosen,scope,resolved->{
+            button.setOnClickListener(v->{
+                LibraryQuery current=query.get();
+                if(n==5){
+                    List<Long> selection=ids.get();
+                    if(!selection.isEmpty())menu(a,button,selection,current,changed);
+                    return;
+                }
+                List<Long> chosen=snapshot(ids.get());
+                if(chosen.isEmpty())return;
+                LibraryQuery scope=LibraryQuery.parse(current.json());
+                Runnable apply=()->StackUi.withScope(a,chosen,scope,resolved->{
                     switch(n){
                         case 0:FileActionUi.perform(a,resolved,"rename");break;
                         case 1:SelectionActions.metadata(a,resolved,false,changed);break;
@@ -80,6 +97,13 @@ public final class SelectionUi {
                         case 4:favorite(a,resolved,()->{enabled(row,!ids.get().isEmpty());changed.run();});break;
                     }
                 });
+                if("smart".equals(scope.mode)){
+                    AppDatabase db=AppDatabase.get(a);
+                    check(a,chosen,()->TrashUi.archivedCount(db,chosen),archived->{
+                        if(archived>0)Ui.toast(a,"请先从回收站恢复所选媒体");
+                        else if(button.isAttachedToWindow())apply.run();
+                    });
+                }else apply.run();
             });
         }return row;
     }
@@ -123,8 +147,11 @@ public final class SelectionUi {
             delete.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->TrashUi.confirm(a,chosen)));
             slideshow.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->{
                 if(chosen.isEmpty())return;
-                a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,chosen))
-                        .putExtra("query",query.get().json()).putExtra("slideshow",true));
+                String spec=query.get().json();
+                Context app=a.getApplicationContext();
+                TaskUi.loadRead(a,"准备播放",()->SelectionStore.save(app,chosen),token->
+                        a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",token)
+                                .putExtra("query",spec).putExtra("slideshow",true)));
             }));
         }
         row.setVisibility(View.GONE);
@@ -216,6 +243,41 @@ public final class SelectionUi {
         menu.show();
         return menu;
     }
-    static void share(Activity a,List<Long> ids){if(ids.isEmpty())return;if(ids.size()>200){Ui.toast(a,"单次分享最多 200 张，请减少选择");return;}ArrayList<android.net.Uri> uris=new ArrayList<>();for(long id:ids){Models.MediaItem m=AppDatabase.get(a).getMedia(id);if(m!=null){if(m.hidden||com.animeshelf.app.hidden.HiddenStore.protects(AppDatabase.get(a).getReadableDatabase(),id)){Ui.toast(a,"所选图片包含隐藏图片，请先取消隐藏");return;}uris.add(ShareProvider.shareUri(a,m));}}if(uris.isEmpty())return;Intent it=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);ClipData clip=ClipData.newRawUri("图片",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));it.setClipData(clip);try{a.startActivity(Intent.createChooser(it,"分享图片"));}catch(Exception e){Ui.toast(a,"没有可接收的应用");}}
+    static void share(Activity a,List<Long> ids){
+        if(ids.isEmpty())return;
+        if(ids.size()>200){Ui.toast(a,"单次分享最多 200 张，请减少选择");return;}
+        Context app=a.getApplicationContext();
+        List<Long> chosen=new ArrayList<>(ids);
+        TaskUi.loadRead(a,"准备分享",()->shareUris(app,chosen),uris->{
+            if(uris.isEmpty()){
+                Ui.toast(a,"所选媒体已隐藏或不可用，请检查后重试");
+                return;
+            }
+            Intent it=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ClipData clip=ClipData.newRawUri("图片",uris.get(0));
+            for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));
+            it.setClipData(clip);
+            try{a.startActivity(Intent.createChooser(it,"分享图片"));}
+            catch(Exception e){Ui.toast(a,"没有可接收的应用");}
+        });
+    }
+
+    // Resolve one snapshot and preserve the user's order. Never silently share a partial list.
+    private static ArrayList<android.net.Uri> shareUris(Context app,List<Long> ids){
+        String sql="SELECT m.* FROM media m WHERE m.deleted=0 AND m.offline=0 AND m.hidden=0"
+                +com.animeshelf.app.hidden.HiddenSql.notPending("m")+" AND m.id IN("+BulkMetadataEdit.marks(ids.size())+")";
+        Map<Long,Models.MediaItem> available=new HashMap<>();
+        for(Models.MediaItem item:AppDatabase.get(app).rawMedia(sql,StackRepository.args(ids),false))
+            available.put(item.id,item);
+        ArrayList<android.net.Uri> uris=new ArrayList<>(ids.size());
+        for(long id:ids){
+            Models.MediaItem item=available.get(id);
+            if(item==null)return new ArrayList<>();
+            uris.add(ShareProvider.shareUri(app,item));
+        }
+        return uris;
+    }
+
     public static PopupMenu menu(Activity a,View anchor,List<Long> ids,LibraryQuery query,Runnable done){return SelectionActions.show(a,anchor,ids,query,done);}
 }

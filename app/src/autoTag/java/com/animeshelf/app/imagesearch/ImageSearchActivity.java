@@ -490,7 +490,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         labels.add(getString(R.string.image_search_scope_pick_album));
         actions.add(()->chooseScopeItem(false));
         new AlertDialog.Builder(this).setTitle(scopeButton.getContentDescription())
-                .setItems(labels.toArray(String[]::new),(dialog,position)->actions.get(position).run())
+                .setItems(labels.toArray(new String[0]),(dialog,position)->actions.get(position).run())
                 .setNegativeButton(android.R.string.cancel,null).show();
     }
 
@@ -516,7 +516,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                         choice.id=album.id;
                         choice.rule=album.ruleJson==null?"":album.ruleJson;
                         choices.add(choice);
-                        labels.add(album.smart?album.name+" · 智能相册":album.name);
+                        labels.add(album.smart?getString(R.string.image_search_scope_smart_album,album.name):album.name);
                     }
                 }
                 runOnUiThread(()->{
@@ -526,7 +526,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                         return;
                     }
                     new AlertDialog.Builder(this).setTitle(folders?R.string.image_search_scope_pick_folder:R.string.image_search_scope_pick_album)
-                            .setItems(labels.toArray(String[]::new),(dialog,position)->changeScope(choices.get(position),labels.get(position)))
+                            .setItems(labels.toArray(new String[0]),(dialog,position)->changeScope(choices.get(position),labels.get(position)))
                             .setNegativeButton(android.R.string.cancel,null).show();
                 });
             } catch (RuntimeException error) {

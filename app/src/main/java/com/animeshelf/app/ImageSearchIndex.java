@@ -109,9 +109,22 @@ public final class ImageSearchIndex {
                 AutoTagStore.args(scope, after, ceiling));
     }
 
+    /** Count only current, visible members of the active run. The saved run also
+     * contains hidden images so toggling visibility does not require a rebuild. */
+    public int visibleSimilarCount() {
+        String sql = "SELECT COUNT(*) FROM similar_image_members g JOIN media m ON m.id=g.media_id"
+                + " WHERE g.run=" + SIMILAR_RUN + " AND " + AutoTagStore.visible() + " AND " + INDEXED_IMAGE;
+        return (int) android.database.DatabaseUtils.longForQuery(db(), sql, null);
+    }
+
     public long[] hiddenSearchIds() {
-        String predicate=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()?"state<>1":"1=1";
-        try(Cursor rows=db().rawQuery("SELECT media_id FROM hidden_records WHERE "+predicate+" ORDER BY media_id",null)){
+        // Match the SQLite candidate scope even if a restore has only updated media.hidden.
+        // Both a pending hide and a pending restore are always excluded.
+        String excluded = "SELECT media_id FROM hidden_records WHERE state<>1";
+        if (!com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()) {
+            excluded += " UNION SELECT m.id AS media_id FROM media m WHERE m.hidden=1 AND " + AutoTagStore.LIVE;
+        }
+        try(Cursor rows=db().rawQuery(excluded + " ORDER BY media_id",null)){
             long[] ids=new long[rows.getCount()];int i=0;
             while(rows.moveToNext())ids[i++]=rows.getLong(0);
             return ids;
@@ -498,11 +511,15 @@ public final class ImageSearchIndex {
     }
 
     public static String scopeLabel(AppDatabase library, LibraryQuery scope) {
-        if ("folder".equals(scope.mode)) return SmartValues.folderLabel(scope.folder)+(scope.descendants?"（含子目录）":"");
+        android.content.Context context = library.context();
+        if ("folder".equals(scope.mode)) {
+            String folder = SmartValues.folderLabel(scope.folder);
+            return scope.descendants ? context.getString(R.string.image_search_scope_descendants,folder) : folder;
+        }
         if ("album".equals(scope.mode) || "smart".equals(scope.mode)) {
             Models.Album album = AlbumRules.definition(library, scope.id);
-            return album == null ? "相册已删除" : album.name;
+            return album == null ? context.getString(R.string.image_search_scope_album_deleted) : album.name;
         }
-        return "全库";
+        return context.getString(R.string.image_search_scope_full_library);
     }
 }

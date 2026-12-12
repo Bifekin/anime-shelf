@@ -30,6 +30,7 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /** Owns recommendation list presentation, sticky group headers, scan progress, menu, and batch apply/undo. */
 final class AssistBatchPresenter {
@@ -283,18 +284,18 @@ final class AssistBatchPresenter {
             }
         }
 
-        var rejected=searching?state.rejected.stream().filter(r->matches(r.title())||matches(r.feature())).toList():state.rejected;
+        var rejected=searching?state.rejected.stream().filter(r->matches(r.title())||matches(r.feature())).collect(Collectors.toList()):state.rejected;
         if(!searching||!rejected.isEmpty())addGroup(lines,headers,"rejected","不符合标签 ("+rejected.size()+")",expanded("rejected",state.showRejected),()->state.showRejected=!state.showRejected);
         if(expanded("rejected",state.showRejected))for(AssistStore.Rejection rejection:rejected){
             message(lines,"rejected:"+rejection.feature()+":"+rejection.tag(),
                     rejection.title()+" · 不符合 "+rejection.images().size()+" 张",guarded(()->review.restoreRejected(rejection)));
         }
-        var local=searching?state.ignored.values().stream().filter(this::matchesRow).toList():state.ignored.values();
+        var local=searching?state.ignored.values().stream().filter(this::matchesRow).collect(Collectors.toList()):state.ignored.values();
         if(!searching||!local.isEmpty())addGroup(lines,headers,"localIgnored","本次忽略标签 ("+local.size()+")",expanded("localIgnored",state.showLocalIgnored),()->state.showLocalIgnored=!state.showLocalIgnored);
         if(expanded("localIgnored",state.showLocalIgnored))for(AssistRank.Row row:local){
             message(lines,"localIgnored:"+row.key(),row.title+" · 本次忽略",guarded(()->review.restoreLocalIgnore(row)));
         }
-        var global=searching?state.globalIgnores.stream().filter(r->matches(r.title())||matches(r.feature())).toList():state.globalIgnores;
+        var global=searching?state.globalIgnores.stream().filter(r->matches(r.title())||matches(r.feature())).collect(Collectors.toList()):state.globalIgnores;
         if(!searching||!global.isEmpty())addGroup(lines,headers,"globalIgnored","全局忽略标签 ("+global.size()+")",expanded("globalIgnored",state.showGlobalIgnored),()->state.showGlobalIgnored=!state.showGlobalIgnored);
         if(expanded("globalIgnored",state.showGlobalIgnored))for(AssistStore.Ignore rule:global){
             message(lines,"globalIgnored:"+rule.tag()+":"+rule.feature(),rule.title()+" · 全局忽略",guarded(()->review.restoreGlobalIgnore(rule)));

@@ -8,42 +8,64 @@ import java.util.*;
 
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
-    static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
-        List<Long> ids=selection;LibraryQuery q=LibraryQuery.parse(source.json());PopupMenu popup=new PopupMenu(a,anchor);
-        Menu menu=popup.getMenu();
-        menu.setGroupDividerEnabled(true);
-        if("smart".equals(q.mode)){
-            int archived=TrashUi.archivedCount(AppDatabase.get(a),ids);
-            if(archived>0){
-                if(archived==ids.size()){
-                    menu.add(1,20,1,"恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
-                    menu.add(1,21,2,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
-                }
-                menu.add(2,7,10,"详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
-                popup.show();return popup;
-            }
-        }
-        boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
-        boolean canHide=false,canRestore=false,canEdit=false;
-        boolean sameDirectory=ids.size()>1;
+    private record Options(int archived, boolean canHide, boolean canRestore, boolean sameDirectory, int images) {}
+
+    private static Options inspect(AppDatabase library,List<Long> ids,boolean smart){
+        boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1;
         String directory=null;
-        int validImages=0;
-        AppDatabase library=AppDatabase.get(a);
+        int validImages=0,archived=0;
         for(int start=0;start<ids.size();start+=400){
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
-            try(Cursor rows=library.getReadableDatabase().rawQuery("SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+            try(Cursor rows=library.getReadableDatabase().rawQuery(
+                    "SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path,deleted,offline"
+                    +" FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
+                    if(rows.getInt(7)!=0){if(smart)archived++;continue;}
+                    if(rows.getInt(8)!=0)continue;
                     if(rows.getInt(2)==0){
                         if(rows.getInt(0)==0)canHide=true;else canRestore=true;
                     }
                     if(rows.getInt(1)!=0)continue;
-                    canEdit=true;validImages++;
-                    String next=StackRepository.key(rows.getString(3),rows.getString(4),
-                            rows.getString(5),rows.getString(6),rows.getInt(0)!=0);
-                    if(directory==null)directory=next;else if(!directory.equals(next))sameDirectory=false;
+                    validImages++;
+                    if(sameDirectory){
+                        String next=StackRepository.key(rows.getString(3),rows.getString(4),
+                                rows.getString(5),rows.getString(6),rows.getInt(0)!=0);
+                        if(directory==null)directory=next;
+                        else if(!directory.equals(next))sameDirectory=false;
+                    }
                 }
             }
         }
+        return new Options(archived,canHide,canRestore,sameDirectory,validImages);
+    }
+
+    static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
+        LibraryQuery q=LibraryQuery.parse(source.json());
+        List<Long> ids=SelectionUi.snapshot(selection);
+        PopupMenu popup=new PopupMenu(a,anchor);
+        AppDatabase library=AppDatabase.get(a);
+        SelectionUi.check(a,ids,()->inspect(library,ids,"smart".equals(q.mode)),options->{
+            if(ids.size()>=BulkMetadataEdit.PAGE&&!anchor.isAttachedToWindow())return;
+            populate(a,popup,library,ids,q,done,options);
+        });
+        return popup;
+    }
+
+    private static void populate(Activity a,PopupMenu popup,AppDatabase library,List<Long> ids,
+                                 LibraryQuery q,Runnable done,Options options){
+        Menu menu=popup.getMenu();
+        menu.setGroupDividerEnabled(true);
+        if(options.archived>0){
+            if(options.archived==ids.size()){
+                menu.add(1,20,1,"恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
+                menu.add(1,21,2,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
+            }
+            menu.add(2,7,10,"详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
+            popup.show();
+            return;
+        }
+        boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
+        boolean canHide=options.canHide,canRestore=options.canRestore,canEdit=options.images>0;
         if(canHide)menu.add(4,12,31,"隐藏所选媒体");
         if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
@@ -82,9 +104,9 @@ final class SelectionActions {
             if(single)menu.add(5,45,40,"设为主图");
             menu.add(5,46,41,"移出此版本组");
         }else{
-            if(validImages>=2){
+            if(options.images>=2){
                 boolean similar="similarClusters".equals(q.mode);
-                if(sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
+                if(options.sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
                 else if(!"hidden".equals(q.filter))menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
             }
             if(viewedStack>0){
@@ -121,7 +143,7 @@ final class SelectionActions {
                 default:StackUi.withScope(a,ids,q,chosen->scopedAction(a,q,n,chosen,done));
             }
             return true;
-        });popup.show();return popup;
+        });popup.show();
     }
 
     private static void scopedAction(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){

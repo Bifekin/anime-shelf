@@ -109,6 +109,55 @@ public class MetadataScanV9OptimizationTest {
 
     @Test
     @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
+    public void staleMediaStoreIdsCannotReopenUnreadableFiles() throws Exception {
+        File root = new File(context.getFilesDir(), "stale-" + UUID.randomUUID());
+        File dir = new File(root, "Pictures/Stale");
+        assertTrue(dir.mkdirs());
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        TrashDeletionTest.PermissionEnvironment.allowed = true;
+        FakeMediaStoreProvider provider = new FakeMediaStoreProvider();
+        ShadowContentResolver.registerProviderInternal("media", provider);
+        Uri collection = MediaStore.Images.Media.getContentUri("external_primary");
+        MediaScanner.Callback cb = new MediaScanner.Callback() {
+            @Override public void onProgress(int done, int total) {}
+            @Override public void onDone(int found) {}
+            @Override public void onError(String message) { fail(message); }
+        };
+        try {
+            // Exercise both the sequential and the parallel readability checks.
+            for (int size : new int[]{1, 16}) {
+                provider.images.clear();
+                for (int i = 1; i <= size; i++) {
+                    File file = new File(dir, "p" + i + ".png");
+                    Files.write(file.toPath(), new byte[]{1, 2, (byte) i});
+                    assertTrue(file.setLastModified(1_700_000_000_000L));
+                    provider.images.add(new MockRow(i, file.getName(), "Pictures/Stale/",
+                            file.length(), file.lastModified() / 1000L, 10));
+                }
+                MediaScanner scanner = new MediaScanner(context, db);
+                assertEquals(size, scanner.scanCollection(collection, false, "primary", 0, 1, cb));
+                long id = count("SELECT id FROM media WHERE name='p1.png'");
+                db.setRating(id, 4);
+                File missing = new File(dir, "p1.png");
+                assertTrue(missing.delete());
+                assertEquals(size - 1, scanner.scanCollection(collection, false, "primary", 0, 2, cb));
+                assertTrue(db.getMedia(id).offline);
+                scanner.scanCollection(collection, false, "primary", 10, 3, cb);
+                assertTrue(db.getMedia(id).offline);
+                Files.write(missing.toPath(), new byte[]{1, 2, 1});
+                assertTrue(missing.setLastModified(1_700_000_000_000L));
+                scanner.scanCollection(collection, false, "primary", 0, 4, cb);
+                assertFalse(db.getMedia(id).offline);
+                assertEquals(4, db.getMedia(id).rating);
+                assertEquals(size, count("SELECT COUNT(*) FROM media WHERE offline=0"));
+            }
+        } finally {
+            TrashDeletionTest.PermissionEnvironment.allowed = false;
+        }
+    }
+
+    @Test
+    @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
     public void fastRefreshGuardrailsSkipOnPureAddAndFallbackOnDeleteOrOfflineOrSkipped() throws Exception {
         File root = new File(context.getFilesDir(), "v9-guard-" + UUID.randomUUID());
         File dir = new File(root, "Pictures/Guard");

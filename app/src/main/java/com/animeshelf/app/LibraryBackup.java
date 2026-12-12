@@ -1152,6 +1152,10 @@ public final class LibraryBackup {
             ImageEditStorage.requireNoActiveBatch();
             AppDatabase library=AppDatabase.get(c);
             SQLiteDatabase db=library.getWritableDatabase();
+            // A restore replaces file_journal and imports only inert history. Never discard
+            // the live recovery record for bytes that may already have moved on disk.
+            if(FileOperations.recoverableCount(c)>0)
+                throw new IOException("请先在「文件任务」里核对中断的文件操作，再还原图库");
             requireSupportedMediaStates(db,"media",false);
             beforeUpgrade(c,db,db.getVersion());
             db.execSQL("ATTACH DATABASE ? AS restored",new Object[]{target.getAbsolutePath()});

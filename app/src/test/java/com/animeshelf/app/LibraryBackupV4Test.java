@@ -37,6 +37,46 @@ public class LibraryBackupV4Test {
         f=fixture.f;
     }
 
+    @Test public void restoreKeepsInterruptedMoveRecoverableUntilRollback() throws Exception {
+        File archive = fixture.archive("before-move");
+        JSONObject stage = LibraryBackup.inspect(f.c, Uri.fromFile(archive));
+        try {
+            File source = new File(fixture.item.path);
+            byte[] original = Files.readAllBytes(source.toPath());
+            File destination = new File(fixture.root, "Pictures/Target");
+            assertTrue(destination.mkdir());
+            FileOperations move = new FileOperations(f.c) {
+                @Override boolean nativeMovesAvailable() { return true; }
+                @Override LocalFileMove.Outcome moveLocalOutcome(File from, File to) throws IOException {
+                    Files.move(from.toPath(), to.toPath());
+                    return LocalFileMove.Outcome.MOVED;
+                }
+            };
+            class PowerLoss extends Error {}
+            move.checkpoint = (point, job) -> {
+                if ("PAIR_VERIFIED".equals(point)) throw new PowerLoss();
+            };
+            assertThrows(PowerLoss.class, () -> move.transfer(fixture.item,
+                    new StorageAccess.Ref(null, destination), fixture.item.name, true, false, null));
+            assertFalse(source.exists());
+            assertTrue(new File(destination, fixture.item.name).isFile());
+            long epoch = FileJobs.epoch(f.c);
+            IOException denied = assertThrows(IOException.class, () -> LibraryBackup.restore(f.c, stage));
+            assertEquals("请先在「文件任务」里核对中断的文件操作，再还原图库", denied.getMessage());
+            assertEquals(epoch, FileJobs.epoch(f.c));
+            assertEquals(1, FileOperations.recoverableCount(f.c));
+            assertEquals(1, move.recoverFor(fixture.item.id, null));
+            assertArrayEquals(original, Files.readAllBytes(source.toPath()));
+            assertEquals(0, FileOperations.recoverableCount(f.c));
+
+            LibraryBackup.restore(f.c, stage);
+            assertEquals(epoch + 1, FileJobs.epoch(f.c));
+            assertArrayEquals(original, Files.readAllBytes(source.toPath()));
+        } finally {
+            LibraryBackup.discardStage(f.c, stage);
+        }
+    }
+
     @Test public void backupV4_roundTrip_preservesMediaTagsAlbumsModelsAndImageSearch() throws Exception {
         Models.MediaItem live=fixture.item;
         File trashedFile=new File(fixture.source,"trashed.jpg");

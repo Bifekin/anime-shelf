@@ -642,9 +642,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(snapshot==null||snapshot.length==0)return;
         long requestedId=stackVersion>0?stackVersion:snapshot[index];
         if(stackStrip!=null&&media!=null&&media.stackId>0&&!getIntent().getBooleanExtra("slideshow",false)){
-            stackVersion=0;
-            long displayed=media==null?0:media.id;
-            refreshStackFiles(snapshot,displayed);
+            refreshStackFiles(snapshot,media.id);
             return;
         }
         int token=++filesGeneration;
@@ -713,8 +711,14 @@ public class ViewerActivity extends BaseGalleryActivity {
             long[] refreshed=visible.stream().mapToLong(Long::longValue).toArray();
             runOnUiThread(()->{
                 if(!currentFileRefresh(token,snapshot))return;
-                ids=refreshed;
-                if(ids.length==0){showEmptyViewer();return;}
+                if(media==null)return;
+                // The gallery array is unchanged by swipes and in-stack taps. Re-resolve the new
+                // selection against the live query instead of navigating back to the old photo.
+                if(index!=previous||media.id!=displayed){
+                    refreshStackFiles(snapshot,media.id);
+                    return;
+                }
+                if(!installRefreshedIds(refreshed))return;
                 index=next;
                 lastIndex=next;
                 stackVersion=choice;
@@ -751,13 +755,17 @@ public class ViewerActivity extends BaseGalleryActivity {
         runOnUiThread(()->{
             if(!currentFileRefresh(token,snapshot))return;
             index=Math.min(positions[index],visible.length-1);
-            ids=visible;
-            boolean finishEmpty=finishIfHiddenEmptiesViewer;
-            finishIfHiddenEmptiesViewer=false;
-            if(visible.length>0)load();
-            else if(finishEmpty)finish();
-            else showEmptyViewer();
+            if(installRefreshedIds(visible))load();
         });
+    }
+
+    private boolean installRefreshedIds(long[] visible){
+        ids=visible;
+        boolean finishEmpty=finishIfHiddenEmptiesViewer;
+        finishIfHiddenEmptiesViewer=false;
+        if(visible.length>0)return true;
+        if(finishEmpty)finish();else showEmptyViewer();
+        return false;
     }
 
     private void showEmptyViewer(){

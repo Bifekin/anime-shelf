@@ -29,6 +29,68 @@ public class SelectionToolbarTest {
         assertEquals(View.GONE,bar.getVisibility());
         assertFalse(a.isFinishing());
     }
+    @Test public void largeSelectionUsesReaderAndKeepsStackActionsAndSmartArchiveLimits() throws Exception {
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            Button anchor=new Button(activity);
+            activity.setContentView(anchor);
+            host.visible();
+            java.util.List<Long> ids=new LibraryQuery().ids(db);
+            java.util.concurrent.atomic.AtomicReference<Boolean> mainThread=new java.util.concurrent.atomic.AtomicReference<>();
+            SelectionUi.check(activity,ids,()->android.os.Looper.myLooper()==android.os.Looper.getMainLooper(),mainThread::set);
+            drain();
+            assertEquals(Boolean.FALSE,mainThread.get());
+            StackSelection selection=new StackSelection();
+            selection.use(java.util.Map.of(ids.get(0),new StackSelection.Card(7L,3)));
+            selection.addAll(ids);
+            PopupMenu menu=SelectionActions.show(activity,anchor,selection.snapshot(ids),new LibraryQuery(),()->{});
+            drain();
+            assertNotNull(menu.getMenu().findItem(42));
+            assertNotNull(menu.getMenu().findItem(43));
+            assertNotNull(menu.getMenu().findItem(40));
+            menu.dismiss();
+
+            db.softDelete(ids.get(ids.size()-1));
+            LibraryQuery smart=new LibraryQuery();
+            smart.mode="smart";
+            PopupMenu locked=SelectionUi.menu(activity,anchor,ids,smart,()->{});
+            ids.clear();
+            drain();
+            assertNotNull(locked.getMenu().findItem(7));
+            assertNull(locked.getMenu().findItem(1));
+            assertNull(locked.getMenu().findItem(21));
+            locked.dismiss();
+        }
+    }
+
+    @Test public void sharePreservesOrderAndRejectsAWholeBatchIfOneImageIsHiddenOrPending(){
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity a=host.get();
+            java.util.List<Long> ids=new LibraryQuery().ids(db).subList(0,3);
+            SelectionUi.share(a,ids);
+            drain();
+            Intent chooser=Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(chooser);
+            Intent share=chooser.getParcelableExtra(Intent.EXTRA_INTENT);
+            assertNotNull(share);
+            for(int i=0;i<ids.size();i++){
+                assertEquals(db.getMedia(ids.get(i)).uri,share.getClipData().getItemAt(i).getUri().toString());
+            }
+            var sql=db.getWritableDatabase();
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{ids.get(1)});
+            SelectionUi.share(a,ids);
+            drain();
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            sql.execSQL("UPDATE media SET hidden=0 WHERE id=?",new Object[]{ids.get(1)});
+            sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                    +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'u','p','d','n','h','s','v',0,2,'k')",
+                    new Object[]{ids.get(1)});
+            SelectionUi.share(a,ids);
+            drain();
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+        }
+    }
+
     @Test public void folderCounterExitsSelectionAfterClearingAllPages()throws Exception{
         try(ActivityController<GalleryActivity> host=Robolectric.buildActivity(GalleryActivity.class,new Intent(c,GalleryActivity.class).putExtra("mode","folder").putExtra("folderPath","primary|Pictures/Test").putExtra("title","Test")).setup()){
             drain();GalleryActivity a=host.get();check(a,(MediaAdapter)field(a,"adapter"),(PagedGrid)field(a,"pager"),(LinearLayout)a.findViewById(R.id.selectionBar));
