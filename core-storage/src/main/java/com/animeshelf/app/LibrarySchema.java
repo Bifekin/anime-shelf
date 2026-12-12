@@ -193,8 +193,32 @@ final class LibrarySchema {
         db.execSQL("CREATE TRIGGER lib_rev_fc_au AFTER UPDATE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_fc_ad AFTER DELETE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
     }
+    // Installed after HiddenStore. The cached counts and cover URIs are shared across
+    // collection screens, including while a hide or restore operation is pending.
+    static void installVisibilityRevisions(SQLiteDatabase db){
+        String guard=" AND COALESCE((SELECT value FROM library_settings WHERE key='sync_import'),'0')='0'";
+        String bump=" BEGIN UPDATE library_settings SET value=CAST(value AS INTEGER)+1 WHERE key='library_rev'; END";
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS lib_rev_visibility AFTER UPDATE OF hidden,uri ON media"
+                +" WHEN (NEW.hidden IS NOT OLD.hidden OR NEW.uri IS NOT OLD.uri)"+guard+bump);
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS lib_rev_pending_ai AFTER INSERT ON hidden_records"
+                +" WHEN NEW.state<>1"+guard+bump);
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS lib_rev_pending_ad AFTER DELETE ON hidden_records"
+                +" WHEN OLD.state<>1"+guard+bump);
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS lib_rev_pending_au AFTER UPDATE OF state ON hidden_records"
+                +" WHEN (NEW.state=1)<>(OLD.state=1)"+guard+bump);
+    }
+
     static long readLibraryRevision(SQLiteDatabase db){
         return readRevisionKey(db,"library_rev");
+    }
+    // A stack edit changes the folded scroll order without changing physical collection counts.
+    static void bumpStackRevision(SQLiteDatabase db){
+        bumpRevisionKey(db,"stack_rev");
+    }
+    static String browseRevision(SQLiteDatabase db){
+        return android.database.DatabaseUtils.stringForQuery(db,
+                "SELECT COALESCE((SELECT value FROM library_settings WHERE [key]='library_rev'),'0')"
+                +"||'/'||COALESCE((SELECT value FROM library_settings WHERE [key]='stack_rev'),'0')",null);
     }
     static long readAlbumDefRevision(SQLiteDatabase db){
         return readRevisionKey(db,"album_def_rev");

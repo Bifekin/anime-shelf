@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
+import java.lang.ref.WeakReference;
 import java.text.CollationKey;
 import java.text.Collator;
 import java.util.*;
@@ -30,15 +31,21 @@ public final class TagCatalog {
         return t;
     });
     private static volatile Boolean windowFunctionsSupported;
+    private static volatile UntaggedStats untaggedStats;
+
+    private record UntaggedStats(WeakReference<SQLiteDatabase> database, long revision, String scope,
+                                 int count, String coverUri) {}
 
     private static final class PendingEntry {
+        final long tagId;
         final int count;
         final long coverMediaId;
         final String coverUri;
         final long libraryRev;
         final String sortKey;
 
-        PendingEntry(int count, long coverMediaId, String coverUri, long libraryRev, String sortKey) {
+        PendingEntry(long tagId, int count, long coverMediaId, String coverUri, long libraryRev, String sortKey) {
+            this.tagId = tagId;
             this.count = count;
             this.coverMediaId = coverMediaId;
             this.coverUri = coverUri;
@@ -53,6 +60,7 @@ public final class TagCatalog {
             barrier.get();
         } catch (Exception ignored) {
         }
+        untaggedStats = null;
         synchronized (PENDING_LOCK) {
             PENDING_CACHE.clear();
             pendingDbId = 0;
@@ -117,17 +125,17 @@ public final class TagCatalog {
         String cacheSql;
         String[] cacheArgs;
         if (group > 0) {
-            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev,c.sort_key,c.cover_media_id"
+            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
                     + " FROM tag_group_items gi JOIN tags t ON t.id=gi.tag_id"
                     + " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id WHERE gi.group_id=?";
             cacheArgs = new String[]{Long.toString(group)};
         } else if (group == TagGroups.UNGROUPED) {
-            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev,c.sort_key,c.cover_media_id"
+            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
                     + " FROM tags t LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
                     + " WHERE NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
             cacheArgs = null;
         } else {
-            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev,c.sort_key,c.cover_media_id"
+            cacheSql = "SELECT t.id,t.name,t.color,t.created_at,c.media_count,c.cover_uri,c.library_rev"
                     + " FROM tags t LEFT JOIN tag_stats_cache c ON c.tag_id=t.id";
             cacheArgs = null;
         }
@@ -148,6 +156,9 @@ public final class TagCatalog {
                 PendingEntry pending = pendingSnapshot != null ? pendingSnapshot.get(id) : null;
                 boolean hasRow = !cursor.isNull(4);
                 long rowRev = hasRow ? cursor.getLong(6) : -1L;
+                // An exact read recomputes the whole scope on its first miss.
+                if (!allowStale && rowRev != currentRev && (pending == null || pending.count < 0
+                        || pending.libraryRev != currentRev)) break;
                 int count;
                 String coverUri;
                 if (pending != null && pending.count >= 0 && (!hasRow || pending.libraryRev >= rowRev)) {
@@ -179,16 +190,16 @@ public final class TagCatalog {
         }
 
         if (totalTags == freshCount && (totalTags == 0 || currentRev >= 0)) {
-            appendUntaggedIfNeeded(db, group, "", untagged, true, cachedRows);
+            appendUntaggedIfNeeded(db, group, "", untagged, true, cachedRows, currentRev);
             return new CatalogResult(cachedRows, false, currentRev, sortKey);
         }
 
         if (allowStale && cachedCount > 0) {
-            appendUntaggedIfNeeded(db, group, "", untagged, true, cachedRows);
+            appendUntaggedIfNeeded(db, group, "", untagged, true, cachedRows, currentRev);
             return new CatalogResult(cachedRows, true, currentRev, sortKey);
         }
 
-        return computeCountsAndCache(db, group, untagged, snap, sortKey);
+        return computeCountsAndCache(db, group, untagged, snap, sortKey, currentRev);
     }
 
     /**
@@ -197,39 +208,40 @@ public final class TagCatalog {
      */
     static CatalogResult computeCountsAndCache(AppDatabase db, long group, boolean untagged,
                                                TagCatalogCache.Snapshot snap, String sortKey) {
+        return computeCountsAndCache(db, group, untagged, snap, sortKey,
+                LibrarySchema.readLibraryRevision(db.getReadableDatabase()));
+    }
+
+    private static CatalogResult computeCountsAndCache(AppDatabase db, long group, boolean untagged,
+                                                       TagCatalogCache.Snapshot snap, String sortKey, long revBefore) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        long revBefore = LibrarySchema.readLibraryRevision(sql);
         String effectiveSortKey = STICKY_COVER_SORT_KEY;
 
-        String resolvedCoverCols =
-                "CASE"
-                + " WHEN t.cover_media_id>0 AND mm.id IS NOT NULL"
-                + "  AND EXISTS(SELECT 1 FROM media_tags mtm WHERE mtm.tag_id=t.id AND mtm.media_id=mm.id) THEN mm.id"
-                + " WHEN c.cover_media_id>0 AND ms.id IS NOT NULL"
-                + "  AND EXISTS(SELECT 1 FROM media_tags mts WHERE mts.tag_id=t.id AND mts.media_id=ms.id) THEN ms.id"
-                + " ELSE COALESCE(ml.id,0) END AS resolved_cover_id,"
-                + "CASE"
-                + " WHEN t.cover_media_id>0 AND mm.id IS NOT NULL"
-                + "  AND EXISTS(SELECT 1 FROM media_tags mtm WHERE mtm.tag_id=t.id AND mtm.media_id=mm.id) THEN mm.uri"
-                + " WHEN c.cover_media_id>0 AND ms.id IS NOT NULL"
-                + "  AND EXISTS(SELECT 1 FROM media_tags mts WHERE mts.tag_id=t.id AND mts.media_id=ms.id) THEN ms.uri"
-                + " ELSE ml.uri END AS resolved_cover_uri";
+        // Resolve each candidate once for both the media id and URI. Skip the sticky lookup
+        // when the manual candidate still belongs to the tag.
+        String resolvedCoverCols = "COALESCE(mm.id,ms.id,ml.id,0),COALESCE(mm.uri,ms.uri,ml.uri)";
         String coverJoins =
                 " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
-                + " LEFT JOIN media mm ON mm.id=t.cover_media_id AND mm.deleted=0 AND mm.excluded=0 AND mm.offline=0"
-                + " LEFT JOIN media ms ON ms.id=c.cover_media_id AND ms.deleted=0 AND ms.excluded=0 AND ms.offline=0"
-                + " LEFT JOIN media ml ON ml.id=s.latest_id";
+                + " LEFT JOIN media mm ON mm.id=t.cover_media_id AND t.cover_media_id>0"
+                + " AND mm.deleted=0 AND mm.excluded=0 AND mm.offline=0"
+                + " AND EXISTS(SELECT 1 FROM media_tags mtm WHERE mtm.tag_id=t.id AND mtm.media_id=mm.id)"
+                + " LEFT JOIN media ms ON ms.id=c.cover_media_id AND c.cover_media_id>0 AND mm.id IS NULL"
+                + " AND ms.deleted=0 AND ms.excluded=0 AND ms.offline=0"
+                + " AND EXISTS(SELECT 1 FROM media_tags mts WHERE mts.tag_id=t.id AND mts.media_id=ms.id)"
+                + " LEFT JOIN media ml ON ml.id=s.latest_id AND mm.id IS NULL AND ms.id IS NULL";
 
         String cteSql;
         String[] cteArgs;
         if (group > 0) {
-            cteSql = "WITH scope AS (SELECT tag_id FROM tag_group_items WHERE group_id=?),"
-                    + " stats AS (SELECT mt.tag_id,COUNT(*) AS cnt,MAX(mt.media_id) AS latest_id"
-                    + "  FROM scope sc CROSS JOIN media_tags mt ON mt.tag_id=sc.tag_id"
-                    + "  CROSS JOIN media m ON m.id=mt.media_id WHERE " + VISIBLE + " GROUP BY mt.tag_id)"
-                    + " SELECT t.id,t.name,t.color,t.created_at,COALESCE(s.cnt,0)," + resolvedCoverCols
-                    + " FROM scope sc CROSS JOIN tags t ON t.id=sc.tag_id"
-                    + " LEFT JOIN stats s ON s.tag_id=t.id" + coverJoins;
+            // Group by the ordered (group_id,tag_id) key. The left joins retain empty tags
+            // for the stats cache without a second walk of the group or a temporary sort.
+            cteSql = "WITH stats AS (SELECT gi.tag_id,COUNT(m.id) AS cnt,MAX(m.id) AS latest_id"
+                    + " FROM tag_group_items gi"
+                    + " LEFT JOIN media_tags mt ON mt.tag_id=gi.tag_id"
+                    + " LEFT JOIN media m ON m.id=mt.media_id AND " + VISIBLE
+                    + " WHERE gi.group_id=? GROUP BY gi.tag_id)"
+                    + " SELECT t.id,t.name,t.color,t.created_at,s.cnt," + resolvedCoverCols
+                    + " FROM stats s CROSS JOIN tags t ON t.id=s.tag_id" + coverJoins;
             cteArgs = new String[]{Long.toString(group)};
         } else if (group == TagGroups.UNGROUPED) {
             cteSql = "WITH scope AS (SELECT t.id AS tag_id FROM tags t"
@@ -251,7 +263,7 @@ public final class TagCatalog {
 
         Map<Long, String> groupNamesMap = snap != null ? snap.groupNamesByTagId : Collections.emptyMap();
         List<Models.Tag> visibleRows = new ArrayList<>();
-        List<CacheEntry> toWrite = new ArrayList<>();
+        List<PendingEntry> toWrite = new ArrayList<>();
 
         try (Cursor cursor = sql.rawQuery(cteSql, cteArgs)) {
             while (cursor.moveToNext()) {
@@ -262,7 +274,7 @@ public final class TagCatalog {
                 if (coverUri != null && coverUri.isEmpty()) coverUri = null;
                 if (coverUri == null) coverId = 0L;
                 String keptSort = coverUri != null ? effectiveSortKey : "";
-                toWrite.add(new CacheEntry(id, count, coverId, coverUri, keptSort));
+                toWrite.add(new PendingEntry(id, count, coverId, coverUri, revBefore, keptSort));
                 if (count <= 0) continue;
                 Models.Tag tag = new Models.Tag();
                 tag.id = id;
@@ -284,52 +296,30 @@ public final class TagCatalog {
                     pendingDbId = dbId;
                 }
                 for (int i = 0, n = toWrite.size(); i < n; i++) {
-                    CacheEntry e = toWrite.get(i);
-                    PENDING_CACHE.put(e.tagId, new PendingEntry(e.count, e.coverMediaId, e.coverUri, revBefore, e.sortKey));
+                    PendingEntry e = toWrite.get(i);
+                    PENDING_CACHE.put(e.tagId, e);
                 }
             }
-            final List<CacheEntry> batch = toWrite;
+            final List<PendingEntry> batch = toWrite;
             final long rev = revBefore;
             CACHE_WRITER.execute(() -> {
                 writeStatsCache(db, batch, rev);
                 synchronized (PENDING_LOCK) {
                     if (pendingDbId == dbId) {
                         for (int i = 0, n = batch.size(); i < n; i++) {
-                            CacheEntry e = batch.get(i);
-                            PendingEntry cur = PENDING_CACHE.get(e.tagId);
-                            if (cur != null && cur.libraryRev == rev && cur.count == e.count
-                                    && cur.coverMediaId == e.coverMediaId
-                                    && Objects.equals(cur.coverUri, e.coverUri)
-                                    && Objects.equals(cur.sortKey, e.sortKey)) {
-                                PENDING_CACHE.remove(e.tagId);
-                            }
+                            PendingEntry e = batch.get(i);
+                            if (PENDING_CACHE.get(e.tagId) == e) PENDING_CACHE.remove(e.tagId);
                         }
                     }
                 }
             });
         }
 
-        appendUntaggedIfNeeded(db, group, "", untagged, true, visibleRows);
+        appendUntaggedIfNeeded(db, group, "", untagged, true, visibleRows, revBefore);
         return new CatalogResult(visibleRows, false, revBefore, effectiveSortKey);
     }
 
-    private static final class CacheEntry {
-        final long tagId;
-        final int count;
-        final long coverMediaId;
-        final String coverUri;
-        final String sortKey;
-
-        CacheEntry(long tagId, int count, long coverMediaId, String coverUri, String sortKey) {
-            this.tagId = tagId;
-            this.count = count;
-            this.coverMediaId = coverMediaId;
-            this.coverUri = coverUri;
-            this.sortKey = sortKey;
-        }
-    }
-
-    private static void writeStatsCache(AppDatabase db, List<CacheEntry> entries, long expectedRev) {
+    private static void writeStatsCache(AppDatabase db, List<PendingEntry> entries, long expectedRev) {
         synchronized (CACHE_WRITE_LOCK) {
             try {
                 SQLiteDatabase wdb = db.getWritableDatabase();
@@ -348,7 +338,7 @@ public final class TagCatalog {
                         for (int i = 0; i < count; i++) {
                             if (i > 0) sb.append(',');
                             sb.append("(?,?,?,?,?,?)");
-                            CacheEntry e = entries.get(start + i);
+                            PendingEntry e = entries.get(start + i);
                             int base = i * 6;
                             bindArgs[base] = e.tagId;
                             bindArgs[base + 1] = e.count;
@@ -421,31 +411,52 @@ public final class TagCatalog {
                 rows.add(tag);
             }
         }
-        appendUntaggedIfNeeded(db, group, search, untagged, includeCovers, rows);
+        appendUntaggedIfNeeded(db, group, search, untagged, includeCovers, rows, -1L);
         return rows;
     }
 
     private static void appendUntaggedIfNeeded(AppDatabase db, long group, String search,
-                                               boolean untagged, boolean includeCover, List<Models.Tag> rows) {
+                                               boolean untagged, boolean includeCover, List<Models.Tag> rows,
+                                               long revision) {
         if (untagged && group == TagGroups.ALL
                 && (search == null || search.isEmpty() || "无标签".contains(search) || "未标注".contains(search))) {
-            LibraryQuery query = new LibraryQuery();
-            query.filter = "untagged";
-            int count = query.count(db);
-            if (count > 0) {
+            SQLiteDatabase sql = db.getReadableDatabase();
+            SmartRule.Sql filter = untaggedFilter(db);
+            // Keep this synthetic tag out of the FK-backed tag cache. The filter includes
+            // the current hidden-media preference, which can change without a database write.
+            boolean cacheable = revision >= 0 && !sql.inTransaction();
+            UntaggedStats stats = untaggedStats;
+            if (!cacheable || stats == null || stats.database.get() != sql || stats.revision != revision
+                    || !stats.scope.equals(filter.where)) {
+                String query = "SELECT s.cnt,cover.uri FROM (SELECT COUNT(*) AS cnt,MAX(m.id) AS latest"
+                        + " FROM media m WHERE " + filter.where + ") s LEFT JOIN media cover ON cover.id=s.latest";
+                try (Cursor c = sql.rawQuery(query, filter.args.toArray(new String[0]))) {
+                    c.moveToFirst();
+                    stats = new UntaggedStats(new WeakReference<>(sql), revision, filter.where, c.getInt(0), c.getString(1));
+                }
+                if (cacheable) untaggedStats = stats;
+            }
+            if (stats.count > 0) {
                 Models.Tag tag = new Models.Tag();
                 tag.name = "无标签";
-                tag.count = count;
-                if (includeCover) tag.coverUri = untaggedLatestCover(db);
+                tag.count = stats.count;
+                if (includeCover) tag.coverUri = stats.coverUri;
                 rows.add(tag);
             }
         }
     }
 
+    private static SmartRule.Sql untaggedFilter(AppDatabase db) {
+        LibraryQuery query = new LibraryQuery();
+        query.filter = "untagged";
+        return query.where(db);
+    }
+
     static String untaggedLatestCover(AppDatabase db) {
+        SmartRule.Sql filter = untaggedFilter(db);
         try (Cursor c = db.getReadableDatabase().rawQuery(
-                "SELECT m.uri FROM media m WHERE " + VISIBLE + " AND m.tag_count=0 ORDER BY m.id DESC LIMIT 1",
-                null)) {
+                "SELECT m.uri FROM media m WHERE " + filter.where + " ORDER BY m.id DESC LIMIT 1",
+                filter.args.toArray(new String[0]))) {
             return c.moveToFirst() ? c.getString(0) : null;
         }
     }
@@ -611,11 +622,11 @@ public final class TagCatalog {
                     PendingEntry prev = PENDING_CACHE.get(tagId);
                     Integer knownCount = countLookup != null ? countLookup.get(tagId) : null;
                     if (prev != null && prev.libraryRev == rev && prev.count >= 0) {
-                        PENDING_CACHE.put(tagId, new PendingEntry(prev.count, coverId, uri, rev, key));
+                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, prev.count, coverId, uri, rev, key));
                     } else if (knownCount != null) {
-                        PENDING_CACHE.put(tagId, new PendingEntry(knownCount, coverId, uri, rev, key));
+                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, knownCount, coverId, uri, rev, key));
                     } else {
-                        PENDING_CACHE.put(tagId, new PendingEntry(-1, coverId, uri, rev, key));
+                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, -1, coverId, uri, rev, key));
                     }
                 }
             }

@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 import android.app.*;
-import android.database.Cursor;
 import android.os.Handler;
 import android.view.View;
 import android.widget.*;
@@ -26,8 +25,7 @@ public final class TagPicker {
             TaskUi.interactionWorker.execute(()->{
                 TagGroups tags=new TagGroups(AppDatabase.get(a));
                 List<TagGroups.Group> groups=loadGroups?tags.filterGroups():null;
-                List<String> found=new ArrayList<>();
-                for(Models.Tag tag:tags.tags(selectedGroup,text,200))found.add(tag.name);
+                List<String> found=tags.matchingNames(selectedGroup,text,200);
                 a.runOnUiThread(()->{
                     if(closed[0]||token!=generation[0]||a.isFinishing()||a.isDestroyed())return;
                     if(groups!=null){

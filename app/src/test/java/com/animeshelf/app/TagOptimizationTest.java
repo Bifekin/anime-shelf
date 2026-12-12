@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import com.animeshelf.app.hidden.HiddenPrefs;
+import com.animeshelf.app.hidden.HiddenRepository;
 import android.os.Looper;
 import java.time.Duration;
 import java.util.*;
@@ -185,6 +187,69 @@ public class TagOptimizationTest {
         List<Models.Tag> afterUntag = TagCatalog.readCatalog(db, TagGroups.ALL, false);
         assertEquals(1, afterUntag.size());
         assertEquals(tagA, afterUntag.get(0).id);
+    }
+
+    @Test
+    public void untaggedCountAndCoverFollowVisibilityAndPendingChanges() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long visible = seedMedia("visible.png", 100L);
+        long hidden = seedMedia("hidden.png", 200L);
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=?", new Object[]{hidden});
+        boolean original = HiddenPrefs.showHiddenInApp();
+        try {
+            if (original) HiddenRepository.toggleInAppVisibility();
+            assertUntagged(1, "visible.png");
+            assertUntagged(1, "visible.png");
+            HiddenRepository.toggleInAppVisibility();
+            assertUntagged(2, "hidden.png");
+            sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                    + "hidden_path,hidden_sidecar_path,volume_key,hidden_at,state,image_key)"
+                    + " VALUES(?,'uri','path','dir','name','hidden','sidecar','primary',0,2,'key')",
+                    new Object[]{hidden});
+            assertUntagged(1, "visible.png");
+            sql.execSQL("UPDATE hidden_records SET state=1 WHERE media_id=?", new Object[]{hidden});
+            assertUntagged(2, "hidden.png");
+            HiddenRepository.toggleInAppVisibility();
+            assertUntagged(1, "visible.png");
+            db.addTagToMedia(visible, db.createTag("普通"), "MANUAL", 1.0);
+            List<Models.Tag> rows = TagCatalog.readCatalog(db, TagGroups.ALL, true);
+            assertEquals(1, rows.size());
+            assertEquals("普通", rows.get(0).name);
+        } finally {
+            if (original != HiddenPrefs.showHiddenInApp()) HiddenRepository.toggleInAppVisibility();
+        }
+    }
+
+    private void assertUntagged(int count, String name) {
+        List<Models.Tag> rows = TagCatalog.readCatalog(db, TagGroups.ALL, true);
+        assertEquals(1, rows.size());
+        assertEquals(0L, rows.get(0).id);
+        assertEquals(count, rows.get(0).count);
+        assertEquals("content://tag-opt/" + name, rows.get(0).coverUri);
+        assertEquals(rows.get(0).coverUri, TagCatalog.untaggedLatestCover(db));
+    }
+
+    @Test
+    public void nameOnlyPickerKeepsGroupAliasEscapingAndLimitWithoutMediaCounts() {
+        db = AppDatabase.get(ctx);
+        TagGroups groups = new TagGroups(db);
+        long group = groups.create("作品");
+        long a = db.createTag("Alpha");
+        long b = db.createTag("beta");
+        db.createTag("gamma");
+        groups.setMembers(group, Arrays.asList(a, b));
+        db.getWritableDatabase().execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('alias_11%',?)",
+                new Object[]{b});
+        for (long filter : new long[]{TagGroups.ALL, TagGroups.UNGROUPED, group}) {
+            for (String needle : new String[]{"", "a", "_", "11%", "alias", "missing"}) {
+                for (int limit : new int[]{1, 200}) {
+                    List<String> expected = new ArrayList<>();
+                    for (Models.Tag row : groups.tags(filter, needle, limit)) expected.add(row.name);
+                    assertEquals(expected, groups.matchingNames(filter, needle, limit));
+                }
+            }
+        }
     }
 
     @Test

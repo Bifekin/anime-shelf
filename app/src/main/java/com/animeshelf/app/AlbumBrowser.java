@@ -167,13 +167,17 @@ final class AlbumBrowser extends LinearLayout {
 
         // Phase 1: fast definitions + persistent cache hit on interactionWorker (never blocked by scans/XMP)
         TaskUi.interactionWorker.execute(() -> {
+            if (!current(token)) return;
             try {
                 AppDatabase db = AppDatabase.get(activity);
                 List<Models.Album> defs = db.getAlbumDefinitions(true);
-                Map<Long, Models.Album> defMap = new HashMap<>(defs.size() * 2);
-                for (int i = 0; i < defs.size(); i++) {
-                    Models.Album item = defs.get(i);
-                    defMap.put(item.id, item);
+                if (!current(token)) return;
+                Map<Long, Models.Album> defMap;
+                if (defs.stream().anyMatch(item -> item.statsStale)) {
+                    defMap = new HashMap<>(defs.size() * 2);
+                    for (Models.Album item : defs) defMap.put(item.id, item);
+                } else {
+                    defMap = Collections.emptyMap();
                 }
                 List<Models.Album> rows = Models.flattenAlbums(defs);
                 CategoryOrder.albums(activity, rows);
@@ -291,8 +295,8 @@ final class AlbumBrowser extends LinearLayout {
 
     private void requestCover(Models.Album album) {
         int token = catalogGeneration;
-        if (settling || disposed || generation != token || album == null || album.coverUri != null
-                || (album.count == 0 && album.coverMediaId == 0) || !requestedCovers.add(album.id)) {
+        if (settling || disposed || generation != token || album == null || album.statsStale || album.coverUri != null
+                || (album.count == 0 && (album.smart || album.coverMediaId == 0)) || !requestedCovers.add(album.id)) {
             return;
         }
         coverWorker.execute(() -> {

@@ -447,7 +447,8 @@ public final class TagBrowser extends LinearLayout {
             if (generation != token) return;
             try {
                 TagCatalogCache.Snapshot tagSnap = TagCatalogCache.snapshot(db);
-                TagSearchIndex.Snapshot idxSnap = TagSearchIndex.snapshot(db.getReadableDatabase());
+                // Build the alias search index only when the user enters a query.
+                if (generation != token) return;
                 List<TagGroups.Group> choices = tagSnap.groups;
                 TagGroups.Group requestedGroup = requested > 0 ? tagSnap.groupsById.get(requested) : null;
                 long loaded = (requested > 0 && requestedGroup == null) ? TagGroups.ALL : requested;
@@ -460,14 +461,9 @@ public final class TagBrowser extends LinearLayout {
                 boolean ascending = prefs.getBoolean("tagAscending", true);
                 order.apply(rows, sort, ascending);
 
-                Set<Long> rowIds = new HashSet<>(rows.size() * 2 + 4);
                 Map<Long, Models.Tag> byId = new HashMap<>(rows.size() * 2 + 4);
-                for (int i = 0; i < rows.size(); i++) {
-                    Models.Tag t = rows.get(i);
-                    rowIds.add(t.id);
-                    byId.put(t.id, t);
-                }
-                Set<Long> missing = missingTags(selected, rowIds);
+                for (Models.Tag tag : rows) byId.put(tag.id, tag);
+                Set<Long> missing = missingTags(selected, byId.keySet());
 
                 activity.runOnUiThread(() -> {
                     if (disposed || generation != token || activity.isFinishing()) return;
@@ -479,14 +475,14 @@ public final class TagBrowser extends LinearLayout {
                     filterGroups = choices;
                     catalogGroup = loaded;
                     catalog = rows;
-                    catalogIds = rowIds;
+                    catalogIds = byId.keySet();
                     catalogById = byId;
                     catalogOrder = order;
                     catalogSort = sort;
                     catalogAscending = ascending;
                     catalogGeneration = token;
                     coverSortKey = result.sortKey;
-                    searchSnapshot = idxSnap;
+                    searchSnapshot = null;
                     lastSearchResult = null;
                     requestedCovers.clear();
                     pendingCoverIds.clear();
@@ -522,13 +518,8 @@ public final class TagBrowser extends LinearLayout {
                 boolean ascending = prefs.getBoolean("tagAscending", true);
                 order.apply(rows, sort, ascending);
 
-                Set<Long> rowIds = new HashSet<>(rows.size() * 2 + 4);
                 Map<Long, Models.Tag> byId = new HashMap<>(rows.size() * 2 + 4);
-                for (int i = 0; i < rows.size(); i++) {
-                    Models.Tag t = rows.get(i);
-                    rowIds.add(t.id);
-                    byId.put(t.id, t);
-                }
+                for (Models.Tag tag : rows) byId.put(tag.id, tag);
 
                 activity.runOnUiThread(() -> {
                     if (disposed || generation != token || catalogGroup != loaded || activity.isFinishing()) return;
@@ -548,7 +539,7 @@ public final class TagBrowser extends LinearLayout {
                         }
                     }
                     catalog = rows;
-                    catalogIds = rowIds;
+                    catalogIds = byId.keySet();
                     catalogById = byId;
                     catalogOrder = order;
                     catalogSort = sort;
@@ -681,13 +672,9 @@ public final class TagBrowser extends LinearLayout {
             TagSearchIndex.SearchResult nextSearch = null;
 
             if (!query.isEmpty()) {
-                TagSearchIndex.Snapshot hot = TagSearchIndex.peekIfValid(db.getReadableDatabase());
-                if (hot != null) {
-                    usedSnap = hot;
-                } else if (usedSnap == null) {
-                    usedSnap = TagSearchIndex.snapshot(db.getReadableDatabase());
-                } else {
-                    // Resident cache was invalidated in-process; rebuild snapshot
+                // Validate SQLite's revision on the first query after reload. Subsequent edits
+                // can reuse the resident snapshot until the local tag generation changes.
+                if (usedSnap == null || TagSearchIndex.peekIfValid(db.getReadableDatabase()) != usedSnap) {
                     usedSnap = TagSearchIndex.snapshot(db.getReadableDatabase());
                 }
                 nextSearch = TagSearchIndex.search(usedSnap, query, prevSearch);

@@ -284,6 +284,96 @@ public class AlbumOptimizationTest {
         assertEquals("0=1", cyclic.sql.where);
     }
 
+    @Test
+    public void ordinaryCatalogCachesAllBatchesAndOnlyRepairsIncompatibleEntries() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long first = insertMedia("content://batch/a", "a.jpg", "Pictures/A", 3000, 0);
+        long second = insertMedia("content://batch/b", "b.jpg", "Pictures/A", 1000, 0);
+        sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<403)"
+                + " INSERT INTO albums(id,name,parent_id) SELECT n,'组'||n,CASE WHEN n>1 THEN 1 END FROM seq");
+        sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT a.id,m.id FROM albums a"
+                + " CROSS JOIN media m WHERE a.id<>1");
+        CategoryCovers.album(db, 403L, first);
+        List<Models.Album> cold = db.getAlbumDefinitions(false);
+        assertEquals(403, cold.size());
+        assertEquals(402, findAlbum(cold, 1).childCount);
+        for (Models.Album album : cold) {
+            assertEquals(album.id == 1 ? 0 : 2, album.count);
+            assertEquals(album.id == 1 ? 0 : 3000, album.modified);
+            if (album.id == 1) assertNull(album.coverUri);
+            else assertEquals(album.id == 403 ? "content://batch/a" : "content://batch/b", album.coverUri);
+        }
+        AlbumRepository.flushPendingCacheWrites();
+        assertEquals(403, queryLong(sql, "SELECT COUNT(*) FROM album_stats_cache"));
+
+        // A missing row and a legacy row must not cause writes to the other 401 warm entries.
+        sql.execSQL("UPDATE album_stats_cache SET updated_at=0");
+        sql.execSQL("DELETE FROM album_stats_cache WHERE album_id=2");
+        sql.execSQL("UPDATE album_stats_cache SET rule_hash='',media_count=0 WHERE album_id=3");
+        List<Models.Album> children = db.getChildAlbumDefinitions(1);
+        assertEquals(402, children.size());
+        for (Models.Album child : children) assertEquals(2, child.count);
+        AlbumRepository.flushPendingCacheWrites();
+        assertEquals(401, queryLong(sql, "SELECT COUNT(*) FROM album_stats_cache WHERE updated_at=0"));
+        db.removeFromAlbum(2, List.of(second));
+        Models.Album changed = db.getAlbum(2);
+        assertEquals(1, changed.count);
+        assertEquals("content://batch/a", changed.coverUri);
+        AlbumRepository.flushPendingCacheWrites();
+    }
+
+    @Test
+    public void stackedMembersKeepCatalogCountsAndRespectHiddenAndPendingChanges() throws Exception {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long a = insertMedia("content://stack/a", "a.jpg", "Pictures/A", 3000, 5);
+        long b = insertMedia("content://stack/b", "b.jpg", "Pictures/A", 1000, 5);
+        long ordinary = db.createAlbum("普通", null, false, null);
+        db.addToAlbum(ordinary, List.of(a, b));
+        SmartRule rule = new SmartRule();
+        rule.conditions.add(new SmartRule.Condition("rating", "gte", "4"));
+        long smart = db.createAlbum("高分", null, true, rule.toJson());
+        db.getAlbums();
+        AlbumRepository.flushPendingCacheWrites();
+
+        new StackRepository(db).group(List.of(a, b), null);
+        for (Models.Album album : db.getAlbumDefinitions(true)) {
+            assertFalse(album.statsStale);
+            assertEquals(2, album.count);
+            assertEquals(3000L, album.modified);
+            assertEquals("content://stack/b", album.coverUri);
+        }
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=?", new Object[]{a});
+        for (Models.Album album : db.getAlbums()) {
+            assertEquals(1, album.count);
+            assertEquals(1000L, album.modified);
+        }
+        AlbumRepository.flushPendingCacheWrites();
+        com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        try {
+            assertEquals(2, db.getAlbum(ordinary).count);
+            assertEquals(2, db.getAlbum(smart).count);
+        } finally {
+            com.animeshelf.app.hidden.HiddenRepository.toggleInAppVisibility();
+        }
+        assertEquals(2, queryLong(sql, "SELECT COUNT(*) FROM album_stats_cache WHERE media_count=1"));
+        sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                + "hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'u','p','d','n','h','s','v',0,0,'k')",
+                new Object[]{b});
+        for (Models.Album album : db.getAlbums()) {
+            assertEquals(0, album.count);
+            assertNull(album.coverUri);
+        }
+        AlbumRepository.flushPendingCacheWrites();
+        sql.execSQL("DELETE FROM hidden_records WHERE media_id=?", new Object[]{b});
+        for (Models.Album album : db.getAlbums()) {
+            assertEquals(1, album.count);
+            assertEquals("content://stack/b", album.coverUri);
+        }
+        AlbumRepository.flushPendingCacheWrites();
+    }
+
     private long insertMedia(String uri, String name, String folder, long modified, int rating) {
         Models.MediaItem item = new Models.MediaItem();
         item.uri = uri;

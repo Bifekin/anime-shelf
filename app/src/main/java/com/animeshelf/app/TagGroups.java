@@ -384,14 +384,33 @@ public final class TagGroups {
     public List<Models.Tag> tags(long group,String text,int limit){
         return tags(group,text,limit,false);
     }
-    List<Models.Tag> tags(long group,String text,int limit,boolean onlineOnly){
-        String where="1=1";List<String> args=new ArrayList<>();
+    private static String tagFilter(long group, String text, List<String> args) {
+        String where="1=1";
         if(group==UNGROUPED)where="NOT EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id)";
         else if(group>0){where="EXISTS(SELECT 1 FROM tag_group_items gi WHERE gi.tag_id=t.id AND gi.group_id=?)";args.add(""+group);}
         if(text!=null&&!text.trim().isEmpty()){
             where+=" AND (t.name LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM tag_aliases a WHERE a.tag_id=t.id AND a.alias LIKE ? ESCAPE '\\'))";
             args.add("%"+LibraryQuery.escape(text.trim())+"%");args.add(args.get(args.size()-1));
         }
+        return where;
+    }
+
+    // The picker needs names only. Do not aggregate media_tags on every keystroke.
+    List<String> matchingNames(long group, String text, int limit) {
+        List<String> args = new ArrayList<>();
+        String sql = "SELECT t.name FROM tags t WHERE " + tagFilter(group, text, args)
+                + " ORDER BY t.name COLLATE NOCASE,t.id LIMIT ?";
+        args.add(Integer.toString(limit));
+        List<String> names = new ArrayList<>();
+        try (Cursor rows = db.getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
+            while (rows.moveToNext()) names.add(rows.getString(0));
+        }
+        return names;
+    }
+
+    List<Models.Tag> tags(long group,String text,int limit,boolean onlineOnly){
+        List<String> args=new ArrayList<>();
+        String where=tagFilter(group,text,args);
         String sql="WITH counts AS (SELECT mt.tag_id,COUNT(*) AS cnt FROM media_tags mt"
                 +" JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0"
                 +(onlineOnly?" AND m.offline=0":"")+" GROUP BY mt.tag_id)"

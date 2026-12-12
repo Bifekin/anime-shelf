@@ -262,7 +262,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             } else {
                 for (int i = row.start; i < row.end; i++) {
                     Models.MediaItem item=items.get(i);
-                    List<Models.MediaItem> members=expanded.get(item.stackId);
+                    List<Models.MediaItem> members=expanded.isEmpty()?null:expanded.get(item.stackId);
                     if(members==null)entries.add(Entry.media(item,mediaIndex++));
                     else{
                         entries.add(Entry.media(item,mediaIndex++,item.stackId,true));
@@ -809,6 +809,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             MediaHolder mh = (MediaHolder) holder;
             mh.owner = null;
             mh.boundMediaIndex = -1;
+            mh.stackTarget = null;
         } else if (holder instanceof HeaderHolder) {
             HeaderHolder hh = (HeaderHolder) holder;
             hh.groupKey = null;
@@ -851,22 +852,23 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private void bindBadges(MediaHolder holder, Entry entry) {
         Models.MediaItem item=entry.media;
         ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
-        holder.itemView.setForeground(entry.expandedStackId>0?holder.stackOutline:null);
+        if (entry.expandedStackId > 0) holder.showStackOutline();
+        else if (holder.stackOutline != null && holder.itemView.getForeground() == holder.stackOutline)
+            holder.itemView.setForeground(null);
         boolean primary=item.stackPrimary;
         boolean expandable=!primary&&onStackClick!=null
                 &&(entry.expandedStackCover||(entry.expandedStackId==0&&item.stackVisibleCount>=2));
-        FrameLayout hit=holder.stackBadgeHit;
-        hit.setVisibility(primary||expandable?View.VISIBLE:View.GONE);
-        if(primary||expandable){
-            String label=primary?"★":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount;
-            ThumbnailDecorations.bindStackBadge(holder.stackBadge,cellSide,label,primary,entry.expandedStackCover);
+        holder.stackTarget = expandable ? item : null;
+        if (!primary && !expandable) {
+            if (holder.stackBadgeHit != null) holder.stackBadgeHit.setVisibility(View.GONE);
+            return;
         }
+        FrameLayout hit = holder.ensureStackBadge();
+        hit.setVisibility(View.VISIBLE);
+        String label=primary?"★":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount;
+        ThumbnailDecorations.bindStackBadge(holder.stackBadge,cellSide,label,primary,entry.expandedStackCover);
         hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
                 :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
-        hit.setOnClickListener(expandable?v->onStackClick.accept(item):null);
-        hit.setOnLongClickListener(expandable&&onStackOpen!=null?v->{
-            onStackOpen.accept(item.stackId);return true;
-        }:null);
         hit.setClickable(expandable);
         hit.setLongClickable(expandable&&onStackOpen!=null);
         hit.setFocusable(expandable);
@@ -901,27 +903,50 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
 
-        final FrameLayout stackBadgeHit;
-        final TextView stackBadge;
-        final android.graphics.drawable.GradientDrawable stackOutline=new android.graphics.drawable.GradientDrawable();
+        FrameLayout stackBadgeHit;
+        TextView stackBadge;
+        Models.MediaItem stackTarget;
+        android.graphics.drawable.GradientDrawable stackOutline;
 
         MediaHolder(View v) {
             super(v);
-            stackOutline.setColor(0x108ab4f8);
-            stackOutline.setStroke(Math.max(1,Math.round(1.5f*v.getResources().getDisplayMetrics().density)),0x668ab4f8);
-            Context context=v.getContext();
-            stackBadgeHit=new FrameLayout(context);
-            int touchSide=Ui.dp(context,36);
-            stackBadgeHit.setMinimumWidth(touchSide);
-            stackBadgeHit.setMinimumHeight(touchSide);
-            ((FrameLayout)v).addView(stackBadgeHit,new FrameLayout.LayoutParams(-2,-2,
-                    android.view.Gravity.TOP|android.view.Gravity.END));
-            stackBadge=ThumbnailDecorations.stackBadge(stackBadgeHit);
-            stackBadgeHit.setVisibility(View.GONE);
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);
             originalBadge = v.findViewById(R.id.imageSearchOriginalBadge);
+        }
+
+        void showStackOutline() {
+            if (stackOutline == null) {
+                stackOutline = new android.graphics.drawable.GradientDrawable();
+                stackOutline.setColor(0x108ab4f8);
+                int width = Math.round(1.5f * itemView.getResources().getDisplayMetrics().density);
+                stackOutline.setStroke(Math.max(1, width), 0x668ab4f8);
+            }
+            if (itemView.getForeground() != stackOutline) itemView.setForeground(stackOutline);
+        }
+
+        FrameLayout ensureStackBadge() {
+            if (stackBadgeHit != null) return stackBadgeHit;
+            Context context = itemView.getContext();
+            stackBadgeHit = new FrameLayout(context);
+            int touchSide = Ui.dp(context, 36);
+            stackBadgeHit.setMinimumWidth(touchSide);
+            stackBadgeHit.setMinimumHeight(touchSide);
+            ((FrameLayout) itemView).addView(stackBadgeHit, new FrameLayout.LayoutParams(-2, -2,
+                    android.view.Gravity.TOP | android.view.Gravity.END));
+            stackBadge = ThumbnailDecorations.stackBadge(stackBadgeHit);
+            // Pooled holders move between galleries. Resolve the current owner and target at click time.
+            stackBadgeHit.setOnClickListener(v -> {
+                if (owner != null && owner.onStackClick != null && stackTarget != null)
+                    owner.onStackClick.accept(stackTarget);
+            });
+            stackBadgeHit.setOnLongClickListener(v -> {
+                if (owner == null || owner.onStackOpen == null || stackTarget == null) return false;
+                owner.onStackOpen.accept(stackTarget.stackId);
+                return true;
+            });
+            return stackBadgeHit;
         }
 
         void bindSelection(boolean selected) {

@@ -46,17 +46,22 @@ final class StackSchema {
 
     static void installReview(SQLiteDatabase sql) {
         sql.execSQL("CREATE TABLE IF NOT EXISTS similar_ignored_groups(signature TEXT PRIMARY KEY,created_at INTEGER NOT NULL)");
+    }
+
+    static void upgradeMemberRemoval(SQLiteDatabase sql) {
         sql.execSQL("DROP TRIGGER IF EXISTS stack_remove_member");
         installMemberRemoval(sql);
     }
 
     private static void installMemberRemoval(SQLiteDatabase sql) {
+        // A cascade may delete thousands of members. Probe at most two indexed rows
+        // per deletion and clear the last survivor by primary key, never scan media.
+        String singleton = "NOT EXISTS(SELECT 1 FROM media_stack_items WHERE stack_id=OLD.stack_id LIMIT 1 OFFSET 1)";
         sql.execSQL("CREATE TRIGGER IF NOT EXISTS stack_remove_member AFTER DELETE ON media_stack_items WHEN " + IMPORT_GUARD
-                + " BEGIN UPDATE media SET stack_id=0 WHERE id=OLD.media_id;"
-                + " UPDATE media SET stack_id=0 WHERE stack_id=OLD.stack_id AND"
-                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
-                + " DELETE FROM media_stacks WHERE id=OLD.stack_id AND"
-                + " (SELECT COUNT(*) FROM media_stack_items WHERE stack_id=OLD.stack_id)<2;"
+                + " BEGIN UPDATE media SET stack_id=0 WHERE id=OLD.media_id AND stack_id=OLD.stack_id;"
+                + " UPDATE media SET stack_id=0 WHERE id=(SELECT media_id FROM media_stack_items"
+                + " WHERE stack_id=OLD.stack_id LIMIT 1) AND " + singleton + ";"
+                + " DELETE FROM media_stacks WHERE id=OLD.stack_id AND " + singleton + ";"
                 + " UPDATE media_stacks SET cover_media_id=(SELECT m.id FROM media_stack_items si JOIN media m"
                 + " ON m.id=si.media_id WHERE si.stack_id=OLD.stack_id ORDER BY " + DEFAULT_ORDER + " LIMIT 1),"
                 + " updated_at=CAST(strftime('%s','now') AS INTEGER)*1000"

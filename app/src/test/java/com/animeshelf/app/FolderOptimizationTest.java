@@ -279,6 +279,50 @@ public class FolderOptimizationTest {
     }
 
     @Test
+    public void coveredStatsPassKeepsHiddenDatesAndFallsBackToLatestVisibleInExactFolder() {
+        db = AppDatabase.get(ctx);
+        seedMedia("primary", "A/Art/Leaf/", "first.png", 100L);
+        seedMedia("primary", "A/Art/Leaf/", "visible.png", 200L);
+        long hidden = seedMedia("primary", "A/Art/Leaf/", "hidden.png", 900L);
+        long hiddenOnly = seedMedia("primary", "A/Art/Other/", "hidden.png", 300L);
+        long deleted = seedMedia("primary", "A/Art/Leaf/", "deleted.png", 1000L);
+        seedMedia("primary", "A/Artwork/Leaf/", "sibling.png", 400L);
+        seedMedia("card", "A/Art/Leaf/", "other-volume.png", 500L);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id IN (?,?)", new Object[]{hidden, hiddenOnly});
+        sql.execSQL("UPDATE media SET deleted=1 WHERE id=?", new Object[]{deleted});
+
+        StringBuilder plan = new StringBuilder();
+        try (Cursor rows = sql.rawQuery("EXPLAIN QUERY PLAN " + FolderStatsCache.directStatsSql(""), null)) {
+            while (rows.moveToNext()) plan.append(rows.getString(3)).append('\n');
+        }
+        assertTrue(plan.toString(), plan.toString().contains("COVERING INDEX idx_media_live_folder_stats"));
+        assertFalse(plan.toString(), plan.toString().contains("TEMP B-TREE FOR GROUP BY"));
+
+        assertScopedChildren(); // cold prefix
+        db.getFolderTreeDefinitions();
+        assertScopedChildren(); // shared in-memory snapshot
+        FolderStatsCache.flushPendingCacheWrites();
+        assertScopedChildren(); // persisted prefix
+        assertEquals(1, db.getChildFolderDefinitions("primary|").size());
+        assertTrue(db.getChildFolderDefinitions("primary|A/Ar").isEmpty());
+    }
+
+    private void assertScopedChildren() {
+        List<Models.FolderNode> children = db.getChildFolderDefinitions("primary|A/Art");
+        assertEquals(2, children.size());
+        Map<String, Models.FolderNode> byName = new HashMap<>();
+        for (Models.FolderNode child : children) byName.put(child.name, child);
+        Models.FolderNode leaf = byName.get("Leaf"), other = byName.get("Other");
+        assertNotNull(leaf);
+        assertNotNull(other);
+        assertEquals(3, leaf.directCount);
+        assertEquals(900L, leaf.directModified);
+        assertEquals("content://folder-opt/primary/A/Art/Leaf/visible.png", leaf.coverUri);
+        assertNull(other.coverUri);
+    }
+
+    @Test
     public void multiVolumeAndStorageRootVersusUncategorizedFolderStayIsolated() {
         db = AppDatabase.get(ctx);
         seedMedia("primary", "", "root_item.png", 1_000L);
