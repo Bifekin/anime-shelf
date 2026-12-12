@@ -99,10 +99,11 @@ final class StackRepository {
     }
 
     private SmartRule.Sql scope(LibraryQuery query) {
-        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "stack".equals(query.mode)) ? query.where(db) :
-                new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all"), List.of());
-        return new SmartRule.Sql("(" + filter.where + ") AND m.deleted=0 AND m.offline=0 AND m.is_video=0"
-                + HiddenSql.notPending("m"), filter.args);
+        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "stack".equals(query.mode))
+                ? query.whereForIds(db)
+                : new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all")
+                        + HiddenSql.notPending("m"), List.of());
+        return new SmartRule.Sql("(" + filter.where + ") AND m.deleted=0 AND m.offline=0 AND m.is_video=0", filter.args);
     }
 
     boolean canGroup(List<Models.MediaItem> rows) {
@@ -246,6 +247,11 @@ final class StackRepository {
 
     record VersionGroup(long id, long cover, List<Models.MediaItem> images) {}
 
+    // Start with the requested stack IDs. A broad album or tag must not drive the page join.
+    private static final String MEMBERS = "media_stack_items si CROSS JOIN media m"
+            + " ON m.id=si.media_id AND m.stack_id=si.stack_id";
+    private static final String ORDERED_MEMBERS = MEMBERS
+            + " CROSS JOIN media_stacks stack_group ON stack_group.id=si.stack_id";
     private record ExpansionOrder(String from,String order) {}
 
     Map<Long,List<Models.MediaItem>> expandedGroups(Collection<Long> stackIds,LibraryQuery source) {
@@ -281,10 +287,10 @@ final class StackRepository {
                 List<Long> page=ids.subList(start,Math.min(ids.size(),start+batch));
                 List<String> args=new ArrayList<>(visible.args);
                 args.addAll(List.of(args(page)));
-                List<Models.MediaItem> rows=db.rawMedia("SELECT m.* FROM "+order.from()+" WHERE ("+visible.where+")"
-                        +" AND m.stack_id>0 AND m.stack_id IN ("+marks(page.size())+")"
-                        +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
-                        +" ORDER BY m.stack_id,"+order.order(),args.toArray(new String[0]),true);
+                String where = " WHERE (" + visible.where + ") AND si.stack_id IN (" + marks(page.size()) + ")"
+                        + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)"
+                        + " ORDER BY si.stack_id," + order.order();
+                List<Models.MediaItem> rows=db.windowMedia(order.from(),where,args.toArray(new String[0]));
                 for(Models.MediaItem member:rows)
                     result.computeIfAbsent(member.stackId,id->new ArrayList<>()).add(member);
             }
@@ -294,10 +300,10 @@ final class StackRepository {
     }
 
     private static ExpansionOrder expansionOrder(LibraryQuery scope){
-        if(!"custom".equals(scope.sort))return new ExpansionOrder(scope.from(),scope.order());
+        if(!"custom".equals(scope.sort))return new ExpansionOrder(ORDERED_MEMBERS,scope.order());
         LibraryQuery fallback=LibraryQuery.parse(scope.json());
         fallback.sort="modified";
-        return new ExpansionOrder(fallback.from(),fallback.order());
+        return new ExpansionOrder(ORDERED_MEMBERS,fallback.order());
     }
 
     List<VersionGroup> groups(Collection<Long> stackIds, LibraryQuery query) {
@@ -310,11 +316,10 @@ final class StackRepository {
             List<Long> part = requested.subList(offset, Math.min(offset + page, requested.size()));
             List<String> args = new ArrayList<>(scope.args);
             args.addAll(List.of(args(part)));
-            String from = " FROM media_stack_items si JOIN media m ON m.id=si.media_id"
-                    + " WHERE (" + scope.where + ") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)"
-                    + " AND si.stack_id IN (" + marks(part.size()) + ")";
-            for (Models.MediaItem image : db.rawMedia("SELECT m.*" + from
-                    + " ORDER BY si.stack_id,si.sort_order,m.date_modified DESC,m.id DESC", args.toArray(new String[0]), true))
+            String where = " WHERE (" + scope.where + ") AND si.stack_id IN (" + marks(part.size()) + ")"
+                    + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)"
+                    + " ORDER BY si.stack_id,si.sort_order,m.date_modified DESC,m.id DESC";
+            for (Models.MediaItem image : db.windowMedia(MEMBERS, where, args.toArray(new String[0])))
                 byStack.computeIfAbsent(image.stackId, ignored -> new ArrayList<>()).add(image);
             try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT id,cover_media_id FROM media_stacks WHERE id IN ("
                     + marks(part.size()) + ")", args(part))) {
@@ -334,7 +339,7 @@ final class StackRepository {
         List<Long> stackIds = new ArrayList<>(stacks);
         LinkedHashSet<Long> result = new LinkedHashSet<>();
         SmartRule.Sql scope = scope(query);
-        SmartRule.Sql cards = query.where(db);
+        SmartRule.Sql cards = query.whereForIds(db);
         List<Long> wanted = new ArrayList<>(chosen);
         Set<Long> eligible = new LinkedHashSet<>();
         int cardPage = Math.min(PAGE, Math.max(1, 999 - cards.args.size()));
@@ -354,8 +359,8 @@ final class StackRepository {
             List<Long> part = stackIds.subList(offset, Math.min(stackIds.size(), offset + page));
             List<String> args = new ArrayList<>(scope.args);
             args.addAll(List.of(args(part)));
-            try (Cursor ids = db.getReadableDatabase().rawQuery("SELECT m.id FROM media_stack_items si"
-                    + " JOIN media m ON m.id=si.media_id WHERE (" + scope.where + ")"
+            try (Cursor ids = db.getReadableDatabase().rawQuery("SELECT m.id FROM " + MEMBERS
+                    + " WHERE (" + scope.where + ")"
                     + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id) AND si.stack_id IN ("
                     + marks(part.size()) + ") ORDER BY si.stack_id,si.sort_order,m.id", args.toArray(new String[0]))) {
                 while (ids.moveToNext()) result.add(ids.getLong(0));

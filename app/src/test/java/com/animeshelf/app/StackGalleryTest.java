@@ -257,7 +257,21 @@ public class StackGalleryTest {
                 assertTrue("the last stack is present",tail>=1&&tail<=5);
                 pager.seek(410);
                 idlePager(pager);
-                assertTrue(adapter.getCount()<=PagedGrid.MAX_INLINE_DISPLAY);
+                assertEquals(PagedGrid.MAX_INLINE_DISPLAY,adapter.getCount());
+                assertEquals(4100,pager.displayedTotal());
+                int target=0;
+                for(int offset=0;offset<adapter.getCount();offset+=5){
+                    Models.MediaItem cover=adapter.getItem(offset);
+                    if(pager.absolutePosition(offset)==410)target++;
+                    assertEquals(5,cover.stackVisibleCount);
+                    assertEquals(1,cover.id%5);
+                    for(int member=1;member<5;member++){
+                        Models.MediaItem child=adapter.getItem(offset+member);
+                        assertEquals(cover.stackId,child.stackId);
+                        assertEquals(cover.id,pager.representativeId(child.id));
+                    }
+                }
+                assertEquals(1,target);
             }
         }
     }

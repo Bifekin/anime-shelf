@@ -117,6 +117,62 @@ public class StackQueryTest {
                 .stream().map(m->m.id).collect(java.util.stream.Collectors.toList()));
     }
 
+    @Test public void expandedRowsKeepScopeAndAllThumbnailStates() throws Exception {
+        var cover=fixture.image("cover.jpg","Scope/",10,10,10,10);
+        var tagged=fixture.image("tagged.jpg","Scope/",20,12,14,20);
+        var plain=fixture.image("plain.jpg","Scope/",30,40,50,30);
+        var offline=fixture.image("offline.jpg","Scope/",40,40,50,40);
+        long group=stacks.group(List.of(cover.id,tagged.id,plain.id,offline.id),null);
+        long albumId=db.createAlbum("Visible",null,false,null);
+        db.addToAlbum(albumId,List.of(tagged.id,plain.id,offline.id));
+        db.addTagToMedia(tagged.id,"Test","MANUAL",1);
+        db.setFavorite(tagged.id,true);
+        db.setRating(tagged.id,4);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{offline.id});
+        sql.execSQL("UPDATE media SET hash='sample',gps_present=1,metadata_done=1 WHERE id=?",new Object[]{tagged.id});
+        sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{tagged.id});
+        if(BuildConfig.AUTO_TAG){
+            AssistEngine engine=AssistEngine.HARUKA;
+            sql.execSQL("INSERT INTO "+engine.table+"(media_id,model,uri,bytes,modified,width,height,scores)"
+                    +" SELECT id,?,uri,size,date_modified,width,height,? FROM media WHERE id=?",
+                    new Object[]{engine.id,AssistStore.pack(new byte[engine.outputs]),tagged.id});
+        }
+
+        LibraryQuery album=new LibraryQuery();
+        album.mode="album";
+        album.id=albumId;
+        var rows=stacks.expandedGroups(List.of(group),album).get(group);
+        assertEquals(2,rows.size());
+        assertEquals(tagged.id,rows.get(0).id);
+        assertEquals(plain.id,rows.get(1).id);
+        assertTrue(rows.get(0).hasTags);
+        assertTrue(rows.get(0).metadataPending);
+        assertEquals("CONFLICT",rows.get(0).metadataSaveState);
+        assertEquals(BuildConfig.AUTO_TAG,rows.get(0).modelRead);
+        assertFalse(rows.get(1).hasTags);
+        assertFalse(rows.get(1).modelRead);
+        for(var member:rows){
+            var full=db.rawMedia("SELECT * FROM media WHERE id=?",new String[]{Long.toString(member.id)}).get(0);
+            for(var field:Models.MediaItem.class.getFields())
+                assertEquals(field.getName(),field.get(full),field.get(member));
+        }
+
+        LibraryQuery tag=new LibraryQuery();
+        tag.mode="tag";
+        tag.id=db.getTagsForMedia(tagged.id).get(0).id;
+        assertTrue(stacks.expandedGroups(List.of(group),tag).isEmpty());
+        db.addTagToMedia(plain.id,tag.id,"MANUAL",1);
+        assertEquals(2,stacks.groups(List.of(group),tag).get(0).images().size());
+        assertEquals(2,stacks.expandedGroups(List.of(group),tag).get(group).size());
+        var snapshot=LibraryQuery.forMediaIds(db,List.of(cover.id,plain.id));
+        assertEquals(java.util.Set.of(cover.id,plain.id),new java.util.HashSet<>(
+                stacks.expand(List.of(),List.of(group),snapshot)));
+        sql.execSQL("INSERT INTO stack_reconcile(stack_id) VALUES(?)",new Object[]{group});
+        assertTrue(stacks.expandedGroups(List.of(group),album).isEmpty());
+        assertTrue(stacks.groups(List.of(group),tag).isEmpty());
+    }
+
     @Test public void batchedExpansionUsesSharedAndLocalOrdersAndFallsBackWithoutACustomList() throws Exception {
         var prefs=RuntimeEnvironment.getApplication().getSharedPreferences("display",0);
         java.util.List<Long> groups=new java.util.ArrayList<>();

@@ -516,7 +516,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     public Models.MediaItem getMedia(long id) {
         try(Cursor c=getReadableDatabase().query("media",null,"id=? AND deleted IN(0,1)",
                 new String[]{""+id},null,null,null)){
-            return c.moveToFirst()?readMedia(c):null;
+            return c.moveToFirst()?new MediaReader(c).read():null;
         }
     }
     int mediaState(long id){
@@ -689,20 +689,33 @@ public class AppDatabase extends SQLiteOpenHelper {
         return AlbumRepository.getAlbums(this);
     }
 
+    private static final String STATE_JOIN = " LEFT JOIN sidecar_jobs thumb_job ON thumb_job.media_id=m.id";
+
+    private static String thumbnailColumns() {
+        String modelRead = BuildConfig.AUTO_TAG ? "(m.is_video=0 AND (" + AssistStore.ANY_CACHED + "))" : "0";
+        return "m.tag_count>0,COALESCE(thumb_job.status,'SAVED')," + modelRead;
+    }
+
+    private static void readThumbnailState(Cursor rows, int start, Models.MediaItem item) {
+        item.hasTags = rows.getInt(start) != 0;
+        item.metadataSaveState = rows.getString(start + 1);
+        item.metadataPending = !"SAVED".equals(item.metadataSaveState);
+        item.modelRead = rows.getInt(start + 2) != 0;
+    }
+
     private void thumbnailStates(List<Models.MediaItem> rows){
-        String modelRead=BuildConfig.AUTO_TAG?",(m.is_video=0 AND ("+AssistStore.ANY_CACHED+"))":",0";
+        if (rows.isEmpty()) return;
+        String select = "SELECT m.id," + thumbnailColumns() + " FROM media m" + STATE_JOIN + " WHERE m.id IN(";
         for(int start=0;start<rows.size();start+=240){
             List<String> args=new ArrayList<>();java.util.Map<Long,Models.MediaItem> items=new java.util.HashMap<>();
             for(int i=start;i<Math.min(start+240,rows.size());i++){
                 Models.MediaItem m=rows.get(i);args.add(""+m.id);items.put(m.id,m);
             }
-            try(Cursor states=getReadableDatabase().rawQuery("SELECT m.id,m.tag_count>0,"
-                    +"COALESCE(j.status,'SAVED')"+modelRead+" FROM media m LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.id IN("
+            try(Cursor states=getReadableDatabase().rawQuery(select
                     +BulkMetadataEdit.marks(args.size())+")",args.toArray(new String[0]))){
                 while(states.moveToNext()){
-                    Models.MediaItem m=items.get(states.getLong(0));
-                    m.hasTags=states.getInt(1)!=0;m.metadataSaveState=states.getString(2);
-                    m.metadataPending=!"SAVED".equals(m.metadataSaveState);m.modelRead=states.getInt(3)!=0;
+                    Models.MediaItem item = items.get(states.getLong(0));
+                    if (item != null) readThumbnailState(states, 1, item);
                 }
             }
         }
@@ -1160,62 +1173,121 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.MediaItem> rawMedia(String sql,String[] args,boolean withThumbnailStates){
-        List<Models.MediaItem> out=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
-            while(c.moveToNext())out.add(readMedia(c));
-        }
-        if(withThumbnailStates)thumbnailStates(out);
+        List<Models.MediaItem> out = mediaRows(sql, args, false);
+        if (withThumbnailStates) thumbnailStates(out);
         return out;
     }
 
-    private Models.MediaItem readMedia(Cursor c) {
-        Models.MediaItem m = new Models.MediaItem();
-        m.id = c.getLong(c.getColumnIndexOrThrow("id"));
-        m.uri = c.getString(c.getColumnIndexOrThrow("uri"));
-        int duplicateHash=c.getColumnIndex("duplicate_hash");
-        if(duplicateHash>=0)m.hash=c.getString(duplicateHash);
-        else{
-            int mediaHash=c.getColumnIndex("hash");
-            if(mediaHash>=0)m.hash=c.getString(mediaHash);
+    /** A bounded window of ordinary media rows. Skip unrelated EXIF and scan fields in the sorter. */
+    List<Models.MediaItem> windowMedia(String from, String whereAndOrder, String[] args) {
+        String sql = "SELECT m.id,m.uri,m.hash,m.volume,m.document_parent,m.duration,m.date_taken,m.offline,"
+                + "m.stack_id,m.hidden,m.metadata_done,m.path,m.name,m.relative_path,m.mime,m.size,m.date_added,"
+                + "m.date_modified,m.width,m.height,m.is_video,m.favorite,m.rating,m.analyzed,m.gps_present,"
+                + thumbnailColumns() + " FROM " + from + STATE_JOIN + whereAndOrder;
+        return mediaRows(sql, args, true);
+    }
+
+    private List<Models.MediaItem> mediaRows(String sql, String[] args, boolean projectedStates) {
+        List<Models.MediaItem> out = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(sql, args)) {
+            if (!rows.moveToFirst()) return out;
+            MediaReader reader = new MediaReader(rows);
+            int states = rows.getColumnCount() - 3;
+            do {
+                Models.MediaItem item = reader.read();
+                if (projectedStates) readThumbnailState(rows, states, item);
+                out.add(item);
+            } while (rows.moveToNext());
         }
-        int similarLeader=c.getColumnIndex("similar_leader");
-        if(similarLeader>=0){
-            m.similarLeader=c.getLong(similarLeader);
-            m.similarDate=c.getLong(c.getColumnIndexOrThrow("rep_date"));
-            m.similarSize=c.getLong(c.getColumnIndexOrThrow("rep_size"));
-            m.similarRating=c.getInt(c.getColumnIndexOrThrow("rep_rating"));
-            m.similarName=c.getString(c.getColumnIndexOrThrow("rep_name"));
-            m.similarPath=c.getString(c.getColumnIndexOrThrow("rep_path"));
+        return out;
+    }
+
+    /** Resolve the projection once per cursor, including the optional search and stack columns. */
+    private static final class MediaReader {
+        private final Cursor c;
+        private final int id, uri, hash, volume, documentParent, duration, dateTaken, offline;
+        private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;
+        private final int size, dateAdded, dateModified, width, height, video, favorite, rating, analyzed, gps;
+        private final int leader, repDate, repSize, repRating, repName, repPath;
+
+        MediaReader(Cursor c) {
+            this.c = c;
+            id = c.getColumnIndexOrThrow("id");
+            uri = c.getColumnIndexOrThrow("uri");
+            int duplicateHash = c.getColumnIndex("duplicate_hash");
+            hash = duplicateHash >= 0 ? duplicateHash : c.getColumnIndex("hash");
+            volume = c.getColumnIndexOrThrow("volume");
+            documentParent = c.getColumnIndexOrThrow("document_parent");
+            duration = c.getColumnIndexOrThrow("duration");
+            dateTaken = c.getColumnIndexOrThrow("date_taken");
+            offline = c.getColumnIndexOrThrow("offline");
+            stack = c.getColumnIndex("stack_id");
+            primary = c.getColumnIndex("stack_primary");
+            visibleCount = c.getColumnIndex("stack_visible_count");
+            hidden = c.getColumnIndex("hidden");
+            metadataRead = c.getColumnIndexOrThrow("metadata_done");
+            path = c.getColumnIndexOrThrow("path");
+            name = c.getColumnIndexOrThrow("name");
+            relativePath = c.getColumnIndexOrThrow("relative_path");
+            mime = c.getColumnIndexOrThrow("mime");
+            size = c.getColumnIndexOrThrow("size");
+            dateAdded = c.getColumnIndexOrThrow("date_added");
+            dateModified = c.getColumnIndexOrThrow("date_modified");
+            width = c.getColumnIndexOrThrow("width");
+            height = c.getColumnIndexOrThrow("height");
+            video = c.getColumnIndexOrThrow("is_video");
+            favorite = c.getColumnIndexOrThrow("favorite");
+            rating = c.getColumnIndexOrThrow("rating");
+            analyzed = c.getColumnIndexOrThrow("analyzed");
+            gps = c.getColumnIndex("gps_present");
+            leader = c.getColumnIndex("similar_leader");
+            repDate = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_date");
+            repSize = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_size");
+            repRating = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_rating");
+            repName = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_name");
+            repPath = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_path");
         }
-        m.volume=c.getString(c.getColumnIndexOrThrow("volume"));
-        m.documentParent=c.getString(c.getColumnIndexOrThrow("document_parent"));
-        m.duration=c.getLong(c.getColumnIndexOrThrow("duration"));
-        m.dateTaken=c.getLong(c.getColumnIndexOrThrow("date_taken"));
-        m.offline=c.getInt(c.getColumnIndexOrThrow("offline"))!=0;
-        int stack=c.getColumnIndex("stack_id");
-        m.stackId=stack<0?0:c.getLong(stack);
-        int stackPrimary=c.getColumnIndex("stack_primary");
-        m.stackPrimary=stackPrimary>=0&&c.getInt(stackPrimary)!=0;
-        int hidden=c.getColumnIndex("hidden");
-        m.hidden=hidden>=0&&c.getInt(hidden)!=0;
-        m.metadataRead=c.getInt(c.getColumnIndexOrThrow("metadata_done"))!=0;
-        String p = c.getString(c.getColumnIndexOrThrow("path"));
-        m.path = p == null ? "" : p;
-        m.name = c.getString(c.getColumnIndexOrThrow("name"));
-        m.relativePath = c.getString(c.getColumnIndexOrThrow("relative_path"));
-        m.mime = c.getString(c.getColumnIndexOrThrow("mime"));
-        m.size = c.getLong(c.getColumnIndexOrThrow("size"));
-        m.dateAdded = c.getLong(c.getColumnIndexOrThrow("date_added"));
-        m.dateModified = c.getLong(c.getColumnIndexOrThrow("date_modified"));
-        m.width = c.getInt(c.getColumnIndexOrThrow("width"));
-        m.height = c.getInt(c.getColumnIndexOrThrow("height"));
-        m.video = c.getInt(c.getColumnIndexOrThrow("is_video")) == 1;
-        m.favorite = c.getInt(c.getColumnIndexOrThrow("favorite")) == 1;
-        m.rating = c.getInt(c.getColumnIndexOrThrow("rating"));
-        m.analyzed = c.getInt(c.getColumnIndexOrThrow("analyzed")) == 1;
-        int gpsCol = c.getColumnIndex("gps_present");
-        if (gpsCol >= 0) m.gpsPresent = c.isNull(gpsCol) ? null : c.getInt(gpsCol);
-        return m;
+
+        Models.MediaItem read() {
+            Models.MediaItem m = new Models.MediaItem();
+            m.id = c.getLong(id);
+            m.uri = c.getString(uri);
+            if (hash >= 0) m.hash = c.getString(hash);
+            if (leader >= 0) {
+                m.similarLeader = c.getLong(leader);
+                m.similarDate = c.getLong(repDate);
+                m.similarSize = c.getLong(repSize);
+                m.similarRating = c.getInt(repRating);
+                m.similarName = c.getString(repName);
+                m.similarPath = c.getString(repPath);
+            }
+            m.volume = c.getString(volume);
+            m.documentParent = c.getString(documentParent);
+            m.duration = c.getLong(duration);
+            m.dateTaken = c.getLong(dateTaken);
+            m.offline = c.getInt(offline) != 0;
+            if (stack >= 0) m.stackId = c.getLong(stack);
+            m.stackPrimary = primary >= 0 && c.getInt(primary) != 0;
+            if (visibleCount >= 0) m.stackVisibleCount = Math.max(1, c.getInt(visibleCount));
+            m.hidden = hidden >= 0 && c.getInt(hidden) != 0;
+            m.metadataRead = c.getInt(metadataRead) != 0;
+            String filePath = c.getString(path);
+            m.path = filePath == null ? "" : filePath;
+            m.name = c.getString(name);
+            m.relativePath = c.getString(relativePath);
+            m.mime = c.getString(mime);
+            m.size = c.getLong(size);
+            m.dateAdded = c.getLong(dateAdded);
+            m.dateModified = c.getLong(dateModified);
+            m.width = c.getInt(width);
+            m.height = c.getInt(height);
+            m.video = c.getInt(video) == 1;
+            m.favorite = c.getInt(favorite) == 1;
+            m.rating = c.getInt(rating);
+            m.analyzed = c.getInt(analyzed) == 1;
+            if (gps >= 0 && !c.isNull(gps)) m.gpsPresent = c.getInt(gps);
+            return m;
+        }
     }
 
     Models.Album readAlbum(Cursor c) {

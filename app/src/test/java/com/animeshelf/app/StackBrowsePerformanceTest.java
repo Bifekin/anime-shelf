@@ -115,17 +115,23 @@ public class StackBrowsePerformanceTest {
             java.util.Arrays.sort(times);
             System.out.println("StackPerf "+mode+" sdk="+android.os.Build.VERSION.SDK_INT+" medianUs="+times[1]/1000);
             assertEquals(expected.size(),q.count(db));
-            Map<Long,StackSelection.Card> cards=LibraryQuery.stackCards(db,q.where(db));
+            LibraryQuery.Browse source=q.browse(db);
+            Map<Long,StackSelection.Card> cards=new java.util.HashMap<>();
+            String projection=source.select("m.id,m.stack_id,cards.visible_count");
+            try(Cursor rows=sql.rawQuery(projection,source.args().toArray(new String[0]))){
+                assertEquals(expected.size(),rows.getCount());
+                while(rows.moveToNext())if(rows.getInt(2)>1){
+                    cards.put(rows.getLong(0),new StackSelection.Card(rows.getLong(1),rows.getInt(2)));
+                }
+            }
             assertEquals(399,cards.size());
             assertEquals(new StackSelection.Card(1L,15),cards.get(1L));
             assertTrue(cards.containsKey("album".equals(mode)?17L:32L));
             assertEquals(q.stackCounts(db,null).size(),cards.size());
             assertEquals(expected.subList(510,560),q.page(db,510,50).stream()
                     .map(item->item.id).collect(java.util.stream.Collectors.toList()));
-            SmartRule.Sql scope=q.browseWhere(db);
-            assertEquals(q.where(db).args,scope.args);
-            try(Cursor plan=sql.rawQuery("EXPLAIN QUERY PLAN SELECT m.id FROM media m WHERE "+scope.where,
-                    scope.args.toArray(new String[0]))){
+            assertEquals(q.where(db).args,source.args());
+            try(Cursor plan=sql.rawQuery("EXPLAIN QUERY PLAN "+projection,source.args().toArray(new String[0]))){
                 while(plan.moveToNext()){
                     String step=plan.getString(3);
                     assertFalse(step,step.contains("CORRELATED LIST SUBQUERY"));
