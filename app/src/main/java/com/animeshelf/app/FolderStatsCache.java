@@ -160,7 +160,7 @@ final class FolderStatsCache {
 
         int dbId = System.identityHashCode(db);
         List<DirectRow> rows = null;
-        Map<String, CachedCover> coverOverlay = null;
+        Map<String, CachedCover> coverOverlay;
         boolean cacheHit = false;
 
         synchronized (MEMORY_LOCK) {
@@ -168,21 +168,20 @@ final class FolderStatsCache {
                 rows = cachedRows;
                 cacheHit = true;
             }
-            if (cachedDbId == dbId && !pendingCovers.isEmpty()) {
-                coverOverlay = new HashMap<>(pendingCovers);
-            }
+            coverOverlay = pendingOverlay(dbId, currentRev);
         }
 
         if (!cacheHit && currentRev >= 0 && readCacheRev(sql) == currentRev) {
-            rows = queryDirectRowsFromCache(sql, currentRev);
+            rows = queryDirectRowsFromCache(sql, currentRev, null);
+            // Binary search below uses UTF-16 order, which can differ from SQLite for supplementary characters.
+            rows.sort(Comparator.comparing(r -> r.folderPath));
             cacheHit = true;
             synchronized (MEMORY_LOCK) {
+                if (cachedDbId != dbId) pendingCovers.clear();
                 cachedDbId = dbId;
                 cachedRev = currentRev;
                 cachedRows = rows;
-                if (!pendingCovers.isEmpty()) {
-                    coverOverlay = new HashMap<>(pendingCovers);
-                }
+                coverOverlay = pendingOverlay(dbId, currentRev);
             }
         }
 
@@ -190,37 +189,20 @@ final class FolderStatsCache {
             Map<String, ValidCover> survivingSticky = readSurvivingStickyCovers(sql);
             rows = queryDirectRowsFromMedia(sql, false, "", null);
             Map<String, ValidCover> manualCovers = readManualCoversMap(sql);
-            List<DirectRow> enriched = new ArrayList<>(rows.size());
-            for (int i = 0, n = rows.size(); i < n; i++) {
-                DirectRow r = rows.get(i);
-                ValidCover manual = manualCovers.get(r.folderPath);
-                long coverId;
-                String cover;
-                String rowSort;
-                if (manual != null) {
-                    coverId = manual.mediaId;
-                    cover = manual.uri;
-                    rowSort = MANUAL_SORT_KEY;
-                } else {
-                    ValidCover sticky = survivingSticky.get(r.folderPath);
-                    if (sticky != null) {
-                        coverId = sticky.mediaId;
-                        cover = sticky.uri;
-                        rowSort = STICKY_SORT_KEY;
-                    } else if (r.coverMediaId > 0L && r.coverUri != null) {
-                        coverId = r.coverMediaId;
-                        cover = r.coverUri;
-                        rowSort = STICKY_SORT_KEY;
-                    } else {
-                        coverId = 0L;
-                        cover = null;
-                        rowSort = "";
-                    }
+            if (!manualCovers.isEmpty() || !survivingSticky.isEmpty()) {
+                // These rows have not been published yet. Only replace changed covers.
+                for (int i = 0, n = rows.size(); i < n; i++) {
+                    DirectRow r = rows.get(i);
+                    ValidCover manual = manualCovers.get(r.folderPath);
+                    ValidCover desired = manual != null ? manual : survivingSticky.get(r.folderPath);
+                    if (desired == null) continue;
+                    String sort = manual == null ? STICKY_SORT_KEY : MANUAL_SORT_KEY;
+                    if (desired.mediaId == r.coverMediaId && desired.uri.equals(r.coverUri) && sort.equals(r.sortKey)) continue;
+                    rows.set(i, new DirectRow(r.folderPath, r.volume, r.relativeFolder,
+                            r.directCount, r.directModified, desired.mediaId, desired.uri, sort));
                 }
-                enriched.add(new DirectRow(r.folderPath, r.volume, r.relativeFolder,
-                        r.directCount, r.directModified, coverId, cover, rowSort));
             }
-            rows = enriched;
+            rows.sort(Comparator.comparing(r -> r.folderPath));
             if (currentRev >= 0) {
                 synchronized (MEMORY_LOCK) {
                     if (cachedDbId != dbId) pendingCovers.clear();
@@ -243,6 +225,26 @@ final class FolderStatsCache {
         return new TreeResult(roots, nodes, currentRev, sortKey, cacheHit);
     }
 
+    // Called with MEMORY_LOCK held. A write queued before a move or hide must not restore an old URI.
+    private static Map<String, CachedCover> pendingOverlay(int dbId, long revision) {
+        if (cachedDbId != dbId || pendingCovers.isEmpty()) return null;
+        Map<String, CachedCover> overlay = new HashMap<>();
+        for (Map.Entry<String, CachedCover> entry : pendingCovers.entrySet()) {
+            if (entry.getValue().libraryRev == revision) overlay.put(entry.getKey(), entry.getValue());
+        }
+        return overlay;
+    }
+
+    private static int lowerBound(List<DirectRow> rows, String key) {
+        int lo = 0, hi = rows.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (rows.get(mid).folderPath.compareTo(key) < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     static List<Models.FolderNode> readChildFolderDefinitions(Context context, AppDatabase db, String folderPath) {
         if (folderPath == null || folderPath.isEmpty()) {
             return readTree(context, db, false, true).roots;
@@ -255,41 +257,30 @@ final class FolderStatsCache {
         int dbId = System.identityHashCode(db);
 
         List<DirectRow> memRows = null;
-        Map<String, CachedCover> coverOverlay = null;
+        Map<String, CachedCover> coverOverlay;
         synchronized (MEMORY_LOCK) {
-            if (cachedDbId == dbId && currentRev >= 0 && cachedRev == currentRev && cachedRows != null) {
-                memRows = cachedRows;
-                if (!pendingCovers.isEmpty()) coverOverlay = new HashMap<>(pendingCovers);
-            }
+            if (cachedDbId == dbId && currentRev >= 0 && cachedRev == currentRev) memRows = cachedRows;
+            coverOverlay = pendingOverlay(dbId, currentRev);
         }
 
         String volume = folderPath.substring(0, separator);
         String path = folderPath.substring(separator + 1);
-        String relPrefix = path.isEmpty() ? "" : (path + "/");
-
+        // '/' is followed by '0' and '|' by '}' in both binary orders. Exclude similarly named siblings.
+        String lower = path.isEmpty() ? folderPath : folderPath + "/";
+        String upper = path.isEmpty() ? volume + "}" : folderPath + "0";
+        List<DirectRow> sliced = null;
         if (memRows != null) {
-            List<DirectRow> sliced = new ArrayList<>();
-            for (int i = 0, n = memRows.size(); i < n; i++) {
-                DirectRow r = memRows.get(i);
-                if (!volume.equalsIgnoreCase(r.volume)) continue;
-                if (path.isEmpty()) {
-                    if (!r.relativeFolder.isEmpty()) sliced.add(r);
-                } else if (r.relativeFolder.startsWith(relPrefix)) {
-                    sliced.add(r);
-                }
-            }
+            sliced = memRows.subList(lowerBound(memRows, lower), lowerBound(memRows, upper));
+        } else if (currentRev >= 0 && readCacheRev(sql) == currentRev) {
+            sliced = queryDirectRowsFromCache(sql, currentRev, new String[]{lower, upper});
+        }
+        if (sliced != null) {
             if (sliced.isEmpty()) return new ArrayList<>();
             Map<String, Models.FolderNode> nodes = new LinkedHashMap<>(sliced.size() * 2 + 8);
             List<Models.FolderNode> roots = buildTreeFromRows(sliced, nodes, coverOverlay);
             CategoryOrder.folders(context, roots);
             inheritPureParentCovers(roots);
             Models.FolderNode target = nodes.get(folderPath);
-            return target != null ? target.children : new ArrayList<>();
-        }
-
-        if (currentRev >= 0 && readCacheRev(sql) == currentRev) {
-            TreeResult tree = readTree(context, db, false, true);
-            Models.FolderNode target = tree.nodes.get(folderPath);
             return target != null ? target.children : new ArrayList<>();
         }
 
@@ -343,6 +334,8 @@ final class FolderStatsCache {
         synchronized (MEMORY_LOCK) {
             if (cachedDbId != dbId) {
                 pendingCovers.clear();
+                cachedRows = null;
+                cachedRev = -1L;
                 cachedDbId = dbId;
             }
             for (Map.Entry<String, String> entry : snapshot.entrySet()) {
@@ -353,26 +346,22 @@ final class FolderStatsCache {
                 }
             }
             if (cachedRev == expectedRev && cachedRows != null) {
-                List<DirectRow> updated = new ArrayList<>(cachedRows.size());
-                boolean changed = false;
-                for (int i = 0, n = cachedRows.size(); i < n; i++) {
-                    DirectRow r = cachedRows.get(i);
-                    String resolved = snapshot.get(r.folderPath);
-                    if (resolved != null) {
-                        Long cidObj = idSnapshot.get(r.folderPath);
-                        long cid = cidObj != null ? cidObj : r.coverMediaId;
-                        if (!resolved.equals(r.coverUri) || cid != r.coverMediaId || !effectiveSort.equals(r.sortKey)) {
-                            updated.add(new DirectRow(r.folderPath, r.volume, r.relativeFolder,
-                                    r.directCount, r.directModified, cid, resolved, effectiveSort));
-                            changed = true;
-                        } else {
-                            updated.add(r);
-                        }
-                    } else {
-                        updated.add(r);
-                    }
+                List<DirectRow> updated = null;
+                for (Map.Entry<String, String> entry : snapshot.entrySet()) {
+                    String key = entry.getKey(), resolved = entry.getValue();
+                    if (key == null || resolved == null) continue;
+                    int index = lowerBound(cachedRows, key);
+                    if (index == cachedRows.size()) continue;
+                    DirectRow r = cachedRows.get(index);
+                    if (!key.equals(r.folderPath)) continue;
+                    Long id = idSnapshot.get(key);
+                    long cid = id != null ? id : r.coverMediaId;
+                    if (resolved.equals(r.coverUri) && cid == r.coverMediaId && effectiveSort.equals(r.sortKey)) continue;
+                    if (updated == null) updated = new ArrayList<>(cachedRows);
+                    updated.set(index, new DirectRow(r.folderPath, r.volume, r.relativeFolder,
+                            r.directCount, r.directModified, cid, resolved, effectiveSort));
                 }
-                if (changed) cachedRows = updated;
+                if (updated != null) cachedRows = updated;
             }
         }
 
@@ -431,55 +420,66 @@ final class FolderStatsCache {
             Map<String, Models.FolderNode> nodes,
             Map<String, CachedCover> coverOverlay) {
         List<Models.FolderNode> roots = new ArrayList<>(4);
-        StringBuilder keyBuilder = new StringBuilder(96);
-
+        // Consecutive rows generally share several directories. Keep the previous path
+        // by depth so only the changed suffix needs strings, map probes and node creation.
+        Models.FolderNode[] ancestors = new Models.FolderNode[8];
+        int shared = 0;
+        String lastVolume = null;
+        Models.FolderNode root = null;
         for (int i = 0, n = rows.size(); i < n; i++) {
             DirectRow row = rows.get(i);
             String volume = row.volume;
-            String rel = row.relativeFolder;
             int count = row.directCount;
             long modified = row.directModified;
 
-            String rootKey = volume + "|";
-            Models.FolderNode parent = nodes.get(rootKey);
-            if (parent == null) {
-                parent = new Models.FolderNode();
-                parent.path = rootKey;
-                parent.name = "primary".equalsIgnoreCase(volume) ? "内部存储" : "存储卡 " + volume;
-                nodes.put(rootKey, parent);
-                roots.add(parent);
-            }
-            if (modified > parent.modified) parent.modified = modified;
-            parent.totalCount += count;
-
-            if (rel != null && !rel.isEmpty()) {
-                keyBuilder.setLength(0);
-                keyBuilder.append(rootKey);
-                int start = 0;
-                int len = rel.length();
-                while (start < len) {
-                    int slash = rel.indexOf('/', start);
-                    int end = slash < 0 ? len : slash;
-                    if (end > start) {
-                        String part = rel.substring(start, end);
-                        if (keyBuilder.length() > rootKey.length()) keyBuilder.append('/');
-                        keyBuilder.append(part);
-                        String nodeKey = keyBuilder.toString();
-                        Models.FolderNode node = nodes.get(nodeKey);
-                        if (node == null) {
-                            node = new Models.FolderNode();
-                            node.path = nodeKey;
-                            node.name = part;
-                            nodes.put(nodeKey, node);
-                            parent.children.add(node);
-                        }
-                        if (modified > node.modified) node.modified = modified;
-                        node.totalCount += count;
-                        parent = node;
-                    }
-                    start = slash < 0 ? len : slash + 1;
+            if (root == null || !volume.equals(lastVolume)) {
+                lastVolume = volume;
+                shared = 0;
+                String rootKey = volume + "|";
+                root = nodes.get(rootKey);
+                if (root == null) {
+                    root = new Models.FolderNode();
+                    root.path = rootKey;
+                    root.name = "primary".equalsIgnoreCase(volume) ? "内部存储" : "存储卡 " + volume;
+                    nodes.put(rootKey, root);
+                    roots.add(root);
                 }
             }
+            Models.FolderNode parent = root;
+            if (modified > root.modified) root.modified = modified;
+            root.totalCount += count;
+
+            String path = row.folderPath;
+            int depth = 0;
+            for (int start = root.path.length(), len = path.length(); start < len; ) {
+                int slash = path.indexOf('/', start);
+                int end = slash < 0 ? len : slash;
+                if (end > start) {
+                    Models.FolderNode node = depth < shared ? ancestors[depth] : null;
+                    if (node == null || node.name.length() != end - start || !path.startsWith(node.name, start)) {
+                        String name = path.substring(start, end);
+                        String key = end == len && parent.path.length() + (parent == root ? 0 : 1) == start
+                                ? path : parent == root ? parent.path + name : parent.path + "/" + name;
+                        node = nodes.get(key);
+                        if (node == null) {
+                            node = new Models.FolderNode();
+                            node.path = key;
+                            node.name = name;
+                            nodes.put(key, node);
+                            parent.children.add(node);
+                        }
+                        if (depth == ancestors.length) ancestors = Arrays.copyOf(ancestors, depth * 2);
+                        ancestors[depth] = node;
+                        shared = depth + 1;
+                    }
+                    depth++;
+                    if (modified > node.modified) node.modified = modified;
+                    node.totalCount += count;
+                    parent = node;
+                }
+                start = end + 1;
+            }
+            shared = depth;
 
             parent.directCount += count;
             if (modified > parent.directModified) parent.directModified = modified;
@@ -497,7 +497,7 @@ final class FolderStatsCache {
     }
 
     private static long readCacheRev(SQLiteDatabase sql) {
-        try (Cursor c = sql.rawQuery("SELECT value FROM library_settings WHERE key=?", new String[]{SETTING_REV})) {
+        try (Cursor c = sql.rawQuery("SELECT value FROM library_settings WHERE [key]=?", new String[]{SETTING_REV})) {
             if (c.moveToFirst()) {
                 String v = c.getString(0);
                 if (v != null) return Long.parseLong(v);
@@ -507,11 +507,12 @@ final class FolderStatsCache {
         return -1L;
     }
 
-    private static List<DirectRow> queryDirectRowsFromCache(SQLiteDatabase sql, long currentRev) {
+    private static List<DirectRow> queryDirectRowsFromCache(SQLiteDatabase sql, long currentRev, String[] range) {
         List<DirectRow> rows = new ArrayList<>();
+        String scope = range == null ? "" : " WHERE folder_path>=? AND folder_path<?";
         try (Cursor c = sql.rawQuery(
                 "SELECT folder_path,volume,direct_count,direct_modified,cover_media_id,cover_uri,library_rev,sort_key"
-                        + " FROM folder_stats_cache ORDER BY folder_path", null)) {
+                        + " FROM folder_stats_cache" + scope + " ORDER BY folder_path", range)) {
             while (c.moveToNext()) {
                 String folderPath = c.getString(0);
                 String volume = c.getString(1);
@@ -544,7 +545,7 @@ final class FolderStatsCache {
     private static Map<String, ValidCover> readSurvivingStickyCovers(SQLiteDatabase sql) {
         Map<String, ValidCover> sticky = new HashMap<>();
         String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
-                + " FROM folder_stats_cache c JOIN media m ON m.id=c.cover_media_id"
+                + " FROM folder_stats_cache c CROSS JOIN media m ON m.id=c.cover_media_id"
                 + " WHERE c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
         try (Cursor c = sql.rawQuery(q, null)) {
             while (c.moveToNext()) {
@@ -576,7 +577,7 @@ final class FolderStatsCache {
         for (int start = 0; start < keys.size(); start += 200) {
             List<String> chunk = keys.subList(start, Math.min(start + 200, keys.size()));
             String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
-                    + " FROM folder_stats_cache c JOIN media m ON m.id=c.cover_media_id"
+                    + " FROM folder_stats_cache c CROSS JOIN media m ON m.id=c.cover_media_id"
                     + " WHERE c.folder_path IN (" + BulkMetadataEdit.marks(chunk.size()) + ")"
                     + " AND c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
             try (Cursor c = sql.rawQuery(q, chunk.toArray(new String[0]))) {
@@ -613,6 +614,22 @@ final class FolderStatsCache {
         return manual;
     }
 
+    // Keep the full-library pass on the covering index. Only look for an earlier visible
+    // candidate when a folder's maximum id is hidden. Counts and dates still include hidden rows.
+    static String directStatsSql(String scope) {
+        return "SELECT agg.volume,agg.folder_key,agg.cnt,agg.mod,COALESCE(ml.id,latest.id),CASE WHEN latest.hidden=0 THEN latest.uri ELSE ml.uri END FROM ("
+                + "SELECT volume,folder_key,COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(id) AS latest_id"
+                + " FROM media INDEXED BY idx_media_live_folder_stats"
+                + " WHERE deleted=0 AND excluded=0 AND offline=0" + scope
+                + " GROUP BY volume,folder_key"
+                + ") agg CROSS JOIN media latest ON latest.id=agg.latest_id"
+                + " LEFT JOIN media ml ON ml.id=CASE WHEN latest.hidden<>0 THEN ("
+                + "SELECT m.id FROM media m INDEXED BY idx_media_live_folder"
+                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"
+                + " AND m.volume=agg.volume COLLATE NOCASE AND m.volume=agg.volume COLLATE BINARY"
+                + " AND m.folder_key=agg.folder_key AND m.id<agg.latest_id ORDER BY m.id DESC LIMIT 1) END";
+    }
+
     private static List<DirectRow> queryDirectRowsFromMedia(
             SQLiteDatabase sql, boolean imagesOnly, String scope, String[] args) {
         if (imagesOnly) {
@@ -643,20 +660,13 @@ final class FolderStatsCache {
         }
 
         List<DirectRow> rows = new ArrayList<>();
-        boolean needsUncategorizedSplit = false;
-        String query = "SELECT agg.volume,agg.folder_key,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
-                + "SELECT volume,folder_key,COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
-                + " FROM media"
-                + " WHERE deleted=0 AND excluded=0 AND offline=0"
-                + scope
-                + " GROUP BY volume,folder_key"
-                + ") agg LEFT JOIN media ml ON ml.id=agg.latest_id";
-        try (Cursor c = sql.rawQuery(query, args)) {
+        Set<String> splitVolumes = new LinkedHashSet<>();
+        try (Cursor c = sql.rawQuery(directStatsSql(scope), args)) {
             while (c.moveToNext()) {
                 String volume = c.getString(0);
                 String folderKey = c.getString(1);
                 if (folderKey == null || folderKey.isEmpty() || "未分类".equals(folderKey)) {
-                    needsUncategorizedSplit = true;
+                    splitVolumes.add(volume);
                     continue;
                 }
                 long latestId = c.getLong(4);
@@ -668,16 +678,21 @@ final class FolderStatsCache {
                         latestUri != null ? STICKY_SORT_KEY : ""));
             }
         }
-        if (needsUncategorizedSplit) {
-            String splitQuery = "SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
+        // The storage root and a real folder named 未分类 can share a key. Restrict
+        // the relative_path lookup to these keys on matching volumes, not a second library scan.
+        List<String> volumes = new ArrayList<>(splitVolumes);
+        for (int start = 0; start < volumes.size(); start += 200) {
+            List<String> chunk = volumes.subList(start, Math.min(start + 200, volumes.size()));
+            String splitQuery = "WITH roots(v) AS (VALUES " + String.join(",", Collections.nCopies(chunk.size(), "(?)"))
+                    + "), special(k) AS (VALUES(NULL),(''),('未分类'))"
+                    + " SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
                     + "SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE COALESCE(folder_key,'未分类') END AS folder,"
-                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id FROM media"
-                    + " WHERE deleted=0 AND excluded=0 AND offline=0"
-                    + " AND (folder_key IS NULL OR folder_key='' OR folder_key='未分类')"
-                    + scope
+                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
+                    + " FROM roots CROSS JOIN special CROSS JOIN media INDEXED BY idx_media_live_folder_stats"
+                    + " WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=roots.v AND folder_key IS special.k"
                     + " GROUP BY volume,folder"
                     + ") agg LEFT JOIN media ml ON ml.id=agg.latest_id";
-            try (Cursor c = sql.rawQuery(splitQuery, args)) {
+            try (Cursor c = sql.rawQuery(splitQuery, chunk.toArray(new String[0]))) {
                 while (c.moveToNext()) {
                     String volume = c.getString(0);
                     String folder = c.getString(1);
@@ -723,7 +738,7 @@ final class FolderStatsCache {
                             ins.executeInsert();
                         }
                     }
-                    wdb.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)",
+                    wdb.execSQL("INSERT OR REPLACE INTO library_settings([key],value) VALUES(?,?)",
                             new Object[]{SETTING_REV, Long.toString(expectedRev)});
                     wdb.setTransactionSuccessful();
                 } finally {

@@ -110,6 +110,71 @@ public class MediaRecyclerViewTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
+    @Test public void ordinaryTilesSkipStackViewsAndPooledBadgesUseTheCurrentGallery() {
+        Context context = RuntimeEnvironment.getApplication();
+        var grid = new MediaRecyclerView(context);
+        var adapter = grid.recyclerAdapter();
+        var images = sampleItems(3);
+        images.forEach(item -> item.offline = true);
+        images.get(1).stackId = 11;
+        images.get(2).stackId = 12;
+        images.get(1).stackVisibleCount = images.get(2).stackVisibleCount = 2;
+        adapter.submitList(mediaEntries(images));
+        List<Long> actions = new ArrayList<>();
+        adapter.setOnStackClick(item -> actions.add(item.id));
+        var holder = adapter.onCreateViewHolder(grid, MediaRecyclerAdapter.TYPE_MEDIA);
+        adapter.onBindViewHolder(holder, 0);
+        assertNull(org.robolectric.util.ReflectionHelpers.getField(holder, "stackBadgeHit"));
+        assertNull(org.robolectric.util.ReflectionHelpers.getField(holder, "stackOutline"));
+
+        adapter.onBindViewHolder(holder, 1);
+        View hit = org.robolectric.util.ReflectionHelpers.getField(holder, "stackBadgeHit");
+        assertTrue(hit.performClick());
+        adapter.onViewRecycled(holder);
+        var other = new MediaRecyclerAdapter(context);
+        other.setOnStackClick(item -> actions.add(-item.id));
+        other.setOnStackOpen(actions::add);
+        other.submitList(mediaEntries(images));
+        other.onBindViewHolder(holder, 2);
+        assertSame(hit, org.robolectric.util.ReflectionHelpers.getField(holder, "stackBadgeHit"));
+        assertTrue(hit.performClick());
+        assertTrue(hit.performLongClick());
+        other.onBindViewHolder(holder, 0);
+        assertEquals(View.GONE, hit.getVisibility());
+        hit.performClick();
+        assertEquals(List.of(2L, -3L, 12L), actions);
+    }
+
+    @Test public void selectionAcrossPagesOnlyChecksMembershipInTheCurrentWindow() {
+        Context context = RuntimeEnvironment.getApplication();
+        var grid = new MediaRecyclerView(context);
+        var source = new MediaAdapter(context) {
+            final Set<Long> library = new java.util.AbstractSet<>() {
+                @Override public int size() { return 100_000; }
+                @Override public boolean contains(Object id) { return (Long) id % 2 == 0; }
+                @androidx.annotation.NonNull @Override public java.util.Iterator<Long> iterator() {
+                    throw new AssertionError("Full selection scan");
+                }
+            };
+            @Override public Set<Long> getSelected() { return library; }
+        };
+        var query = new LibraryQuery();
+        query.grouping = "none";
+        grid.configure(query);
+        source.setSelectionMode(true);
+        grid.setMediaAdapter(source);
+        var images = sampleItems(6);
+        var adapter = grid.recyclerAdapter();
+        var holder = adapter.onCreateViewHolder(grid, MediaRecyclerAdapter.TYPE_MEDIA);
+        for (int start : new int[]{0, 3, 0}) {
+            source.replaceWindow(images.subList(start, start + 3));
+            for (int i = 0; i < 3; i++) {
+                adapter.onBindViewHolder(holder, i, List.of(MediaRecyclerAdapter.PAYLOAD_SELECTION));
+                assertEquals(images.get(start + i).id % 2 == 0, holder.itemView.isSelected());
+            }
+        }
+    }
+
     @Test public void rebindingAnUnchangedStackBadgeDoesNotRequestLayout(){
         Context context=RuntimeEnvironment.getApplication();
         class Badge extends android.widget.TextView {
@@ -424,6 +489,23 @@ public class MediaRecyclerViewTest {
         grid.setFirstWindow(false);
         assertFalse(grid.hasPrefix());
         assertEquals(0, grid.prefixCount());
+
+        var previous = adapter.getCurrentList();
+        LibraryQuery next = new LibraryQuery();
+        next.sort = "name";
+        next.grouping = "day";
+        next.namePrefixChars = 2;
+        grid.prepareWindow(next, Map.of("im", 1500), true);
+        assertSame("No intermediate diff against old media", previous, adapter.getCurrentList());
+        bridge.replaceWindow(sampleItems(6));
+        assertEquals(2, grid.prefixCount());
+        assertTrue(adapter.getItem(2).header);
+        assertEquals(1500, adapter.getItem(2).count);
+        next.filename = "missing";
+        grid.prepareWindow(next, Map.of(), true);
+        bridge.replaceWindow(List.of());
+        assertEquals(0, grid.prefixCount());
+        assertEquals(0, adapter.getItemCount());
     }
 
     @Test

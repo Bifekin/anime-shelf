@@ -20,6 +20,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+// Membership and stack covers affect presentation only. Collection stats count physical
+// media, so stack edits refresh browsers via changed() without expiring library_rev.
 final class StackRepository {
     static final int PAGE = 400;
     private final AppDatabase db;
@@ -45,10 +47,10 @@ final class StackRepository {
             sql.beginTransactionNonExclusive();
             try {
                 for(long id : new LinkedHashSet<>(ids)) {
-                    sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id=?",new Object[]{id});
+                    sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id>0 AND stack_id=?",new Object[]{id});
                     sql.delete("media_stacks","id=?",args(List.of(id)));
                 }
-                LibrarySchema.bumpLibraryRevision(sql);
+                LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();
@@ -125,7 +127,7 @@ final class StackRepository {
                     throw new IOException("仅支持同目录内堆叠有效图片");
                 if(leader>0)verifySimilarBoundary(sql,picked,leader);
                 long stack = merge(sql, picked);
-                LibrarySchema.bumpLibraryRevision(sql);
+                LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
                 return stack;
             } finally {
@@ -280,7 +282,7 @@ final class StackRepository {
                 List<String> args=new ArrayList<>(visible.args);
                 args.addAll(List.of(args(page)));
                 List<Models.MediaItem> rows=db.rawMedia("SELECT m.* FROM "+order.from()+" WHERE ("+visible.where+")"
-                        +" AND m.stack_id IN ("+marks(page.size())+")"
+                        +" AND m.stack_id>0 AND m.stack_id IN ("+marks(page.size())+")"
                         +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
                         +" ORDER BY m.stack_id,"+order.order(),args.toArray(new String[0]),true);
                 for(Models.MediaItem member:rows)
@@ -379,7 +381,7 @@ final class StackRepository {
                     update.bindLong(3, entry.getKey());
                     if (update.executeUpdateDelete() != 1) throw new IOException("版本组已变化");
                 }
-                if (!chosen.isEmpty()) LibrarySchema.bumpLibraryRevision(sql);
+                if(!chosen.isEmpty()) LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();
@@ -394,7 +396,7 @@ final class StackRepository {
             try {
                 for (Models.MediaItem image : selected(ids, query))
                     sql.delete("media_stack_items", "media_id=?", args(List.of(image.id)));
-                LibrarySchema.bumpLibraryRevision(sql);
+                LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();
@@ -437,7 +439,7 @@ final class StackRepository {
                     merge(sql, rows);
                     count++;
                 }
-                if (count > 0) LibrarySchema.bumpLibraryRevision(sql);
+                if(count>0) LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
                 return count;
             } finally {
@@ -489,7 +491,7 @@ final class StackRepository {
                     for (List<Models.MediaItem> rows : parts.values())
                         if (rows.size() >= 2) insert(sql, rows, roles, stack[1], stack[2] == 1 ? "variant" : "version");
                 }
-                if (!dirty.isEmpty()) LibrarySchema.bumpLibraryRevision(sql);
+                if(!dirty.isEmpty()) LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();

@@ -104,7 +104,7 @@ public final class MediaBrowseUi {
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
-        if(pager!=null&&query.canFoldStacks()&&StackRepository.hasStacks(AppDatabase.get(a))){
+        if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions()){
             items.add(1,90,5,"原地展开所有堆叠").setEnabled(!pager.isInlineExpandAll());
             items.add(1,93,6,"按原位置平铺堆叠").setEnabled(query.foldStacks);
             items.add(1,91,7,"收起所有堆叠").setEnabled(pager.hasExpandedStacks());

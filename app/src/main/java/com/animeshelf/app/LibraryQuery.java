@@ -37,9 +37,12 @@ public final class LibraryQuery {
     SmartRule.Sql where(AppDatabase db){return where(db,false,false);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true);}
 
+    private static final Set<String> FLAT_FILTERS = Set.of("trash","offline","pending","videos");
+    private static final Set<String> STACK_MODES = Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch");
+    private static final String CARD_ORDER = "(m.id=own.cover_media_id) DESC,(m.date_modified<=0),m.date_modified,m.id";
+
     boolean canFoldStacks() {
-        return !Set.of("trash","offline","pending","videos").contains(filter)
-                && Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch").contains(mode);
+        return !FLAT_FILTERS.contains(filter) && STACK_MODES.contains(mode);
     }
 
     boolean folds(AppDatabase db) {
@@ -49,16 +52,62 @@ public final class LibraryQuery {
     SmartRule.Sql browseWhere(AppDatabase db) {
         SmartRule.Sql scope = where(db);
         if (!folds(db)) return scope;
-        List<String> args = new ArrayList<>(scope.args);
-        args.addAll(scope.args);
-        String representative = "SELECT m.id FROM media_stack_items si JOIN media m ON m.id=si.media_id"
-                + " JOIN media_stacks own ON own.id=si.stack_id WHERE si.stack_id=s.id AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")"
-                + " ORDER BY (m.id=own.cover_media_id) DESC,(m.date_modified<=0),m.date_modified,m.id LIMIT 1";
-        // The extra SELECT keeps the outer card and the filtered member aliases in separate scopes.
-        String group = "SELECT (" + representative + ") FROM media_stacks s WHERE s.id=m.stack_id";
+        // Build the representative set once, not once per outer media row. Keep the
+        // inner loop on the stack's indexed members even for a large album IN list.
+        String memberScope = repeatedScope(scope);
+        String representative = "SELECT m.id FROM media_stack_items si CROSS JOIN media m ON m.id=si.media_id"
+                + " JOIN media_stacks own ON own.id=si.stack_id WHERE si.stack_id=s.id AND m.deleted=0 AND m.offline=0 AND ("
+                + memberScope + ") ORDER BY " + CARD_ORDER + " LIMIT 1";
+        // Keep a narrow album, folder, tag or search independent of unrelated stacks.
+        boolean wholeLibrary = "filter".equals(mode) && "all".equals(filter) && volume.isEmpty()
+                && (text == null || text.trim().isEmpty()) && (filename == null || filename.isEmpty());
+        String candidates = wholeLibrary ? "media_stacks" : "(SELECT DISTINCT m.stack_id AS id FROM media m"
+                + " WHERE m.stack_id>0 AND m.deleted=0 AND m.offline=0 AND (" + memberScope + "))";
+        String group = "SELECT (" + representative + ") FROM " + candidates + " s";
         return new SmartRule.Sql("(" + scope.where + ") AND (m.stack_id=0 OR m.deleted<>0 OR m.offline<>0"
                 + " OR EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
-                + " OR m.id IN (" + group + "))", args);
+                + " OR m.id IN (" + group + "))", scope.args);
+    }
+
+    // The scope is always the first bound predicate. Reuse its slots so a valid
+    // 900-value smart rule still fits older SQLite builds when folded.
+    private static final java.util.regex.Pattern SQL_TOKENS = java.util.regex.Pattern.compile("'(?:''|[^'])*'|\\?");
+
+    private static String repeatedScope(SmartRule.Sql scope) {
+        if (scope.args.isEmpty()) return scope.where;
+        java.util.regex.Matcher tokens = SQL_TOKENS.matcher(scope.where);
+        StringBuffer result = new StringBuffer();
+        int slot = 0;
+        while (tokens.find()) {
+            if (tokens.group().charAt(0) == '?') tokens.appendReplacement(result, "?" + (++slot));
+        }
+        return tokens.appendTail(result).toString();
+    }
+
+    // The scroll index needs both the representative and the badge count. Stream
+    // just the scoped members once, retaining one entry per multi-image stack.
+    static Map<Long, StackSelection.Card> stackCards(AppDatabase db, SmartRule.Sql scope) {
+        Map<Long, StackSelection.Card> cards = new HashMap<>();
+        String sql = "SELECT m.stack_id,m.id FROM media m JOIN media_stacks own ON own.id=m.stack_id"
+                + " WHERE m.stack_id>0 AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")"
+                + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
+                + " ORDER BY m.stack_id," + CARD_ORDER;
+        try (Cursor rows = db.getReadableDatabase().rawQuery(sql, scope.args.toArray(new String[0]))) {
+            long last = 0, cover = 0;
+            int count = 0;
+            while (rows.moveToNext()) {
+                long stack = rows.getLong(0);
+                if (stack != last) {
+                    if (count > 1) cards.put(cover, new StackSelection.Card(last, count));
+                    last = stack;
+                    cover = rows.getLong(1);
+                    count = 0;
+                }
+                count++;
+            }
+            if (count > 1) cards.put(cover, new StackSelection.Card(last, count));
+        }
+        return cards;
     }
 
     Map<Long, Integer> stackCounts(AppDatabase db, Collection<Long> stacks) {
@@ -119,7 +168,7 @@ public final class LibraryQuery {
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
-            case "stack":w+=" AND m.stack_id=?";a.add(Long.toString(id));break;
+            case "stack":w+=" AND m.stack_id>0 AND m.stack_id=?";a.add(Long.toString(id));break;
             case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
             case "tag":w+=" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";a.add(""+id);break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;

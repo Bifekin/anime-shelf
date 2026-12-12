@@ -27,6 +27,66 @@ public class ViewerRenderingTest {
     }
     RectF bounds(ZoomImageView view){RectF bounds=new RectF(0,0,view.getDrawable().getIntrinsicWidth(),view.getDrawable().getIntrinsicHeight());view.getImageMatrix().mapRect(bounds);return bounds;}
     void sameBounds(RectF expected,RectF actual){assertEquals(expected.left,actual.left,.01f);assertEquals(expected.top,actual.top,.01f);assertEquals(expected.right,actual.right,.01f);assertEquals(expected.bottom,actual.bottom,.01f);}
+    @Test public void largeVersionStripRecyclesAndSwitchesOnlyTheTwoSelectionBadges(){
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var activity=host.get();
+            var bottom=new android.widget.LinearLayout(activity);
+            bottom.setOrientation(android.widget.LinearLayout.VERTICAL);
+            activity.setContentView(bottom);
+            var images=new java.util.ArrayList<Models.MediaItem>();
+            for(int i=0;i<2048;i++){
+                var item=new Models.MediaItem();
+                item.stackId=7;
+                item.id=i+1;
+                item.name="version-"+item.id;
+                images.add(item);
+            }
+            long[] click={-1,-1};
+            var strip=new ViewerStackStrip(activity,bottom,new LibraryQuery(),(id,pos)->{
+                click[0]=id;
+                click[1]=pos;
+            });
+            strip.show(new StackRepository.VersionGroup(7,1,images),0);
+            int width=Ui.dp(activity,520),height=Ui.dp(activity,100);
+            GalleryInteractionTest.layout(bottom,width,height);
+            var tiles=findControl(bottom,androidx.recyclerview.widget.RecyclerView.class);
+            assertNotNull(tiles);
+            var adapter=tiles.getAdapter();
+            assertNotNull(adapter);
+            assertEquals(2048,adapter.getItemCount());
+            assertTrue(tiles.getChildCount()>=2&&tiles.getChildCount()<=10);
+            var firstTile=tiles.findViewHolderForAdapterPosition(0);
+            var secondTile=tiles.findViewHolderForAdapterPosition(1);
+            assertNotNull(firstTile);
+            assertNotNull(secondTile);
+            var first=firstTile.itemView;
+            var second=secondTile.itemView;
+            assertEquals("version-1，当前版本，主图",first.getContentDescription());
+            var image=(android.widget.ImageView)((android.widget.FrameLayout)second).getChildAt(0);
+            var sentinel=drawable(4,4);
+            image.setImageDrawable(sentinel);
+            var changes=new java.util.ArrayList<Integer>();
+            adapter.registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver(){
+                @Override public void onChanged(){fail("Unexpected full strip rebind");}
+                @Override public void onItemRangeChanged(int start,int count,Object payload){
+                    assertNotNull(payload);
+                    assertEquals(1,count);
+                    changes.add(start);
+                }
+            });
+            assertTrue(second.performClick());
+            assertArrayEquals(new long[]{2,1},click);
+            strip.load(images.get(1),1);
+            assertEquals(java.util.List.of(0,1),changes);
+            GalleryInteractionTest.layout(bottom,width,height);
+            assertEquals("version-1，主图",first.getContentDescription());
+            assertEquals("version-2，当前版本",second.getContentDescription());
+            assertSame(sentinel,image.getDrawable());
+            strip.load(null,-1);
+            assertEquals(0,adapter.getItemCount());
+        }
+    }
+
     @Test public void aNewDrawableMustHaveItsCorrectMatrixBeforeAnyPostedWorkRuns(){
         ZoomImageView view=view();view.setImageDrawable(drawable(100,200));Shadows.shadowOf(Looper.getMainLooper()).idle();RectF preview=bounds(view);
         view.setImageDrawable(drawable(1000,2000));sameBounds(preview,bounds(view));assertTrue(view.canPage());

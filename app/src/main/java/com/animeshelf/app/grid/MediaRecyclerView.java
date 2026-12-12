@@ -359,12 +359,18 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public void configure(LibraryQuery query) {
         if (query == null) return;
+        prepareWindow(query, Collections.emptyMap(), firstWindow);
+        rebuild();
+    }
+
+    /** Stage the prefix and headers together. The following replaceWindow publishes the rows once. */
+    public void prepareWindow(LibraryQuery query, Map<String, Integer> counts, boolean first) {
+        firstWindow = first;
         prefixVisible = query.filename == null || query.filename.isEmpty();
         namePrefixChars = query.namePrefixChars;
         grouping = query.grouping;
         sort = query.sort;
-        totals = Collections.emptyMap();
-        rebuild();
+        totals = counts == null ? Collections.emptyMap() : counts;
     }
 
     public void setSectionCounts(Map<String, Integer> value) {
@@ -440,7 +446,16 @@ public final class MediaRecyclerView extends RecyclerView {
             dataVersion = media.dataVersion;
             rebuild();
         }
-        recyclerAdapter.setSelectionState(media.isSelectionMode(), media.getSelected());
+        Set<Long> selected = media.getSelected();
+        if (selected.size() > recyclerAdapter.getItemCount()) {
+            // All-library selections can be much larger than the sliding page. Only mirror this window.
+            Set<Long> inWindow = new HashSet<>();
+            for (MediaRecyclerAdapter.Entry entry : recyclerAdapter.getCurrentList()) {
+                if (entry.isMedia() && selected.contains(entry.media.id)) inWindow.add(entry.media.id);
+            }
+            selected = inWindow;
+        }
+        recyclerAdapter.setSelectionState(media.isSelectionMode(), selected);
     }
 
     private List<Models.MediaItem> inlineBase;
@@ -899,7 +914,8 @@ public final class MediaRecyclerView extends RecyclerView {
     private final class PrefetchScrollListener extends OnScrollListener {
         @Override
         public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-            if (dy == 0 || media == null || media.getCount() == 0) return;
+            // PagedGrid owns directional lookahead while attached.
+            if (pagedHost != null || dy == 0 || media == null || media.getCount() == 0) return;
             if (touchOverlay != null && touchOverlay.isDragging()) return;
             int lookahead = Math.max(1, columns) * 2;
             int start;

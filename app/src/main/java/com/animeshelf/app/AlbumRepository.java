@@ -2,6 +2,7 @@ package com.animeshelf.app;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import com.animeshelf.app.hidden.HiddenPrefs;
 import com.animeshelf.app.hidden.HiddenSql;
 import java.time.LocalDate;
@@ -35,26 +36,12 @@ final class AlbumRepository {
         }
     }
 
-    private static final class PendingOrdinaryCover {
-        final long albumId;
-        final int count;
-        final long modified;
-        final long coverMediaId;
-        final String coverUri;
-        final String ruleHash;
+    private record PendingOrdinaryCover(long albumId, int count, long modified, long coverMediaId,
+                                        String coverUri, String ruleHash) {}
 
-        PendingOrdinaryCover(long albumId, int count, long modified,
-                             long coverMediaId, String coverUri, String ruleHash) {
-            this.albumId = albumId;
-            this.count = count;
-            this.modified = modified;
-            this.coverMediaId = coverMediaId;
-            this.coverUri = coverUri;
-            this.ruleHash = ruleHash;
-        }
-    }
-
-    private static final Object CACHE_WRITE_LOCK = new Object();
+    private static final String INSERT_STATS = "INSERT OR REPLACE INTO album_stats_cache("
+            + "album_id,media_count,latest_modified,cover_media_id,cover_uri,cover_order,"
+            + "library_rev,rule_hash,computed_day,time_sensitive,updated_at) ";
     private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "AlbumStatsCacheWriter");
         t.setDaemon(true);
@@ -76,126 +63,107 @@ final class AlbumRepository {
     }
 
     static List<Models.Album> getAlbumDefinitions(AppDatabase db, boolean includeSmart) {
-        SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
-        long today = LocalDate.now().toEpochDay();
-        boolean showHidden = HiddenPrefs.showHiddenInApp();
-        String mediaVisibility = visible("m", showHidden);
-        String query = "WITH members AS ("
-                + "SELECT ai.album_id,COUNT(*) AS count,MAX(m.date_modified) AS modified,MAX(ai.media_id) AS latest_id "
-                + "FROM album_items ai JOIN media m ON m.id=ai.media_id "
-                + "WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0" + mediaVisibility + " GROUP BY ai.album_id),"
-                + "children AS (SELECT parent_id,COUNT(*) AS count FROM albums WHERE parent_id IS NOT NULL GROUP BY parent_id) "
-                + "SELECT a.*,COALESCE(members.count,0) AS cnt,COALESCE(members.modified,0) AS modified,"
-                + "COALESCE(children.count,0) AS child_cnt,"
-                + "c.media_count AS cache_cnt,c.latest_modified AS cache_mod,c.cover_media_id AS cache_cover_id,"
-                + "ms.uri AS cache_cover,c.cover_order AS cache_cover_order,c.library_rev AS cache_rev,"
-                + "c.rule_hash AS cache_rule_hash,c.computed_day AS cache_day,"
-                + "c.time_sensitive AS cache_time_sensitive,c.album_id AS cache_hit,"
-                + "(SELECT m.uri FROM media m WHERE m.id=a.cover_media_id AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                + mediaVisibility + ") AS pinned_cover,"
-                + "CASE WHEN a.is_smart=0 AND c.cover_media_id>0 AND ms.id IS NOT NULL"
-                + " AND EXISTS(SELECT 1 FROM album_items ai2 WHERE ai2.album_id=a.id AND ai2.media_id=ms.id)"
-                + " THEN ms.uri ELSE NULL END AS sticky_ordinary_cover,"
-                + "ml.uri AS latest_ordinary_cover,"
-                + "COALESCE(members.latest_id,0) AS latest_ordinary_id "
-                + "FROM albums a "
-                + "LEFT JOIN members ON members.album_id=a.id "
-                + "LEFT JOIN children ON children.parent_id=a.id "
-                + "LEFT JOIN album_stats_cache c ON c.album_id=a.id "
-                + "LEFT JOIN media ms ON ms.id=c.cover_media_id AND ((a.is_smart=1 AND ms.deleted IN(0,1))"
-                + " OR (ms.deleted=0 AND ms.excluded=0 AND ms.offline=0))"
-                + visible("ms", showHidden) + " "
-                + "LEFT JOIN media ml ON ml.id=members.latest_id"
-                + (includeSmart ? "" : " WHERE a.is_smart=0")
-                + " ORDER BY a.sort_order ASC,a.name COLLATE NOCASE ASC";
-        List<Models.Album> out = new ArrayList<>();
-        List<PendingOrdinaryCover> toPersist = new ArrayList<>();
-        try (Cursor c = sql.rawQuery(query, null)) {
-            int idxCacheCnt = c.getColumnIndex("cache_cnt");
-            int idxCacheMod = c.getColumnIndex("cache_mod");
-            int idxCacheCover = c.getColumnIndex("cache_cover");
-            int idxCacheRev = c.getColumnIndex("cache_rev");
-            int idxCacheHash = c.getColumnIndex("cache_rule_hash");
-            int idxCacheDay = c.getColumnIndex("cache_day");
-            int idxCacheTime = c.getColumnIndex("cache_time_sensitive");
-            int idxCacheHit = c.getColumnIndex("cache_hit");
-            int idxPinnedCover = c.getColumnIndex("pinned_cover");
-            int idxStickyOrd = c.getColumnIndex("sticky_ordinary_cover");
-            int idxLatestOrd = c.getColumnIndex("latest_ordinary_cover");
-            int idxLatestOrdId = c.getColumnIndex("latest_ordinary_id");
-            while (c.moveToNext()) {
-                Models.Album a = db.readAlbum(c);
-                applyCacheColumns(a, c, currentRev, today, showHidden, toPersist,
-                        idxCacheCnt, idxCacheMod, idxCacheCover,
-                        idxCacheRev, idxCacheHash, idxCacheDay, idxCacheTime, idxCacheHit,
-                        idxPinnedCover, idxStickyOrd, idxLatestOrd, idxLatestOrdId);
-                out.add(a);
-            }
-        }
-        schedulePersistOrdinaryCovers(db, toPersist, currentRev, today);
-        return out;
+        return definitions(db, includeSmart ? "" : " WHERE a.is_smart=0", null);
     }
 
     static List<Models.Album> getChildAlbumDefinitions(AppDatabase db, long parentId) {
+        return definitions(db, " WHERE a.parent_id=?", new String[]{Long.toString(parentId)});
+    }
+
+    // A warm catalog read never walks album_items. Validate cover visibility against live media
+    // even when the cached count is usable. Hidden-inclusive results must stay out of this cache.
+    private static List<Models.Album> definitions(AppDatabase db, String where, String[] args) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
+        long revision = LibrarySchema.readLibraryRevision(sql);
         long today = LocalDate.now().toEpochDay();
         boolean showHidden = HiddenPrefs.showHiddenInApp();
-        String mediaVisibility = visible("m", showHidden);
-        String query = "WITH members AS ("
-                + "SELECT ai.album_id,COUNT(*) AS count,MAX(m.date_modified) AS modified,MAX(ai.media_id) AS latest_id "
-                + "FROM albums a0 JOIN album_items ai ON ai.album_id=a0.id JOIN media m ON m.id=ai.media_id "
-                + "WHERE a0.parent_id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0" + mediaVisibility + " GROUP BY ai.album_id) "
-                + "SELECT a.*,COALESCE(members.count,0) AS cnt,COALESCE(members.modified,0) AS modified,"
+        String query = "SELECT a.*,COALESCE(c.media_count,0) AS cnt,COALESCE(c.latest_modified,0) AS modified,"
                 + "(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt,"
-                + "c.media_count AS cache_cnt,c.latest_modified AS cache_mod,c.cover_media_id AS cache_cover_id,"
-                + "ms.uri AS cache_cover,c.cover_order AS cache_cover_order,c.library_rev AS cache_rev,"
-                + "c.rule_hash AS cache_rule_hash,c.computed_day AS cache_day,"
-                + "c.time_sensitive AS cache_time_sensitive,c.album_id AS cache_hit,"
-                + "(SELECT m.uri FROM media m WHERE m.id=a.cover_media_id AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                + mediaVisibility + ") AS pinned_cover,"
-                + "CASE WHEN a.is_smart=0 AND c.cover_media_id>0 AND ms.id IS NOT NULL"
-                + " AND EXISTS(SELECT 1 FROM album_items ai2 WHERE ai2.album_id=a.id AND ai2.media_id=ms.id)"
-                + " THEN ms.uri ELSE NULL END AS sticky_ordinary_cover,"
-                + "ml.uri AS latest_ordinary_cover,"
-                + "COALESCE(members.latest_id,0) AS latest_ordinary_id "
-                + "FROM albums a "
-                + "LEFT JOIN members ON members.album_id=a.id "
-                + "LEFT JOIN album_stats_cache c ON c.album_id=a.id "
-                + "LEFT JOIN media ms ON ms.id=c.cover_media_id AND ((a.is_smart=1 AND ms.deleted IN(0,1))"
-                + " OR (ms.deleted=0 AND ms.excluded=0 AND ms.offline=0))"
-                + visible("ms", showHidden) + " "
-                + "LEFT JOIN media ml ON ml.id=members.latest_id "
-                + "WHERE a.parent_id=? "
-                + "ORDER BY a.sort_order,a.name COLLATE NOCASE";
+                + "c.library_rev,c.rule_hash,c.computed_day,c.time_sensitive,c.cover_order,"
+                + "p.uri AS pinned_cover,ms.uri AS cached_cover FROM albums a"
+                + " LEFT JOIN album_stats_cache c ON c.album_id=a.id"
+                + " LEFT JOIN media p ON p.id=a.cover_media_id AND p.deleted=0 AND p.excluded=0 AND p.offline=0"
+                + visible("p", showHidden)
+                + " LEFT JOIN media ms ON ms.id=c.cover_media_id AND ((a.is_smart=1 AND ms.deleted IN(0,1))"
+                + " OR (ms.deleted=0 AND ms.excluded=0 AND ms.offline=0))" + visible("ms", showHidden)
+                + where + " ORDER BY a.sort_order,a.name COLLATE NOCASE";
         List<Models.Album> out = new ArrayList<>();
-        List<PendingOrdinaryCover> toPersist = new ArrayList<>();
-        String pid = Long.toString(parentId);
-        try (Cursor c = sql.rawQuery(query, new String[]{pid, pid})) {
-            int idxCacheCnt = c.getColumnIndex("cache_cnt");
-            int idxCacheMod = c.getColumnIndex("cache_mod");
-            int idxCacheCover = c.getColumnIndex("cache_cover");
-            int idxCacheRev = c.getColumnIndex("cache_rev");
-            int idxCacheHash = c.getColumnIndex("cache_rule_hash");
-            int idxCacheDay = c.getColumnIndex("cache_day");
-            int idxCacheTime = c.getColumnIndex("cache_time_sensitive");
-            int idxCacheHit = c.getColumnIndex("cache_hit");
-            int idxPinnedCover = c.getColumnIndex("pinned_cover");
-            int idxStickyOrd = c.getColumnIndex("sticky_ordinary_cover");
-            int idxLatestOrd = c.getColumnIndex("latest_ordinary_cover");
-            int idxLatestOrdId = c.getColumnIndex("latest_ordinary_id");
+        Map<Long, Models.Album> missing = new HashMap<>();
+        try (Cursor c = sql.rawQuery(query, args)) {
+            int rev = c.getColumnIndexOrThrow("library_rev");
+            int hash = c.getColumnIndexOrThrow("rule_hash");
+            int day = c.getColumnIndexOrThrow("computed_day");
+            int timeSensitive = c.getColumnIndexOrThrow("time_sensitive");
+            int order = c.getColumnIndexOrThrow("cover_order");
+            int pinned = c.getColumnIndexOrThrow("pinned_cover");
+            int cached = c.getColumnIndexOrThrow("cached_cover");
             while (c.moveToNext()) {
                 Models.Album a = db.readAlbum(c);
-                applyCacheColumns(a, c, currentRev, today, showHidden, toPersist,
-                        idxCacheCnt, idxCacheMod, idxCacheCover,
-                        idxCacheRev, idxCacheHash, idxCacheDay, idxCacheTime, idxCacheHit,
-                        idxPinnedCover, idxStickyOrd, idxLatestOrd, idxLatestOrdId);
                 out.add(a);
+                boolean compatible = !showHidden && STICKY_COVER_ORDER.equals(c.getString(order))
+                        && ruleHash(a, false).equals(c.getString(hash));
+                boolean fresh = compatible && revision >= 0 && c.getLong(rev) == revision
+                        && (c.getInt(timeSensitive) == 0 || c.getLong(day) == today);
+                String pin = c.getString(pinned);
+                String sticky = c.getString(cached);
+                if (a.smart) {
+                    if (!compatible) {
+                        a.count = 0;
+                        a.modified = 0;
+                    }
+                    if (a.count > 0) a.coverUri = pin != null ? pin : sticky;
+                    a.statsStale = !fresh || (a.count > 0 && a.coverUri == null);
+                } else if (fresh && (a.count == 0 || sticky != null)) {
+                    a.coverUri = pin != null ? pin : (a.count > 0 ? sticky : null);
+                } else {
+                    a.count = 0;
+                    a.modified = 0;
+                    a.coverUri = pin;
+                    missing.put(a.id, a);
+                }
             }
         }
-        schedulePersistOrdinaryCovers(db, toPersist, currentRev, today);
+        if (!missing.isEmpty()) refreshOrdinary(db, missing, showHidden, revision, today);
         return out;
+    }
+
+    private static void refreshOrdinary(AppDatabase db, Map<Long, Models.Album> missing,
+                                        boolean showHidden, long revision, long today) {
+        SQLiteDatabase sql = db.getReadableDatabase();
+        List<Long> ids = new ArrayList<>(missing.keySet());
+        List<PendingOrdinaryCover> writes = new ArrayList<>();
+        for (int start = 0; start < ids.size(); start += 400) {
+            String[] args = new String[Math.min(400, ids.size() - start)];
+            for (int i = 0; i < args.length; i++) args[i] = Long.toString(ids.get(start + i));
+            // LEFT JOIN also returns empty albums. Keep the previous sticky ID if all members
+            // temporarily go offline, but never return an unavailable URI.
+            String query = "WITH stats AS (SELECT a.id,COUNT(m.id) AS cnt,MAX(m.date_modified) AS modified,"
+                    + "MAX(m.id) AS latest FROM albums a LEFT JOIN album_items ai ON ai.album_id=a.id"
+                    + " LEFT JOIN media m ON m.id=ai.media_id AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                    + visible("m", showHidden)
+                    + " WHERE a.is_smart=0 AND a.id IN(" + BulkMetadataEdit.marks(args.length) + ") GROUP BY a.id)"
+                    + " SELECT s.id,s.cnt,COALESCE(s.modified,0),COALESCE(ms.id,s.latest,prev.media_id,0),"
+                    + "COALESCE(ms.uri,ml.uri) FROM stats s"
+                    + " LEFT JOIN album_stats_cache c ON c.album_id=s.id"
+                    + " LEFT JOIN album_items prev ON prev.album_id=s.id AND prev.media_id=c.cover_media_id"
+                    + " LEFT JOIN media ms ON ms.id=prev.media_id AND ms.deleted=0 AND ms.excluded=0 AND ms.offline=0"
+                    + visible("ms", showHidden)
+                    + " LEFT JOIN media ml ON ml.id=s.latest";
+            try (Cursor c = sql.rawQuery(query, args)) {
+                while (c.moveToNext()) {
+                    Models.Album a = java.util.Objects.requireNonNull(missing.get(c.getLong(0)));
+                    a.count = c.getInt(1);
+                    a.modified = c.getLong(2);
+                    String sticky = c.getString(4);
+                    if (a.coverUri == null) a.coverUri = sticky;
+                    if (!showHidden && revision >= 0) {
+                        writes.add(new PendingOrdinaryCover(a.id, a.count, a.modified,
+                                c.getLong(3), sticky, ruleHash(a, false)));
+                    }
+                }
+            }
+        }
+        schedulePersistOrdinaryCovers(sql, writes, revision, today);
     }
 
     static List<Models.Album> getAlbums(AppDatabase db) {
@@ -221,53 +189,10 @@ final class AlbumRepository {
     }
 
     static Models.Album getAlbum(AppDatabase db, long id) {
-        SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
-        long today = LocalDate.now().toEpochDay();
-        boolean showHidden = HiddenPrefs.showHiddenInApp();
-        String mediaVisibility = visible("m", showHidden);
-        String query = "WITH members AS ("
-                + "SELECT ai.album_id,COUNT(*) AS count,MAX(m.date_modified) AS modified,MAX(ai.media_id) AS latest_id "
-                + "FROM album_items ai JOIN media m ON m.id=ai.media_id "
-                + "WHERE ai.album_id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0" + mediaVisibility + " GROUP BY ai.album_id) "
-                + "SELECT a.*,COALESCE(members.count,0) AS cnt,COALESCE(members.modified,0) AS modified,"
-                + "(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt,"
-                + "c.media_count AS cache_cnt,c.latest_modified AS cache_mod,c.cover_media_id AS cache_cover_id,"
-                + "ms.uri AS cache_cover,c.cover_order AS cache_cover_order,c.library_rev AS cache_rev,"
-                + "c.rule_hash AS cache_rule_hash,c.computed_day AS cache_day,"
-                + "c.time_sensitive AS cache_time_sensitive,c.album_id AS cache_hit,"
-                + "(SELECT m.uri FROM media m WHERE m.id=a.cover_media_id AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                + mediaVisibility + ") AS pinned_cover,"
-                + "CASE WHEN a.is_smart=0 AND c.cover_media_id>0 AND ms.id IS NOT NULL"
-                + " AND EXISTS(SELECT 1 FROM album_items ai2 WHERE ai2.album_id=a.id AND ai2.media_id=ms.id)"
-                + " THEN ms.uri ELSE NULL END AS sticky_ordinary_cover,"
-                + "ml.uri AS latest_ordinary_cover,"
-                + "COALESCE(members.latest_id,0) AS latest_ordinary_id "
-                + "FROM albums a "
-                + "LEFT JOIN members ON members.album_id=a.id "
-                + "LEFT JOIN album_stats_cache c ON c.album_id=a.id "
-                + "LEFT JOIN media ms ON ms.id=c.cover_media_id AND ((a.is_smart=1 AND ms.deleted IN(0,1))"
-                + " OR (ms.deleted=0 AND ms.excluded=0 AND ms.offline=0))"
-                + visible("ms", showHidden) + " "
-                + "LEFT JOIN media ml ON ml.id=members.latest_id "
-                + "WHERE a.id=?";
-        Models.Album a = null;
-        List<PendingOrdinaryCover> toPersist = new ArrayList<>(1);
-        String sid = Long.toString(id);
-        try (Cursor c = sql.rawQuery(query, new String[]{sid, sid})) {
-            if (c.moveToFirst()) {
-                a = db.readAlbum(c);
-                applyCacheColumns(a, c, currentRev, today, showHidden, toPersist,
-                        c.getColumnIndex("cache_cnt"), c.getColumnIndex("cache_mod"),
-                        c.getColumnIndex("cache_cover"), c.getColumnIndex("cache_rev"),
-                        c.getColumnIndex("cache_rule_hash"), c.getColumnIndex("cache_day"),
-                        c.getColumnIndex("cache_time_sensitive"), c.getColumnIndex("cache_hit"),
-                        c.getColumnIndex("pinned_cover"), c.getColumnIndex("sticky_ordinary_cover"),
-                        c.getColumnIndex("latest_ordinary_cover"), c.getColumnIndex("latest_ordinary_id"));
-            }
-        }
-        schedulePersistOrdinaryCovers(db, toPersist, currentRev, today);
-        if (a != null && a.smart && a.statsStale) {
+        List<Models.Album> rows = definitions(db, " WHERE a.id=?", new String[]{Long.toString(id)});
+        if (rows.isEmpty()) return null;
+        Models.Album a = rows.get(0);
+        if (a.smart && a.statsStale) {
             RefreshResult res = refreshSmartAlbum(db, a, null);
             a.count = res.count;
             a.modified = res.modified;
@@ -324,57 +249,26 @@ final class AlbumRepository {
         boolean coverComputed = true;
 
         if (compiled.valid) {
-            String[] args = compiled.sql.args.toArray(new String[0]);
-            long latestId = 0L;
-            try (Cursor rows = sql.rawQuery(
-                    "SELECT COUNT(*),COALESCE(MAX(m.date_modified),0),COALESCE(MAX(m.id),0) FROM media m WHERE ("
-                            + compiled.sql.where + ")" + mediaVisibility,
-                    args)) {
+            // Resolve the sticky member inside the same filtered aggregate. A second evaluation of
+            // the rule can otherwise rebuild an entire tag/album subquery just to check one cover.
+            String sticky = prevStickyId > 0
+                    ? "MAX(CASE WHEN m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 THEN m.id END),"
+                    : "";
+            List<String> args = new ArrayList<>(compiled.sql.args.size() + 1);
+            if (prevStickyId > 0) args.add(Long.toString(prevStickyId));
+            args.addAll(compiled.sql.args);
+            String query = "SELECT s.cnt,s.modified,c.id,c.uri FROM ("
+                    + "SELECT COUNT(*) AS cnt,COALESCE(MAX(m.date_modified),0) AS modified,"
+                    + "COALESCE(" + sticky + "MAX(m.id),0) AS cover_id FROM media m WHERE ("
+                    + compiled.sql.where + ")" + mediaVisibility
+                    + ") s LEFT JOIN media c ON c.id=s.cover_id";
+            try (Cursor rows = sql.rawQuery(query, args.toArray(new String[0]))) {
                 if (rows.moveToFirst()) {
                     count = rows.getInt(0);
                     modified = rows.getLong(1);
-                    latestId = rows.getLong(2);
-                }
-            }
-            if (pinnedCover == null && count > 0) {
-                if (prevStickyId > 0L) {
-                    String[] stickyArgs = new String[args.length + 1];
-                    stickyArgs[0] = Long.toString(prevStickyId);
-                    System.arraycopy(args, 0, stickyArgs, 1, args.length);
-                    try (Cursor sticky = sql.rawQuery(
-                            "SELECT m.id,m.uri FROM media m WHERE m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND ("
-                                    + compiled.sql.where + ")" + mediaVisibility + " LIMIT 1",
-                            stickyArgs)) {
-                        if (sticky.moveToFirst()) {
-                            String uri = sticky.getString(1);
-                            if (uri != null && !uri.isEmpty()) {
-                                resolvedCoverId = sticky.getLong(0);
-                                coverUri = uri;
-                            }
-                        }
-                    }
-                }
-                if (coverUri == null) {
-                    if (latestId > 0L) {
-                        String latestUri = queryLiveMediaUri(sql, latestId, showHidden);
-                        if (latestUri != null) {
-                            resolvedCoverId = latestId;
-                            coverUri = latestUri;
-                        }
-                    }
-                    if (coverUri == null) {
-                        try (Cursor latest = sql.rawQuery(
-                                "SELECT m.id,m.uri FROM media m WHERE (" + compiled.sql.where
-                                        + ")" + mediaVisibility + " ORDER BY m.id DESC LIMIT 1",
-                                args)) {
-                            if (latest.moveToFirst()) {
-                                String uri = latest.getString(1);
-                                if (uri != null && !uri.isEmpty()) {
-                                    resolvedCoverId = latest.getLong(0);
-                                    coverUri = uri;
-                                }
-                            }
-                        }
+                    if (pinnedCover == null && count > 0) {
+                        resolvedCoverId = rows.getLong(2);
+                        coverUri = rows.getString(3);
                     }
                 }
             }
@@ -382,187 +276,64 @@ final class AlbumRepository {
 
         if (count == 0) coverUri = null;
         if (!showHidden && revBefore >= 0) {
-            persistStats(db, album.id, count, modified, resolvedCoverId, coverUri,
-                    STICKY_COVER_ORDER, revBefore, ruleHash(album, false), today, compiled.timeSensitive);
+            persistSmartStats(sql, album, count, modified, resolvedCoverId, coverUri,
+                    revBefore, today, compiled.timeSensitive);
         }
         return new RefreshResult(count, modified, coverUri, coverComputed);
     }
 
-    static String resolveAlbumCoverUri(AppDatabase db, Models.Album album) {
-        if (db == null || album == null) return null;
-        if (album.smart) return refreshSmartAlbum(db, album, null).coverUri;
-        boolean showHidden = HiddenPrefs.showHiddenInApp();
-        String mediaVisibility = visible("m", showHidden);
-        SQLiteDatabase sql = db.getReadableDatabase();
-        try (Cursor selected = sql.rawQuery(
-                "SELECT m.uri FROM albums a JOIN media m ON m.id=a.cover_media_id"
-                        + " WHERE a.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0" + mediaVisibility,
-                new String[]{Long.toString(album.id)})) {
-            if (selected.moveToFirst()) return selected.getString(0);
-        }
-        long prevStickyId = readCachedCoverMediaId(sql, album.id);
-        if (prevStickyId > 0L) {
-            try (Cursor sticky = sql.rawQuery(
-                    "SELECT m.uri FROM album_items ai JOIN media m ON m.id=ai.media_id"
-                            + " WHERE ai.album_id=? AND ai.media_id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                            + mediaVisibility + " LIMIT 1",
-                    new String[]{Long.toString(album.id), Long.toString(prevStickyId)})) {
-                if (sticky.moveToFirst()) {
-                    String uri = sticky.getString(0);
-                    if (uri != null && !uri.isEmpty()) return uri;
-                }
-            }
-        }
-        try (Cursor latest = sql.rawQuery(
-                "SELECT m.id,m.uri FROM album_items ai JOIN media m ON m.id=ai.media_id"
-                        + " WHERE ai.album_id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                        + mediaVisibility + " ORDER BY ai.media_id DESC LIMIT 1",
-                new String[]{Long.toString(album.id)})) {
-            if (latest.moveToFirst()) {
-                long mediaId = latest.getLong(0);
-                String uri = latest.getString(1);
-                if (uri != null && !uri.isEmpty()) {
-                    long rev = LibrarySchema.readLibraryRevision(sql);
-                    if (!showHidden && rev >= 0) {
-                        try (Cursor stats = sql.rawQuery(
-                                "SELECT COUNT(*),COALESCE(MAX(m.date_modified),0) FROM album_items ai JOIN media m ON m.id=ai.media_id"
-                                        + " WHERE ai.album_id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                                        + mediaVisibility, new String[]{Long.toString(album.id)})) {
-                            if (stats.moveToFirst()) persistStats(db, album.id, stats.getInt(0), stats.getLong(1), mediaId, uri,
-                                    STICKY_COVER_ORDER, rev, ruleHash(album, false), LocalDate.now().toEpochDay(), false);
-                        }
-                    }
-                    return uri;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static void schedulePersistOrdinaryCovers(AppDatabase db, List<PendingOrdinaryCover> batch,
-                                                      long rev, long today) {
-        if (batch == null || batch.isEmpty() || rev < 0 || HiddenPrefs.showHiddenInApp()) return;
-        final List<PendingOrdinaryCover> copy = new ArrayList<>(batch);
+    private static void schedulePersistOrdinaryCovers(SQLiteDatabase sql, List<PendingOrdinaryCover> batch,
+                                                      long revision, long today) {
+        if (batch.isEmpty() || sql.isReadOnly()) return;
         CACHE_WRITER.execute(() -> {
-            synchronized (CACHE_WRITE_LOCK) {
-                if (HiddenPrefs.showHiddenInApp()) return;
-                try {
-                    SQLiteDatabase writable = db.getWritableDatabase();
-                    if (writable.isReadOnly()) return;
-                    if (LibrarySchema.readLibraryRevision(writable) != rev) return;
-                    writable.beginTransactionNonExclusive();
-                    try {
-                        if (LibrarySchema.readLibraryRevision(writable) != rev) return;
-                        long now = System.currentTimeMillis();
-                        for (int i = 0, n = copy.size(); i < n; i++) {
-                            PendingOrdinaryCover item = copy.get(i);
-                            writable.execSQL(
-                                    "INSERT OR REPLACE INTO album_stats_cache("
-                                            + "album_id,media_count,latest_modified,cover_media_id,cover_uri,cover_order,"
-                                            + "library_rev,rule_hash,computed_day,time_sensitive,updated_at) "
-                                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                                    new Object[]{
-                                            item.albumId,
-                                            item.count,
-                                            item.modified,
-                                            item.coverMediaId,
-                                            item.coverUri,
-                                            STICKY_COVER_ORDER,
-                                            rev,
-                                            item.ruleHash,
-                                            today,
-                                            0,
-                                            now
-                                    });
-                        }
-                        writable.setTransactionSuccessful();
-                    } finally {
-                        writable.endTransaction();
+            // Keep the exact database handle that produced these rows. A close/restore must
+            // never let an old worker open a new database and populate its cache.
+            if (!sql.isOpen() || HiddenPrefs.showHiddenInApp()) return;
+            try {
+                if (LibrarySchema.readLibraryRevision(sql) != revision) return;
+                sql.beginTransactionNonExclusive();
+                try (SQLiteStatement write = sql.compileStatement(INSERT_STATS + "VALUES(?,?,?,?,?,?,?,?,?,?,?)")) {
+                    if (LibrarySchema.readLibraryRevision(sql) != revision) return;
+                    write.bindString(6, STICKY_COVER_ORDER);
+                    write.bindLong(7, revision);
+                    write.bindLong(9, today);
+                    write.bindLong(10, 0);
+                    write.bindLong(11, System.currentTimeMillis());
+                    for (PendingOrdinaryCover item : batch) {
+                        write.bindLong(1, item.albumId);
+                        write.bindLong(2, item.count);
+                        write.bindLong(3, item.modified);
+                        write.bindLong(4, item.coverMediaId);
+                        if (item.coverUri == null) write.bindNull(5);
+                        else write.bindString(5, item.coverUri);
+                        write.bindString(8, item.ruleHash);
+                        write.executeInsert();
                     }
-                } catch (Exception ignored) {
+                    sql.setTransactionSuccessful();
+                } finally {
+                    sql.endTransaction();
                 }
+            } catch (android.database.SQLException | IllegalStateException ignored) {
+                // A closed database or concurrent deletion can be retried on the next read.
             }
         });
     }
 
-    private static void persistStats(AppDatabase db, long albumId, int count, long modified,
-                                     long coverMediaId, String coverUri, String coverOrder, long libraryRev,
-                                     String ruleHash, long computedDay, boolean timeSensitive) {
-        synchronized (CACHE_WRITE_LOCK) {
-            if (HiddenPrefs.showHiddenInApp()) return;
-            try {
-                SQLiteDatabase writable = db.getWritableDatabase();
-                if (writable.isReadOnly()) return;
-                writable.execSQL(
-                        "INSERT OR REPLACE INTO album_stats_cache("
-                                + "album_id,media_count,latest_modified,cover_media_id,cover_uri,cover_order,"
-                                + "library_rev,rule_hash,computed_day,time_sensitive,updated_at) "
-                                + "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        new Object[]{
-                                albumId,
-                                count,
-                                modified,
-                                coverUri != null ? coverMediaId : 0L,
-                                coverUri,
-                                coverOrder == null ? "" : coverOrder,
-                                libraryRev,
-                                ruleHash == null ? "" : ruleHash,
-                                computedDay,
-                                timeSensitive ? 1 : 0,
-                                System.currentTimeMillis()
-                        });
-            } catch (Exception ignored) {
-                // Ignore transient read-only states or concurrent album deletion (FK cascade).
-            }
+    private static void persistSmartStats(SQLiteDatabase sql, Models.Album album, int count, long modified,
+                                          long coverId, String coverUri, long revision, long today,
+                                          boolean timeSensitive) {
+        if (HiddenPrefs.showHiddenInApp() || sql.isReadOnly()) return;
+        try {
+            // Check the revision atomically with the write so a late worker cannot overwrite
+            // newer stats. SQLite serializes writers, including the ordinary cache transaction.
+            sql.execSQL(INSERT_STATS + "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ?="
+                            + "(SELECT CAST(\"value\" AS INTEGER) FROM library_settings WHERE \"key\"='library_rev')",
+                    new Object[]{album.id, count, modified, coverUri == null ? 0L : coverId, coverUri,
+                            STICKY_COVER_ORDER, revision, ruleHash(album, false), today,
+                            timeSensitive ? 1 : 0, System.currentTimeMillis(), revision});
+        } catch (android.database.SQLException | IllegalStateException ignored) {
+            // Cache persistence is optional when the database is being closed or restored.
         }
-    }
-
-    private static void applyCacheColumns(Models.Album a, Cursor c, long currentRev, long today, boolean showHidden,
-                                          List<PendingOrdinaryCover> toPersist,
-                                          int idxCacheCnt, int idxCacheMod, int idxCacheCover,
-                                          int idxCacheRev, int idxCacheHash, int idxCacheDay, int idxCacheTime,
-                                          int idxCacheHit, int idxPinnedCover,
-                                          int idxStickyOrd, int idxLatestOrd, int idxLatestOrdId) {
-        String pinned = idxPinnedCover >= 0 && !c.isNull(idxPinnedCover) ? c.getString(idxPinnedCover) : null;
-        boolean cacheHit = idxCacheHit >= 0 && !c.isNull(idxCacheHit);
-        if (!a.smart) {
-            a.coverUri = pinned;
-            a.statsStale = false;
-            if (a.coverUri == null && a.count > 0) {
-                String sticky = idxStickyOrd >= 0 && !c.isNull(idxStickyOrd) ? c.getString(idxStickyOrd) : null;
-                if (sticky != null && !sticky.isEmpty()) {
-                    a.coverUri = sticky;
-                } else {
-                    String latest = idxLatestOrd >= 0 && !c.isNull(idxLatestOrd) ? c.getString(idxLatestOrd) : null;
-                    long latestId = idxLatestOrdId >= 0 && !c.isNull(idxLatestOrdId) ? c.getLong(idxLatestOrdId) : 0L;
-                    if (latest != null && !latest.isEmpty()) {
-                        a.coverUri = latest;
-                        if (latestId > 0L && toPersist != null && !showHidden) {
-                            toPersist.add(new PendingOrdinaryCover(a.id, a.count, a.modified, latestId, latest, ruleHash(a, false)));
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        String expectedHash = ruleHash(a, showHidden);
-        a.count = 0;
-        a.modified = 0;
-        boolean fresh = false;
-        if (cacheHit && expectedHash.equals(c.getString(idxCacheHash))) {
-            a.count = c.getInt(idxCacheCnt);
-            a.modified = c.getLong(idxCacheMod);
-            long cacheRev = c.getLong(idxCacheRev);
-            long cacheDay = c.getLong(idxCacheDay);
-            boolean timeSensitive = c.getInt(idxCacheTime) != 0;
-            fresh = currentRev >= 0
-                    && cacheRev == currentRev
-                    && (!timeSensitive || cacheDay == today);
-            if (a.count > 0) {
-                a.coverUri = pinned != null ? pinned : c.getString(idxCacheCover);
-            }
-        }
-        a.statsStale = !fresh;
     }
 
     private static long readCachedCoverMediaId(SQLiteDatabase sql, long albumId) {
@@ -581,20 +352,6 @@ final class AlbumRepository {
                 new String[]{Long.toString(coverMediaId)})) {
             return c.moveToFirst() ? c.getString(0) : null;
         }
-    }
-
-    private static String queryLiveMediaUri(SQLiteDatabase sql, long mediaId, boolean showHidden) {
-        try (Cursor c = sql.rawQuery(
-                "SELECT m.uri FROM media m WHERE m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0"
-                        + visible("m", showHidden),
-                new String[]{Long.toString(mediaId)})) {
-            if (c.moveToFirst()) {
-                String uri = c.getString(0);
-                return (uri != null && !uri.isEmpty()) ? uri : null;
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
     }
 
     static String coverOrderKey(AppDatabase db) {

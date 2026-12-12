@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 29;
+    static final int DB_VERSION = 30;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -288,6 +288,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         com.animeshelf.app.hidden.HiddenStore.install(db);
         StackSchema.install(db);
         StackSchema.installReview(db);
+        LibrarySchema.installVisibilityRevisions(db);
     }
 
     @Override
@@ -352,6 +353,11 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<27)com.animeshelf.app.hidden.HiddenStore.install(db);
         if(oldVersion<28)StackSchema.install(db);
         if(oldVersion<29)StackSchema.installReview(db);
+        if(oldVersion<30){
+            StackSchema.upgradeMemberRemoval(db);
+            LibrarySchema.installVisibilityRevisions(db);
+            LibrarySchema.bumpLibraryRevision(db);
+        }
     }
 
     // ------------------------------------------------------------
@@ -777,12 +783,12 @@ public class AppDatabase extends SQLiteOpenHelper {
     android.content.SharedPreferences displayPreferences(){return context.getSharedPreferences("display",0);}
 
     public String getAlbumCoverUri(long albumId) {
-        Models.Album album=AlbumRules.definition(this,albumId);
-        return album==null?null:getAlbumCoverUri(album);
+        Models.Album album=AlbumRepository.getAlbum(this,albumId);
+        return album==null?null:album.coverUri;
     }
 
     String getAlbumCoverUri(Models.Album album) {
-        return AlbumRepository.resolveAlbumCoverUri(this, album);
+        return album==null?null:getAlbumCoverUri(album.id);
     }
 
     private int countSmart(SmartRule rule) {
