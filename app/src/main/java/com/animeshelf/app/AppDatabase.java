@@ -1208,7 +1208,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         private final int id, uri, hash, volume, documentParent, duration, dateTaken, offline;
         private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;
         private final int size, dateAdded, dateModified, width, height, video, favorite, rating, analyzed, gps;
-        private final int leader, repDate, repSize, repRating, repName, repPath;
+        private final int leader, similarFlags, repDate, repSize, repRating, repName, repPath;
 
         MediaReader(Cursor c) {
             this.c = c;
@@ -1241,6 +1241,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             analyzed = c.getColumnIndexOrThrow("analyzed");
             gps = c.getColumnIndex("gps_present");
             leader = c.getColumnIndex("similar_leader");
+            similarFlags = c.getColumnIndex("similar_flags");
             repDate = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_date");
             repSize = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_size");
             repRating = leader < 0 ? -1 : c.getColumnIndexOrThrow("rep_rating");
@@ -1255,6 +1256,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             if (hash >= 0) m.hash = c.getString(hash);
             if (leader >= 0) {
                 m.similarLeader = c.getLong(leader);
+                if (similarFlags >= 0) m.similarFlags = c.getInt(similarFlags);
                 m.similarDate = c.getLong(repDate);
                 m.similarSize = c.getLong(repSize);
                 m.similarRating = c.getInt(repRating);

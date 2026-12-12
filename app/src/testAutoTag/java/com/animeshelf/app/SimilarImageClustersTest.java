@@ -188,12 +188,16 @@ public class SimilarImageClustersTest {
             PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
             assertTrue(pager.adapter.isSelectionMode());
             assertEquals(java.util.Set.of(a,b),pager.adapter.getSelected());
+            assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"退出整理"));
             activity.onBackPressed();
             assertFalse(pager.adapter.isSelectionMode());
-            assertEquals(View.VISIBLE,((View)ReflectionHelpers.getField(activity,"exitReview")).getVisibility());
+            assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"退出整理"));
+            menu=activity.showMenu();
+            assertEquals("退出整理",menu.getMenu().findItem(40).getTitle());
+            menu.dismiss();
             activity.onBackPressed();
             drain(activity);
-            assertEquals(View.GONE,((View)ReflectionHelpers.getField(activity,"exitReview")).getVisibility());
+            assertFalse((boolean)ReflectionHelpers.getField(activity,"similarReviewMode"));
 
             menu=activity.showMenu();
             assertNull(menu.getMenu().findItem(2));

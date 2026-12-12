@@ -73,7 +73,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private boolean filterExpanded,similarReviewMode,prevOnlyPending;
     private static final String ONLY_PENDING="onlyPendingSimilar";
     private SimilarReviewUi review;
-    private TextView exitReview;
+    private Button crossFilter;
+    private boolean onlyCrossDirectory;
     private LinearLayout reviewActions;
     private Button stackSelected,ignoreSelected;
     private String resultError;
@@ -109,6 +110,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         review = new SimilarReviewUi(this);
         if(savedState!=null){
             similarReviewMode=savedState.getBoolean("similarReviewMode");
+            onlyCrossDirectory=savedState.getBoolean("onlyCrossDirectory");
             prevOnlyPending=savedState.getBoolean("prevOnlyPending",pendingPreference());
         }
         setContentView(R.layout.activity_gallery);
@@ -128,8 +130,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         status.setTextSize(12);
         status.setPadding(dp(10), dp(4), dp(10), dp(4));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(status, 1, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout summary=new LinearLayout(this);
+        summary.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        summary.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        crossFilter=Ui.button(this,"仅看跨目录");
+        crossFilter.setMinHeight(dp(40));
+        crossFilter.setOnClickListener(v->{
+            onlyCrossDirectory=!onlyCrossDirectory;
+            refreshReview(true);
+        });
+        summary.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
+        root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
         grid = findViewById(R.id.grid);
         empty = findViewById(R.id.empty);
@@ -145,14 +156,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             grid.refreshPresentation();
             reload(true);
         }));
-        exitReview=reviewButton("退出整理",()->setReviewMode(false));
-        exitReview.setMinHeight(dp(36));
-        ((LinearLayout)selectBtn.getParent()).addView(exitReview,
-                ((LinearLayout)selectBtn.getParent()).indexOfChild(selectBtn),new LinearLayout.LayoutParams(-2,dp(36)));
-
-
         adapter = new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
+        grid.recyclerAdapter().setHighlightMemberStacks(true);
         grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(
                 this, getSharedPreferences("display", 0).getInt("columns", 3)));
         presentation();
@@ -235,6 +241,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         DisplayOptions.applyMedia(this,q);
         q.grouping="similarGroups";
         q.onlyPendingSimilar=similarReviewMode||pendingPreference();
+        q.onlyCrossDirectory=onlyCrossDirectory;
         q.filename = filename;
         return q;
     }
@@ -243,10 +250,15 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         return getSharedPreferences("display",0).getBoolean(ONLY_PENDING,false);
     }
 
+    boolean reviewing(){return similarReviewMode;}
+
     private void setReviewMode(boolean enabled){
         if(similarReviewMode==enabled)return;
         if(enabled)prevOnlyPending=pendingPreference();
-        else getSharedPreferences("display",0).edit().putBoolean(ONLY_PENDING,prevOnlyPending).apply();
+        else {
+            review.close();
+            getSharedPreferences("display",0).edit().putBoolean(ONLY_PENDING,prevOnlyPending).apply();
+        }
         similarReviewMode=enabled;
         refreshReview(true);
     }
@@ -276,6 +288,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onStart();
         if (clusters == null) return;
         active = true;
+        review.resume();
         IntentFilter filter = new IntentFilter(getPackageName() + CHANGED);
         filter.addAction(getPackageName() + ModelTasks.CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(changes, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -304,7 +317,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     @Override
+    public Object onRetainNonConfigurationInstance(){
+        return review==null?null:review.retain();
+    }
+
+    @Override
     protected void onDestroy() {
+        if(review!=null)review.close();
         if (pager != null) pager.close();
         reader.shutdownNow();
         super.onDestroy();
@@ -381,6 +400,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         else if (saved.coverage().ready() == 0) emptyMsg = "从右上角菜单补建索引后即可查找";
         else if (saved.compared() == 0) emptyMsg = "从右上角菜单开始查找";
         else if (!filename.isEmpty()) emptyMsg = "没有符合搜索条件的相似图像";
+        else if(onlyCrossDirectory)emptyMsg = "没有符合条件的跨目录相似组";
         else emptyMsg = similarReviewMode?"没有待整理的相似组":"没有找到符合条件的相似图像";
         emptyTitle.setText(emptyMsg);
         emptyHint.setText("");
@@ -413,7 +433,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         SelectionUi.enabled(selectionTop, hasSelected);
         LinearLayout ordinary=(LinearLayout)selectionBar.getChildAt(0);
         ordinary.setVisibility(similarReviewMode?View.GONE:View.VISIBLE);
-        SelectionUi.enabled(ordinary,hasSelected);
+        if(!similarReviewMode)SelectionUi.enabled(ordinary,hasSelected);
         reviewActions.setVisibility(similarReviewMode?View.VISIBLE:View.GONE);
         var counts=similarReviewMode&&pager!=null?pager.selectedSimilarGroups():java.util.Map.<Long,Integer>of();
         int stackable=0;
@@ -423,9 +443,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         ignoreSelected.setText(counts.size()>1?"忽略所选组 ("+counts.size()+" 组)":"忽略");
         ignoreSelected.setEnabled(!counts.isEmpty());
         grid.recyclerAdapter().setGroupReview(similarReviewMode?review:null,mode,counts);
-        exitReview.setVisibility(similarReviewMode?View.VISIBLE:View.GONE);
+        crossFilter.setVisibility(mode?View.GONE:View.VISIBLE);
+        crossFilter.setSelected(onlyCrossDirectory);
+        crossFilter.setText(onlyCrossDirectory?"✓ 仅看跨目录":"仅看跨目录");
+        crossFilter.setTextColor(getColor(onlyCrossDirectory?R.color.dialog_action:R.color.muted));
         findViewById(R.id.btnSort).setVisibility(mode?View.GONE:View.VISIBLE);
-        selectBtn.setVisibility(mode ? View.GONE : View.VISIBLE);
+        selectBtn.setVisibility(mode&&!similarReviewMode ? View.GONE : View.VISIBLE);
         Button back = findViewById(R.id.btnBack);
         Ui.setVectorIcon(back, mode ? R.drawable.ic_nav_close : R.drawable.ic_nav_back);
         back.setContentDescription(mode ? "取消选择" : "返回");
@@ -455,6 +478,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             items.add(3,41,23,"仅显示待处理相似组").setCheckable(true)
                     .setChecked(similarReviewMode||pendingPreference()).setEnabled(!similarReviewMode)
                     .setOnMenuItemClickListener(item->{display.edit().putBoolean(ONLY_PENDING,!pendingPreference()).apply();reload(true);return true;});
+            int remaining=review.pendingCount();
+            if(similarReviewMode&&remaining>0)items.add(3,43,24,"继续跨目录处理（"+remaining+" 组）")
+                    .setOnMenuItemClickListener(item->{review.openPending();return true;});
             int ignored=review.ignoredCount();
             items.add(3,42,24,"重置已忽略的相似组（"+ignored+"）").setEnabled(ignored>0)
                     .setOnMenuItemClickListener(item->{review.resetIgnored(ignored);return true;});
@@ -566,6 +592,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("similarReviewMode",similarReviewMode);
+        out.putBoolean("onlyCrossDirectory",onlyCrossDirectory);
         out.putBoolean("prevOnlyPending",prevOnlyPending);
         out.putString("filename", filename);
         out.putBoolean("filterExpanded", browseUi != null && browseUi.expanded());

@@ -98,6 +98,22 @@ final class FolderStatsCache {
 
     private FolderStatsCache() {}
 
+    /** Read only a current in-memory snapshot. Never wake a storage provider for a suggestion. */
+    static Map<String, Long> folderModifiedMap(AppDatabase db) {
+        long revision = LibrarySchema.readLibraryRevision(db.getReadableDatabase());
+        List<DirectRow> snapshot;
+        synchronized (MEMORY_LOCK) {
+            if (revision < 0 || cachedRev != revision || cachedDbId != System.identityHashCode(db)
+                    || cachedRows == null) return Map.of();
+            snapshot = cachedRows;
+        }
+        Map<String, Long> latest = new HashMap<>();
+        for (DirectRow row : snapshot) {
+            latest.put(row.volume.toLowerCase(Locale.ROOT) + "|" + row.relativeFolder, row.directModified);
+        }
+        return Collections.unmodifiableMap(latest);
+    }
+
     static void invalidate() {
         synchronized (MEMORY_LOCK) {
             cachedDbId = 0;

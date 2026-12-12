@@ -16,13 +16,20 @@ public final class FileJobService extends Service {
     private Future<?> stopCommands;
     private int latestStart;
     static void start(Context c,String task,boolean numberConflicts,String feedback){
-        c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task)
+        ComponentName service=c.startForegroundService(new Intent(c,FileJobService.class).putExtra("task",task)
                 .putExtra("numberConflicts",numberConflicts).putExtra("feedback",feedback));
+        if(service==null)throw new IllegalStateException("无法启动文件任务，请在文件任务中重试");
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String task=intent==null?null:intent.getStringExtra("task");
-        if(task==null){stopSelf(startId);return START_NOT_STICKY;}
+        if(task==null){
+            synchronized(queued){
+                latestStart=startId;
+                if(queued.isEmpty())stopSelf(startId);
+            }
+            return START_NOT_STICKY;
+        }
         boolean numberConflicts=intent.getBooleanExtra("numberConflicts",false);
         String[] selectedArray=intent.getStringArrayExtra("selectedItems");
         Set<String> selectedItems=selectedArray==null||selectedArray.length==0?null:new HashSet<>(Arrays.asList(selectedArray));
@@ -32,7 +39,15 @@ public final class FileJobService extends Service {
         Future<?> prepared;
         synchronized(queued){
             latestStart=startId;
-            if(stopping||queued.contains(task))return START_NOT_STICKY;
+            if(queued.contains(task))return START_NOT_STICKY;
+            if(stopping){
+                if(!vault)controlWorker.execute(()->{
+                    String reason="文件任务服务正在停止，请在文件任务中重试";
+                    jobs.startFailed(task,reason);
+                    resultNotice(this,task,feedback,reason);
+                });
+                return START_NOT_STICKY;
+            }
             if(!vault&&!jobs.schedule(task)){
                 if(queued.isEmpty())stopSelf(startId);
                 return START_NOT_STICKY;
@@ -141,7 +156,9 @@ public final class FileJobService extends Service {
         String convergence=jobs.convergeResult(task);
         if(startError==null&&"COMPLETE".equals(result.status)&&convergence!=null)message=convergence;
         TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
-        if("TRASH".equals(result.operation)||"PURGE".equals(result.operation))return;
+        // A partial cleanup needs a durable link to the failed items, even for TRASH.
+        if(("TRASH".equals(result.operation)||"PURGE".equals(result.operation))
+                &&"COMPLETE".equals(result.status)&&startError==null)return;
         createChannel(context.getSystemService(NotificationManager.class));
         String details=message+count+(startError==null?"":" · "+startError);
         TaskFeedback.post(context,task,RESULT_NOTIFICATION,taskNotice(context,task,RESULT_NOTIFICATION,details)

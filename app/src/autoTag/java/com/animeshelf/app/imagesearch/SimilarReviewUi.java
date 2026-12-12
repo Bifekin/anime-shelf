@@ -7,7 +7,7 @@ import com.animeshelf.app.ActionSnackbar;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.SimilarReview;
-import com.animeshelf.app.StackConvergeDialog;
+import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.TaskUi;
 import com.animeshelf.app.Ui;
 import com.animeshelf.app.grid.MediaRecyclerAdapter;
@@ -24,10 +24,14 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     private final SimilarImagesActivity activity;
     private final SimilarReview store;
     private final Set<Long> inFlightClusters=new LinkedHashSet<>();
+    private SimilarConflictWorkbenchDialog.Queue pending;
+    private SimilarConflictWorkbenchDialog workbench;
 
     SimilarReviewUi(SimilarImagesActivity activity){
         this.activity=activity;
         store=new SimilarReview(activity);
+        if(activity.getLastNonConfigurationInstance() instanceof SimilarConflictWorkbenchDialog.Queue queue)
+            pending=queue;
     }
 
     @Override public void select(String key){activity.selectGroup(key);}
@@ -88,7 +92,9 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
 
     private void process(List<Long> leaders,LibraryQuery scope,TaskUi.Load<List<SimilarReview.Group>> load,
                          boolean stack,boolean selection){
+        long epoch=FileJobs.epoch(activity);
         run(()->{
+            if(epoch!=FileJobs.epoch(activity))throw new java.io.IOException("图库已变化，请重新选择");
             List<SimilarReview.Group> groups=new ArrayList<>(load.run());
             Set<Long> requested=Set.copyOf(leaders);
             groups.removeIf(g->!requested.contains(g.leader()));
@@ -98,6 +104,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
             List<String> errors=new ArrayList<>();
             for(SimilarReview.Group group:groups){
                 if(group.selected().size()<2)continue;
+                if(group.crossDirectory()){cross.add(group);continue;}
                 try{
                     var result=store.stack(group,scope);
                     if(result.crossDirectory())cross.add(group);
@@ -107,20 +114,33 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
             if(!stacked.isEmpty())store.stacksChanged();
             return new Outcome(stacked,cross,Map.of(),errors);
         },out->{
-            for(long leader:leaders)if(out.crossDirectory().stream().noneMatch(g->g.leader()==leader))
-                inFlightClusters.remove(leader);
+            leaders.forEach(inFlightClusters::remove);
             if(!out.ignored().isEmpty()){
                 activity.refreshReview(selection);
                 ActionSnackbar.show(activity,"已忽略 "+out.ignored().size()+" 组","撤销",UNDO_MS,
                         ()->run(()->{store.undoIgnore(out.ignored());return true;},done->activity.refreshReview(false)));
             }
-            if(!out.stacked().isEmpty()){
-                activity.refreshReview(selection);
-                showStackResult(out.stacked());
-            }
             if(!out.errors().isEmpty())Ui.toast(activity,out.errors().size()+" 组未能堆叠 · "+out.errors().get(0));
-            if(!out.crossDirectory().isEmpty())confirmCrossDirectory(scope,out.crossDirectory());
-        },()->inFlightClusters.removeAll(leaders));
+            if(out.crossDirectory().isEmpty()){
+                if(!out.stacked().isEmpty()){
+                    activity.refreshReview(selection);
+                    showStackResult(out.stacked());
+                }
+                return;
+            }
+            activity.refreshReview(selection);
+            if(epoch!=FileJobs.epoch(activity)||!activity.reviewing())return;
+            pending=new SimilarConflictWorkbenchDialog.Queue(out.crossDirectory(),scope,epoch);
+            if(out.stacked().isEmpty()){
+                openPending();
+            }else{
+                String message="已堆叠 "+out.stacked().size()+" 组，另有 "+pending.remaining()+" 组跨目录待处理";
+                var only=out.stacked().size()==1?out.stacked().get(0):null;
+                boolean undo=only!=null&&only.newStack()>0;
+                ActionSnackbar.show(activity,message,"去处理",8000,this::openPending,
+                        undo?"撤销":null,undo?undoStack(only):null);
+            }
+        },()->leaders.forEach(inFlightClusters::remove));
     }
 
     private void showStackResult(List<SimilarReview.StackResult> results){
@@ -146,36 +166,32 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
         return ()->run(()->{store.undoStack(result);return true;},done->activity.refreshReview(false));
     }
 
-    private void confirmCrossDirectory(LibraryQuery scope,List<SimilarReview.Group> groups){
-        if(groups.size()==1){showConverge(scope,groups.get(0),null);return;}
-        String[] labels=new String[groups.size()];
-        for(int i=0;i<labels.length;i++){
-            var group=groups.get(i);
-            labels[i]="第 "+(i+1)+" 组 · 已选 "+group.selected().size()+" 张";
-        }
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("逐组确认跨目录汇聚")
-                .setItems(labels,(d,index)->{
-                    SimilarReview.Group selected=groups.get(index);
-                    List<SimilarReview.Group> remaining=new ArrayList<>(groups);
-                    remaining.remove(index);
-                    showConverge(scope,selected,()->{
-                        if(!remaining.isEmpty()&&!activity.isFinishing()&&!activity.isDestroyed())
-                            confirmCrossDirectory(scope,remaining);
-                    });
-                }).setNegativeButton("取消",null).create();
-        // If a group was picked, dismissal happens after the item callback.
-        dialog.setOnCancelListener(d->groups.forEach(g->inFlightClusters.remove(g.leader())));
-        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->dialog.cancel()));
-        dialog.show();
+    int pendingCount(){
+        return pending!=null&&pending.valid(activity)?pending.remaining():0;
     }
 
-    private void showConverge(LibraryQuery scope,SimilarReview.Group group,Runnable next){
-        LibraryQuery restricted=LibraryQuery.parse(scope.json());
-        restricted.id=group.leader();
-        StackConvergeDialog.show(activity,group.selected(),restricted,()->{
-            inFlightClusters.remove(group.leader());
-            if(next!=null)next.run();
-        });
+    void openPending(){
+        if(pendingCount()==0||pending.submitting||!activity.reviewing())return;
+        ActionSnackbar.dismiss(activity);
+        if(workbench!=null)workbench.detach();
+        workbench=new SimilarConflictWorkbenchDialog(activity,store,pending);
+        workbench.show();
+    }
+
+    Object retain(){
+        // No Activity, bitmap or consent dialog is retained. Never resubmit a file task on rotation.
+        return pending!=null&&!pending.submitting?pending:null;
+    }
+
+    void resume(){
+        if(pending!=null&&pending.showing&&workbench==null)openPending();
+    }
+
+    void close(){
+        ActionSnackbar.dismiss(activity);
+        if(workbench!=null)workbench.detach();
+        workbench=null;
+        pending=null;
     }
 
     private <T> void run(TaskUi.Load<T> work,Consumer<T> done){run(work,done,()->{});}

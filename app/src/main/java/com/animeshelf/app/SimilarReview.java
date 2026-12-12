@@ -14,7 +14,14 @@ import java.util.Set;
 
 /** Similar groups are identified by their sorted member IDs across index generations. */
 public final class SimilarReview {
-    public record Group(long leader,String signature,List<Long> members,List<Long> selected,boolean ignored){}
+    public record Group(long leader,String signature,List<Long> members,List<Long> selected,boolean ignored,
+                        boolean crossDirectory,boolean identical,boolean sameName){
+        public Group(long leader,String signature,List<Long> members,List<Long> selected,boolean ignored){
+            this(leader,signature,members,selected,ignored,false,false,false);
+        }
+    }
+    public record Candidate(Models.MediaItem image,int tagCount,long folderModified){}
+    public record Annotations(List<String> tags,List<String> albums){}
     public record StackResult(Group group,long newStack,boolean crossDirectory){}
     private final AppDatabase db;
     private final Context context;
@@ -30,22 +37,53 @@ public final class SimilarReview {
                 +com.animeshelf.app.hidden.HiddenSql.notPending("m");
     }
 
+    // Reuse the index digest only when it describes this media revision. A disagreement
+    // between the two stored hashes is never sufficient evidence for deduplication.
+    private static final String DIGEST="CASE WHEN NULLIF(m.hash,'') IS NULL THEN e.digest"
+            +" WHEN NULLIF(e.digest,'') IS NULL OR m.hash=e.digest THEN m.hash END";
+    private static final String INDEXED=" JOIN image_search_features e ON e.media_id=m.id AND "
+            +ImageSearchIndex.MATCH+" AND e.summary IS NOT NULL";
+    private static String visible(String filter){
+        return AutoTagStore.LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m",filter)
+                +com.animeshelf.app.hidden.HiddenSql.notPending("m");
+    }
+
+    // Match StackRepository.key for MediaStore folders, SAF parents and root-level files.
+    private static final String DIRECTORY="lower(m.volume)||'|'||CASE"
+            +" WHEN COALESCE(m.folder_key,'') NOT IN ('','未分类') THEN m.folder_key"
+            +" WHEN COALESCE(m.document_parent,'')<>'' THEN 'document|'||m.document_parent"
+            +" WHEN m.hidden=0 AND COALESCE(m.path,'')<>'' THEN 'path|'||substr(m.path,1,length(m.path)-length(m.name)-1)"
+            +" ELSE '未分类' END";
+
     static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly){
+        return clusterSql(filter,leaders,pendingOnly,false,false);
+    }
+
+    static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly,boolean crossOnly,boolean badges){
         String restrict=leaders.isEmpty()?"":" AND p.leader IN("
                 +leaders.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))+")";
+        // Only page hydration needs name/hash hints. Keep the full scroll index narrow.
         String source="SELECT p.leader,p.media_id,m.date_modified,m.stack_id"
-                +" FROM similar_image_members p JOIN media m ON m.id=p.media_id"
-                +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+eligible(filter);
-        // Fixed-width numeric fields preserve newest-date and highest-ID precedence in one aggregate.
+                +(crossOnly||badges?","+DIRECTORY+" AS directory":"")
+                +(badges?",lower(m.name) AS filename,"+DIGEST+" AS digest":"")
+                +" FROM similar_image_members p JOIN media m ON m.id=p.media_id"+INDEXED
+                +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+visible(filter);
         String representative="CAST(substr(MAX(printf('%020d:%020d',"
                 +"CASE WHEN date_modified>0 THEN date_modified ELSE 0 END,media_id)),22) AS INTEGER) representative";
-        if(!pendingOnly)return "SELECT leader,"+representative+" FROM ("+source+") GROUP BY leader HAVING COUNT(*)>=2";
-
+        String cross="MIN(directory)<>MAX(directory)";
+        String flags=badges?",CASE WHEN "+cross+" THEN 1 ELSE 0 END"
+                +" + CASE WHEN COUNT(digest)=COUNT(*) AND MIN(digest)=MAX(digest)"
+                +" AND length(MIN(digest))=64 AND MIN(digest) NOT GLOB '*[^0-9a-f]*'"
+                +" AND COUNT(*)=(SELECT COUNT(*) FROM similar_image_members raw WHERE raw.run="+ImageSearchIndex.SIMILAR_RUN
+                +" AND raw.leader=visible_rows.leader) THEN 2 ELSE 0 END"
+                +" + CASE WHEN COUNT(DISTINCT hex(directory)||':'||filename)>COUNT(DISTINCT filename)"
+                +" THEN 4 ELSE 0 END AS review_flags":"";
+        String having=" GROUP BY leader HAVING COUNT(*)>=2"+(crossOnly?" AND "+cross:"");
+        if(!pendingOnly)return "SELECT leader,"+representative+flags+" FROM ("+source+") visible_rows"+having;
         String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
         return "SELECT signatures.*, (NOT (low_stack>0 AND low_stack=high_stack) AND ig.signature IS NULL) pending"
-                +" FROM (SELECT leader,"+representative+",group_concat(media_id) signature,"
-                +" MIN(stack_id) low_stack,MAX(stack_id) high_stack FROM ("+ordered+")"
-                +" GROUP BY leader HAVING COUNT(*)>=2) signatures"
+                +" FROM (SELECT leader,"+representative+flags+",group_concat(media_id) signature,"
+                +" MIN(stack_id) low_stack,MAX(stack_id) high_stack FROM ("+ordered+") visible_rows"+having+") signatures"
                 +" LEFT JOIN similar_ignored_groups ig ON ig.signature=signatures.signature";
     }
 
@@ -74,10 +112,27 @@ public final class SimilarReview {
         for(int start=0;start<requested.size();start+=400){
             List<Long> page=requested.subList(start,Math.min(start+400,requested.size()));
             Map<Long,List<Long>> members=new LinkedHashMap<>();
-            try(Cursor c=sql.rawQuery("SELECT p.leader,p.media_id FROM similar_image_members p JOIN media m ON m.id=p.media_id"
-                    +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+" AND "+eligible(scope.filter)
-                    +" AND p.leader IN("+StackRepository.marks(page.size())+") ORDER BY p.leader,p.media_id",StackRepository.args(page))){
-                while(c.moveToNext())members.computeIfAbsent(c.getLong(0),k->new ArrayList<>()).add(c.getLong(1));
+            Map<Long,String> directories=new LinkedHashMap<>(), names=new LinkedHashMap<>(), hashes=new LinkedHashMap<>();
+            Map<Long,Integer> totals=new LinkedHashMap<>();
+            String restrict="p.run="+ImageSearchIndex.SIMILAR_RUN
+                    +" AND p.leader IN("+StackRepository.marks(page.size())+")";
+            String[] args=StackRepository.args(page);
+            try(Cursor c=sql.rawQuery("SELECT p.leader,COUNT(*) FROM similar_image_members p WHERE "+restrict
+                    +" GROUP BY p.leader",args)){
+                while(c.moveToNext())totals.put(c.getLong(0),c.getInt(1));
+            }
+            try(Cursor c=sql.rawQuery("SELECT p.leader,p.media_id,m.volume,m.relative_path,m.document_parent,"
+                    +"m.path,m.hidden,m.name,"+DIGEST+" FROM similar_image_members p"
+                    +" JOIN media m ON m.id=p.media_id"+INDEXED+" WHERE "+restrict+" AND "+visible(scope.filter)
+                    +" ORDER BY p.leader,p.media_id",args)){
+                while(c.moveToNext()){
+                    long id=c.getLong(1);
+                    members.computeIfAbsent(c.getLong(0),k->new ArrayList<>()).add(id);
+                    if(selected!=null&&!selected.contains(id))continue;
+                    directories.put(id,StackRepository.key(c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getInt(6)!=0));
+                    names.put(id,c.getString(7).toLowerCase(java.util.Locale.ROOT));
+                    if(c.getInt(6)==0)hashes.put(id,c.getString(8));
+                }
             }
             Map<Long,String> signatures=new LinkedHashMap<>();
             for(var entry:members.entrySet()){
@@ -100,11 +155,82 @@ public final class SimilarReview {
                 List<Long> all=members.get(entry.getKey());
                 List<Long> picked=selected==null?all:all.stream().filter(selected::contains)
                         .collect(java.util.stream.Collectors.toList());
-                if(!picked.isEmpty())groups.add(new Group(entry.getKey(),entry.getValue(),List.copyOf(all),
-                        List.copyOf(picked),ignored.contains(entry.getValue())));
+                if(picked.isEmpty())continue;
+                String directory=directories.get(picked.get(0)),digest=hashes.get(picked.get(0));
+                boolean cross=false,sameName=false,exact=picked.size()==totals.getOrDefault(entry.getKey(),0)
+                        &&BackupMedia.validDigest(digest);
+                Map<String,String> locations=new LinkedHashMap<>();
+                for(long id:picked){
+                    String dir=directories.get(id);
+                    if(!directory.equals(dir))cross=true;
+                    String previous=locations.put(names.get(id),dir);
+                    if(previous!=null&&!previous.equals(dir))sameName=true;
+                    if(exact&&!digest.equals(hashes.get(id)))exact=false;
+                }
+                groups.add(new Group(entry.getKey(),entry.getValue(),List.copyOf(all),
+                        List.copyOf(picked),ignored.contains(entry.getValue()),cross,exact,sameName));
             }
         }
         return groups;
+    }
+
+    /** A review session snapshots folder activity once. No filesystem walk or per-card tag query. */
+    public Map<String,Long> folderTimes(){
+        return FolderStatsCache.folderModifiedMap(db);
+    }
+
+    /** Hydrate just the requested groups. The workbench pages interactively and batches bulk reads. */
+    public Map<Long,Candidate> candidates(Collection<Group> groups, Map<String,Long> folderTimes) throws IOException {
+        Map<Long,Long> expected=new LinkedHashMap<>();
+        for(Group group:groups)for(long id:group.selected())expected.put(id,group.leader());
+        List<Long> ids=new ArrayList<>(expected.keySet());
+        Map<Long,Candidate> result=new LinkedHashMap<>();
+        for(int start=0;start<ids.size();start+=400){
+            List<Long> part=ids.subList(start,Math.min(start+400,ids.size()));
+            String[] args=StackRepository.args(part);
+            String marks=StackRepository.marks(part.size());
+            Map<Long,Integer> counts=new LinkedHashMap<>();
+            try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id,m.tag_count,p.leader FROM media m"
+                    +" JOIN similar_image_members p ON p.media_id=m.id AND p.run="+ImageSearchIndex.SIMILAR_RUN
+                    +" WHERE m.id IN("+marks+")",args)){
+                while(rows.moveToNext()){
+                    long id=rows.getLong(0);
+                    if(expected.get(id)==rows.getLong(2))counts.put(id,rows.getInt(1));
+                }
+            }
+            for(Models.MediaItem m:db.rawMedia("SELECT m.*,"+DIGEST+" AS duplicate_hash FROM media m"+INDEXED
+                    +" WHERE m.id IN("+marks+") AND "+visible("all"),args,false)){
+                Integer count=counts.get(m.id);
+                if(count==null)continue;
+                String key=m.volume.toLowerCase(java.util.Locale.ROOT)+"|"
+                        +(m.relativePath==null||m.relativePath.isEmpty()?"":FolderUtils.normalize(m.relativePath));
+                result.put(m.id,new Candidate(m,count,folderTimes.getOrDefault(key,0L)));
+            }
+        }
+        if(result.size()!=ids.size())throw new IOException("图片或相似组已变化，请重新选择");
+        return result;
+    }
+
+    public Map<Long,Annotations> annotations(Group group){
+        Map<Long,List<String>> tags=new LinkedHashMap<>(),albums=new LinkedHashMap<>();
+        List<Long> ids=group.selected();
+        for(int start=0;start<ids.size();start+=400){
+            List<Long> part=ids.subList(start,Math.min(start+400,ids.size()));
+            String[] args=StackRepository.args(part);
+            String marks=StackRepository.marks(part.size());
+            try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT mt.media_id,t.name FROM media_tags mt"
+                    +" JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id IN("+marks+") ORDER BY t.name COLLATE NOCASE",args)){
+                while(rows.moveToNext())tags.computeIfAbsent(rows.getLong(0),k->new ArrayList<>()).add(rows.getString(1));
+            }
+            try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT ai.media_id,a.name FROM album_items ai"
+                    +" JOIN albums a ON a.id=ai.album_id WHERE a.is_smart=0 AND ai.media_id IN("+marks+")"
+                    +" ORDER BY a.name COLLATE NOCASE",args)){
+                while(rows.moveToNext())albums.computeIfAbsent(rows.getLong(0),k->new ArrayList<>()).add(rows.getString(1));
+            }
+        }
+        Map<Long,Annotations> result=new LinkedHashMap<>();
+        for(long id:ids)result.put(id,new Annotations(tags.getOrDefault(id,List.of()),albums.getOrDefault(id,List.of())));
+        return result;
     }
 
     public Map<String,Long> ignore(Collection<Group> groups){

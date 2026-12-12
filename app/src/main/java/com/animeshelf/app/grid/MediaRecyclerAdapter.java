@@ -41,6 +41,9 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public static final Object PAYLOAD_PREFIX = new Object();
     private static final Object PAYLOAD_BADGES = new Object();
     private static final Object PAYLOAD_POSITION = new Object();
+    private static final int[] STACK_PALETTE = {
+            0x38bdf8, 0xf59e0b, 0x10b981, 0xa78bfa, 0xfb7185, 0x2dd4bf
+    };
 
     public static final class Entry {
         public final boolean header;
@@ -53,13 +56,18 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         public final int mediaIndex;
         public final long expandedStackId;
         public final boolean expandedStackCover;
+        public final int similarFlags;
 
         public static Entry prefix(int prefixIndex, Object token) {
-            return new Entry(false, prefixIndex, token, null, null, 0, null, -1, 0, false);
+            return new Entry(false, prefixIndex, token, null, null, 0, null, -1, 0, false, 0);
         }
 
         public static Entry header(String key, String label, int count) {
-            return new Entry(true, -1, null, key, label, count, null, -1, 0, false);
+            return header(key, label, count, 0);
+        }
+
+        private static Entry header(String key, String label, int count, int flags) {
+            return new Entry(true, -1, null, key, label, count, null, -1, 0, false, flags);
         }
 
         public static Entry media(Models.MediaItem item, int mediaIndex) {
@@ -67,12 +75,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
 
         static Entry media(Models.MediaItem item,int index,long stack,boolean cover){
-            return new Entry(false,-1,null,null,null,0,item,index,stack,cover);
+            return new Entry(false,-1,null,null,null,0,item,index,stack,cover,0);
         }
 
         private Entry(boolean header, int prefixIndex, Object prefixToken,
                       String key, String label, int count, Models.MediaItem media, int mediaIndex,
-                      long expandedStackId, boolean expandedStackCover) {
+                      long expandedStackId, boolean expandedStackCover, int similarFlags) {
             this.header = header;
             this.prefixIndex = prefixIndex;
             this.prefixToken = prefixToken;
@@ -83,6 +91,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             this.mediaIndex = mediaIndex;
             this.expandedStackId=expandedStackId;
             this.expandedStackCover=expandedStackCover;
+            this.similarFlags=similarFlags;
         }
 
         public boolean isPrefix() {
@@ -150,7 +159,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return a.prefixIndex == b.prefixIndex && a.prefixToken == b.prefixToken;
         }
         if (a.header) {
-            return a.count == b.count && Objects.equals(a.label, b.label);
+            return a.count == b.count && a.similarFlags == b.similarFlags && Objects.equals(a.label, b.label);
         }
         return a.mediaIndex==b.mediaIndex&&sameMediaPresentation(a, b) && sameBadges(a.media, b.media);
     }
@@ -194,6 +203,13 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean fitCenter;
     private long originalMediaId;
     private boolean showFilenames;
+    private boolean highlightMemberStacks;
+
+    public void setHighlightMemberStacks(boolean enabled) {
+        if (highlightMemberStacks == enabled) return;
+        highlightMemberStacks = enabled;
+        if (!entries.isEmpty()) notifyItemRangeChanged(0, entries.size(), PAYLOAD_BADGES);
+    }
 
     public void setOriginalMediaId(long id) {
         originalMediaId=id;
@@ -258,7 +274,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         int mediaIndex=0;
         for (MediaSections.Row row : rows) {
             if (row.header) {
-                entries.add(Entry.header(row.key, row.label, row.count));
+                entries.add(Entry.header(row.key, row.label, row.count, items.get(row.start).similarFlags));
             } else {
                 for (int i = row.start; i < row.end; i++) {
                     Models.MediaItem item=items.get(i);
@@ -761,7 +777,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             GroupReview review=groupReview;
             boolean rapid=review!=null;
             boolean canHold = !rapid&&onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, canHold ? "，长按查看分组操作" : "");
+            hh.header.bind(e.label, e.count, canHold ? "，长按查看分组操作" : "", e.similarFlags);
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);
@@ -809,12 +825,14 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             MediaHolder mh = (MediaHolder) holder;
             mh.owner = null;
             mh.boundMediaIndex = -1;
-            mh.stackTarget = null;
+            mh.clearStackOutline();
+            mh.hideStackBadge();
         } else if (holder instanceof HeaderHolder) {
             HeaderHolder hh = (HeaderHolder) holder;
             hh.groupKey = null;
             hh.header.setOnLongClickListener(null);
             hh.header.setLongClickable(false);
+            hh.header.review(false,false,0,0,null,null,null);
         } else if (holder instanceof PrefixHolder) {
             PrefixHolder ph = (PrefixHolder) holder;
             ph.container.removeAllViews();
@@ -852,21 +870,26 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private void bindBadges(MediaHolder holder, Entry entry) {
         Models.MediaItem item=entry.media;
         ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
-        if (entry.expandedStackId > 0) holder.showStackOutline();
-        else if (holder.stackOutline != null && holder.itemView.getForeground() == holder.stackOutline)
-            holder.itemView.setForeground(null);
-        boolean primary=item.stackPrimary;
-        boolean expandable=!primary&&onStackClick!=null
-                &&(entry.expandedStackCover||(entry.expandedStackId==0&&item.stackVisibleCount>=2));
-        holder.stackTarget = expandable ? item : null;
-        if (!primary && !expandable) {
-            if (holder.stackBadgeHit != null) holder.stackBadgeHit.setVisibility(View.GONE);
+        boolean highlight = highlightMemberStacks && item.stackId > 0 && entry.expandedStackId == 0;
+        long outlineId = entry.expandedStackId > 0 ? entry.expandedStackId : highlight ? item.stackId : 0;
+        if (outlineId > 0) holder.showStackOutline(outlineId);
+        else holder.clearStackOutline();
+
+        boolean primary = item.stackPrimary;
+        boolean member = highlight && !primary;
+        boolean expandable = !primary && !member && onStackClick != null
+                && (entry.expandedStackCover || (entry.expandedStackId == 0 && item.stackVisibleCount >= 2));
+        if (!primary && !member && !expandable) {
+            holder.hideStackBadge();
             return;
         }
+        holder.stackTarget = expandable ? item : null;
         FrameLayout hit = holder.ensureStackBadge();
         hit.setVisibility(View.VISIBLE);
-        String label=primary?"★":entry.expandedStackCover?"▴":"⧉ "+item.stackVisibleCount;
-        ThumbnailDecorations.bindStackBadge(holder.stackBadge,cellSide,label,primary,entry.expandedStackCover);
+        String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "▴" : "⧉ " + item.stackVisibleCount;
+        int memberColor = member ? 0xff000000 | holder.boundStackOutlineColor : 0;
+        ThumbnailDecorations.bindStackBadge(holder.stackBadge, cellSide, label, primary,
+                entry.expandedStackCover, memberColor);
         hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
                 :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
         hit.setClickable(expandable);
@@ -907,6 +930,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         TextView stackBadge;
         Models.MediaItem stackTarget;
         android.graphics.drawable.GradientDrawable stackOutline;
+        int boundStackOutlineColor;
 
         MediaHolder(View v) {
             super(v);
@@ -916,14 +940,30 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             originalBadge = v.findViewById(R.id.imageSearchOriginalBadge);
         }
 
-        void showStackOutline() {
-            if (stackOutline == null) {
-                stackOutline = new android.graphics.drawable.GradientDrawable();
-                stackOutline.setColor(0x108ab4f8);
-                int width = Math.round(1.5f * itemView.getResources().getDisplayMetrics().density);
-                stackOutline.setStroke(Math.max(1, width), 0x668ab4f8);
+        void showStackOutline(long stackId) {
+            int accent = STACK_PALETTE[(int) Math.floorMod(stackId, (long) STACK_PALETTE.length)];
+            if (stackOutline == null) stackOutline = new android.graphics.drawable.GradientDrawable();
+            if (boundStackOutlineColor != accent) {
+                boundStackOutlineColor = accent;
+                int width = Math.round(2.5f * itemView.getResources().getDisplayMetrics().density);
+                stackOutline.setStroke(Math.max(1, width), 0xe6000000 | accent);
+                stackOutline.setColor(0x1a000000 | accent);
             }
             if (itemView.getForeground() != stackOutline) itemView.setForeground(stackOutline);
+        }
+
+        void clearStackOutline() {
+            if (stackOutline != null && itemView.getForeground() == stackOutline) itemView.setForeground(null);
+        }
+
+        void hideStackBadge() {
+            stackTarget = null;
+            if (stackBadgeHit == null || stackBadgeHit.getVisibility() == View.GONE) return;
+            stackBadgeHit.setVisibility(View.GONE);
+            stackBadgeHit.setContentDescription(null);
+            stackBadgeHit.setClickable(false);
+            stackBadgeHit.setLongClickable(false);
+            stackBadgeHit.setFocusable(false);
         }
 
         FrameLayout ensureStackBadge() {
