@@ -5,6 +5,28 @@ import java.time.*;
 import static org.junit.Assert.*;
 
 public class MediaSectionsTest {
+    @Test public void indexedDateBucketsMatchRowsAtDstWeekAndYearBoundaries(){
+        TimeZone zone=TimeZone.getTimeZone("America/New_York");
+        List<Models.MediaItem> images=new ArrayList<>();
+        for(String stamp:List.of("2025-12-31T23:00:00Z","2026-01-01T04:59:59Z","2026-01-01T05:00:00Z",
+                "2026-03-08T06:59:59Z","2026-03-08T07:00:00Z","2026-03-09T03:59:59Z",
+                "2026-03-09T04:00:00Z","2026-11-01T05:30:00Z","2026-11-01T06:30:00Z")){
+            images.add(media(images.size()+1,"x",stamp));
+        }
+        images.add(new Models.MediaItem());
+        for(String unit:List.of("day","week","month","year")){
+            Map<String,Integer> expected=new HashMap<>();
+            for(MediaSections.Row row:MediaSections.rows(images,3,unit,"modified",1,Map.of(),zone))
+                if(row.header)expected.put(row.key,row.count);
+            for(int pass=0;pass<2;pass++){
+                MediaSections.DateCounts buckets=new MediaSections.DateCounts(unit,zone.toZoneId());
+                for(var image:images)buckets.add(image.dateModified);
+                assertEquals(unit,expected,buckets.finish());
+                Collections.reverse(images);
+            }
+        }
+    }
+
     static Models.MediaItem media(long id,String name,String date){Models.MediaItem m=new Models.MediaItem();m.id=id;m.name=name;m.dateAdded=Instant.parse(date).toEpochMilli();m.dateModified=m.dateAdded;return m;}
     @Test public void fullWidthHeadingsDoNotFillBlankCellsWithTheNextDate(){
         List<Models.MediaItem> items=Arrays.asList(media(1,"a","2026-10-26T10:00:00Z"),media(2,"b","2026-10-26T09:00:00Z"),media(3,"c","2026-10-25T10:00:00Z"));

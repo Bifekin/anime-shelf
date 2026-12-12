@@ -8,5 +8,12 @@ public final class HiddenPrefs {
 
     public static boolean showHiddenInApp() { return showHidden; }
 
-    static synchronized void toggle() { showHidden = !showHidden; }
+    private static long visibilityRevision;
+
+    public static synchronized long visibilityRevision() { return visibilityRevision; }
+
+    static synchronized void toggle() {
+        showHidden = !showHidden;
+        visibilityRevision++;
+    }
 }

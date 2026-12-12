@@ -61,6 +61,68 @@ public final class MediaSections {
             }
         };
     }
+    /** Sorted timestamps already pass through the scroll index. Only format the date when
+     * crossing a local calendar boundary, including daylight-saving transitions. */
+    static final class DateCounts {
+        private final String unit;
+        private final java.time.ZoneId zone;
+        private final Map<String,Integer> counts = new HashMap<>();
+        private long first, limit;
+        private String key;
+        private int size;
+
+        DateCounts(String unit, java.time.ZoneId zone) {
+            this.unit = unit;
+            this.zone = zone;
+        }
+
+        void add(long time) {
+            if (time <= 0 || time > 253402300799999L) {
+                counts.merge("", 1, Integer::sum);
+                return;
+            }
+            if (time < first || time >= limit) {
+                flush();
+                java.time.LocalDate day = java.time.Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
+                java.time.LocalDate end;
+                switch (unit) {
+                    case "year" -> {
+                        day = day.withDayOfYear(1);
+                        end = day.plusYears(1);
+                        key = Integer.toString(day.getYear());
+                    }
+                    case "month" -> {
+                        day = day.withDayOfMonth(1);
+                        end = day.plusMonths(1);
+                        key = java.time.YearMonth.from(day).toString();
+                    }
+                    case "week" -> {
+                        day = day.minusDays(day.getDayOfWeek().getValue() - 1L);
+                        end = day.plusWeeks(1);
+                        key = day.toString();
+                    }
+                    default -> {
+                        end = day.plusDays(1);
+                        key = day.toString();
+                    }
+                }
+                first = day.atStartOfDay(zone).toInstant().toEpochMilli();
+                limit = end.atStartOfDay(zone).toInstant().toEpochMilli();
+            }
+            size++;
+        }
+
+        private void flush() {
+            if (size > 0) counts.merge(key, size, Integer::sum);
+            size = 0;
+        }
+
+        Map<String,Integer> finish() {
+            flush();
+            return counts;
+        }
+    }
+
     static String groupKeySql(LibraryQuery query){
         if(query.similarClusters())return "g.leader";
         switch(query.sort){
@@ -78,29 +140,38 @@ public final class MediaSections {
         }
     }
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){
-        Map<String,Integer> out=new LinkedHashMap<>();if("none".equals(query.grouping)||!supported(query.sort))return out;SmartRule.Sql filter=query.browseWhere(db);String key=groupKeySql(query);
+        Map<String,Integer> out=new LinkedHashMap<>();
+        if("none".equals(query.grouping)||!supported(query.sort))return out;
+        LibraryQuery.Browse source=query.browse(db);
         String order=SIMILAR_GROUPS.equals(query.sort)?" ORDER BY 1 DESC":"";
-        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT "+key+",COUNT(*) FROM "+query.from()+" WHERE "+filter.where+" GROUP BY 1"+order,filter.args.toArray(new String[0]))){while(cursor.moveToNext()){String value=cursor.getString(0)==null?"":cursor.getString(0);if(!query.similarClusters()&&"name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);out.merge(value,cursor.getInt(1),Integer::sum);}}return out;
+        String sql=source.select(groupKeySql(query)+",COUNT(*)")+" GROUP BY 1"+order;
+        try(Cursor cursor=db.getReadableDatabase().rawQuery(sql,source.args().toArray(new String[0]))){
+            while(cursor.moveToNext()){
+                String value=cursor.isNull(0)?"":cursor.getString(0);
+                if(!query.similarClusters()&&"name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);
+                out.merge(value,cursor.getInt(1),Integer::sum);
+            }
+        }
+        return out;
     }
     public static List<Long> groupIds(AppDatabase db,LibraryQuery query,String groupKey){
         List<Long> ids=new ArrayList<>();
         if(groupKey==null||"none".equals(query.grouping)||!supported(query.sort))return ids;
-        SmartRule.Sql filter=query.browseWhere(db);
+        LibraryQuery.Browse filter=query.browse(db);
         String keyExpr=groupKeySql(query);
         String target="name".equals(query.sort)?groupKey.toLowerCase(Locale.ROOT):groupKey;
         String matchExpr="name".equals(query.sort)
                 ?"lower(COALESCE(CAST(("+keyExpr+") AS TEXT),''))"
                 :"COALESCE(CAST(("+keyExpr+") AS TEXT),'')";
-        List<String> args=new ArrayList<>(filter.args.size()+1);
-        args.addAll(filter.args);
+        List<String> args=new ArrayList<>(filter.args());
         args.add(target);
-        String from=query.from();
+        String from=filter.from();
         if(query.similarClusters()){
             try{from=query.from(List.of(Long.parseLong(groupKey)));}
             catch(NumberFormatException invalid){return ids;}
         }
         try(Cursor cursor=db.getReadableDatabase().rawQuery(
-                "SELECT m.id FROM "+from+" WHERE ("+filter.where+") AND "+matchExpr+"=? ORDER BY "+query.order(),
+                "SELECT m.id FROM "+from+" WHERE ("+filter.where()+") AND "+matchExpr+"=? ORDER BY "+query.order(),
                 args.toArray(new String[0]))){
             while(cursor.moveToNext())ids.add(cursor.getLong(0));
         }

@@ -204,6 +204,18 @@ public final class PagedGrid implements AutoCloseable {
             this.formattedAnchorCache=anchorCount>0?new String[anchorCount]:null;
         }
 
+        // Share the completed order, but keep UI formatting caches private to each pager.
+        ScrollIndex freshView(){
+            ScrollIndex view=new ScrollIndex(ids,size,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
+                    anchorSortText,anchorCursorValid,lastNumeric,lastText,idsHash);
+            view.stacks=stacks;
+            view.stackSizes=stackSizes;
+            view.stackExtras=stackExtras;
+            view.browseRevision=browseRevision;
+            view.sectionCounts=sectionCounts;
+            return view;
+        }
+
         @Override public int size(){return size;}
         boolean isEmpty(){return size==0;}
         @Override public long idAt(int index){return ids[index];}
@@ -720,16 +732,29 @@ public final class PagedGrid implements AutoCloseable {
     /** Trim whole cards while keeping the current viewport and a path to the incoming page. */
     private static WindowSlice fitInlineWindow(List<Models.MediaItem> items,int keepStart,int keepEnd,
                                                 boolean preferHead,ToIntFunction<Models.MediaItem> displaySize){
-        int start=0,end=items.size();
-        if(end==0)return new WindowSlice(0,0);
-        keepStart=Math.max(0,Math.min(keepStart,end-1));
+        return fitRange(0,items.size(),keepStart,keepEnd,preferHead,i->displaySize.applyAsInt(items.get(i)));
+    }
+
+    // Size the window before reading any thumbnail metadata. A long seek can discard
+    // hundreds of representatives when just a few large stacks fill the display.
+    private static WindowSlice inlineRange(ScrollIndex source,int start,int end,int target,Set<Long> collapsed){
+        return fitRange(start,end,target,target+1,true,i->{
+            StackSelection.Card card=source.stacks.get(source.idAt(i));
+            return card==null||collapsed.contains(card.stack())?1:card.count();
+        });
+    }
+
+    private static WindowSlice fitRange(int start,int end,int keepStart,int keepEnd,boolean preferHead,
+                                        java.util.function.IntUnaryOperator displaySize){
+        if(end<=start)return new WindowSlice(start,start);
+        keepStart=Math.max(start,Math.min(keepStart,end-1));
         keepEnd=Math.max(keepStart+1,Math.min(keepEnd,end));
         long size=0;
-        for(Models.MediaItem item:items)size+=displaySize.applyAsInt(item);
+        for(int i=start;i<end;i++)size+=displaySize.applyAsInt(i);
         while(size>MAX_INLINE_DISPLAY||end-start>WINDOW){
             boolean canDropHead=start<keepStart,canDropTail=end>keepEnd;
-            if(canDropHead&&(preferHead||!canDropTail))size-=displaySize.applyAsInt(items.get(start++));
-            else if(canDropTail)size-=displaySize.applyAsInt(items.get(--end));
+            if(canDropHead&&(preferHead||!canDropTail))size-=displaySize.applyAsInt(start++);
+            else if(canDropTail)size-=displaySize.applyAsInt(--end);
             else break; // Keep the viewport and intervening stacks whole.
         }
         return new WindowSlice(start,end);
@@ -785,13 +810,12 @@ public final class PagedGrid implements AutoCloseable {
                     int location=anchor==null?0:anchor.locate(loaded,count);
                     int pageStart=location<PAGE&&(anchor==null||previousStart==0||anchor.prefix()>=0)?0:seekStart(location,count);
                     int pageEnd=Math.min(count,pageStart+(position==null?PAGE:PAGE*2));
-                    List<Models.MediaItem> scanned=readPage(spec,loaded,pageStart,pageEnd,null);
+                    WindowSlice slice=allInline?inlineRange(loaded,pageStart,pageEnd,location,collapsed)
+                            :new WindowSlice(pageStart,pageEnd);
+                    int start=slice.start(),end=slice.end();
+                    List<Models.MediaItem> page=readPage(spec,loaded,start,end,null);
                     if(token!=generation)return;
-                    if(scanned.size()!=pageEnd-pageStart)continue;
-                    WindowSlice slice=allInline?fitInlineWindow(scanned,location-pageStart,location-pageStart+1,true,collapsed)
-                            :new WindowSlice(0,scanned.size());
-                    List<Models.MediaItem> page=scanned.subList(slice.start(),slice.end());
-                    int start=pageStart+slice.start(),end=start+page.size();
+                    if(page.size()!=end-start)continue;
                     Map<Long,Long> covers=new HashMap<>();
                     if(!restore.isEmpty())for(var entry:loaded.stacks.entrySet()){
                         long stack=entry.getValue().stack();
@@ -881,18 +905,20 @@ public final class PagedGrid implements AutoCloseable {
                 break;
         }
         boolean indexedStacks=spec.folds(db);
-        String revision=indexedStacks?LibrarySchema.browseRevision(db.getReadableDatabase()):null;
-        SmartRule.Sql where=spec.where(db);
-        Map<Long,StackSelection.Card> stackCards=indexedStacks?LibraryQuery.stackCards(db,where):Map.of();
+        String revision=indexedStacks?BrowseIndexCache.revision(db):null;
+        ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
+        if(cached!=null)return cached;
+        LibraryQuery.Browse source=spec.browse(spec.where(db),indexedStacks);
         if(token!=generation)return null;
-        Map<Long,Integer> stackSizes=new HashMap<>();
-        for(StackSelection.Card card:stackCards.values())stackSizes.put(card.stack(),card.count());
-        // Accumulate section totals on the same filtered stream. An offline row in
-        // a smart scope stays independent even if its siblings form a visible stack.
-        boolean collectSections=indexedStacks&&!"none".equals(spec.grouping)&&MediaSections.supported(spec.sort);
+        Map<Long,StackSelection.Card> stackCards=indexedStacks?new HashMap<>():Map.of();
+        Map<Long,Integer> stackSizes=indexedStacks?new HashMap<>():Map.of();
+        boolean grouped=!"none".equals(spec.grouping)&&MediaSections.supported(spec.sort);
+        MediaSections.DateCounts dates=grouped&&MediaSections.chronological(spec.sort)&&spec.canFoldStacks()
+                ?new MediaSections.DateCounts(spec.grouping,java.time.ZoneId.systemDefault()):null;
+        boolean collectSections=indexedStacks&&grouped&&dates==null;
         Map<String,Integer> sectionCounts=collectSections?new HashMap<>():Map.of();
+        if(indexedStacks)selectCols+=",m.stack_id,cards.visible_count";
         if(collectSections)selectCols+=","+MediaSections.groupKeySql(spec);
-        if(!stackCards.isEmpty())selectCols+=",CASE WHEN m.deleted=0 AND m.offline=0 THEN m.stack_id ELSE 0 END";
         boolean similar=spec.similarClusters();
         Map<Long,Long> leaders=similar?new HashMap<>():Map.of();
         Map<Long,Integer> groupSizes=similar?new HashMap<>():Map.of();
@@ -908,11 +934,11 @@ public final class PagedGrid implements AutoCloseable {
         long lastNumeric=0L;
         long lastId=0L;
         long hash=0xcbf29ce484222325L;
-        try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT "+selectCols+" FROM "+spec.from()
-                +" WHERE "+where.where+" ORDER BY "+spec.order(),where.args.toArray(new String[0]))){
+        String sql=source.select(selectCols)+" ORDER BY "+spec.order();
+        try(Cursor rows=db.getReadableDatabase().rawQuery(sql,source.args().toArray(new String[0]))){
             int expected=Math.max(16,rows.getCount());
-            for(int size:stackSizes.values())expected-=size-1;
-            expected=Math.max(16,expected);
+            int sectionColumn=rows.getColumnCount()-1;
+            int countColumn=collectSections?sectionColumn-1:sectionColumn;
             int expectedAnchors=Math.max(4,((expected-1)>>>ANCHOR_SHIFT)+1);
             ids=new long[expected];
             positions=new LongIntMap(expected);
@@ -923,13 +949,16 @@ public final class PagedGrid implements AutoCloseable {
             while(rows.moveToNext()){
                 if((n&127)==0&&token!=generation)return null;
                 long id=rows.getLong(0);
-                if(!stackCards.isEmpty()){
-                    long stack=rows.getLong(rows.getColumnCount()-1);
-                    if(stack>0&&stackSizes.containsKey(stack)&&!stackCards.containsKey(id))continue;
+                if(indexedStacks){
+                    int size=rows.getInt(countColumn);
+                    if(size>1){
+                        long stack=rows.getLong(countColumn-1);
+                        stackCards.put(id,new StackSelection.Card(stack,size));
+                        stackSizes.put(stack,size);
+                    }
                 }
                 if(collectSections){
-                    int column=rows.getColumnCount()-(stackCards.isEmpty()?1:2);
-                    String key=rows.isNull(column)?"":rows.getString(column);
+                    String key=rows.isNull(sectionColumn)?"":rows.getString(sectionColumn);
                     if("name".equals(spec.sort))key=key.toLowerCase(Locale.ROOT);
                     sectionCounts.merge(key,1,Integer::sum);
                 }
@@ -949,6 +978,7 @@ public final class PagedGrid implements AutoCloseable {
                 if(numericSort){
                     boolean isNull=rows.isNull(1);
                     long val=isNull?0L:rows.getLong(1);
+                    if(dates!=null)dates.add(val);
                     lastNumeric=val;
                     if((n&ANCHOR_MASK)==0){
                         if(anchorCount==anchorIds.length){
@@ -998,7 +1028,8 @@ public final class PagedGrid implements AutoCloseable {
         ScrollIndex result=new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
                 anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
         result.browseRevision=revision;
-        if(indexedStacks||similar)result.sectionCounts=sectionCounts;
+        if(dates!=null)result.sectionCounts=dates.finish();
+        else if(indexedStacks||similar)result.sectionCounts=sectionCounts;
         result.stacks=stackCards;
         result.stackSizes=stackSizes;
         for(int size:stackSizes.values())result.stackExtras+=size-1;
@@ -1008,6 +1039,7 @@ public final class PagedGrid implements AutoCloseable {
             groupSizes.forEach((leader,size)->sections.put(Long.toString(leader),size));
             result.sectionCounts=sections;
         }
+        if(token==generation)BrowseIndexCache.put(db,spec,revision,result);
         return result;
     }
 
@@ -1056,7 +1088,7 @@ public final class PagedGrid implements AutoCloseable {
             List<Models.MediaItem> page=readPageByIds(spec,source,start,end);
             // A cover, membership or filter may have changed while the indexed IDs were
             // still readable. Signal the same anchored reload as a mismatched keyset.
-            if(!source.browseRevision.equals(LibrarySchema.browseRevision(db.getReadableDatabase())))
+            if(!source.browseRevision.equals(BrowseIndexCache.revision(db)))
                 return Collections.emptyList();
             return page;
         }
@@ -1094,10 +1126,13 @@ public final class PagedGrid implements AutoCloseable {
     private List<Models.MediaItem> readPageByIds(LibraryQuery spec,ScrollIndex source,int start,int end){
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
         if(start==end)return ordered;
-        SmartRule.Sql scope=spec.where(db);
+        boolean folded=source.browseRevision!=null;
+        SmartRule.Sql scope=folded?spec.whereForIds(db):spec.where(db);
         int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
         String filter=" WHERE ("+scope.where+") AND m.id IN(";
-        String normalFrom=spec.similarClusters()?null:spec.from();
+        // Index order already accounts for custom/manual sorting. Force point reads by
+        // rowid for this short list instead of walking the entire visible-media index.
+        String normalFrom=folded?"media m NOT INDEXED":spec.similarClusters()?null:spec.from();
         for(int offset=start;offset<end;offset+=batchSize){
             int stop=Math.min(end,offset+batchSize);
             List<String> args=new ArrayList<>(scope.args);
@@ -1111,10 +1146,12 @@ public final class PagedGrid implements AutoCloseable {
                 }
             }
             String from=leaders==null?normalFrom:spec.from(leaders);
-            String select="SELECT "+spec.mediaColumns()+" FROM "+from+filter;
-            String marks=String.join(",",Collections.nCopies(stop-offset,"?"));
+            String clause=filter+BulkMetadataEdit.marks(stop-offset)+")";
+            String[] bindings=args.toArray(new String[0]);
+            List<Models.MediaItem> items=folded?db.windowMedia(from,clause,bindings):
+                    db.rawMedia("SELECT "+spec.mediaColumns()+" FROM "+from+clause,bindings);
             Map<Long,Models.MediaItem> found=new HashMap<>();
-            for(Models.MediaItem item:db.rawMedia(select+marks+")",args.toArray(new String[0]))){
+            for(Models.MediaItem item:items){
                 StackSelection.Card card=source.stacks.get(item.id);
                 if(card!=null){
                     if(card.stack()!=item.stackId||item.offline)return Collections.emptyList();
@@ -1177,14 +1214,12 @@ public final class PagedGrid implements AutoCloseable {
         busy=true;
         worker.execute(()->{
             try{
-                List<Models.MediaItem> scanned=readPage(spec,source,start,end,directAfter);
+                WindowSlice slice=allInline&&seeking?inlineRange(source,start,end,requestedSeek,collapsed)
+                        :new WindowSlice(start,end);
+                int pageStart=slice.start(),pageEnd=slice.end();
+                List<Models.MediaItem> page=readPage(spec,source,pageStart,pageEnd,directAfter);
                 if(token!=generation)return;
-                boolean complete=scanned.size()==end-start;
-                WindowSlice slice=allInline&&seeking&&complete
-                        ?fitInlineWindow(scanned,requestedSeek-start,requestedSeek-start+1,true,collapsed)
-                        :new WindowSlice(0,scanned.size());
-                List<Models.MediaItem> page=scanned.subList(slice.start(),slice.end());
-                int pageStart=start+slice.start(),pageEnd=pageStart+page.size();
+                boolean complete=page.size()==pageEnd-pageStart;
                 Map<Long,List<Models.MediaItem>> members=allInline&&complete
                         ?loadInlineWindow(page,Set.of(),collapsed,spec):Map.of();
                 activity.runOnUiThread(()->{

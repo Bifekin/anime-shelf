@@ -34,12 +34,12 @@ public final class LibraryQuery {
         return GlobalSearch.snapshotIds(db,ids);
     }
     SmartRule.Sql where(){return where(null);}
-    SmartRule.Sql where(AppDatabase db){return where(db,false,false);}
-    SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true);}
+    SmartRule.Sql where(AppDatabase db){return where(db,false,false,false);}
+    SmartRule.Sql whereForIds(AppDatabase db){return where(db,false,false,true);}
+    SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true,false);}
 
     private static final Set<String> FLAT_FILTERS = Set.of("trash","offline","pending","videos");
     private static final Set<String> STACK_MODES = Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch");
-    private static final String CARD_ORDER = "(m.id=own.cover_media_id) DESC,(m.date_modified<=0),m.date_modified,m.id";
 
     boolean canFoldStacks() {
         return !FLAT_FILTERS.contains(filter) && STACK_MODES.contains(mode);
@@ -49,65 +49,40 @@ public final class LibraryQuery {
         return foldStacks && canFoldStacks() && StackRepository.hasStacks(db);
     }
 
-    SmartRule.Sql browseWhere(AppDatabase db) {
-        SmartRule.Sql scope = where(db);
-        if (!folds(db)) return scope;
-        // Build the representative set once, not once per outer media row. Keep the
-        // inner loop on the stack's indexed members even for a large album IN list.
-        String memberScope = repeatedScope(scope);
-        String representative = "SELECT m.id FROM media_stack_items si CROSS JOIN media m ON m.id=si.media_id"
-                + " JOIN media_stacks own ON own.id=si.stack_id WHERE si.stack_id=s.id AND m.deleted=0 AND m.offline=0 AND ("
-                + memberScope + ") ORDER BY " + CARD_ORDER + " LIMIT 1";
-        // Keep a narrow album, folder, tag or search independent of unrelated stacks.
-        boolean wholeLibrary = "filter".equals(mode) && "all".equals(filter) && volume.isEmpty()
-                && (text == null || text.trim().isEmpty()) && (filename == null || filename.isEmpty());
-        String candidates = wholeLibrary ? "media_stacks" : "(SELECT DISTINCT m.stack_id AS id FROM media m"
-                + " WHERE m.stack_id>0 AND m.deleted=0 AND m.offline=0 AND (" + memberScope + "))";
-        String group = "SELECT (" + representative + ") FROM " + candidates + " s";
-        return new SmartRule.Sql("(" + scope.where + ") AND (m.stack_id=0 OR m.deleted<>0 OR m.offline<>0"
-                + " OR EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
-                + " OR m.id IN (" + group + "))", scope.args);
-    }
-
-    // The scope is always the first bound predicate. Reuse its slots so a valid
-    // 900-value smart rule still fits older SQLite builds when folded.
-    private static final java.util.regex.Pattern SQL_TOKENS = java.util.regex.Pattern.compile("'(?:''|[^'])*'|\\?");
-
-    private static String repeatedScope(SmartRule.Sql scope) {
-        if (scope.args.isEmpty()) return scope.where;
-        java.util.regex.Matcher tokens = SQL_TOKENS.matcher(scope.where);
-        StringBuffer result = new StringBuffer();
-        int slot = 0;
-        while (tokens.find()) {
-            if (tokens.group().charAt(0) == '?') tokens.appendReplacement(result, "?" + (++slot));
+    /** The same card source drives the grid, keyset pages, section counts and viewer IDs. */
+    record Browse(String from, String where, List<String> args, boolean folded) {
+        String select(String columns) {
+            return "SELECT " + columns + " FROM " + from + " WHERE (" + where + ")";
         }
-        return tokens.appendTail(result).toString();
     }
 
-    // The scroll index needs both the representative and the badge count. Stream
-    // just the scoped members once, retaining one entry per multi-image stack.
-    static Map<Long, StackSelection.Card> stackCards(AppDatabase db, SmartRule.Sql scope) {
-        Map<Long, StackSelection.Card> cards = new HashMap<>();
-        String sql = "SELECT m.stack_id,m.id FROM media m JOIN media_stacks own ON own.id=m.stack_id"
-                + " WHERE m.stack_id>0 AND m.deleted=0 AND m.offline=0 AND (" + scope.where + ")"
+    Browse browse(AppDatabase db) { return browse(where(db), folds(db)); }
+
+    Browse browse(SmartRule.Sql scope, boolean folded) {
+        if (!folded) return new Browse(from(), scope.where, scope.args, false);
+        // Aggregate only narrow fields. Fetch the representative by rowid before applying
+        // the display order, group key or page boundary. Bind the user's scope just once.
+        return new Browse("(" + foldedCards(scope, false) + ") cards CROSS JOIN " + from(),
+                "m.id=cards.representative", scope.args, true);
+    }
+
+    private static String foldedCards(SmartRule.Sql scope, boolean countOnly) {
+        // Match the historical temporary-cover order, including nullable and pre-epoch dates.
+        // Fixed-width decimal fields keep full 64-bit precision on SQLite without window functions.
+        String rank = "printf('%d%020lld%020lld',CASE WHEN m.id=own.cover_media_id THEN 0"
+                + " WHEN m.date_modified IS NULL THEN 1 WHEN m.date_modified>0 THEN 2"
+                + " WHEN m.date_modified<0 THEN 3 ELSE 4 END,"
+                + "CASE WHEN m.date_modified<0 THEN (m.date_modified+9223372036854775807)+1"
+                + " ELSE m.date_modified END,m.id)";
+        // Integer media IDs and text stack IDs occupy disjoint SQLite groups. Offline,
+        // deleted and moving members keep their individual identity and a count of one.
+        String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL THEN m.id ELSE " + rank
+                + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
+        return "SELECT " + columns + " FROM media m LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
+                + " AND m.deleted=0 AND m.offline=0"
                 + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
-                + " ORDER BY m.stack_id," + CARD_ORDER;
-        try (Cursor rows = db.getReadableDatabase().rawQuery(sql, scope.args.toArray(new String[0]))) {
-            long last = 0, cover = 0;
-            int count = 0;
-            while (rows.moveToNext()) {
-                long stack = rows.getLong(0);
-                if (stack != last) {
-                    if (count > 1) cards.put(cover, new StackSelection.Card(last, count));
-                    last = stack;
-                    cover = rows.getLong(1);
-                    count = 0;
-                }
-                count++;
-            }
-            if (count > 1) cards.put(cover, new StackSelection.Card(last, count));
-        }
-        return cards;
+                + " WHERE (" + scope.where + ")"
+                + " GROUP BY CASE WHEN own.id IS NULL THEN m.id ELSE CAST(own.id AS TEXT) END";
     }
 
     Map<Long, Integer> stackCounts(AppDatabase db, Collection<Long> stacks) {
@@ -129,21 +104,6 @@ public final class LibraryQuery {
         return counts;
     }
 
-    List<Models.MediaItem> browseRows(AppDatabase db, String sql, List<String> args) {
-        List<Models.MediaItem> images = db.rawMedia(sql, args.toArray(new String[0]));
-        if (!foldStacks || !canFoldStacks()) return images;
-        List<Long> stacks = new ArrayList<>(new LinkedHashSet<>(images.stream().filter(m -> m.stackId > 0
-                && !m.offline).map(m -> m.stackId).collect(java.util.stream.Collectors.toList())));
-        if (stacks.isEmpty()) return images;
-        int size = Math.min(400, Math.max(1, 999 - where(db).args.size()));
-        Map<Long, Integer> counts = new HashMap<>();
-        for (int offset = 0; offset < stacks.size(); offset += size)
-            counts.putAll(stackCounts(db, stacks.subList(offset, Math.min(stacks.size(), offset + size))));
-        for (Models.MediaItem item : images)
-            if (!item.offline) item.stackVisibleCount = counts.getOrDefault(item.stackId, 1);
-        return images;
-    }
-
     static String visibleMedia(String filter){
         if("trash".equals(filter))return "m.deleted=1";
         if("hidden".equals(filter))return "m.deleted=0 AND m.offline=0";
@@ -151,7 +111,7 @@ public final class LibraryQuery {
                 +("offline".equals(filter)?"":" AND m.offline=0");
     }
 
-    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource){
+    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId){
         List<String> a=new ArrayList<>();
         String w;
         if("smart".equals(mode)){
@@ -169,8 +129,16 @@ public final class LibraryQuery {
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
             case "stack":w+=" AND m.stack_id>0 AND m.stack_id=?";a.add(Long.toString(id));break;
-            case "album":w+=" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";a.add(""+id);break;
-            case "tag":w+=" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";a.add(""+id);break;
+            // A small ID window should probe the membership key instead of materializing
+            // every ID in an album or tag again for each page.
+            case "album":
+                w+=byId?" AND EXISTS(SELECT 1 FROM album_items ai WHERE ai.album_id=? AND ai.media_id=m.id)"
+                        :" AND m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";
+                a.add(Long.toString(id));break;
+            case "tag":
+                w+=byId?" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.tag_id=? AND mt.media_id=m.id)"
+                        :" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";
+                a.add(Long.toString(id));break;
             case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
             case "smart":break;
             case "folder":
@@ -204,7 +172,8 @@ public final class LibraryQuery {
                 else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
                 break;
             case "globalSearch":
-                w+=" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
+                w+=byId?" AND EXISTS(SELECT 1 FROM global_search_media g WHERE g.token=? AND g.media_id=m.id)"
+                        :" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
                 a.add(rule);
                 break;
             case "filter":break;
@@ -445,17 +414,10 @@ public final class LibraryQuery {
 
     public List<Models.MediaItem> pageAfter(AppDatabase db,PageCursor after,int size,int skip){
         int safeSkip=Math.max(0,skip);
-        if(after==null){
-            SmartRule.Sql s=browseWhere(db);List<String> a=new ArrayList<>(s.args);a.add(""+size);
-            if(safeSkip<=0){
-                return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a);
-            }
-            a.add(""+safeSkip);
-            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
-        }
+        if(after==null)return page(db,safeSkip,size);
         if(!supportsKeyset())throw new UnsupportedOperationException("Keyset pagination unsupported for mode="+mode+" sort="+sort);
-        SmartRule.Sql s=browseWhere(db);
-        List<String> a=new ArrayList<>(s.args);
+        Browse source=browse(db);
+        List<String> a=new ArrayList<>(source.args);
         boolean asc=isAscending();
         String op=asc?">":"<";
         String rangeOp=asc?">=":"<=";
@@ -485,37 +447,61 @@ public final class LibraryQuery {
             }else{
                 keysetClause="("+col+rangeOp+after.primaryLong+" AND ("+col+op+after.primaryLong+" OR m.id"+op+after.id+"))";
             }
+            if(source.folded){
+                // SQLite places NULLs last in descending order. A model's primitive zero
+                // can also mean NULL, so disambiguate that anchor with one rowid lookup.
+                boolean nullAnchor=after.primaryLong==0 && android.database.DatabaseUtils.longForQuery(
+                        db.getReadableDatabase(),"SELECT EXISTS(SELECT 1 FROM media m WHERE m.id=? AND "
+                                +col+" IS NULL)",new String[]{Long.toString(after.id)})!=0;
+                if(nullAnchor){
+                    keysetClause="(("+col+" IS NULL AND m.id"+op+after.id+")"
+                            +(asc?" OR "+col+" IS NOT NULL":"")+")";
+                }else if(!asc)keysetClause="("+keysetClause+" OR "+col+" IS NULL)";
+            }
         }
-        a.add(""+size);
-        if(safeSkip<=0){
-            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ?",a);
+        return readPage(db,source,keysetClause,a,size,safeSkip);
+    }
+
+    private List<Models.MediaItem> readPage(AppDatabase db,Browse source,String keyset,
+                                             List<String> args,int size,int skip){
+        String cols=mediaColumns()+(source.folded?",cards.visible_count AS stack_visible_count":"");
+        String sql=source.select(cols)+(keyset==null?"":" AND "+keyset)+" ORDER BY "+order()+" LIMIT ?";
+        args.add(Integer.toString(size));
+        if(skip>0){
+            sql+=" OFFSET ?";
+            args.add(Integer.toString(skip));
         }
-        a.add(""+safeSkip);
-        return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE ("+s.where+") AND "+keysetClause+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
+        return db.rawMedia(sql,args.toArray(new String[0]));
     }
 
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
-        SmartRule.Sql s=browseWhere(db);List<String>a=new ArrayList<>(s.args);a.add(""+size);
-        if(offset<=0){
-            return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ?",a);
-        }
-        a.add(""+offset);
-        return browseRows(db,"SELECT "+mediaColumns()+" FROM "+from()+" WHERE "+s.where+" ORDER BY "+order()+" LIMIT ? OFFSET ?",a);
+        Browse source=browse(db);
+        return readPage(db,source,null,new ArrayList<>(source.args),size,offset);
     }
     public int count(AppDatabase db){
-        SmartRule.Sql s=browseWhere(db);
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM "+from()+" WHERE "+s.where,s.args.toArray(new String[0]))){c.moveToFirst();return c.getInt(0);}
+        SmartRule.Sql scope=where(db);
+        String sql=folds(db)?"SELECT COUNT(*) FROM ("+foldedCards(scope,true)+")"
+                :"SELECT COUNT(*) FROM "+from()+" WHERE "+scope.where;
+        try(Cursor c=db.getReadableDatabase().rawQuery(sql,scope.args.toArray(new String[0]))){
+            c.moveToFirst();return c.getInt(0);
+        }
     }
     public List<Long> imageIds(AppDatabase db){return ids(db,true);}
     public List<Long> ids(AppDatabase db){return ids(db,false);}
     boolean contains(AppDatabase db,long id){
-        SmartRule.Sql scope=browseWhere(db);
-        List<String> args=new ArrayList<>(scope.args);args.add(Long.toString(id));
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM "+from()+" WHERE ("+scope.where+") AND m.id=?",args.toArray(new String[0]))){return c.moveToFirst();}
+        Browse source=browse(db);
+        List<String> args=new ArrayList<>(source.args);args.add(Long.toString(id));
+        try(Cursor c=db.getReadableDatabase().rawQuery(source.select("1")+" AND m.id=?",args.toArray(new String[0]))){
+            return c.moveToFirst();
+        }
     }
     private List<Long> ids(AppDatabase db,boolean images){
-        SmartRule.Sql s=browseWhere(db);List<Long> ids=new ArrayList<>();
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from()+" WHERE "+s.where+(images?" AND m.is_video=0":"")+" ORDER BY "+order(),s.args.toArray(new String[0]))){while(c.moveToNext())ids.add(c.getLong(0));}
+        Browse source=browse(db);
+        List<Long> ids=new ArrayList<>();
+        String sql=source.select("m.id")+(images?" AND m.is_video=0":"")+" ORDER BY "+order();
+        try(Cursor c=db.getReadableDatabase().rawQuery(sql,source.args.toArray(new String[0]))){
+            while(c.moveToNext())ids.add(c.getLong(0));
+        }
         return ids;
     }
     public static String escape(String s){return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");}
