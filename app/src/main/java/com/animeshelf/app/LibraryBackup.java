@@ -55,8 +55,8 @@ import java.util.zip.ZipOutputStream;
 public final class LibraryBackup {
     static final String[] TABLES={"folders","media","tags","albums","album_items","media_tags",
             "tag_aliases","tag_groups","tag_group_items","tag_usage","folder_rules",
-            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups"};
-    private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups");
+            "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups","origin_config","media_origin"};
+    private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups","origin_config","media_origin");
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
     private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
     static final String MANIFEST="manifest.json";
@@ -996,6 +996,7 @@ public final class LibraryBackup {
                 }
                 validateTrees(staged);
                 validateStacks(staged,presentTables.contains("media_stacks"),presentTables.contains("media_stack_items"));
+                OriginStore.validateArchive(staged,presentTables);
                 for(String table:TABLES){
                     if(presentTables.contains(table))counts.put(table,queryCount(staged,table));
                 }
@@ -1264,6 +1265,7 @@ public final class LibraryBackup {
                     }
                     db.delete("library_settings","key='folderRename'",null);
                     db.delete("library_settings","key LIKE 'album_restore/%'",null);
+                    db.delete("library_settings","key='origin_progress'",null);
 
                     if(BuildConfig.AUTO_TAG&&backup.optBoolean("restoreModelRecommendations"))
                         ModelRecommendationArchive.restore(db);

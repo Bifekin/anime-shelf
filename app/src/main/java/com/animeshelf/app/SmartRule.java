@@ -6,10 +6,10 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder","origin"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹","来源平台"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -52,6 +52,7 @@ public class SmartRule {
     }
     public static String[] opsFor(String field){
         if("queryScope".equals(field))return new String[]{"eq"};
+        if("origin".equals(field))return new String[]{"in"};
         if("unavailable".equals(field))return new String[]{"eq"};
         if("hasGps".equals(field))return new String[]{"eq","neq","isEmpty","isNotEmpty"};
         if(SmartValues.isFolder(field))return new String[]{"in","notIn"};
@@ -135,6 +136,7 @@ public class SmartRule {
             if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
             if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
+            if("origin".equals(c.field)){OriginStore.keys(c.value);continue;}
             if(SmartValues.isFolder(c.field)){SmartValues.folderScope(c);continue;}
             if(SmartTagRules.matches(c)){SmartTagRules.ids(c.value);continue;}
             String v=c.value==null?"":c.value.trim();
@@ -267,6 +269,7 @@ public class SmartRule {
     }
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
+        if("origin".equals(f))return OriginStore.filter(v,a);
         if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
         if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
         if("queryScope".equals(f)){Sql source=SmartSource.where(c.value);a.addAll(source.args);return "("+source.where+")";}

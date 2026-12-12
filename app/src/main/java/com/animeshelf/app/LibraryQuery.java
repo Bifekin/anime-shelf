@@ -74,18 +74,19 @@ public final class LibraryQuery {
     private static String foldedCards(SmartRule.Sql scope, boolean countOnly) {
         // Match the historical temporary-cover order, including nullable and pre-epoch dates.
         // Fixed-width decimal fields keep full 64-bit precision on SQLite without window functions.
-        String rank = "printf('%d%020lld%020lld',CASE WHEN m.id=own.cover_media_id THEN 0"
-                + " WHEN m.date_modified IS NULL THEN 1 WHEN m.date_modified>0 THEN 2"
+        // SQLite MIN sorts an integer before any text. A visible cover can return
+        // its ID directly, skipping the fallback date key entirely.
+        String rank = "printf('%d%020lld%020lld',CASE WHEN m.date_modified IS NULL THEN 1 WHEN m.date_modified>0 THEN 2"
                 + " WHEN m.date_modified<0 THEN 3 ELSE 4 END,"
                 + "CASE WHEN m.date_modified<0 THEN (m.date_modified+9223372036854775807)+1"
                 + " ELSE m.date_modified END,m.id)";
         // Integer media IDs and text stack IDs occupy disjoint SQLite groups. Offline,
         // deleted and moving members keep their individual identity and a count of one.
-        String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL THEN m.id ELSE " + rank
+        String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL OR m.id=own.cover_media_id THEN m.id ELSE " + rank
                 + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
         return "SELECT " + columns + " FROM " + GlobalSearch.mediaSource(scope) + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
                 + " AND m.deleted=0 AND m.offline=0"
-                + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)"
+                + " AND m.stack_id NOT IN(SELECT stack_id FROM stack_reconcile)"
                 + " WHERE (" + scope.where + ")"
                 + " GROUP BY CASE WHEN own.id IS NULL THEN m.id ELSE CAST(own.id AS TEXT) END";
     }
@@ -129,7 +130,7 @@ public final class LibraryQuery {
         if (!compilingSource) {
             // The dedicated hidden-media view always opens. Smart albums follow the global toggle.
             if (!"hidden".equals(filter) || "smart".equals(mode)) w+=HiddenSql.visibilityClause("m","all");
-            w+=HiddenSql.notPending("m");
+            w+=foldStacks&&canFoldStacks()&&!byId?HiddenSql.pendingExclusion("m"):HiddenSql.notPending("m");
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
@@ -478,13 +479,19 @@ public final class LibraryQuery {
 
     private List<Models.MediaItem> readPage(AppDatabase db,Browse source,String keyset,
                                              List<String> args,int size,int skip){
-        String cols=mediaColumns()+(source.folded?",cards.visible_count AS stack_visible_count":"");
+        // Sort only IDs and counts when folding a large result. The outer rowid lookup
+        // fetches the wide media record for the requested page, never for discarded cards.
+        boolean narrow=source.folded&&!"custom".equals(sort)&&!"manual".equals(sort);
+        String cols=narrow?"m.id AS picked,cards.visible_count"
+                :mediaColumns()+(source.folded?",cards.visible_count AS stack_visible_count":"");
         String sql=source.select(cols)+(keyset==null?"":" AND "+keyset)+" ORDER BY "+order()+" LIMIT ?";
         args.add(Integer.toString(size));
         if(skip>0){
             sql+=" OFFSET ?";
             args.add(Integer.toString(skip));
         }
+        if(narrow)sql="SELECT m.*,win.visible_count AS stack_visible_count FROM ("+sql+") win"
+                +" CROSS JOIN media m WHERE m.id=win.picked ORDER BY "+order();
         return db.rawMedia(sql,args.toArray(new String[0]));
     }
 

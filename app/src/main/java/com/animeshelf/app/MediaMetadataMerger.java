@@ -214,6 +214,7 @@ public final class MediaMetadataMerger {
                             }
                         }
                         applyUnion(sql, choice.keep);
+                        OriginStore.suggestMerged(sql,choice.keep);
                         sql.execSQL("DELETE FROM merge_members");
                     }
                 }

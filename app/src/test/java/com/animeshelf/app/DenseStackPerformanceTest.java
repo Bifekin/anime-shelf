@@ -46,6 +46,62 @@ public class DenseStackPerformanceTest {
         }
     }
 
+    @Test public void ordinaryFirstPageCost() throws Exception { firstPage("empty"); }
+    @Test public void disabledFirstPageCost() throws Exception { firstPage("off"); }
+    @Test public void halfFirstPageCost() throws Exception { firstPage("half"); }
+    @Test public void fullFirstPageCost() throws Exception { firstPage("full"); }
+
+    private void firstPage(String stage) throws Exception {
+        StackRepositoryTest fixture=new StackRepositoryTest();
+        fixture.prepare();
+        AppDatabase db=fixture.db;
+        SQLiteDatabase sql=db.getWritableDatabase();
+        seed(sql);
+        sql.execSQL("WITH RECURSIVE seq(n) AS (SELECT 3 UNION ALL SELECT n+1 FROM seq WHERE n<503)"
+                +" INSERT INTO albums(id,name) SELECT n,'A'||n FROM seq");
+        sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT 3+id%501,id FROM media");
+        OriginStore origin=new OriginStore(db);
+        if("off".equals(stage))origin.save(origin.config(),new org.json.JSONObject().put("enabled",false));
+        if("half".equals(stage)||"full".equals(stage)){
+            sql.execSQL("INSERT INTO media_origin SELECT id,'x',1,'',0,id FROM media WHERE id%2=0");
+        }
+        if("full".equals(stage)){
+            sql.execSQL("INSERT INTO media_origin SELECT id,'pixiv',2,'',0,id FROM media WHERE id%2=1 AND id<49900");
+        }
+        measure(db,stage);
+    }
+
+    private static void measure(AppDatabase db,String stage){
+        OriginStore.Probe counters=new OriginStore.Probe();
+        OriginStore.probe=counters;
+        try{
+            for(String mode:List.of("album","folder")){
+                LibraryQuery q=new LibraryQuery();
+                q.mode=mode;
+                q.id=1;
+                q.sort="modified";
+                q.folder="primary|Dense";
+                q.descendants=q.foldStacks=true;
+                var source=q.browse(db);
+                assertFalse(source.select("m.id").contains("media_origin"));
+                long[] ns=new long[30];
+                for(int round=-2;round<ns.length;round++){
+                    long start=System.nanoTime();
+                    var rows=q.page(db,0,240);
+                    if(round>=0)ns[round]=System.nanoTime()-start;
+                    assertEquals(240,rows.size());
+                    assertEquals(IMAGES,rows.get(0).id);
+                }
+                java.util.Arrays.sort(ns);
+                System.out.println("PLAN45 "+stage+" "+mode+" p50_ms="+(ns[14]+ns[15])/2e6+" p95_ms="+ns[28]/1e6);
+            }
+            assertEquals(0,counters.reads.get());
+            assertEquals(0,counters.matched.get());
+            assertEquals(0,counters.writes.get());
+            assertEquals(0,counters.invalidations.get());
+        }finally{OriginStore.probe=null;}
+    }
+
     @Test public void fiftyThousandImagesProduceOnlyVisibleIndexRows() throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();

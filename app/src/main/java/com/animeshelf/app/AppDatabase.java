@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 30;
+    static final int DB_VERSION = 31;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -289,6 +289,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         StackSchema.install(db);
         StackSchema.installReview(db);
         LibrarySchema.installVisibilityRevisions(db);
+        OriginStore.install(db);
     }
 
     @Override
@@ -358,6 +359,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.installVisibilityRevisions(db);
             LibrarySchema.bumpLibraryRevision(db);
         }
+        if(oldVersion<31)OriginStore.install(db);
     }
 
     // ------------------------------------------------------------
@@ -455,6 +457,8 @@ public class AppDatabase extends SQLiteOpenHelper {
                 if (restoredDigest!=null) {
                     u.put("hash",restoredDigest);
                 } else if (oldModified != m.dateModified || c.getLong(3) != m.size) {
+                    // A reused MediaStore URI is not proof of identity. In-app moves update in place.
+                    db.delete("media_origin","media_id=?",new String[]{Long.toString(id)});
                     u.put("analyzed", 0);
                     u.put("metadata_done",0);
                     u.putNull("hash");

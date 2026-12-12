@@ -628,6 +628,14 @@ public final class SidecarManager {
                 sql.setTransactionSuccessful();
                 sidecarJobWriteTransactions++;
             }finally{sql.endTransaction();}
+            Map<Long,Set<String>> origins=new HashMap<>();
+            for(PendingScanWrite w:writes)if(w.kind==PendingScanWrite.IMPORT&&!w.data.sourceHosts.isEmpty()){
+                for(String host:w.data.sourceHosts){
+                    String platform=OriginRules.hostPlatform(host);
+                    if(platform!=null)origins.computeIfAbsent(w.mediaId,k->new java.util.LinkedHashSet<>()).add(platform);
+                }
+            }
+            if(!origins.isEmpty())OriginStore.incremental(db,new ArrayList<>(origins.keySet()),origins);
             if(tagCatalogMutated[0]){
                 TagSearchIndex.invalidate();
                 TagCatalogCache.invalidate();

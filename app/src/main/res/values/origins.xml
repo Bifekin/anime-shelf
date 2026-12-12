@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="origin_request" type="id"/>
+    <string-array name="origin_names">
+        <item>Pixiv</item>
+        <item>X（Twitter）</item>
+        <item>Danbooru</item>
+        <item>Gelbooru</item>
+        <item>FANBOX</item>
+        <item>Fantia</item>
+        <item>微博</item>
+        <item>哔哩哔哩</item>
+        <item>LOFTER</item>
+        <item>其他</item>
+        <item>未知来源</item>
+    </string-array>
+    <string name="origin_title">图片来源</string>
+    <string name="origin_label">来源平台</string>
+    <string name="origin_line">%1$s\u3000%2$s</string>
+    <string name="origin_set">设置来源平台</string>
+    <string name="origin_description">本地识别、平台管理和历史图片整理</string>
+    <string name="origin_unknown">锁定为未知来源</string>
+    <string name="origin_reset">恢复自动识别</string>
+    <string name="origin_auto">%1$s · 自动</string>
+    <string name="origin_hint">未知 · 疑似 %1$s</string>
+    <string name="origin_conflict">未知 · 待核对</string>
+    <string name="origin_missing">已停用的平台</string>
+    <string name="origin_evidence">识别依据</string>
+    <string-array name="origin_clues">
+        <item>指定目录</item>
+        <item>文件名规则</item>
+        <item>来源字段域名</item>
+        <item>文件名</item>
+        <item>目录名称</item>
+        <item>已核验同图</item>
+        <item>先前来源</item>
+    </string-array>
+    <string name="origin_confirm">确认来自 %1$s</string>
+    <string name="origin_choose">选择来源平台</string>
+    <string name="origin_belongs">属于所选平台</string>
+    <string name="origin_new">新建平台</string>
+    <string name="origin_platforms">管理自定义平台</string>
+    <string name="origin_name">平台名称</string>
+    <string name="origin_rename">改名</string>
+    <string name="origin_disable">停用</string>
+    <string name="origin_enable">启用</string>
+    <string name="origin_remove">删除</string>
+    <string name="origin_references">图片、规则与相册共 %1$d 处引用。删除前请先改为其他平台。</string>
+    <string name="origin_change">将 %1$d 张图片设置为「%2$s」。其中 %3$d 张已有手动设置。跳过 %4$d 个视频和 %5$d 个不可用项目。</string>
+    <string name="origin_saved">已更新 %1$d 张图片的来源</string>
+    <string name="origin_invalid">请检查平台名称和规则。名称和目录不能重复。</string>
+    <string name="origin_failed">未能完成操作，请检查图库状态和可用空间后重新预览。已提交的批次会保留。</string>
+    <string name="origin_switch">自动识别新增或有变化的图片</string>
+    <string name="origin_note">仅在本机处理文件名、目录和扫描时读到的来源域名。不会移动文件或写入 XMP。手动设置优先。</string>
+    <string name="origin_advanced">高级设置</string>
+    <string name="origin_prefix_auto">允许 Pixiv 前缀加作品编号和页码自动归类（实验性，默认只提示）</string>
+    <string name="origin_add_rule">添加识别规则</string>
+    <string-array name="origin_rule_types">
+        <item>指定文件夹</item>
+        <item>文件名前缀</item>
+        <item>文件名关键词</item>
+        <item>通配符</item>
+    </string-array>
+    <string name="origin_children">包含子目录</string>
+    <string name="origin_direct">允许自动归类</string>
+    <string name="origin_pattern">不含扩展名。通配符模式支持 * 和 ?，最多 100 字。</string>
+    <string name="origin_save_rule">保存规则，仅用于后续识别</string>
+    <string name="origin_history">识别已有图片</string>
+    <string-array name="origin_scope">
+        <item>选择文件夹，处理未知图片</item>
+        <item>全库未知图片</item>
+        <item>全库未知图片及重新核对自动结果</item>
+    </string-array>
+    <string name="origin_sample">样本预览 · 最多 %1$d 项</string>
+    <string name="origin_preview">统计整个范围</string>
+    <string name="origin_summary">已检查 %1$d 项，可自动识别 %2$d，手动保护 %3$d，冲突 %4$d，仅建议 %5$d，无匹配 %6$d，不可用 %7$d，保留原自动结果 %8$d。</string>
+    <string name="origin_apply">应用识别结果</string>
+    <string name="origin_resume">继续上次识别</string>
+    <string name="origin_stop">取消并保留进度</string>
+    <string name="origin_busy">已有识别任务运行中</string>
+    <string name="origin_paused">已停止，已完成的批次会保留。</string>
+    <string name="origin_working">已处理 %1$d 项</string>
+    <string name="origin_inactive">请先开启自动识别</string>
+    <string name="origin_empty">请至少选择一个平台</string>
+    <string name="origin_nop">没有可处理的图片</string>
+</resources>

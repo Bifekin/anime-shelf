@@ -85,6 +85,8 @@ final class SelectionActions {
         menu.add(2,0,11,"复制").setEnabled(hasAny);
         menu.add(2,9,12,"裁剪").setEnabled(single&&canEdit);
         menu.add(2,14,13,"旋转").setEnabled(canEdit);
+        if(canEdit&&!"hidden".equals(q.filter)&&!"trash".equals(q.filter)&&!"offline".equals(q.filter))
+            menu.add(3,48,19,R.string.origin_set);
         menu.add(3,5,20,"还原磁盘上的元数据").setEnabled(hasAny);
         menu.add(3,3,21,"添加到普通相册").setEnabled(hasAny);
         if("album".equals(q.mode))menu.add(3,44,22,"移出当前相册");
@@ -122,6 +124,7 @@ final class SelectionActions {
         long openStack=viewedStack;
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
+                case 48:OriginUi.batch(a,ids,q,done);break;
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
                 case 47:StackUi.withScope(a,ids,q,chosen->StackConflictWorkbenchDialog.showSingle(a,chosen,q,done));break;
                 case 41:StackUi.openStackGrid(a,openStack,q);break;

@@ -82,6 +82,10 @@ public class LibraryBackupV4Test {
         File trashedFile=new File(fixture.source,"trashed.jpg");
         Files.write(trashedFile.toPath(),new byte[]{7,7,7,7});
         Models.MediaItem trashed=register(trashedFile,"Pictures/Old");
+        OriginStore store=new OriginStore(f.db);
+        String key="custom_"+java.util.UUID.randomUUID().toString().replace("-","");
+        store.save(store.config(),new JSONObject().put("custom",new JSONObject().put(key,"Archive")));
+        store.manual(store.config(),store.rows(List.of(live.id,trashed.id)),key);
         f.db.addTagToMedia(live.id,"保留标签","MANUAL",1);
         f.db.addTagToMedia(trashed.id,"回收站标签","MANUAL",1);
         long album=f.db.createAlbum("测试相册",null,false,null);
@@ -142,6 +146,10 @@ public class LibraryBackupV4Test {
             assertNotNull(restoredLive);
             assertNull(f.db.getMedia(trashed.id));
             assertEquals("保留标签",f.db.getTagsForMedia(live.id).get(0).name);
+            OriginStore restoredOrigin=new OriginStore(f.db);
+            assertEquals("Archive",restoredOrigin.config().custom.get(key));
+            assertEquals(key,restoredOrigin.get(live.id).current().platform());
+            assertNull(restoredOrigin.get(trashed.id));
             assertEquals(1,f.db.getMediaByAlbum(album,10).size());
             String restoredThumbName=ThumbnailLoader.cacheName(restoredLive.uri,
                     ThumbnailLoader.key(restoredLive.uri,320,ThumbnailLoader.mediaVersion(restoredLive),false));
@@ -171,8 +179,12 @@ public class LibraryBackupV4Test {
         }
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(oldDb.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
             db.execSQL("DROP TABLE similar_ignored_groups");
+            db.execSQL("DROP TABLE media_origin");
+            db.execSQL("DROP TABLE origin_config");
         }
         manifest.getJSONObject("counts").remove("similar_ignored_groups");
+        manifest.getJSONObject("counts").remove("media_origin");
+        manifest.getJSONObject("counts").remove("origin_config");
         File legacy=new File(f.dir,"old-v4.zip");
         writeV4Zip(legacy,manifest.toString().getBytes(StandardCharsets.UTF_8),Files.readAllBytes(oldDb.toPath()),true,null);
         JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(legacy));
@@ -181,6 +193,7 @@ public class LibraryBackupV4Test {
             LibraryBackup.restore(f.c,stage);
             assertNotNull(f.db.getMedia(fixture.item.id));
             assertEquals(0,new SimilarReview(f.c).ignoredCount());
+            assertNull(new OriginStore(f.db).get(fixture.item.id).current());
         }finally{LibraryBackup.discardStage(f.c,stage);}
     }
 

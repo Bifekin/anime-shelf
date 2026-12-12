@@ -100,8 +100,9 @@ final class AlbumRepository {
             while (c.moveToNext()) {
                 Models.Album a = db.readAlbum(c);
                 out.add(a);
+                String expectedHash=ruleHash(a,false);
                 boolean compatible = !showHidden && STICKY_COVER_ORDER.equals(c.getString(order))
-                        && ruleHash(a, false).equals(c.getString(hash));
+                        && (expectedHash.equals(c.getString(hash)) || a.smart&&(expectedHash+"|origin").equals(c.getString(hash)));
                 boolean fresh = compatible && revision >= 0 && c.getLong(rev) == revision
                         && (c.getInt(timeSensitive) == 0 || c.getLong(day) == today);
                 String pin = c.getString(pinned);
@@ -239,6 +240,7 @@ final class AlbumRepository {
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String mediaVisibility = visible("m", showHidden);
         AlbumRules.CompiledRule compiled = AlbumRules.compile(db, album.id, sharedDefs);
+        long originRevision=compiled.valid&&compiled.sql.where.contains("media_origin")?OriginStore.revision(sql):-1L;
 
         String pinnedCover = album.coverMediaId > 0 ? queryPinnedCover(sql, album.coverMediaId, showHidden) : null;
         long prevStickyId = pinnedCover == null ? readCachedCoverMediaId(sql, album.id) : 0L;
@@ -277,7 +279,7 @@ final class AlbumRepository {
         if (count == 0) coverUri = null;
         if (!showHidden && revBefore >= 0) {
             persistSmartStats(sql, album, count, modified, resolvedCoverId, coverUri,
-                    revBefore, today, compiled.timeSensitive);
+                    revBefore, today, compiled.timeSensitive, originRevision);
         }
         return new RefreshResult(count, modified, coverUri, coverComputed);
     }
@@ -321,15 +323,16 @@ final class AlbumRepository {
 
     private static void persistSmartStats(SQLiteDatabase sql, Models.Album album, int count, long modified,
                                           long coverId, String coverUri, long revision, long today,
-                                          boolean timeSensitive) {
+                                          boolean timeSensitive,long originRevision) {
         if (HiddenPrefs.showHiddenInApp() || sql.isReadOnly()) return;
         try {
             // Check the revision atomically with the write so a late worker cannot overwrite
             // newer stats. SQLite serializes writers, including the ordinary cache transaction.
             sql.execSQL(INSERT_STATS + "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ?="
-                            + "(SELECT CAST(\"value\" AS INTEGER) FROM library_settings WHERE \"key\"='library_rev')",
+                            + "(SELECT CAST(\"value\" AS INTEGER) FROM library_settings WHERE \"key\"='library_rev')"
+                            + (originRevision<0?"":" AND "+OriginStore.REV+"="+originRevision),
                     new Object[]{album.id, count, modified, coverUri == null ? 0L : coverId, coverUri,
-                            STICKY_COVER_ORDER, revision, ruleHash(album, false), today,
+                            STICKY_COVER_ORDER, revision, ruleHash(album, false)+(originRevision<0?"":"|origin"), today,
                             timeSensitive ? 1 : 0, System.currentTimeMillis(), revision});
         } catch (android.database.SQLException | IllegalStateException ignored) {
             // Cache persistence is optional when the database is being closed or restored.

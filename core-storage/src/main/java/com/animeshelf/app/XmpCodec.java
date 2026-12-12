@@ -38,6 +38,8 @@ public final class XmpCodec {
         public Integer rating;
         public Boolean favorite;
         public boolean hasUnknownFields;
+        // Only host names from explicit attribution fields, never the original link.
+        public final java.util.Set<String> sourceHosts=new java.util.LinkedHashSet<>();
     }
 
     private static final ThreadLocal<SAXParser> SAX_PARSER = new ThreadLocal<>();
@@ -247,6 +249,20 @@ public final class XmpCodec {
         private int depth;
         private int descriptionCount;
         private int descriptionDepth;
+        private int sourceDepth;
+        private StringBuilder sourceText;
+        private static boolean attribution(String ns,String name){
+            return DC.equals(ns)&&"source".equals(name)
+                    ||"http://ns.adobe.com/photoshop/1.0/".equals(ns)&&"Source".equals(name);
+        }
+        private void source(String text){
+            if(text==null||text.length()>2048||out.sourceHosts.size()>=16)return;
+            try{
+                java.net.URI uri=new java.net.URI(text.trim());
+                if(("https".equalsIgnoreCase(uri.getScheme())||"http".equalsIgnoreCase(uri.getScheme()))
+                        &&uri.getRawUserInfo()==null&&uri.getHost()!=null)out.sourceHosts.add(uri.getHost());
+            }catch(java.net.URISyntaxException ignored){}
+        }
         private int subjectDepth;
         private int bagDepth;
         private int liDepth;
@@ -308,6 +324,7 @@ public final class XmpCodec {
                     if (isXmlnsAttr(aUri, aQName)) continue;
                     String aLocal = attrs.getLocalName(i);
                     String aVal = attrs.getValue(i);
+                    if(attribution(aUri,aLocal))source(aVal);
                     if (RDF.equals(aUri) && "about".equals(aLocal)) {
                         if (aVal != null && !aVal.isEmpty()) hasUnknownFields = true;
                     } else if (XMP.equals(aUri) && "Rating".equals(aLocal)) {
@@ -324,6 +341,12 @@ public final class XmpCodec {
                     }
                 }
                 return;
+            }
+            if(descriptionDepth>0&&attribution(ns,local)){
+                hasUnknownFields=true;
+                sourceDepth=depth;
+                sourceText=new StringBuilder();
+                source(attrs.getValue(RDF,"resource"));
             }
             if (DC.equals(ns) && "subject".equals(local)) {
                 out.tagsPresent = true;
@@ -368,6 +391,10 @@ public final class XmpCodec {
 
         @Override
         public void characters(char[] ch, int start, int length) {
+            if(sourceText!=null){
+                if(length>2048-sourceText.length())sourceText=null;
+                else sourceText.append(ch,start,length);
+            }
             if (liDepth > 0) liText.append(ch, start, length);
             if (captureTarget != CAPTURE_NONE) fieldText.append(ch, start, length);
         }
@@ -377,6 +404,11 @@ public final class XmpCodec {
             String ns = uri == null ? "" : uri;
             String local = (localName == null || localName.isEmpty()) ? qName : localName;
 
+            if(depth==sourceDepth){
+                if(sourceText!=null)source(sourceText.toString());
+                sourceText=null;
+                sourceDepth=0;
+            }
             if (liDepth > 0 && RDF.equals(ns) && "li".equals(local)) {
                 liDepth--;
                 if (liDepth == 0) {

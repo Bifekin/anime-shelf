@@ -47,6 +47,7 @@ final class MediaDetails {
 
     final String name,basic,advanced;
     final long mediaId;
+    final boolean video;
     final String mediaPath,xmpPath;
     final List<DetailRow> basicRows;
     final List<DetailRow> advancedRows;
@@ -56,13 +57,14 @@ final class MediaDetails {
     final AiMetadataParser.AiParams aiParams;
     final List<String> sourceUrls;
 
-    private MediaDetails(long mediaId,String name,String basic,String advanced,
+    private MediaDetails(long mediaId,boolean video,String name,String basic,String advanced,
                          String mediaPath,String xmpPath,
                          List<DetailRow> basicRows,List<DetailRow> advancedRows,
                          String folderKey,String folderLabel,
                          List<Models.Tag> tagObjects,int[] palette,
                          AiMetadataParser.AiParams aiParams,List<String> sourceUrls){
         this.mediaId=mediaId;this.name=name;this.basic=basic;this.advanced=advanced;
+        this.video=video;
         this.mediaPath=mediaPath==null?"":mediaPath;
         this.xmpPath=xmpPath==null?"":xmpPath;
         this.basicRows=basicRows==null?Collections.emptyList():basicRows;
@@ -195,7 +197,7 @@ final class MediaDetails {
         String folderKey=volume+"|"+normalizedFolder;
         String folderLabel=!normalizedFolder.isEmpty()?normalizedFolder
                 :("primary".equalsIgnoreCase(volume)?"内部存储":"存储卡 "+volume);
-        return new MediaDetails(item.id,item.name,basic,
+        return new MediaDetails(item.id,item.video,item.name,basic,
                 advanced.isEmpty()?context.getString(R.string.details_no_advanced):String.join("\n",advanced),
                 path,xmp,basicRows,advancedRows,
                 folderKey,folderLabel,
@@ -346,6 +348,7 @@ final class MediaDetails {
                 .setNeutralButton("复制",null).setPositiveButton(activity.getString(R.string.common_close),null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
+        if(!video)OriginUi.detail(activity,dialog,basicPane.findViewWithTag("details_file_card"),mediaId);
         DisplayOptions.plain(dialog);
         View titleView=findTitleView(dialog,name);
         if(titleView!=null){

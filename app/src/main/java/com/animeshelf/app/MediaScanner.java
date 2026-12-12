@@ -508,6 +508,7 @@ public final class MediaScanner {
             }
 
             List<Models.MediaItem> toWrite=new ArrayList<>();
+            List<Models.MediaItem> originChanges=new ArrayList<>();
             int found=0;
             for(Models.MediaItem m:candidates){
                 ExistingRow row=existingMap.get(m.uri);
@@ -554,6 +555,9 @@ public final class MediaScanner {
                     }
                     int excluded=rules.isExcluded(m.volume,m.relativePath,null,m.name)?1:0;
                     m.id=db.upsertMedia(m,excluded);
+                    if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
+                            ||!Objects.equals(m.relativePath,row.relativePath)||m.size!=row.size
+                            ||m.dateModified!=row.dateModified))originChanges.add(m);
                     if(skippedOut!=null&&expectedPrefix!=null&&(m.uri==null||!m.uri.startsWith(expectedPrefix))){
                         skippedOut[0]++;
                     }
@@ -562,6 +566,7 @@ public final class MediaScanner {
                 }
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
+            OriginStore.scanned(db,originChanges);
             return found;
         }
     }
@@ -645,6 +650,7 @@ public final class MediaScanner {
             }
 
             List<Models.MediaItem> toWrite=new ArrayList<>();
+            List<Models.MediaItem> originChanges=new ArrayList<>();
             int found=0;
             for(Models.MediaItem m:candidates){
                 ExistingRow row=existingMap.get(m.uri);
@@ -679,12 +685,17 @@ public final class MediaScanner {
                             sql.execSQL("UPDATE media SET document_parent=?,uri=?,offline=0 WHERE id=?",new Object[]{parentUri,m.uri,media});
                         }
                     }
+                    ExistingRow row=existingMap.get(m.uri);
                     int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
                     m.id=db.upsertMedia(m,excluded);
+                    if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
+                            ||!Objects.equals(m.relativePath,row.relativePath)||m.size!=row.size
+                            ||m.dateModified!=row.dateModified))originChanges.add(m);
                     found++;
                 }
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
+            OriginStore.scanned(db,originChanges);
             return found;
         }
     }

@@ -177,6 +177,10 @@ public class GalleryActivity extends BaseGalleryActivity {
         if (pager != null && !duplicateResults()) pager.refreshAt(pager.position());
     }
 
+    void originChanged(){
+        if("smart".equals(mode)&&pager!=null)
+            OriginUi.refreshIfAffected(this,browseQuery(),()->pager.refreshVisible(grid));
+    }
     private void refreshGallery(){
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();
