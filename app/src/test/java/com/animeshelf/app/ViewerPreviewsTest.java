@@ -75,10 +75,16 @@ public class ViewerPreviewsTest {
             }
             strip.show(group,0);
             GalleryInteractionTest.layout(bottom,width,64);
+            assertEquals(3,tiles.findViewHolderForAdapterPosition(0).itemView.getLeft());
+            if(width==393)assertTrue(tiles.findViewHolderForAdapterPosition(4).itemView.getRight()<=303);
             assertEquals(List.of(items.get(1),items.get(2)),strip.neighborVersions(2));
             assertFalse(shell.getChildAt(1).isEnabled());
             assertFalse(dock.getChildAt(1).isSelected());
             assertTrue(dock.getChildAt(1).isClickable());
+            strip.show(group,6);
+            GalleryInteractionTest.layout(bottom,width,64);
+            assertEquals(tiles.getWidth()-3,tiles.findViewHolderForAdapterPosition(6).itemView.getRight());
+            assertFalse(shell.getChildAt(3).isEnabled());
         }
     }
 }

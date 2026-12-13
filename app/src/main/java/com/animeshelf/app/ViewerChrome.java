@@ -128,6 +128,7 @@ final class ViewerChrome {
         }
         View actionBar=owner.findViewById(R.id.viewerActionBar);
         View bottom=owner.findViewById(R.id.viewerBottom);
+        View stack=bottom.findViewById(R.id.viewerStackStrip);
 
         boolean wasActionBar=SlideChrome.visible(actionBar);
         boolean wasBottom=SlideChrome.visible(bottom);
@@ -143,11 +144,12 @@ final class ViewerChrome {
         visibility(R.id.btnNext,bars&&on(8)&&browse);
 
         if(info&&wasBottom&&wasActionBar!=showActionBar){
-            animateBottomStack(infoView,filmstrip,actionBar,bottom,showActionBar,stripArea&&browse);
+            animateBottomStack(infoView,stack,filmstrip,actionBar,bottom,showActionBar,stripArea&&browse);
             return;
         }
         if(!showBottom||!wasBottom||!info){
             cancelBottomShift();
+            settleStack(stack,showActionBar);
             infoView.setTranslationY(0f);
             filmstrip.setTranslationY(0f);
             actionBar.animate().cancel();
@@ -158,6 +160,7 @@ final class ViewerChrome {
             return;
         }
         if(bottomShiftAnimator==null){
+            settleStack(stack,showActionBar);
             actionBar.setTag(R.id.chromeVisibility,showActionBar);
             actionBar.setVisibility(showActionBar?View.VISIBLE:View.GONE);
             filmstrip.setVisibility(showFilmstrip?View.VISIBLE:View.GONE);
@@ -170,7 +173,14 @@ final class ViewerChrome {
         }
     }
 
-    private void animateBottomStack(View infoView,View filmstrip,View actionBar,View bottom,
+    private static void settleStack(View stack,boolean show){
+        if(stack==null)return;
+        stack.setTranslationY(0f);
+        // Only ViewerStackStrip knows whether a group is loaded and eligible to appear.
+        if(!show)stack.setVisibility(View.GONE);
+    }
+
+    private void animateBottomStack(View infoView,View stack,View filmstrip,View actionBar,View bottom,
                                     boolean showActionBar,boolean filmstripEnabled){
         float currentOffset=infoView.getTranslationY();
         boolean wasAnimating=bottomShiftAnimator!=null;
@@ -179,6 +189,7 @@ final class ViewerChrome {
         actionBar.setTag(R.id.chromeVisibility,showActionBar);
 
         if(!bottom.isAttachedToWindow()||!bottom.getRootView().isLaidOut()||!ValueAnimator.areAnimatorsEnabled()){
+            settleStack(stack,showActionBar);
             infoView.setTranslationY(0f);
             filmstrip.setTranslationY(0f);
             actionBar.setTranslationY(0f);
@@ -189,7 +200,9 @@ final class ViewerChrome {
 
         int actionH=actionBar.getHeight()>0?actionBar.getHeight():Ui.dp(owner,52);
         int filmH=filmstripEnabled?(filmstrip.getHeight()>0?filmstrip.getHeight():Ui.dp(owner,76)):0;
-        float delta=actionH+filmH;
+        int stackH=stack!=null&&stack.getVisibility()==View.VISIBLE
+                ?(stack.getHeight()>0?stack.getHeight():Ui.dp(owner,64)):0;
+        float delta=actionH+filmH+stackH;
 
         actionBar.setVisibility(View.VISIBLE);
         filmstrip.setVisibility(filmstripEnabled?View.VISIBLE:View.GONE);
@@ -205,6 +218,7 @@ final class ViewerChrome {
         }
 
         infoView.setTranslationY(startY);
+        if(stack!=null)stack.setTranslationY(startY);
         if(filmstripEnabled)filmstrip.setTranslationY(startY);
         actionBar.setTranslationY(startY);
 
@@ -214,6 +228,7 @@ final class ViewerChrome {
         animator.addUpdateListener(anim->{
             float y=(Float)anim.getAnimatedValue();
             infoView.setTranslationY(y);
+            if(stack!=null)stack.setTranslationY(y);
             if(filmstripEnabled)filmstrip.setTranslationY(y);
             actionBar.setTranslationY(y);
         });
@@ -222,10 +237,11 @@ final class ViewerChrome {
             @Override public void onAnimationCancel(Animator animation){cancelled=true;}
             @Override public void onAnimationEnd(Animator animation){
                 if(bottomShiftAnimator==animator)bottomShiftAnimator=null;
-                if(cancelled)return;
                 infoView.setTranslationY(0f);
                 filmstrip.setTranslationY(0f);
                 actionBar.setTranslationY(0f);
+                settleStack(stack,cancelled||showActionBar);
+                if(cancelled)return;
                 if(!showActionBar){
                     actionBar.setVisibility(View.GONE);
                     filmstrip.setVisibility(View.GONE);

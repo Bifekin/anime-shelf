@@ -65,6 +65,7 @@ public class SimilarSessionTest {
             settleViewer(viewer);
             TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             settleViewer(viewer);
+            ViewerRenderingTest.checkBottomRows(viewer);
             ViewerStackStrip strip=ReflectionHelpers.getField(viewer,"stackStrip");
             StackRepository.VersionGroup group=ReflectionHelpers.getField(strip,"current");
             assertArrayEquals(new long[]{2,1,4},group.images().stream().mapToLong(m->m.id).toArray());

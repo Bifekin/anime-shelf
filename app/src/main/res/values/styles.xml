@@ -80,6 +80,7 @@
         <item name="android:windowExitAnimation">@anim/chrome_drawer_out</item>
     </style>
     <item type="id" name="chromeVisibility"/>
+    <item type="id" name="viewerStackStrip"/>
     <item type="id" name="tagSheetOverlay"/>
     <item type="id" name="tagSheetCard"/>
     <item type="id" name="tagSheetScrim"/>

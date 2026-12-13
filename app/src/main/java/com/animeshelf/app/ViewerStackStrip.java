@@ -65,6 +65,7 @@ final class ViewerStackStrip {
         tiles.setItemAnimator(null);
         tiles.setAdapter(versions);
         focus=new CenteredStrip(tiles,stride,this::select);
+        focus.comparison=false;
         previous=arrow("‹",R.string.compare_previous,-1);
         next=arrow("›",R.string.compare_next,1);
         LinearLayout dock=new LinearLayout(activity){
@@ -102,7 +103,11 @@ final class ViewerStackStrip {
         shell.addView(previous,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
         shell.addView(tiles,new LinearLayout.LayoutParams(0,Ui.dp(activity,64),1));
         shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
-        bottom.addView(shell,Math.max(0,bottom.getChildCount()-1),
+        shell.setId(R.id.viewerStackStrip);
+        View info=bottom.findViewById(R.id.viewerInformation);
+        int insertAt=info!=null&&info.getParent()==bottom
+                ?bottom.indexOfChild(info)+1:Math.max(0,bottom.getChildCount()-1);
+        bottom.addView(shell,insertAt,
                 new LinearLayout.LayoutParams(-1,Ui.dp(activity,64)));
         shell.setVisibility(View.GONE);
     }
@@ -205,7 +210,8 @@ final class ViewerStackStrip {
     void controls(boolean visible) {
         controls = visible;
         if (visible && pending != null) load(pending, RecyclerView.NO_POSITION,pendingOrder);
-        updateVisibility();
+        // ViewerChrome keeps the row measured until the collapsing animation ends.
+        if(visible)updateVisibility();
     }
 
     private void updateVisibility() { shell.setVisibility(controls && current != null ? View.VISIBLE : View.GONE); }

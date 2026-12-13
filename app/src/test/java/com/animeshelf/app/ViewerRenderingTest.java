@@ -58,6 +58,18 @@ public class ViewerRenderingTest {
                     +" parent="+bottom.getWidth()+" density="+activity.getResources().getDisplayMetrics().density
                     +" first="+(tiles.getChildCount()==0?"-":tiles.getChildAt(0).getLeft()+".."+tiles.getChildAt(0).getRight()),
                     tiles.getChildCount()>=2&&tiles.getChildCount()<=10);
+            assertEquals(0,tiles.getPaddingLeft());
+            assertEquals(0,tiles.getPaddingRight());
+            var focus=(CenteredStrip)field(strip,"focus");
+            focus.onScrollStateChanged(tiles,androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING);
+            tiles.scrollBy(Ui.dp(activity,480),0);
+            focus.onScrollStateChanged(tiles,androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertNull(tiles.findViewHolderForAdapterPosition(0));
+            assertArrayEquals(new long[]{-1,-1},click);
+            assertEquals(0,field(strip,"selected"));
+            strip.recenter();
+            GalleryInteractionTest.layout(bottom,width,height);
             var firstTile=tiles.findViewHolderForAdapterPosition(0);
             var secondTile=tiles.findViewHolderForAdapterPosition(1);
             assertNotNull(firstTile);
@@ -473,6 +485,42 @@ public class ViewerRenderingTest {
         assertSame(small,loader.peek(target,320));
     }
 
+    static void checkBottomRows(ViewerActivity viewer){
+        android.widget.LinearLayout bottom=viewer.findViewById(R.id.viewerBottom);
+        android.view.View info=viewer.findViewById(R.id.viewerInformation);
+        android.view.View stack=viewer.findViewById(R.id.viewerStackStrip);
+        android.view.View film=viewer.findViewById(R.id.viewerFilmstrip);
+        if(viewer.comparingGroup())film=(android.view.View)film.getParent();
+        android.view.View actions=viewer.findViewById(R.id.viewerActionBar);
+        assertSame(info,bottom.getChildAt(0));
+        assertSame(stack,bottom.getChildAt(1));
+        assertSame(film,bottom.getChildAt(2));
+        assertSame(actions,bottom.getChildAt(3));
+        var rows=java.util.List.of(stack,film,actions);
+        for(var row:rows)assertEquals(android.view.View.VISIBLE,row.getVisibility());
+        viewer.showControls(false);
+        var shift=(android.animation.ValueAnimator)field(field(viewer,"chrome"),"bottomShiftAnimator");
+        if(shift!=null){
+            shift.setCurrentFraction(.5f);
+            float distance=actions.getHeight()+film.getHeight()+stack.getHeight();
+            assertEquals(distance*shift.getAnimatedFraction(),info.getTranslationY(),1f);
+            for(var row:rows)assertEquals(info.getTranslationY(),row.getTranslationY(),.01f);
+        }
+        viewer.showControls(true);
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        main.idleFor(java.time.Duration.ofMillis(350));
+        for(boolean visible:new boolean[]{true,false,true}){
+            viewer.showControls(visible);
+            main.idleFor(java.time.Duration.ofMillis(350));
+            assertEquals(android.view.View.VISIBLE,info.getVisibility());
+            assertEquals(0f,info.getTranslationY(),0f);
+            for(var row:rows){
+                assertEquals(visible?android.view.View.VISIBLE:android.view.View.GONE,row.getVisibility());
+                assertEquals(0f,row.getTranslationY(),0f);
+            }
+        }
+    }
+
     @Test public void inlineSnapshotIsUsedOnceAndInvalidatedOnExternalChange()throws Exception{
         StackRepositoryTest f=new StackRepositoryTest();
         f.prepare();
@@ -480,6 +528,7 @@ public class ViewerRenderingTest {
         long b=f.image("b.jpg","Inline/",20,8,8,10).id;
         long c=f.image("c.jpg","Inline/",30,8,8,10).id;
         long stack=f.stacks.group(java.util.List.of(a,b,c),null);
+        f.context.getSharedPreferences("viewer",0).edit().putBoolean("filmstrip",true).apply();
         var q=new LibraryQuery();
         q.foldStacks=true;
         var intent=new android.content.Intent(f.context,ViewerActivity.class)
@@ -488,6 +537,11 @@ public class ViewerRenderingTest {
         try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
             ViewerActivity viewer=host.get();
             settleStack(viewer);
+            checkBottomRows(viewer);
+            viewer.getSharedPreferences("viewer",0).edit().putBoolean("filmstrip",false).apply();
+            viewer.refreshChrome();
+            assertEquals(android.view.View.GONE,viewer.findViewById(R.id.viewerFilmstrip).getVisibility());
+            assertEquals(android.view.View.VISIBLE,viewer.findViewById(R.id.viewerStackStrip).getVisibility());
             Object strip=field(viewer,"stackStrip");
             assertTrue(viewer.viewing(b));
             var group=(StackRepository.VersionGroup)field(strip,"current");
@@ -543,7 +597,7 @@ public class ViewerRenderingTest {
             var tiles=(androidx.recyclerview.widget.RecyclerView)field(strip,"tiles");
             var tile=tiles.findViewHolderForAdapterPosition(2).itemView;
             assertTrue(tile.isSelected());
-            assertEquals(tiles.getWidth()/2f,(tile.getLeft()+tile.getRight())/2f,2f);
+            assertTrue(tile.getLeft()>=0&&tile.getRight()<=tiles.getWidth());
             ((android.view.View)field(strip,"next")).performClick();
             settleStack(viewer);
             assertTrue(viewer.viewing(d));
