@@ -2,6 +2,9 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.widget.ImageView;
+import java.lang.ref.WeakReference;
 
 import org.junit.After;
 import org.junit.Before;
@@ -64,6 +67,154 @@ public class ThumbnailLoaderScaleTest {
             for (File child : children) deleteRecursive(child);
         }
         file.delete();
+    }
+
+    private ThumbnailLoader.Request register(ThumbnailLoader loader,String uri,boolean prefetch){
+        String key=ThumbnailLoader.key(uri,160,"",false);
+        var request=loader.new Request(key,uri,160,false,prefetch,true);
+        synchronized(loader.requests){loader.requests.put(key,request);}
+        return request;
+    }
+
+    @Test public void publicationUsesInvalidationLockForBothDecodePaths()throws Exception{
+        var loader=ThumbnailLoader.get(context);
+        // Observe the exact memory.put boundary rather than racing two threads on a timer.
+        List<Boolean> publishedUnderLock=new ArrayList<>();
+        var cache=new android.util.LruCache<String,Bitmap>(16){
+            @Override protected int sizeOf(String key,Bitmap bitmap){
+                publishedUnderLock.add(Thread.holdsLock(loader.requests));
+                return 1;
+            }
+        };
+        org.robolectric.util.ReflectionHelpers.setField(loader,"memory",cache);
+        Bitmap sample=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);
+        for(int i=0;i<2;i++){
+            var request=register(loader,"content://publication/"+i,true);
+            File file=new File(loader.disk,ThumbnailLoader.cacheName(request.uri,request.key));
+            try(var out=Files.newOutputStream(file.toPath())){
+                assertTrue(sample.compress(Bitmap.CompressFormat.PNG,100,out));
+            }
+            if(i==0)loader.new DiskProbe(request).run();else request.run();
+            assertNotNull(loader.memory.get(request.key));
+        }
+        System.out.println("THUMB publicationLocks="+publishedUnderLock);
+        assertEquals(List.of(true,true),publishedUnderLock);
+        assertTrue(loader.requests.isEmpty());assertTrue(loader.pendingDeliveries.isEmpty());
+        loader.invalidateUri("content://publication/0");
+        assertEquals(1,cache.size());
+    }
+
+    @Test public void publicationBurstSkipsInvisibleAndStaleRequests(){
+        var loader=ThumbnailLoader.get(context);
+        Bitmap sample=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);
+        for(int i=0;i<1000;i++){
+            var r=register(loader,"content://burst/"+i,true);
+            switch(i%5){
+                case 0: r.deliver(sample);break;
+                case 1: r.cancel.cancel();r.deliver(sample);break;
+                case 2:
+                    var next=register(loader,r.uri,true);
+                    r.deliver(sample);
+                    assertSame(next,loader.requests.get(r.key));
+                    loader.requests.remove(r.key);
+                    break;
+                case 3: r.deliver(null);break;
+                default: r.prefetch=false;r.views.add(new WeakReference<>(null));r.deliver(sample);
+            }
+        }
+        System.out.println("THUMB completions=1000 pending="+loader.pendingDeliveries.size()
+                +" active="+loader.requests.size()+" scheduled="+loader.deliveryDrainScheduled);
+        assertTrue(loader.pendingDeliveries.isEmpty());
+        assertTrue(loader.requests.isEmpty());assertFalse(loader.deliveryDrainScheduled);
+        var visible=register(loader,"content://burst/visible",false);
+        ImageView target=new ImageView(context);
+        loader.loadUri(visible.uri,false,target,160);
+        visible.deliver(sample);
+        assertEquals(1,loader.pendingDeliveries.size());
+        loader.drainDeliveryQueue();
+        assertSame(sample,((BitmapDrawable)target.getDrawable()).getBitmap());
+    }
+
+    @Test public void publicationPromotionCancellationAndReplacement()throws Exception{
+        var loader=ThumbnailLoader.get(context);
+        Bitmap old=Bitmap.createBitmap(4,4,Bitmap.Config.ARGB_8888);
+        Bitmap fresh=Bitmap.createBitmap(6,6,Bitmap.Config.ARGB_8888);
+        String uri="content://publication/promote";
+        var promoted=register(loader,uri,true);
+        ImageView first=new ImageView(context),second=new ImageView(context);
+        loader.loadUri(uri,false,first,160);loader.loadUri(uri,false,second,160);
+        assertFalse(promoted.prefetch);
+        promoted.deliver(old);
+        assertEquals(1,loader.pendingDeliveries.size());
+        loader.cancel(first);
+        assertEquals(1,loader.pendingDeliveries.size());
+        loader.drainDeliveryQueue();
+        assertFalse(first.getDrawable() instanceof BitmapDrawable);
+        assertSame(old,((BitmapDrawable)second.getDrawable()).getBitmap());
+        loader.invalidateUri(uri);
+        var canceled=register(loader,uri,false);
+        loader.loadUri(uri,false,first,160);canceled.deliver(old);
+        loader.cancel(first);
+        assertTrue(loader.pendingDeliveries.isEmpty());
+        loader.invalidateUri(uri);
+        var invalidated=register(loader,uri,false);
+        loader.loadUri(uri,false,first,160);invalidated.deliver(old);
+        loader.invalidateUri(uri);
+        assertTrue(loader.pendingDeliveries.isEmpty());
+        var current=register(loader,uri,false);
+        loader.loadUri(uri,false,first,160);
+        invalidated.deliver(old);
+        assertNull(loader.memory.get(current.key));
+        assertSame(current,loader.requests.get(current.key));
+        current.deliver(fresh);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertSame(fresh,((BitmapDrawable)first.getDrawable()).getBitmap());
+        assertTrue(loader.requests.isEmpty());assertFalse(loader.deliveryDrainScheduled);
+    }
+
+    @Test public void publicationRetaggedViewsConsumeBudgetAndDoNotStarveVisibleWork(){
+        var loader=ThumbnailLoader.get(context);
+        Bitmap sample=Bitmap.createBitmap(4,4,Bitmap.Config.ARGB_8888);
+        ImageView[] tiles=new ImageView[5];
+        for(int i=0;i<tiles.length;i++){
+            var request=register(loader,"content://retag/"+i,false);
+            tiles[i]=new ImageView(context);
+            loader.loadUri(request.uri,false,tiles[i],160);
+            request.deliver(sample);
+            if(i<4)tiles[i].setTag(null);
+        }
+        loader.drainDeliveryQueue();
+        assertEquals(1,loader.pendingDeliveries.size());
+        for(ImageView tile:tiles)assertFalse(tile.getDrawable() instanceof BitmapDrawable);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertSame(sample,((BitmapDrawable)tiles[4].getDrawable()).getBitmap());
+        assertTrue(loader.requests.isEmpty());
+    }
+
+    @Test public void publicationPrefetchHitRebindAndVideoRelocation()throws Exception{
+        var loader=ThumbnailLoader.get(context);
+        Bitmap sample=Bitmap.createBitmap(6,6,Bitmap.Config.ARGB_8888);
+        var prefetched=register(loader,"content://prefetched/hit",true);
+        prefetched.deliver(sample);
+        ImageView tile=new ImageView(context);
+        var previous=register(loader,"content://prefetched/previous",false);
+        loader.loadUri(previous.uri,false,tile,160);
+        previous.deliver(Bitmap.createBitmap(4,4,Bitmap.Config.ARGB_8888));
+        loader.loadUri(prefetched.uri,false,tile,160);
+        assertSame(sample,((BitmapDrawable)tile.getDrawable()).getBitmap());
+        assertTrue(loader.pendingDeliveries.isEmpty());assertFalse(loader.deliveryDrainScheduled);
+        assertTrue(loader.requests.isEmpty());
+        String from="content://video/source",to="content://video/destination",version="12:34:f500";
+        String oldKey=ThumbnailLoader.key(from,320,version,true);
+        String newKey=ThumbnailLoader.key(to,320,version,true);
+        loader.memory.put(oldKey,sample);
+        ThumbnailLoader.relocateCache(context,List.of(new ThumbnailLoader.UriMove(from,to,version,true)));
+        loader.diskWriteWorkers.submit(()->{}).get(5,TimeUnit.SECONDS);
+        assertNull(loader.memory.get(oldKey));
+        assertSame(sample,loader.memory.get(newKey));
+        assertNull(loader.memory.get(ThumbnailLoader.key(to,320,"12:34",true)));
+        loader.invalidateUri(to);
+        assertNull(loader.memory.get(newKey));
     }
 
     @Test public void categoryPrefixIgnoresLargerPickedFrame() throws Exception {

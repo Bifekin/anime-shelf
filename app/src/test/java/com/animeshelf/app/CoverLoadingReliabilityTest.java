@@ -606,7 +606,7 @@ public class CoverLoadingReliabilityTest {
             }
             assertEquals("First drainDeliveryQueue() must throttle to 4 bitmaps per frame",
                     4, boundAfterFirstFrame);
-            synchronized (loader.pendingDeliveries) {
+            synchronized (loader.requests) {
                 assertEquals(6, loader.pendingDeliveries.size());
                 assertTrue(loader.deliveryDrainScheduled);
             }
@@ -619,7 +619,7 @@ public class CoverLoadingReliabilityTest {
             }
             assertEquals("All 10 ImageViews must be bound after scheduled frame drains complete",
                     total, boundAfterAllFrames);
-            synchronized (loader.pendingDeliveries) {
+            synchronized (loader.requests) {
                 assertTrue(loader.pendingDeliveries.isEmpty());
                 assertFalse(loader.deliveryDrainScheduled);
             }

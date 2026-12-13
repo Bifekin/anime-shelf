@@ -25,12 +25,6 @@ public final class ThumbnailLoader {
     private ColorDrawable cachedPlaceholderDrawable;
 
     private static final int MAX_DELIVERIES_PER_FRAME=4;
-    private static final class PendingDelivery {
-        final Request request;
-        final Bitmap bitmap;
-        PendingDelivery(Request r,Bitmap b){request=r;bitmap=b;}
-    }
-
     static ThumbnailLoader INSTANCE;
     final Context context;
     final LruCache<String,Bitmap> memory;
@@ -46,7 +40,8 @@ public final class ThumbnailLoader {
     volatile long diskEpoch;
     final Handler main=new Handler(Looper.getMainLooper());
     final Map<String,Request> requests=new HashMap<>();
-    final ArrayDeque<PendingDelivery> pendingDeliveries=new ArrayDeque<>();
+    // Guarded by requests. Keep FIFO order, with O(1) removal when a tile is rebound.
+    final LinkedHashMap<Request,Bitmap> pendingDeliveries=new LinkedHashMap<>();
     boolean deliveryDrainScheduled;
     private final Runnable drainDeliveries=this::drainDeliveryQueue;
     final File disk;
@@ -197,11 +192,18 @@ public final class ThumbnailLoader {
     }
 
     void clearPendingDeliveries(){
-        synchronized(pendingDeliveries){
+        synchronized(requests){
+            for(Request r:pendingDeliveries.keySet())requests.remove(r.key,r);
             pendingDeliveries.clear();
-            deliveryDrainScheduled=false;
+            stopDrainIfEmpty();
         }
-        main.removeCallbacks(drainDeliveries);
+    }
+
+    private void stopDrainIfEmpty(){
+        if(deliveryDrainScheduled&&pendingDeliveries.isEmpty()){
+            deliveryDrainScheduled=false;
+            main.removeCallbacks(drainDeliveries);
+        }
     }
 
     private static long computeDiskCap(File dir){
@@ -288,10 +290,12 @@ public final class ThumbnailLoader {
         for (UriMove move : moves) {
             for (int edge : RELOCATION_BUCKETS) {
                 String oldKey = key(move.oldUri, edge, move.version(), move.video);
-                Bitmap bitmap = loader.memory.get(oldKey);
-                if (bitmap != null && !bitmap.isRecycled()) {
-                    loader.memory.remove(oldKey);
-                    loader.memory.put(key(move.newUri, edge, move.version(), move.video), bitmap);
+                synchronized (loader.requests) {
+                    Bitmap bitmap = loader.memory.get(oldKey);
+                    if (bitmap != null && !bitmap.isRecycled()) {
+                        loader.memory.remove(oldKey);
+                        loader.memory.put(key(move.newUri, edge, move.version(), move.video), bitmap);
+                    }
                 }
             }
         }
@@ -602,9 +606,9 @@ public final class ThumbnailLoader {
         if(diskWorkers.getQueue().size()>64||workers.getQueue().size()>48)return;
         boolean video=isLikelyVideoUri(uri);
         String key=key(uri,size,"",video);
-        Bitmap cached=memory.get(key);
-        if(cached!=null&&!cached.isRecycled())return;
         synchronized(requests){
+            Bitmap cached=memory.get(key);
+            if(cached!=null&&!cached.isRecycled())return;
             if(requests.containsKey(key))return;
             Request r=new Request(key,uri,size,video,true,true);
             requests.put(key,r);
@@ -612,24 +616,27 @@ public final class ThumbnailLoader {
         }
     }
 
+    // Called with requests held. Keep other views subscribed to the same result.
+    private void detach(ImageView view,Object previous){
+        if(!(previous instanceof String key))return;
+        Request old=requests.get(key);
+        if(old==null)return;
+        old.views.removeIf(ref->ref.get()==null||ref.get()==view);
+        if(old.prefetch||!old.views.isEmpty())return;
+        requests.remove(key);
+        if(pendingDeliveries.remove(old)!=null)stopDrainIfEmpty();
+        old.cancel.cancel();
+        workers.remove(old);
+        videoWorkers.remove(old);
+        if(old.probe!=null)diskWorkers.remove(old.probe);
+    }
+
     public void cancel(ImageView view){
         if(view==null)return;
         synchronized(requests){
             Object previous=view.getTag();
             view.setTag(null);
-            if(previous instanceof String){
-                Request old=requests.get(previous);
-                if(old!=null){
-                    old.views.removeIf(ref->ref.get()==null||ref.get()==view);
-                    if(!old.prefetch&&old.views.isEmpty()){
-                        old.cancel.cancel();
-                        workers.remove(old);
-                        videoWorkers.remove(old);
-                        if(old.probe!=null)diskWorkers.remove(old.probe);
-                        requests.remove(previous);
-                    }
-                }
-            }
+            detach(view,previous);
         }
     }
 
@@ -639,19 +646,7 @@ public final class ThumbnailLoader {
         String key=key(uri,size,version,video);
         synchronized(requests){
             Object previous=view.getTag();
-            if(previous instanceof String&&!key.equals(previous)){
-                Request old=requests.get(previous);
-                if(old!=null){
-                    old.views.removeIf(ref->ref.get()==null||ref.get()==view);
-                    if(!old.prefetch&&old.views.isEmpty()){
-                        old.cancel.cancel();
-                        workers.remove(old);
-                        videoWorkers.remove(old);
-                        if(old.probe!=null)diskWorkers.remove(old.probe);
-                        requests.remove(previous);
-                    }
-                }
-            }
+            if(!key.equals(previous))detach(view,previous);
             view.setTag(key);
             Bitmap cached=memory.get(key);
             if(cached!=null&&!cached.isRecycled()){
@@ -764,11 +759,6 @@ public final class ThumbnailLoader {
                 }
             }catch(Exception|OutOfMemoryError ignored){}
             if(bitmap!=null){
-                boolean shouldCache;
-                synchronized(requests){
-                    shouldCache=!request.cancel.isCanceled()&&requests.get(request.key)==request;
-                }
-                if(shouldCache)memory.put(request.key,bitmap);
                 request.deliver(bitmap);
                 return;
             }
@@ -858,14 +848,9 @@ public final class ThumbnailLoader {
                         needsDiskWrite=true;
                     }
                 }
-                boolean shouldCache;
-                synchronized(requests){
-                    shouldCache=bitmap!=null&&!cancel.isCanceled()&&requests.get(key)==this;
-                }
-                if(shouldCache)memory.put(key,bitmap);
             }catch(Exception|OutOfMemoryError ignored){}
 
-            deliver(bitmap);
+            if(!deliver(bitmap))return;
 
             if(needsDiskWrite&&bitmap!=null&&!bitmap.isRecycled()
                     &&!cancel.isCanceled()&&name!=null&&!diskWriteWorkers.isShutdown()){
@@ -882,63 +867,52 @@ public final class ThumbnailLoader {
             }
         }
 
-        void deliver(final Bitmap result){
-            boolean schedule=false;
-            synchronized(pendingDeliveries){
-                pendingDeliveries.addLast(new PendingDelivery(this,result));
+        // Publish atomically with respect to invalidate(), cancellation and prefetch promotion.
+        // Only an accepted result may be persisted by run(), outside this critical section.
+        boolean deliver(Bitmap result){
+            synchronized(requests){
+                if(requests.get(key)!=this)return false;
+                if(result==null||result.isRecycled()||cancel.isCanceled()){
+                    requests.remove(key);
+                    return false;
+                }
+                try{memory.put(key,result);}
+                catch(OutOfMemoryError ignored){/* Still deliver to bound tiles. */}
+                views.removeIf(ref->ref.get()==null);
+                if(views.isEmpty()){
+                    requests.remove(key);
+                    return true;
+                }
+                pendingDeliveries.put(this,result);
                 if(!deliveryDrainScheduled){
                     deliveryDrainScheduled=true;
-                    schedule=true;
+                    main.post(drainDeliveries);
                 }
-            }
-            if(schedule){
-                main.post(drainDeliveries);
+                return true;
             }
         }
     }
 
     void drainDeliveryQueue(){
-        int delivered=0;
-        boolean more=false;
-        while(delivered<MAX_DELIVERIES_PER_FRAME){
-            PendingDelivery next;
-            synchronized(pendingDeliveries){
-                next=pendingDeliveries.pollFirst();
-                if(next==null){
-                    deliveryDrainScheduled=false;
-                    return;
-                }
-            }
-            boolean applied=false;
-            Request req=next.request;
-            Bitmap result=next.bitmap;
+        // A collected or retagged view still consumes work. Bound attempts, not successes.
+        for(int i=0;i<MAX_DELIVERIES_PER_FRAME;i++){
             synchronized(requests){
-                if(requests.get(req.key)==req){
-                    requests.remove(req.key);
-                    if(result!=null&&!result.isRecycled()&&!req.cancel.isCanceled()){
-                        for(WeakReference<ImageView> ref:req.views){
-                            ImageView view=ref.get();
-                            if(view!=null&&req.key.equals(view.getTag())){
-                                view.setImageBitmap(result);
-                                applied=true;
-                            }
-                        }
-                    }
+                if(pendingDeliveries.isEmpty())break;
+                var entries=pendingDeliveries.entrySet().iterator();
+                var next=entries.next();
+                Request req=next.getKey();
+                Bitmap result=next.getValue();
+                entries.remove();
+                if(!requests.remove(req.key,req)||req.cancel.isCanceled()||result.isRecycled())continue;
+                for(WeakReference<ImageView> ref:req.views){
+                    ImageView view=ref.get();
+                    if(view!=null&&req.key.equals(view.getTag()))view.setImageBitmap(result);
                 }
             }
-            if(applied){
-                delivered++;
-            }
         }
-        synchronized(pendingDeliveries){
-            if(pendingDeliveries.isEmpty()){
-                deliveryDrainScheduled=false;
-            }else{
-                more=true;
-            }
-        }
-        if(more){
-            main.post(drainDeliveries);
+        synchronized(requests){
+            if(pendingDeliveries.isEmpty())deliveryDrainScheduled=false;
+            else main.post(drainDeliveries);
         }
     }
 
@@ -1117,8 +1091,10 @@ public final class ThumbnailLoader {
                     loader.videoWorkers.remove(request);
                     if(request.probe!=null)loader.diskWorkers.remove(request.probe);
                     pending.remove();
+                    loader.pendingDeliveries.remove(request);
                 }
             }
+            loader.stopDrainIfEmpty();
             for(String key:loader.memory.snapshot().keySet()){
                 int end=key.endsWith(FIRST_FRAME_SUFFIX)?key.length()-FIRST_FRAME_SUFFIX.length():key.length();
                 int last=key.lastIndexOf('@',end-1);
