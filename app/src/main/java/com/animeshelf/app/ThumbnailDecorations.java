@@ -39,7 +39,7 @@ public final class ThumbnailDecorations {
         badge.setTypeface(badge.getTypeface(),Typeface.BOLD);
         badge.setShadowLayer(2f,0f,1f,0xcc000000);
         GradientDrawable background=new GradientDrawable();
-        background.setColor(0x47000000);
+        background.setColor(0xdb2544a0);
         badge.setBackground(background);
         FrameLayout.LayoutParams position=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);
         position.topMargin=Ui.dp(context,3);
@@ -55,7 +55,8 @@ public final class ThumbnailDecorations {
     public static void bindStackBadge(TextView badge,int cellSide,String label,boolean primary,boolean expanded,int memberColor){
         boolean member=memberColor!=0;
         int stateKey=(cellSide<<3)|(member?4:0)|(primary?2:0)|(expanded?1:0);
-        if(!(badge.getTag() instanceof Integer previous)||previous!=stateKey){
+        if(!(badge.getTag() instanceof Integer previous)||previous!=stateKey
+                ||(member&&badge.getCurrentTextColor()!=memberColor)){
             badge.setTag(stateKey);
             boolean compact=primary||expanded||member;
             int height=scale(badge,cellSide,18);
@@ -70,12 +71,16 @@ public final class ThumbnailDecorations {
             if(badge.getPaddingLeft()!=padding)badge.setPadding(padding,0,padding,0);
             float scale=(float)height/Ui.dp(badge.getContext(),18);
             badge.setTextSize((primary?11:10)*scale);
-            if(!member)badge.setTextColor(primary?0xffffe082:Color.WHITE);
+            boolean collapse=expanded&&!primary&&!member;
+            var background=(GradientDrawable)badge.getBackground();
+            background.setColor(member?0xcc141b2d:collapse?0xe00e7490:0xdb2544a0);
+            int stroke=member?(memberColor&0x00ffffff)|0xcc000000:collapse?0xd1a5f3fc:0xc7bad4ff;
+            background.setStroke(Ui.dp(badge.getContext(),1),stroke);
+            badge.setTextColor(member?memberColor:primary?0xffffe08c:Color.WHITE);
             badge.setContentDescription(primary?"主图":member?"堆叠成员":null);
             badge.setImportantForAccessibility(primary||member?View.IMPORTANT_FOR_ACCESSIBILITY_YES:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            ((GradientDrawable)badge.getBackground()).setCornerRadius(height/2f);
+            background.setCornerRadius(height/2f);
         }
-        if(member&&badge.getCurrentTextColor()!=memberColor)badge.setTextColor(memberColor);
         if(!TextUtils.equals(badge.getText(),label))badge.setText(label);
     }
 

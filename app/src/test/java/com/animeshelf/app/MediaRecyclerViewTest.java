@@ -175,6 +175,35 @@ public class MediaRecyclerViewTest {
         }
     }
 
+    @Test public void videoCoverSignalRebindsOnlyTheMatchingMediaRow(){
+        try(var host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var grid=new MediaRecyclerView(host.get());
+            var data=new MediaAdapter(host.get());
+            grid.setMediaAdapter(data);
+            host.get().setContentView(grid);
+            LibraryQuery scope=new LibraryQuery();
+            scope.grouping="none";
+            grid.configure(scope);
+            var videos=sampleItems(3);
+            for(var video:videos)video.video=true;
+            data.setItems(videos);
+            GalleryInteractionTest.layout(grid,360,440);
+            List<Integer> changes=new ArrayList<>();
+            grid.recyclerAdapter().registerAdapterDataObserver(new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver(){
+                @Override public void onChanged(){fail("Unexpected grid refresh");}
+                @Override public void onItemRangeChanged(int start,int count){
+                    assertEquals(1,count);
+                    changes.add(start);
+                }
+            });
+            MediaRecyclerAdapter.videoCoverChanged(videos.get(1).id,12500);
+            assertEquals(List.of(1),changes);
+            assertEquals(0,videos.get(0).coverFrameMs);
+            assertEquals(12500,videos.get(1).coverFrameMs);
+            assertEquals(0,videos.get(2).coverFrameMs);
+        }
+    }
+
     @Test public void rebindingAnUnchangedStackBadgeDoesNotRequestLayout(){
         Context context=RuntimeEnvironment.getApplication();
         class Badge extends android.widget.TextView {
@@ -195,7 +224,7 @@ public class MediaRecyclerViewTest {
 
         ThumbnailDecorations.bindStackBadge(badge,132,"★",true,false);
         assertEquals("★",badge.getText().toString());
-        assertEquals(0xffffe082,badge.getCurrentTextColor());
+        assertEquals(0xffffe08c,badge.getCurrentTextColor());
         assertTrue(badge.layoutRequests>0);
     }
 
@@ -229,7 +258,7 @@ public class MediaRecyclerViewTest {
             assertEquals("⧉ 2",badge.getText().toString());
             assertEquals(tile.findViewById(R.id.badgeFav).getHeight(),badge.getHeight());
             assertTrue(badge.getHeight()<Ui.dp(activity,18));
-            assertEquals(0x47000000,((android.graphics.drawable.GradientDrawable)badge.getBackground()).getColor().getDefaultColor());
+            assertEquals(0xdb2544a0,((android.graphics.drawable.GradientDrawable)badge.getBackground()).getColor().getDefaultColor());
             assertTrue(hit.getWidth()>=Ui.dp(activity,36));
             assertTrue(hit.getHeight()>=Ui.dp(activity,36));
 
@@ -247,7 +276,7 @@ public class MediaRecyclerViewTest {
             GalleryInteractionTest.layout(grid,360,440);
             holder=grid.getChildViewHolder(grid.getChildAt(0));
             badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
-            assertEquals("▴",badge.getText().toString());
+            assertEquals("−",badge.getText().toString());
             assertEquals(badge.getWidth(),badge.getHeight());
 
             Models.MediaItem primary=sampleItems(1).get(0);
@@ -261,7 +290,7 @@ public class MediaRecyclerViewTest {
             badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
             assertEquals("★",badge.getText().toString());
             assertEquals("主图",badge.getContentDescription());
-            assertEquals(0xffffe082,badge.getCurrentTextColor());
+            assertEquals(0xffffe08c,badge.getCurrentTextColor());
             assertFalse(hit.isClickable());
             assertFalse(hit.isLongClickable());
             assertFalse(badge.isClickable());

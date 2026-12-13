@@ -390,6 +390,41 @@ public class ViewerRenderingTest {
         }
     }
 
+    @Test public void videoCoverMenuSavesPositionThenRestoresFirstFrame()throws Exception{
+        var context=RuntimeEnvironment.getApplication();
+        var db=AppDatabase.get(context);
+        long id=testVideo(db,"cover.mp4");
+        var intent=new android.content.Intent(context,ViewerActivity.class).putExtra("ids",new long[]{id});
+        java.util.List<FakeMedia3Player> fakes=new java.util.ArrayList<>();
+        try(var fake=FakeMedia3Player.install(fakes);var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+            var viewer=host.get();
+            var player=(VideoPlayer)field(viewer,"videoPlayer");
+            var playback=FakeMedia3Player.last(fakes);
+            playback.prepareReady(60000);
+            playback.renderFirstFrame();
+            player.seekTo(12500);
+            assertEquals(12500,player.position());
+            long revision=LibrarySchema.readLibraryRevision(db.getReadableDatabase());
+            viewer.more();
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertEquals("将当前帧设为视频封面",menu.findItem(19).getTitle());
+            assertNull(menu.findItem(20));
+            assertTrue(menu.performIdentifierAction(19,0));
+            TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(12500,db.getMedia(id).coverFrameMs);
+            assertEquals(revision,LibrarySchema.readLibraryRevision(db.getReadableDatabase()));
+            viewer.more();
+            menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().getMenu();
+            assertEquals("恢复默认首帧封面",menu.findItem(20).getTitle());
+            assertTrue(menu.performIdentifierAction(20,0));
+            TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(0,db.getMedia(id).coverFrameMs);
+            assertEquals(0,((Models.MediaItem)field(viewer,"media")).coverFrameMs);
+        }
+    }
+
     private static long testVideo(AppDatabase db,String name){
         Models.MediaItem item=new Models.MediaItem();
         item.name=name;
@@ -794,6 +829,8 @@ public class ViewerRenderingTest {
             ViewerActivity viewer=host.get();
             viewer.more();
             var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNull(menu.getMenu().findItem(19));
+            assertNull(menu.getMenu().findItem(20));
             assertEquals("修改时间",menu.getMenu().findItem(15).getTitle());
             assertTrue(menu.getMenu().performIdentifierAction(15,0));
             var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

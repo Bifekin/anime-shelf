@@ -66,6 +66,97 @@ public class ThumbnailLoaderScaleTest {
         file.delete();
     }
 
+    @Test public void categoryPrefixIgnoresLargerPickedFrame() throws Exception {
+        var loader=ThumbnailLoader.get(context);
+        String uri="content://media/external/video/media/929";
+        String first=ThumbnailLoader.cacheName(uri,ThumbnailLoader.key(uri,320,"77:99",true));
+        String picked=ThumbnailLoader.cacheName(uri,ThumbnailLoader.key(uri,320,"77:99:f12500",true));
+        File original=new File(loader.disk,first);
+        File custom=new File(loader.disk,picked);
+        Files.write(original.toPath(),new byte[20]);
+        Files.write(custom.toPath(),new byte[200]);
+        synchronized(loader.diskLock){
+            loader.diskIndexed=true;
+            loader.indexEntryLocked(first,20);
+            loader.indexEntryLocked(picked,200);
+        }
+        String[] matched=new String[1];
+        File chosen=org.robolectric.util.ReflectionHelpers.callInstanceMethod(loader,"findBestPrefixCacheFile",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class,uri),
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(String[].class,matched));
+        assertEquals(original,chosen);
+        assertEquals(first,matched[0]);
+    }
+
+    @Test public void pickedFrameHasAnIsolatedKeyAndUsesMicroseconds() throws Exception {
+        var video=new Models.MediaItem();
+        video.uri="content://movie/part:f777@video";
+        video.video=true;
+        video.dateModified=77;
+        video.size=99;
+        assertEquals("77:99",ThumbnailLoader.mediaVersion(video));
+        String first=ThumbnailLoader.key(video.uri,160,ThumbnailLoader.mediaVersion(video),true);
+        assertEquals(0,ThumbnailLoader.frameMillis(first));
+        video.coverFrameMs=12500;
+        assertEquals("77:99:f12500",ThumbnailLoader.mediaVersion(video));
+        String picked=ThumbnailLoader.key(video.uri,160,ThumbnailLoader.mediaVersion(video),true);
+        assertEquals(12500,ThumbnailLoader.frameMillis(picked));
+        assertTrue(ThumbnailLoader.cacheName(video.uri,picked).endsWith(".frame.webp"));
+        assertFalse(ThumbnailLoader.cacheName(video.uri,first).endsWith(".frame.webp"));
+        var uri=android.net.Uri.parse(video.uri);
+        var source=org.robolectric.shadows.util.DataSource.toDataSource(context,uri);
+        Bitmap frame=Bitmap.createBitmap(160,90,Bitmap.Config.ARGB_8888);
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(source,12500000L,160,160,frame);
+        var loader=ThumbnailLoader.get(context);
+        assertSame(frame,loader.decode(video.uri,160,new android.os.CancellationSignal(),true,video.coverFrameMs));
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(source,12500000L,640,640,frame);
+        try(var previews=new ViewerPreviews(context,()->{})){
+            assertSame(frame,previews.decode(video,new android.os.CancellationSignal()));
+        }
+        video.video=false;
+        String photo=ThumbnailLoader.mediaVersion(video);
+        video.coverFrameMs=0;
+        assertEquals(photo,ThumbnailLoader.mediaVersion(video));
+    }
+
+    @Test public void videoFrameMigrationPreservesOtherRowsAndCategoryCaches() throws Exception {
+        new ActivitySmokeTest().setup();
+        AppDatabase db=AppDatabase.get(context);
+        var sql=db.getWritableDatabase();
+        var video=new Models.MediaItem();
+        video.uri="content://movie/1";video.name="a.mp4";video.video=true;video.dateModified=78;
+        long id=db.upsertMedia(video);
+        video.uri="content://movie/2";video.name="b.mp4";
+        long other=db.upsertMedia(video);
+        try(var old=android.database.sqlite.SQLiteDatabase.create(null)){
+            old.execSQL("CREATE TABLE media(id INTEGER PRIMARY KEY,is_video INTEGER)");
+            old.setVersion(31);
+            db.onUpgrade(old,31,32);
+            old.execSQL("INSERT INTO media(id,is_video) VALUES(1,1)");
+            AppDatabase.ensureVideoCoverFrame(old);
+            assertEquals(0,android.database.DatabaseUtils.longForQuery(old,
+                    "SELECT cover_frame_ms FROM media WHERE id=1",null));
+        }
+        AppDatabase.ensureVideoCoverFrame(sql);
+        assertEquals(0,db.getMedia(id).coverFrameMs);
+        sql.execSQL("INSERT INTO albums(id,name) VALUES(991,'Frame')");
+        sql.execSQL("INSERT INTO album_stats_cache(album_id,cover_media_id,cover_uri) VALUES(991,?,'A')",new Object[]{id});
+        sql.execSQL("INSERT INTO folder_stats_cache(folder_path,volume,cover_media_id,cover_uri) VALUES('Frame','primary',?,'F')",new Object[]{id});
+        long revision=LibrarySchema.readLibraryRevision(sql);
+        db.setVideoCoverFrame(id,12500);
+        assertEquals(12500,db.getMedia(id).coverFrameMs);
+        assertEquals(12500,db.windowMedia("media m"," WHERE m.id=?",new String[]{""+id}).get(0).coverFrameMs);
+        assertEquals(78,db.getMedia(id).dateModified);
+        assertEquals(0,db.getMedia(other).coverFrameMs);
+        assertEquals(revision,LibrarySchema.readLibraryRevision(sql));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT count(*) FROM album_stats_cache WHERE cover_media_id=? AND cover_uri='A'",new String[]{""+id}));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT count(*) FROM folder_stats_cache WHERE cover_media_id=? AND cover_uri='F'",new String[]{""+id}));
+        db.setVideoCoverFrame(id,0);
+        assertEquals(0,db.getMedia(id).coverFrameMs);
+    }
+
     @Test public void indexScanPreservesInProgressWriteButRemovesAbandonedTemp() throws Exception {
         ThumbnailLoader loader=ThumbnailLoader.get(context);
         loader.diskCacheStats();

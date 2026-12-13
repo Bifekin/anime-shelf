@@ -11,6 +11,7 @@ final class LibrarySchema {
         columns.put("volume","TEXT NOT NULL DEFAULT 'primary'");
         columns.put("extension","TEXT");columns.put("sort_name","TEXT");columns.put("sidecar_key","TEXT");columns.put("document_parent","TEXT");
         columns.put("duration","INTEGER DEFAULT 0");columns.put("date_taken","INTEGER DEFAULT 0");
+        columns.put("cover_frame_ms","INTEGER NOT NULL DEFAULT 0");
         columns.put("effective_time","INTEGER DEFAULT 0");
         columns.put("camera_make","TEXT");columns.put("camera_model","TEXT");columns.put("lens","TEXT");
         columns.put("iso","REAL");columns.put("aperture","REAL");columns.put("exposure","REAL");columns.put("focal_length","REAL");

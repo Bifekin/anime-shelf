@@ -33,6 +33,7 @@ public final class Models {
         public String volume = "primary";
         public String documentParent = "";
         public long duration,dateTaken;
+        public long coverFrameMs;
         public boolean offline;
         public boolean hidden;
         public long size;

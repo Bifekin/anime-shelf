@@ -15,6 +15,25 @@ public class ThumbnailStatesTest {
     Context c;AppDatabase db;long a,b;
     @Before public void setup()throws Exception{new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();db=AppDatabase.get(c);Models.MediaItem m=new Models.MediaItem();m.name="tagged.jpg";m.uri="content://states/1";a=db.upsertMedia(m);m=new Models.MediaItem();m.name="plain.jpg";m.uri="content://states/2";b=db.upsertMedia(m);}
     Models.MediaItem read(long id){return db.rawMedia("SELECT * FROM media WHERE id=?",new String[]{""+id}).get(0);}
+    @Test public void recycledStackBadgeRefreshesItsStrokeAndMemberColor(){
+        var badge=ThumbnailDecorations.stackBadge(new FrameLayout(c));
+        var bg=(android.graphics.drawable.GradientDrawable)badge.getBackground();
+        int[] colors={0xdb2544a0,0xe00e7490,0xdb2544a0,0xcc141b2d,0xcc141b2d};
+        int[] strokes={0xc7bad4ff,0xd1a5f3fc,0xc7bad4ff,0xccff1122,0xcc44ff55};
+        for(int i=0;i<colors.length;i++){
+            int member=i==3?0xffff1122:i==4?0xff44ff55:0;
+            ThumbnailDecorations.bindStackBadge(badge,Ui.dp(c,132),"4",i==2,i==1,member);
+            assertSame(bg,badge.getBackground());
+            assertEquals(colors[i],bg.getColor().getDefaultColor());
+            Object state=bg.getConstantState();
+            int width=org.robolectric.util.ReflectionHelpers.getField(state,"mStrokeWidth");
+            android.content.res.ColorStateList stroke=org.robolectric.util.ReflectionHelpers.getField(state,"mStrokeColors");
+            assertEquals(Ui.dp(c,1),width);
+            assertEquals(strokes[i],stroke.getDefaultColor());
+            assertEquals(i==2?0xffffe08c:i>2?member:0xffffffff,badge.getCurrentTextColor());
+        }
+    }
+
     @Test public void aTileBoundBeforeDeliveryReceivesTheDecodedThumbnail()throws Exception{
         ThumbnailLoader loader=ThumbnailLoader.get(c);
         Models.MediaItem item=read(a);

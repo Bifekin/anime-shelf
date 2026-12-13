@@ -744,6 +744,35 @@ public class ViewerActivity extends BaseGalleryActivity {
             },null);
         });
     }
+    private void saveVideoCover(Models.MediaItem target,boolean reset){
+        if(media!=target||!target.video||target.offline||readOnly())return;
+        int millis=reset?0:Math.max(0,videoPlayer.position());
+        long id=target.id;
+        TaskUi.worker.execute(()->{
+            try{
+                db.setVideoCoverFrame(id,millis);
+            }catch(RuntimeException error){
+                runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed())Ui.toast(this,"视频封面保存失败，请重试");
+                });
+                return;
+            }
+            runOnUiThread(()->{
+                com.animeshelf.app.grid.MediaRecyclerAdapter.videoCoverChanged(id,millis);
+                if(isFinishing()||isDestroyed())return;
+                for(var row:new Models.MediaItem[]{media,before,after,before2,after2})
+                    if(row!=null&&row.id==id)row.coverFrameMs=millis;
+                if(media==null||media.id!=id)return;
+                ViewerFilmstrip film=findViewById(R.id.viewerFilmstrip);
+                if(film.getVisibility()==View.VISIBLE)film.showImage(this,media,ids,index);
+                retainPreviews();
+                String time=VideoPlayer.format(millis);
+                if(millis<600000)time="0"+time;
+                Ui.toast(this,millis==0?"已恢复默认首帧封面":"已将 "+time+" 设为视频封面");
+            });
+        });
+    }
+
     void more(){
         if(readOnly())return;
         if(media==null)return;
@@ -760,6 +789,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         items.add(2,4,12,"添加到普通相册");
         String coverAction=CategoryCovers.currentAction(source);
         if(coverAction!=null)items.add(2,7,13,coverAction);
+        Models.MediaItem menuTarget=media;
+        if(media.video&&!media.offline){
+            items.add(2,19,14,"将当前帧设为视频封面");
+            if(media.coverFrameMs>0)items.add(2,20,15,"恢复默认首帧封面");
+        }
         if(!media.video&&!media.offline){
             items.add(3,18,19,"旋转与翻转");
             items.add(3,3,20,"裁剪");
@@ -774,6 +808,8 @@ public class ViewerActivity extends BaseGalleryActivity {
             items.add(4,media.hidden?17:16,33,hideLabel);
         }
         menu.setOnMenuItemClickListener(item->{if(media==null)return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case 19:saveVideoCover(menuTarget,false);break;
+            case 20:saveVideoCover(menuTarget,true);break;
             case 15:editModifiedTime();break;
             case 18:
                 long rotatedId=media.id;

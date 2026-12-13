@@ -26,6 +26,16 @@ public class ModelBadgeRefreshTest {
         @Override protected void onFilesChanged() { fileRefreshes++; }
     }
 
+    @Test public void modelChipSupportsThumbnailRenderingAndAlpha(){
+        var chip=new MediaSymbols("modelRead",true,true);
+        chip.setBounds(0,0,48,48);
+        var canvas=new android.graphics.Canvas(android.graphics.Bitmap.createBitmap(48,48,android.graphics.Bitmap.Config.ARGB_8888));
+        chip.draw(canvas);
+        chip.setAlpha(128);
+        chip.draw(canvas);
+        assertEquals(128,chip.alpha);
+    }
+
     @Test public void coalescesRecognitionEventsAndIgnoresImageIndexEvents() {
         assumeTrue(BuildConfig.AUTO_TAG);
         try (var controller = Robolectric.buildActivity(CountingGallery.class).setup()) {

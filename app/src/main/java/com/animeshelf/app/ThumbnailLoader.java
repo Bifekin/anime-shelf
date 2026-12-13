@@ -270,7 +270,8 @@ public final class ThumbnailLoader {
     }
 
     public static String mediaVersion(Models.MediaItem item) {
-        return mediaVersion(item.dateModified,item.size,item.width,item.height,item.hash,item.video);
+        String version=mediaVersion(item.dateModified,item.size,item.width,item.height,item.hash,item.video);
+        return item.video&&item.coverFrameMs>0?version+":f"+item.coverFrameMs:version;
     }
 
     static String mediaVersion(long modified,long size,int width,int height,String hash,boolean video) {
@@ -709,6 +710,8 @@ public final class ThumbnailLoader {
                 Set<String> names=prefixIndex.get(prefix);
                 if(names==null||names.isEmpty())return null;
                 for(String cand:names){
+                    // URI-only category covers must never adopt a picked video frame.
+                    if(cand.endsWith(".frame.webp"))continue;
                     Long len=diskIndex.get(cand);
                     long bytes=len!=null?len:0L;
                     if(bestName==null||bytes>bestBytes){
@@ -784,7 +787,8 @@ public final class ThumbnailLoader {
         UriMove move;
         synchronized (movingCache) { move = movingCache.get(request.uri); }
         if (move != null && move.video == request.video
-                && (request.versionless || request.key.equals(key(request.uri,request.size,move.version(),request.video)))) {
+                && ((request.versionless&&!move.version().contains(":f"))
+                    || request.key.equals(key(request.uri,request.size,move.version(),request.video)))) {
             return cacheName(move.oldUri,key(move.oldUri,request.size,move.version(),request.video));
         }
         // Accept pre-upgrade thumbnails only for an image without a verified content hash.
@@ -849,7 +853,7 @@ public final class ThumbnailLoader {
                     }
                 }
                 if(bitmap==null&&!cancel.isCanceled()){
-                    bitmap=decode(uri,size,cancel,video);
+                    bitmap=decode(uri,size,cancel,video,video?frameMillis(key):0);
                     if(bitmap!=null&&!cancel.isCanceled()){
                         needsDiskWrite=true;
                     }
@@ -942,17 +946,29 @@ public final class ThumbnailLoader {
         return uri+"@"+size+"@"+version+(video?FIRST_FRAME_SUFFIX:"");
     }
 
-    static String cacheName(String uri,String key)throws Exception{
-        return StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"
-                +StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".webp";
+    static long frameMillis(String key){
+        if(!key.endsWith(FIRST_FRAME_SUFFIX))return 0;
+        int end=key.length()-FIRST_FRAME_SUFFIX.length();
+        int marker=key.lastIndexOf(":f",end);
+        if(marker<0||marker<=key.lastIndexOf('@',end-1))return 0;
+        try{return Math.max(0L,Long.parseLong(key.substring(marker+2,end)));}
+        catch(NumberFormatException ignored){return 0;}
     }
 
-    private Bitmap firstVideoFrame(Uri uri,int size,CancellationSignal cancel)throws Exception{
-        cancel.throwIfCanceled();
+    static String cacheName(String uri,String key)throws Exception{
+        return StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"-"
+                +StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                +(frameMillis(key)>0?".frame.webp":".webp");
+    }
+
+    private Bitmap videoFrame(Uri uri,int size,long frameMs,CancellationSignal cancel)throws Exception{
+        if(cancel!=null)cancel.throwIfCanceled();
+        long timeUs=Math.min(Long.MAX_VALUE/1000L,Math.max(0L,frameMs))*1000L;
         try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
             reader.setDataSource(context,uri);
-            Bitmap first=reader.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST,size,size);
-            return first!=null?first:reader.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
+            Bitmap frame=reader.getScaledFrameAtTime(timeUs,android.media.MediaMetadataRetriever.OPTION_CLOSEST,size,size);
+            if(cancel!=null)cancel.throwIfCanceled();
+            return frame!=null?frame:reader.getScaledFrameAtTime(timeUs,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
         }
     }
 
@@ -965,8 +981,12 @@ public final class ThumbnailLoader {
     }
 
     Bitmap decode(String value,int size,CancellationSignal cancel,boolean video)throws Exception{
+        return decode(value,size,cancel,video,0);
+    }
+
+    Bitmap decode(String value,int size,CancellationSignal cancel,boolean video,long frameMs)throws Exception{
         Uri uri=Uri.parse(value);
-        if(video)return firstVideoFrame(uri,size,cancel);
+        if(video)return videoFrame(uri,size,frameMs,cancel);
         try{
             Bitmap bitmap=context.getContentResolver().loadThumbnail(uri,new Size(size,size),cancel);
             if(isAcceptableSystemThumbnail(bitmap,size))return bitmap;
@@ -977,7 +997,7 @@ public final class ThumbnailLoader {
                     .getMimeTypeFromExtension(NaturalNames.extension(uri.getLastPathSegment())):context.getContentResolver().getType(uri);
             if(mime!=null&&mime.startsWith("video/"))video=true;
         }catch(RuntimeException ignored){}
-        if(video)return firstVideoFrame(uri,size,cancel);
+        if(video)return videoFrame(uri,size,frameMs,cancel);
         ImageDecoder.Source source="file".equals(uri.getScheme())
                 ?ImageDecoder.createSource(new File(uri.getPath())):ImageDecoder.createSource(context.getContentResolver(),uri);
         return ImageDecoder.decodeBitmap(source,(decoder,info,ignored)->{

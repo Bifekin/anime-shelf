@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 31;
+    static final int DB_VERSION = 32;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -360,6 +360,22 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.bumpLibraryRevision(db);
         }
         if(oldVersion<31)OriginStore.install(db);
+        if(oldVersion<32)ensureVideoCoverFrame(db);
+    }
+
+    static void ensureVideoCoverFrame(SQLiteDatabase db){
+        try(Cursor columns=db.rawQuery("PRAGMA table_info(media)",null)){
+            while(columns.moveToNext())if("cover_frame_ms".equals(columns.getString(1)))return;
+        }
+        db.execSQL("ALTER TABLE media ADD COLUMN cover_frame_ms INTEGER NOT NULL DEFAULT 0");
+    }
+
+    void setVideoCoverFrame(long mediaId,long frameMs){
+        ContentValues values=new ContentValues();
+        values.put("cover_frame_ms",Math.max(0L,frameMs));
+        if(getWritableDatabase().update("media",values,
+                "id=? AND is_video=1 AND deleted=0 AND offline=0",new String[]{Long.toString(mediaId)})!=1)
+            throw new IllegalStateException("视频不可用，请刷新后重试");
     }
 
     // ------------------------------------------------------------
@@ -1184,7 +1200,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     /** A bounded window of ordinary media rows. Skip unrelated EXIF and scan fields in the sorter. */
     List<Models.MediaItem> windowMedia(String from, String whereAndOrder, String[] args) {
-        String sql = "SELECT m.id,m.uri,m.hash,m.volume,m.document_parent,m.duration,m.date_taken,m.offline,"
+        String sql = "SELECT m.id,m.uri,m.hash,m.volume,m.document_parent,m.duration,m.cover_frame_ms,m.date_taken,m.offline,"
                 + "m.stack_id,m.hidden,m.metadata_done,m.path,m.name,m.relative_path,m.mime,m.size,m.date_added,"
                 + "m.date_modified,m.width,m.height,m.is_video,m.favorite,m.rating,m.analyzed,m.gps_present,"
                 + thumbnailColumns() + " FROM " + from + STATE_JOIN + whereAndOrder;
@@ -1209,7 +1225,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     /** Resolve the projection once per cursor, including the optional search and stack columns. */
     private static final class MediaReader {
         private final Cursor c;
-        private final int id, uri, hash, volume, documentParent, duration, dateTaken, offline;
+        private final int id, uri, hash, volume, documentParent, duration, coverFrame, dateTaken, offline;
         private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;
         private final int size, dateAdded, dateModified, width, height, video, favorite, rating, analyzed, gps;
         private final int leader, similarFlags, repDate, repSize, repRating, repName, repPath;
@@ -1223,6 +1239,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             volume = c.getColumnIndexOrThrow("volume");
             documentParent = c.getColumnIndexOrThrow("document_parent");
             duration = c.getColumnIndexOrThrow("duration");
+            coverFrame = c.getColumnIndex("cover_frame_ms");
             dateTaken = c.getColumnIndexOrThrow("date_taken");
             offline = c.getColumnIndexOrThrow("offline");
             stack = c.getColumnIndex("stack_id");
@@ -1270,6 +1287,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.volume = c.getString(volume);
             m.documentParent = c.getString(documentParent);
             m.duration = c.getLong(duration);
+            m.coverFrameMs = coverFrame<0?0:Math.max(0L,c.getLong(coverFrame));
             m.dateTaken = c.getLong(dateTaken);
             m.offline = c.getInt(offline) != 0;
             if (stack >= 0) m.stackId = c.getLong(stack);

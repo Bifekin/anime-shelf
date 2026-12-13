@@ -76,7 +76,7 @@ public final class ViewerPreviews implements AutoCloseable {
     Bitmap decode(Models.MediaItem item,CancellationSignal signal)throws Exception{
         if(signal!=null)signal.throwIfCanceled();
         Uri uri=Uri.parse(item.uri);
-        if(item.video)return ThumbnailLoader.get(context).decode(item.uri,640,signal,true);
+        if(item.video)return ThumbnailLoader.get(context).decode(item.uri,640,signal,true,item.coverFrameMs);
         return ImageDecoder.decodeBitmap(TiledDrawable.source(context,uri),(decoder,info,source)->{
             if(signal!=null)signal.throwIfCanceled();
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();

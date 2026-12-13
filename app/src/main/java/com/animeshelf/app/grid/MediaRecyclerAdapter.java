@@ -176,7 +176,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                 && x.size == y.size
                 && Objects.equals(x.hash, y.hash)
                 && x.width == y.width && x.height == y.height
-                && x.offline == y.offline && x.video == y.video
+                && x.offline == y.offline && x.video == y.video && x.coverFrameMs == y.coverFrameMs
                 && Objects.equals(x.name, y.name)
                 && Objects.equals(x.uri, y.uri)
                 && Objects.equals(x.path, y.path)
@@ -226,6 +226,31 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public void setOnStackClick(java.util.function.Consumer<Models.MediaItem> listener) { onStackClick = listener; }
     private java.util.function.LongConsumer onStackOpen;
     public void setOnStackOpen(java.util.function.LongConsumer listener){onStackOpen=listener;}
+
+    // Main-thread only. A picked video frame changes neither browse membership nor category covers.
+    private static final Set<MediaRecyclerAdapter> grids=Collections.newSetFromMap(new WeakHashMap<>());
+
+    @Override public void onAttachedToRecyclerView(@NonNull RecyclerView view){
+        super.onAttachedToRecyclerView(view);
+        grids.add(this);
+    }
+
+    @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView view){
+        grids.remove(this);
+        super.onDetachedFromRecyclerView(view);
+    }
+
+    public static void videoCoverChanged(long id,long frameMs){
+        for(var grid:new ArrayList<>(grids)){
+            for(int i=0;i<grid.entries.size();i++){
+                var item=grid.entries.get(i).media;
+                if(item!=null&&item.id==id&&item.video){
+                    item.coverFrameMs=frameMs;
+                    grid.notifyItemChanged(i);
+                }
+            }
+        }
+    }
 
     public MediaRecyclerAdapter(Context context) {
         this.loader = ThumbnailLoader.get(context);
@@ -887,7 +912,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         holder.stackTarget = expandable ? item : null;
         FrameLayout hit = holder.ensureStackBadge();
         hit.setVisibility(View.VISIBLE);
-        String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "▴" : "⧉ " + item.stackVisibleCount;
+        String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "−" : "⧉ " + item.stackVisibleCount;
         int memberColor = member ? 0xff000000 | holder.boundStackOutlineColor : 0;
         ThumbnailDecorations.bindStackBadge(holder.stackBadge, cellSide, label, primary,
                 entry.expandedStackCover, memberColor);
