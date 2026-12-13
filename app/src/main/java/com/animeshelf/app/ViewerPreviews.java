@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Retains the current picture and its ±2 neighbors in distance-priority order. */
 public final class ViewerPreviews implements AutoCloseable {
     final int maxEdge;
-    private final long maxPixels;
+    private static final long MAX_PIXELS=1600L*1200L;
     private final boolean lowRam;
     private static final int MIN_CACHE_BYTES=16*1024*1024;
     private static final int MAX_CACHE_BYTES=64*1024*1024;
@@ -56,7 +56,6 @@ public final class ViewerPreviews implements AutoCloseable {
         reader=source;
         var metrics=c.getResources().getDisplayMetrics();
         maxEdge=previewEdge(Math.max(metrics.widthPixels,metrics.heightPixels));
-        maxPixels=(long)maxEdge*maxEdge;
         var manager=context.getSystemService(android.app.ActivityManager.class);
         lowRam=manager!=null&&manager.isLowRamDevice();
         maxCacheBytes=computeCacheBudget(Runtime.getRuntime().maxMemory());
@@ -69,7 +68,7 @@ public final class ViewerPreviews implements AutoCloseable {
         });
         worker.allowCoreThreadTimeOut(true);
     }
-    static int previewEdge(int screenEdge){return Math.max(1600,Math.min(2048,screenEdge));}
+    static int previewEdge(int screenEdge){return Math.max(1280,Math.min(1600,screenEdge));}
     static int computeCacheBudget(long heap){
         long share=heap/8L;
         return (int)Math.max(MIN_CACHE_BYTES,Math.min(MAX_CACHE_BYTES,share));
@@ -81,14 +80,20 @@ public final class ViewerPreviews implements AutoCloseable {
         return ImageDecoder.decodeBitmap(TiledDrawable.source(context,uri),(decoder,info,source)->{
             if(signal!=null)signal.throwIfCanceled();
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();
-            float ratio=Math.min(1f,(float)maxEdge/Math.max(1,Math.max(w,h)));
-            long pixels=(long)Math.max(1,Math.round(w*ratio))*Math.max(1,Math.round(h*ratio));
-            if(pixels>maxPixels)ratio*=(float)Math.sqrt((double)maxPixels/pixels);
-            decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
+            android.util.Size size=targetSize(w,h,maxEdge,maxCacheBytes);
+            decoder.setTargetSize(size.getWidth(),size.getHeight());
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             if(lowRam)decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
         });
     }
+    static android.util.Size targetSize(int w,int h,int edge,int budget){
+        // Reserve three ARGB_8888 previews even at the minimum cache budget.
+        long pixelLimit=Math.min(MAX_PIXELS,budget/(3L*4));
+        double scale=Math.min(1d,Math.min((double)edge/Math.max(w,h),
+                Math.sqrt((double)pixelLimit/((long)w*h))));
+        return new android.util.Size(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));
+    }
+
     static String key(Models.MediaItem item){return item.uri+"@"+ThumbnailLoader.mediaVersion(item);}
     public Bitmap get(Models.MediaItem item){return item==null?null:cache.get(key(item));}
     public void retain(List<Models.MediaItem> items){
@@ -142,12 +147,13 @@ public final class ViewerPreviews implements AutoCloseable {
         }
         if(cancelledAny)worker.purge();
     }
-    private boolean fitInCache(String incomingKey,int incomingBytes){
-        if(incomingBytes>maxCacheBytes)return false;
+    boolean fitInCache(String incomingKey,int incomingBytes){
+        cache.keySet().retainAll(wanted);
+        if(!wanted.contains(incomingKey)||incomingBytes>maxCacheBytes)return false;
         long total=totalCacheBytes();
         if(total+incomingBytes<=maxCacheBytes)return true;
         List<String> priority=new ArrayList<>(wanted);
-        // A late gallery decode must not evict the current image or a closer stack neighbor.
+        // Late decodes may only displace entries below them in the current window.
         int rank=priority.indexOf(incomingKey);
         long protectedBytes=0;
         for(int i=0;i<rank;i++)protectedBytes+=bitmapBytes(cache.get(priority.get(i)));

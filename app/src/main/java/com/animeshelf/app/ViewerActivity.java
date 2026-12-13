@@ -108,7 +108,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         handlePreviewFailure();
         if(compareGroup)setupComparison();
         pager.setOnPageSelected(delta->{
-            if(compareGroup)compareAt((awaiting==null?index:awaiting.index)+delta);
+            if(compareGroup||stackGrid)compareAt((awaiting==null?index:awaiting.index)+delta);
             else{index+=delta;load();}
         });
         pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
@@ -337,13 +337,24 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(image.getDrawable()!=null&&previews.get(page.item)==null){
             // The previous bitmap, its ID, counter and actions stay together until the preview arrives.
             awaiting=page;
-            progress.setVisibility(View.VISIBLE);
-            progress.setContentDescription(getString(R.string.compare_loading,page.index+1));
+            boolean stackSwitch=page.version>=0||stackGrid
+                    ||(media.stackId>0&&page.item.stackId==media.stackId);
+            if(compareGroup&&!stackSwitch){
+                slideHandler.postDelayed(()->{
+                    if(awaiting!=page||stopped||isFinishing()||isDestroyed())return;
+                    progress.setContentDescription(getString(R.string.compare_loading,page.index+1));
+                    progress.setVisibility(View.VISIBLE);
+                },350);
+            }
             if(compareGroup){
                 findViewById(R.id.btnPrev).setEnabled(page.index>0);
                 findViewById(R.id.btnNext).setEnabled(page.index+1<ids.length);
             }
-            previews.retain(List.of(page.item,media));
+            // Promote a cold target without discarding already decoded gallery neighbors.
+            var window=buildPreviewWindow(media,before,after,before2,after2,stackStrip,lastDirection);
+            window.removeIf(item->item.id==page.item.id);
+            window.add(0,page.item);
+            previews.retain(window);
             return;
         }
         comparisonSwitch=true;
@@ -404,19 +415,25 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     void showControls(boolean visible){controlsVisible=visible;if(stackStrip!=null)stackStrip.controls(visible);if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
-    private java.util.List<Models.MediaItem> buildPreviewWindow(Models.MediaItem current,Models.MediaItem prev1,Models.MediaItem next1,Models.MediaItem prev2,Models.MediaItem next2){
+    static List<Models.MediaItem> buildPreviewWindow(Models.MediaItem current,Models.MediaItem prev1,
+            Models.MediaItem next1,Models.MediaItem prev2,Models.MediaItem next2,ViewerStackStrip strip,int direction){
         var window=new java.util.LinkedHashMap<Long,Models.MediaItem>();
         window.put(current.id,current);
-        if(stackStrip!=null)for(var item:stackStrip.neighborVersions(2))window.putIfAbsent(item.id,item);
-        var outer=lastDirection<0?java.util.Arrays.asList(prev1,next1,prev2,next2)
-                :java.util.Arrays.asList(next1,prev1,next2,prev2);
-        for(var item:outer)if(item!=null)window.putIfAbsent(item.id,item);
+        for(int distance=1;distance<=2;distance++){
+            var previous=distance==1?prev1:prev2;
+            var next=distance==1?next1:next2;
+            var first=direction<0?previous:next;
+            var second=direction<0?next:previous;
+            if(first!=null)window.putIfAbsent(first.id,first);
+            if(second!=null)window.putIfAbsent(second.id,second);
+            if(strip!=null)for(var item:strip.neighborVersions(distance))window.putIfAbsent(item.id,item);
+        }
         return new java.util.ArrayList<>(window.values());
     }
 
     private void retainPreviews(){
         if(media!=null&&awaiting==null&&previews!=null)
-            previews.retain(buildPreviewWindow(media,before,after,before2,after2));
+            previews.retain(buildPreviewWindow(media,before,after,before2,after2,stackStrip,lastDirection));
     }
 
     private void load(){ load(-1); }
@@ -491,13 +508,13 @@ public class ViewerActivity extends BaseGalleryActivity {
                 ?videoPlayer.stage.arrivingPreview():pager.arrivingPreview();
         requireSharpPreview=comparisonSwitch;
         Bitmap sharp=previews.get(media);
-        android.graphics.drawable.Drawable initial=comparisonSwitch
-                ?(sharp==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),sharp)):arriving;
+        android.graphics.drawable.Drawable initial=sharp!=null
+                ?new android.graphics.drawable.BitmapDrawable(getResources(),sharp)
+                :comparisonSwitch?null:arriving;
         if(initial==null&&!comparisonSwitch)initial=previewOf(media);
-        boolean hasSharpPreview=sharp!=null||(!comparisonSwitch&&arriving!=null);
         displayedVersion=version;
         fullLoaded=false;
-        previewUpgraded=hasSharpPreview;
+        previewUpgraded=sharp!=null;
         progress.setVisibility(View.GONE);
 
         final int token=++loadGeneration;
@@ -531,7 +548,12 @@ public class ViewerActivity extends BaseGalleryActivity {
             if(initial!=null||previous==null||previous.id!=media.id)
                 replaceImage(initial,initial!=null&&comparisonSwitch&&aligned(previous,media));
             updatePreviews();
-            image.postDelayed(()->{if(token==loadGeneration&&!isFinishing()&&image.getDrawable()==null)progress.setVisibility(View.VISIBLE);},150);
+            if(!stackGrid&&!comparisonSwitch&&!compareGroup){
+                image.postDelayed(()->{
+                    if(token==loadGeneration&&awaiting==null&&!isFinishing()&&image.getDrawable()==null)
+                        progress.setVisibility(View.VISIBLE);
+                },150);
+            }
             decodeRequest=new Runnable(){public void run(){
                 if(token!=loadGeneration||isFinishing()||isDestroyed())return;
                 if(stopped)return;
@@ -582,14 +604,22 @@ public class ViewerActivity extends BaseGalleryActivity {
                     image.setImageDrawable(current);
                     previewUpgraded=previews.get(media)!=null;
                 }
-            }else if(!fullLoaded&&!previewUpgraded&&!pager.interacting()){
-                Bitmap sharper=previews.get(media);
-                if(sharper!=null){
-                    previewUpgraded=true;
-                    replaceImage(new android.graphics.drawable.BitmapDrawable(getResources(),sharper),true);
-                }
-            }
+            }else upgradePreview();
         }
+    }
+
+    private final Runnable retryPreview=this::upgradePreview;
+    private void upgradePreview(){
+        slideHandler.removeCallbacks(retryPreview);
+        if(stopped||media==null||media.video||fullLoaded||previewUpgraded||awaiting!=null)return;
+        Bitmap sharper=previews.get(media);
+        if(sharper==null)return;
+        if(pager.interacting()){
+            slideHandler.postDelayed(retryPreview,32);
+            return;
+        }
+        previewUpgraded=true;
+        replaceImage(new android.graphics.drawable.BitmapDrawable(getResources(),sharper),true);
     }
 
     private Bitmap decode(String uri) {

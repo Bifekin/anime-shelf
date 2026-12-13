@@ -15,13 +15,60 @@ import static org.junit.Assert.*;
 @Config(sdk=34,qualifiers="w393dp-h800dp-mdpi")
 public class ViewerPreviewsTest {
     @Test public void adaptivePreviewBounds(){
-        assertEquals(1600,ViewerPreviews.previewEdge(1080));
-        assertEquals(1920,ViewerPreviews.previewEdge(1920));
-        assertEquals(2048,ViewerPreviews.previewEdge(3200));
+        assertEquals(1280,ViewerPreviews.previewEdge(1080));
+        assertEquals(1440,ViewerPreviews.previewEdge(1440));
+        assertEquals(1600,ViewerPreviews.previewEdge(3200));
         int mb=1024*1024;
+        assertEquals(new android.util.Size(1600,1200),ViewerPreviews.targetSize(3200,2400,1600,64*mb));
+        assertEquals(new android.util.Size(240,320),ViewerPreviews.targetSize(240,320,1600,64*mb));
+        var square=ViewerPreviews.targetSize(4096,4096,1600,64*mb);
+        assertTrue((long)square.getWidth()*square.getHeight()<=1_920_000);
+        var compact=ViewerPreviews.targetSize(4096,4096,1600,16*mb);
+        assertTrue(3L*4*compact.getWidth()*compact.getHeight()<=16*mb);
         assertEquals(16*mb,ViewerPreviews.computeCacheBudget(64L*mb));
         assertEquals(32*mb,ViewerPreviews.computeCacheBudget(256L*mb));
         assertEquals(64*mb,ViewerPreviews.computeCacheBudget(1024L*mb));
+    }
+
+    @Test public void discardStaleEntriesBeforeEvictingLowerPriorityVersions(){
+        try(var previews=new ViewerPreviews(org.robolectric.RuntimeEnvironment.getApplication(),()->{})){
+            var small=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888);
+            int bytes=small.getAllocationByteCount();
+            assertTrue(bytes>0);
+            previews.wanted=new LinkedHashSet<>(List.of("next","previous","version"));
+            previews.cache.put("stale",small);
+            previews.cache.put("version",small);
+            assertTrue(previews.fitInCache("previous",previews.maxCacheBytes-bytes));
+            assertFalse(previews.cache.containsKey("stale"));
+            assertSame(small,previews.cache.get("version"));
+            assertTrue(previews.fitInCache("next",previews.maxCacheBytes));
+            assertFalse(previews.cache.containsKey("version"));
+            previews.cache.put("next",small);
+            assertFalse(previews.fitInCache("version",previews.maxCacheBytes));
+            assertSame(small,previews.cache.get("next"));
+        }
+    }
+
+    @Test public void galleryNeighborsLeadEachDistanceInBothDirections(){
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            var activity=host.get();
+            var strip=new ViewerStackStrip(activity,new LinearLayout(activity),new LibraryQuery(),(id,at)->{});
+            var items=new ArrayList<Models.MediaItem>();
+            for(int i=0;i<9;i++){
+                var item=new Models.MediaItem();
+                item.id=i+1;
+                items.add(item);
+            }
+            strip.show(new StackRepository.VersionGroup(1,3,items.subList(0,5)),2);
+            for(int direction:new int[]{1,-1}){
+                var window=ViewerActivity.buildPreviewWindow(items.get(2),items.get(5),items.get(6),
+                        items.get(7),items.get(8),strip,direction);
+                assertEquals(direction>0?List.of(3L,7L,6L,4L,2L,9L,8L,5L,1L):List.of(3L,6L,7L,4L,2L,8L,9L,5L,1L),
+                        window.stream().map(m->m.id).toList());
+            }
+            assertEquals(5,ViewerActivity.buildPreviewWindow(items.get(2),items.get(1),items.get(3),
+                    items.get(0),items.get(4),strip,1).size());
+        }
     }
 
     @Test public void compactDockAndVersionWindow(){checkDock(393);}

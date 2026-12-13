@@ -141,6 +141,11 @@ public class SimilarSessionTest {
             assertTrue(started.await(10,java.util.concurrent.TimeUnit.SECONDS));
             assertTrue(viewer.viewing(1));
             assertEquals("1 / 8",((android.widget.TextView)viewer.findViewById(R.id.counter)).getText());
+            var main=Shadows.shadowOf(android.os.Looper.getMainLooper());
+            main.idleFor(java.time.Duration.ofMillis(349));
+            assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
+            main.idleFor(java.time.Duration.ofMillis(1));
+            assertEquals(android.view.View.VISIBLE,viewer.findViewById(R.id.progress).getVisibility());
             viewer.jumpTo(7);
             assertTrue(latest.await(10,java.util.concurrent.TimeUnit.SECONDS));
             long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
@@ -149,6 +154,7 @@ public class SimilarSessionTest {
                 Thread.yield();
             }
             assertTrue(viewer.viewing(8));
+            assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
             slow.countDown();
             settleViewer(viewer);
             checkCenter(viewer,7,8);

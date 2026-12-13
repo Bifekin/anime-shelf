@@ -570,9 +570,44 @@ public class ViewerRenderingTest {
                 seedSmallThumbnail(viewer,f.db.getMedia(a));
                 ((android.view.View)field(strip,"next")).performClick();
                 assertNotNull(field(viewer,"awaiting"));
+                assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400));
+                assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
                 assertSame(sharp,image.getDrawable());
                 assertTrue(viewer.viewing(b));
             }finally{hold.countDown();}
+        }
+    }
+
+    @Test public void arrivingThumbnailUpgradesAsSoonAsPreviewIsReady() throws Exception{
+        StackRepositoryTest f=new StackRepositoryTest();
+        f.prepare();
+        var a=f.image("a.jpg","Swipe/",10,8,8,10);
+        var b=f.image("b.jpg","Swipe/",20,8,8,10);
+        var intent=new android.content.Intent(f.context,ViewerActivity.class).putExtra("ids",new long[]{a.id,b.id});
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            var viewer=host.get();
+            settleFileUpdates(viewer);
+            ((ViewerPreviews)field(viewer,"previews")).close();
+            var previews=new ViewerPreviews(viewer,viewer::updatePreviews,item->null);
+            org.robolectric.util.ReflectionHelpers.setField(viewer,"previews",previews);
+            PhotoPager pager=viewer.findViewById(R.id.photoPager);
+            var small=drawable(320,240);
+            pager.neighbors(false,true,null,small);
+            pager.go(1);
+            if(pager.animator!=null)pager.animator.end();
+            assertTrue(viewer.viewing(b.id));
+            assertSame(small,pager.image.getDrawable());
+            assertEquals(false,field(viewer,"previewUpgraded"));
+            var sharp=drawable(1280,960).getBitmap();
+            previews.cache.put(ViewerPreviews.key(b),sharp);
+            pager.fingerDown=true;
+            viewer.updatePreviews();
+            assertSame(small,pager.image.getDrawable());
+            pager.fingerDown=false;
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(33));
+            assertSame(sharp,((BitmapDrawable)pager.image.getDrawable()).getBitmap());
+            assertEquals(true,field(viewer,"previewUpgraded"));
         }
     }
 
@@ -635,6 +670,9 @@ public class ViewerRenderingTest {
                 ((android.view.View)field(strip,"next")).performClick();
                 assertSame(bitmap,((BitmapDrawable)((ZoomImageView)viewer.findViewById(R.id.image)).getDrawable()).getBitmap());
                 assertNotNull(field(viewer,"awaiting"));
+                assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400));
+                assertEquals(android.view.View.GONE,viewer.findViewById(R.id.progress).getVisibility());
                 viewer.jumpTo(3);
                 assertNull(field(viewer,"awaiting"));
                 assertTrue(viewer.viewing(d));
