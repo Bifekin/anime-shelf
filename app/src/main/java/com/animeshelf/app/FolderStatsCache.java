@@ -4,6 +4,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
+import com.animeshelf.app.hidden.HiddenSql;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -15,7 +16,9 @@ import java.util.concurrent.Future;
  * post-order pure-parent cover inheritance, and write-behind persistence.
  */
 final class FolderStatsCache {
-    static final String SETTING_REV = "folder_stats_rev";
+    // An older app may have cached a pending URI at the current revision. Rebuild once
+    // and salvage only sticky IDs that pass the current visibility and folder checks.
+    static final String SETTING_REV = "folder_stats_rev_visible_v2";
     static final String MANUAL_SORT_KEY = "*";
     static final String STICKY_SORT_KEY = "sticky_max_id";
 
@@ -562,7 +565,7 @@ final class FolderStatsCache {
         Map<String, ValidCover> sticky = new HashMap<>();
         String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                 + " FROM folder_stats_cache c CROSS JOIN media m ON m.id=c.cover_media_id"
-                + " WHERE c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
+                + " WHERE c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0" + HiddenSql.notPending("m");
         try (Cursor c = sql.rawQuery(q, null)) {
             while (c.moveToNext()) {
                 String key = c.getString(0);
@@ -595,7 +598,7 @@ final class FolderStatsCache {
             String q = "SELECT c.folder_path,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                     + " FROM folder_stats_cache c CROSS JOIN media m ON m.id=c.cover_media_id"
                     + " WHERE c.folder_path IN (" + BulkMetadataEdit.marks(chunk.size()) + ")"
-                    + " AND c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
+                    + " AND c.cover_media_id>0 AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0" + HiddenSql.notPending("m");
             try (Cursor c = sql.rawQuery(q, chunk.toArray(new String[0]))) {
                 while (c.moveToNext()) {
                     String key = c.getString(0);
@@ -615,7 +618,7 @@ final class FolderStatsCache {
         Map<String, ValidCover> manual = new HashMap<>();
         String q = "SELECT c.folder,m.id,m.uri,m.volume,m.folder_key,m.relative_path"
                 + " FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
-                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
+                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0" + HiddenSql.notPending("m");
         try (Cursor c = sql.rawQuery(q, null)) {
             while (c.moveToNext()) {
                 String key = c.getString(0);
@@ -631,17 +634,17 @@ final class FolderStatsCache {
     }
 
     // Keep the full-library pass on the covering index. Only look for an earlier visible
-    // candidate when a folder's maximum id is hidden. Counts and dates still include hidden rows.
+    // candidate when a folder's maximum id is hidden or pending. Counts and dates still include hidden rows.
     static String directStatsSql(String scope) {
-        return "SELECT agg.volume,agg.folder_key,agg.cnt,agg.mod,COALESCE(ml.id,latest.id),CASE WHEN latest.hidden=0 THEN latest.uri ELSE ml.uri END FROM ("
+        return "SELECT agg.volume,agg.folder_key,agg.cnt,agg.mod,COALESCE(latest.id,ml.id),COALESCE(latest.uri,ml.uri) FROM ("
                 + "SELECT volume,folder_key,COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(id) AS latest_id"
                 + " FROM media INDEXED BY idx_media_live_folder_stats"
                 + " WHERE deleted=0 AND excluded=0 AND offline=0" + scope
                 + " GROUP BY volume,folder_key"
-                + ") agg CROSS JOIN media latest ON latest.id=agg.latest_id"
-                + " LEFT JOIN media ml ON ml.id=CASE WHEN latest.hidden<>0 THEN ("
+                + ") agg LEFT JOIN media latest ON latest.id=agg.latest_id AND latest.hidden=0" + HiddenSql.notPending("latest")
+                + " LEFT JOIN media ml ON ml.id=CASE WHEN latest.id IS NULL THEN ("
                 + "SELECT m.id FROM media m INDEXED BY idx_media_live_folder"
-                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"
+                + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0" + HiddenSql.notPending("m")
                 + " AND m.volume=agg.volume COLLATE NOCASE AND m.volume=agg.volume COLLATE BINARY"
                 + " AND m.folder_key=agg.folder_key AND m.id<agg.latest_id ORDER BY m.id DESC LIMIT 1) END";
     }
@@ -652,7 +655,8 @@ final class FolderStatsCache {
             List<DirectRow> rows = new ArrayList<>();
             String query = "SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
                     + "SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE folder_key END AS folder,"
-                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
+                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0"
+                    + HiddenSql.pendingExclusion("media") + " THEN id END) AS latest_id"
                     + " FROM media WHERE deleted=0 AND excluded=0 AND offline=0 AND is_video=0"
                     + scope
                     + " GROUP BY volume,folder"
@@ -703,7 +707,8 @@ final class FolderStatsCache {
                     + "), special(k) AS (VALUES(NULL),(''),('未分类'))"
                     + " SELECT agg.volume,agg.folder,agg.cnt,agg.mod,agg.latest_id,ml.uri FROM ("
                     + "SELECT volume,CASE WHEN COALESCE(relative_path,'')='' THEN '' ELSE COALESCE(folder_key,'未分类') END AS folder,"
-                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0 THEN id END) AS latest_id"
+                    + "COUNT(*) AS cnt,MAX(date_modified) AS mod,MAX(CASE WHEN hidden=0"
+                    + HiddenSql.pendingExclusion("media") + " THEN id END) AS latest_id"
                     + " FROM roots CROSS JOIN special CROSS JOIN media INDEXED BY idx_media_live_folder_stats"
                     + " WHERE deleted=0 AND excluded=0 AND offline=0 AND volume=roots.v AND folder_key IS special.k"
                     + " GROUP BY volume,folder"

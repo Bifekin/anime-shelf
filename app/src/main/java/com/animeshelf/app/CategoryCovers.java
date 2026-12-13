@@ -89,7 +89,7 @@ final class CategoryCovers {
             applyFoldersScoped(db,nodes);
             return;
         }
-        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
+        String sql="SELECT c.folder,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m");
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){while(c.moveToNext()){
             String key=c.getString(0);Models.FolderNode node=nodes.get(key);if(node==null)continue;
             if(FolderStatsCache.matchesFolderRow(key,c.getString(2),c.getString(3),c.isNull(4)?null:c.getString(4)))node.coverUri=c.getString(1);
@@ -110,7 +110,7 @@ final class CategoryCovers {
             List<String> chunk=keys.subList(start,Math.min(start+200,keys.size()));
             String sql="SELECT c.folder,m.id,m.uri,m.volume,m.folder_key,m.relative_path FROM folder_covers c CROSS JOIN media m ON m.id=c.media_id"
                     +" WHERE c.folder IN ("+BulkMetadataEdit.marks(chunk.size())+")"
-                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0";
+                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m");
             try(Cursor c=db.getReadableDatabase().rawQuery(sql,chunk.toArray(new String[0]))){
                 while(c.moveToNext()){
                     String key=c.getString(0);
@@ -129,7 +129,7 @@ final class CategoryCovers {
                 +"SELECT m.volume,m.relative_path,m.folder_key,m.uri,"
                 +"ROW_NUMBER() OVER (PARTITION BY LOWER(m.volume),CASE WHEN COALESCE(m.relative_path,'')='' THEN '' ELSE m.folder_key END ORDER BY "+order+") AS rn "
                 +"FROM media m INDEXED BY idx_media_folder_lookup "
-                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")+" "
                 +"AND m.volume=? COLLATE NOCASE "
                 +"AND m.folder_key IN ("+BulkMetadataEdit.marks(folderKeyCount)+") "
                 +"AND COALESCE(m.relative_path,'')<>''"
@@ -138,7 +138,7 @@ final class CategoryCovers {
 
     static String scopedSingleFolderSql(String order){
         return "SELECT m.uri FROM media m INDEXED BY idx_media_folder_lookup "
-                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")+" "
                 +"AND m.volume=? COLLATE NOCASE "
                 +"AND m.folder_key=? "
                 +"AND COALESCE(m.relative_path,'')<>'' "
@@ -165,6 +165,7 @@ final class CategoryCovers {
         long revBefore=LibrarySchema.readLibraryRevision(sql);
         String effectiveSortKey=FolderStatsCache.STICKY_SORT_KEY;
 
+        recheckExistingCovers(sql,targets,inheritPureParents);
         Map<String,Models.FolderNode> workByPath=new LinkedHashMap<>();
         Map<String,List<Models.FolderNode>> pureParentsByLeaf=new HashMap<>();
         Map<String,String> resolvedForCallers=new LinkedHashMap<>();
@@ -244,7 +245,7 @@ final class CategoryCovers {
                 String batchSql="SELECT agg.fk,agg.latest_id,ml.uri FROM ("
                         +"SELECT m.folder_key AS fk,MAX(m.id) AS latest_id "
                         +"FROM media m INDEXED BY idx_media_folder_lookup "
-                        +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0 "
+                        +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")+" "
                         +"AND m.volume=? COLLATE NOCASE "
                         +"AND m.folder_key IN ("+BulkMetadataEdit.marks(chunk.size())+") "
                         +"AND COALESCE(m.relative_path,'')<>'' "
@@ -285,16 +286,16 @@ final class CategoryCovers {
             if(folderKey.isEmpty()){
                 if(node.directCount>0){
                     try(Cursor c=sql.rawQuery(
-                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")
                                     +" AND m.volume=? COLLATE NOCASE AND COALESCE(m.relative_path,'')=''"
                                     +" ORDER BY m.id DESC LIMIT 1",
                             new String[]{volume})){
                         if(c.moveToFirst()){mediaId=c.getLong(0);uri=c.getString(1);}
                     }catch(Exception ignored){}
                 }
-                if(uri==null&&node.path.endsWith("|")){
+                if(node.directCount==0&&node.path.endsWith("|")){
                     try(Cursor c=sql.rawQuery(
-                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                            "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")
                                     +" AND m.volume=? COLLATE NOCASE ORDER BY m.id DESC LIMIT 1",
                             new String[]{volume})){
                         if(c.moveToFirst()){mediaId=c.getLong(0);uri=c.getString(1);}
@@ -302,7 +303,7 @@ final class CategoryCovers {
                 }
             }else if(node.directCount>0){
                 try(Cursor c=sql.rawQuery(
-                        "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                        "SELECT m.id,m.uri FROM media m WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m")
                                 +" AND m.volume=? COLLATE NOCASE AND m.folder_key=? AND COALESCE(m.relative_path,'')<>''"
                                 +" ORDER BY m.id DESC LIMIT 1",
                         new String[]{volume,folderKey})){
@@ -347,6 +348,33 @@ final class CategoryCovers {
             FolderStatsCache.recordResolvedCovers(db,leafCoversToCache,leafIdsToCache,effectiveSortKey,revBefore);
         }
         return resolvedForCallers;
+    }
+
+    // Nodes can outlive the revision they were read from, including an inherited leaf.
+    // Resolve only prefilled URIs in indexed batches, never one query per tile.
+    private static void recheckExistingCovers(SQLiteDatabase sql,List<Models.FolderNode> targets,boolean inherit){
+        Map<String,List<Models.FolderNode>> candidates=new HashMap<>();
+        for(Models.FolderNode node:targets){
+            if(node==null)continue;
+            if(node.coverUri!=null)candidates.computeIfAbsent(node.coverUri,k->new ArrayList<>()).add(node);
+            if(inherit&&node.directCount==0&&node.totalCount>0){
+                var leaf=FolderStatsCache.firstDirectDescendant(node);
+                if(leaf!=null&&leaf.coverUri!=null)candidates.computeIfAbsent(leaf.coverUri,k->new ArrayList<>()).add(leaf);
+            }
+        }
+        if(candidates.isEmpty())return;
+        List<String> uris=new ArrayList<>(candidates.keySet());
+        for(int i=0;i<uris.size();i+=200){
+            List<String> chunk=uris.subList(i,Math.min(i+200,uris.size()));
+            String query="SELECT m.uri FROM media m WHERE m.uri IN ("+BulkMetadataEdit.marks(chunk.size())+")"
+                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m");
+            try(Cursor c=sql.rawQuery(query,chunk.toArray(new String[0]))){
+                while(c.moveToNext())candidates.remove(c.getString(0));
+            }
+        }
+        candidates.forEach((uri,nodes)->{
+            for(var node:nodes)if(uri.equals(node.coverUri))node.coverUri=null;
+        });
     }
 
     static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){
@@ -487,7 +515,7 @@ final class CategoryCovers {
         SQLiteDatabase sql=db.getReadableDatabase();
         try(Cursor pinned=sql.rawQuery("SELECT m.uri FROM library_settings s JOIN media m "
                 +"ON CAST(s.value AS INTEGER)=m.id WHERE s.key=? AND m.rating=? AND m.deleted=0 "
-                +"AND m.offline=0 AND m.excluded=0 AND m.hidden=0",
+                +"AND m.offline=0 AND m.excluded=0 AND m.hidden=0"+HiddenSql.notPending("m"),
                 new String[]{RATING_COVER_PREFIX+bucket,""+bucket})){
             if(pinned.moveToFirst())return pinned.getString(0);
         }

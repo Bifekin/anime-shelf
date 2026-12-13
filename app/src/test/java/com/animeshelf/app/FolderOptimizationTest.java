@@ -67,6 +67,164 @@ public class FolderOptimizationTest {
         return db.upsertMedia(m);
     }
 
+    private void markPending(long id,int state){
+        db.getWritableDatabase().execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                +"hidden_path,hidden_sidecar_path,volume_key,hidden_at,state,image_key)"
+                +" SELECT id,uri,uri,'dir',name,'hidden','sidecar',volume,0,?,'key' FROM media WHERE id=?",
+                new Object[]{state,id});
+    }
+
+    private Models.FolderNode unresolved(String path){
+        var node=new Models.FolderNode();node.path=path;node.directCount=node.totalCount=1;
+        return node;
+    }
+
+    @Test public void pendingAfterWarmManualCoverFallsBackAndRestores(){
+        db=AppDatabase.get(ctx);
+        String path="primary|A/Art/Leaf",visible="content://folder-opt/primary/A/Art/Leaf/visible.png";
+        seedMedia("primary","A/Art/Leaf/","visible.png",100);
+        long id=seedMedia("primary","A/Art/Leaf/","private.png",900);
+        String original=db.getMedia(id).uri;
+        CategoryCovers.folder(db,path,id);
+        var warm=FolderStatsCache.readTree(ctx,db,false,true);
+        assertEquals(original,warm.nodes.get(path).coverUri);
+        FolderStatsCache.flushPendingCacheWrites();
+        assertTrue(FolderStatsCache.readTree(ctx,db,false,true).cacheHit);
+        for(int state:new int[]{0,2}){
+            markPending(id,state);
+            assertThrows(IllegalArgumentException.class,()->CategoryCovers.folder(db,path,id));
+            assertEquals(visible,db.getChildFolderDefinitions("primary|A").get(0).coverUri);
+            for(boolean images:new boolean[]{true,false,false}){
+                var tree=FolderStatsCache.readTree(ctx,db,images,true);
+                var leaf=tree.nodes.get(path);
+                assertEquals(2,leaf.directCount);assertEquals(900,leaf.directModified);
+                assertEquals(visible,leaf.coverUri);
+                assertEquals(visible,tree.nodes.get("primary|A").coverUri);
+            }
+            FolderStatsCache.flushPendingCacheWrites();
+            assertEquals(visible,db.getChildFolderDefinitions("primary|A/Art").get(0).coverUri);
+            var persisted=FolderStatsCache.readTree(ctx,db,false,true);
+            assertTrue(persisted.cacheHit);assertEquals(visible,persisted.nodes.get(path).coverUri);
+            db.getWritableDatabase().execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{id});
+            assertEquals(original,FolderStatsCache.readTree(ctx,db,false,true).nodes.get(path).coverUri);
+            FolderStatsCache.flushPendingCacheWrites();
+        }
+    }
+
+    @Test public void pendingColdDirectAndRootKeepCountsWithoutCrossingDirectories(){
+        db=AppDatabase.get(ctx);
+        for(String folder:List.of("","未分类/","Art/Leaf/","Art/Empty/")){
+            if(!folder.endsWith("Empty/"))seedMedia("primary",folder,"safe.jpg",10);
+            markPending(seedMedia("primary",folder,"private.jpg",30),0);
+            markPending(seedMedia("primary",folder,"restoring.jpg",50),2);
+        }
+        seedMedia("primary","Artwork/Empty/","sibling.jpg",100);
+        seedMedia("card","Art/Empty/","other.jpg",200);
+        for(boolean images:new boolean[]{false,true}){
+            var tree=FolderStatsCache.readTree(ctx,db,images,true);
+            for(String folder:List.of("","未分类","Art/Leaf")){
+                var node=tree.nodes.get("primary|"+folder);
+                assertEquals(3,node.directCount);assertEquals(50,node.directModified);
+                assertEquals("content://folder-opt/primary/"+(folder.isEmpty()?"":folder+"/")+"safe.jpg",node.coverUri);
+            }
+            assertNull(tree.nodes.get("primary|Art/Empty").coverUri);
+            assertEquals("content://folder-opt/card/Art/Empty/other.jpg",tree.nodes.get("card|Art/Empty").coverUri);
+        }
+        FolderStatsCache.flushPendingCacheWrites();
+    }
+
+    @Test public void pendingBatchRejectsStaleNodesAndFallbacks(){
+        db=AppDatabase.get(ctx);
+        String path="primary|Art/Leaf",safe="content://folder-opt/primary/Art/Leaf/safe.jpg";
+        seedMedia("primary","Art/Leaf/","safe.jpg",1);
+        long id=seedMedia("primary","Art/Leaf/","private.jpg",2);
+        String stale=db.getMedia(id).uri;
+        markPending(id,2);
+        markPending(seedMedia("primary","","root.jpg",3),0);
+        var root=unresolved("primary|");var leaf=unresolved(path);
+        var batch=CategoryCovers.resolveFolderCoversBatch(ctx,db,List.of(root,leaf),"");
+        assertEquals(safe,batch.get(path));
+        assertFalse(batch.containsKey(root.path));
+        assertEquals(safe,db.getChildFolders("primary|Art").get(0).coverUri);
+        leaf.coverUri=stale;
+        var parent=unresolved("primary|Art");parent.directCount=0;parent.children.add(leaf);
+        assertEquals(safe,CategoryCovers.resolveFolderCoversBatch(ctx,db,List.of(parent),"").get(parent.path));
+        leaf.coverUri=stale;
+        assertEquals(safe,CategoryCovers.resolveFolderCoversBatch(ctx,db,List.of(leaf),"").get(path));
+        FolderStatsCache.flushPendingCacheWrites();
+    }
+
+    @Test public void pendingOldSnapshotCannotRestoreStickyCover(){
+        db=AppDatabase.get(ctx);
+        String path="primary|Art";
+        seedMedia("primary","Art/","safe.jpg",1);
+        long id=seedMedia("primary","Art/","private.jpg",2);
+        FolderStatsCache.readTree(ctx,db,false,true);
+        FolderStatsCache.flushPendingCacheWrites();
+        markPending(id,0);
+        var sql=db.getWritableDatabase();
+        long rev=LibrarySchema.readLibraryRevision(sql);
+        sql.execSQL("UPDATE folder_stats_cache SET library_rev=?",new Object[]{rev});
+        sql.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('folder_stats_rev',?)",new Object[]{rev});
+        String safe="content://folder-opt/primary/Art/safe.jpg";
+        assertEquals(safe,db.getChildFolderDefinitions("primary|").get(0).coverUri);
+        assertEquals(safe,FolderStatsCache.readTree(ctx,db,false,true).nodes.get(path).coverUri);
+        FolderStatsCache.flushPendingCacheWrites();
+    }
+
+    @Test public void pendingLargeManualMapAndScopedLookupsUseOnlyVisibleCandidates(){
+        db=AppDatabase.get(ctx);
+        String path="primary|Direct",safe="content://folder-opt/primary/Direct/safe.jpg";
+        seedMedia("primary","Direct/","safe.jpg",10);
+        long id=seedMedia("primary","Direct/","private.jpg",20);
+        CategoryCovers.folder(db,path,id);
+        Map<String,Models.FolderNode> many=new HashMap<>();
+        many.put(path,unresolved(path));
+        for(int i=0;i<200;i++)many.put("primary|Other"+i,unresolved("primary|Other"+i));
+        markPending(id,0);
+        CategoryCovers.applyFolders(db,many);
+        assertNull(many.get(path).coverUri);
+        var sql=db.getReadableDatabase();
+        String[] args={"primary","Direct"};
+        try(Cursor c=sql.rawQuery(CategoryCovers.scopedSingleFolderSql("m.id DESC"),args)){
+            assertTrue(c.moveToFirst());assertEquals(safe,c.getString(0));
+        }
+        if(TagCatalog.supportsWindowFunctions(sql)){
+            try(Cursor c=sql.rawQuery(CategoryCovers.scopedBatchWindowSql("m.id DESC",1),args)){
+                assertTrue(c.moveToFirst());assertEquals(safe,c.getString(2));
+            }
+        }
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{id});
+        sql.execSQL("UPDATE hidden_records SET state=1 WHERE media_id=?",new Object[]{id});
+        CategoryCovers.applyFolders(db,many);
+        assertNull(many.get(path).coverUri);
+        sql.execSQL("UPDATE hidden_records SET state=2 WHERE media_id=?",new Object[]{id});
+        sql.execSQL("UPDATE media SET hidden=0 WHERE id=?",new Object[]{id});
+        CategoryCovers.applyFolders(db,many);
+        assertNull(many.get(path).coverUri);
+        sql.execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{id});
+        CategoryCovers.applyFolders(db,many);
+        assertEquals("content://folder-opt/primary/Direct/private.jpg",many.get(path).coverUri);
+    }
+
+    @Test public void pendingRatingPinIsIgnoredUntilRestore(){
+        db=AppDatabase.get(ctx);
+        long safe=seedMedia("primary","A/","visible.jpg",1);
+        long id=seedMedia("primary","A/","private.jpg",2);
+        String visible=db.getMedia(safe).uri,original=db.getMedia(id).uri;
+        var sql=db.getWritableDatabase();sql.execSQL("UPDATE media SET rating=4");
+        CategoryCovers.rating(db,4,id);
+        for(int state:new int[]{0,2}){
+            markPending(id,state);
+            assertThrows(IllegalArgumentException.class,()->CategoryCovers.rating(db,4,id));
+            assertEquals(visible,CategoryCovers.ratingCover(db,4));
+            var row=CategoryCovers.loadRatingStats(db).stream().filter(r->r.rating==4).findFirst().get();
+            assertEquals(1,row.count);assertEquals(visible,row.coverUri);
+            sql.execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{id});
+            assertEquals(original,CategoryCovers.ratingCover(db,4));
+        }
+    }
+
     @Test
     public void upgradeFromV22ToV23CreatesFolderStatsCacheAndMaintainsForeignKeys() throws Exception {
         db = AppDatabase.get(ctx);
