@@ -64,6 +64,13 @@ public final class SelectionStore {
         return file;
     }
 
+    /** Only used before the viewer has taken ownership of a new search selection. */
+    public static void discardPreview(Context context,String key){
+        if(key==null||!key.matches("[0-9a-f-]{36}"))return;
+        File file=new File(new File(context.getCacheDir(),"selections"),key);
+        if(file.exists()&&!file.delete())android.util.Log.w("SelectionStore","Preview cleanup deferred");
+    }
+
     public static long[] readArray(Context c,String key)throws IOException{
         File file=resolveFile(c,key);
         long[] ids;

@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 final class GlobalSearch {
-    private static String live(){return "m.deleted=0 AND m.excluded=0"
+    static String live(){return "m.deleted=0 AND m.excluded=0"
             +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
             +com.animeshelf.app.hidden.HiddenSql.notPending("m");}
     // SQLite can otherwise walk every visible row via idx_media_hidden_state before
@@ -249,13 +249,16 @@ final class GlobalSearch {
         }
     }
 
-    private static boolean isBigramIndexUpToDate(SQLiteDatabase sql){
+    static boolean isBigramIndexUpToDate(SQLiteDatabase sql){
         try(Cursor c=sql.rawQuery(
                 "SELECT CAST(COALESCE((SELECT value FROM library_settings WHERE key='"+BIGRAM_SYNC_KEY+"'),'0') AS INTEGER),"
                         +"COALESCE((SELECT MAX(id) FROM media),0),"
                         +"EXISTS(SELECT 1 FROM media_bigram_dirty)",null)){
             if(!c.moveToFirst())return false;
-            return c.getLong(0)>=c.getLong(1)&&c.getInt(2)==0;
+            if(c.getLong(0)<c.getLong(1)||c.getInt(2)!=0)return false;
+            try(Cursor table=sql.rawQuery("SELECT 1 FROM sqlite_master WHERE name='media_bigrams'",null)){
+                return table.moveToFirst();
+            }
         }catch(Exception ignored){
             return false;
         }
@@ -426,6 +429,10 @@ final class GlobalSearch {
     }
 
     static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids){
+        return snapshotIds(db,ids,new CancellationSignal());
+    }
+
+    static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids,CancellationSignal signal){
         SQLiteDatabase sql=db.getWritableDatabase();
         String token=UUID.randomUUID().toString();
         long now=System.currentTimeMillis();
@@ -438,7 +445,8 @@ final class GlobalSearch {
         sql.beginTransactionNonExclusive();
         try{
             sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
-            if(!unique.isEmpty())saveMatches(sql,token,now,unique,new CancellationSignal());
+            if(!unique.isEmpty())saveMatches(sql,token,now,unique,signal);
+            signal.throwIfCanceled();
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         LibraryQuery query=new LibraryQuery();
@@ -452,7 +460,7 @@ final class GlobalSearch {
         db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
     }
 
-    private static SmartRule.Sql predicate(SQLiteDatabase sql,Category category,String term,String pattern,
+    static SmartRule.Sql predicate(SQLiteDatabase sql,Category category,String term,String pattern,
                                            String ftsTerm,String bigramTerm,CancellationSignal cancellation){
         checkCanceled(cancellation);
         if(category==Category.MODELS){
@@ -623,5 +631,5 @@ final class GlobalSearch {
         return matches.length()==0?null:AutoTagStore.LIVE+" AND "+matches;
     }
 
-    private static String pattern(String term){return "%"+LibraryQuery.escape(term.trim())+"%";}
+    static String pattern(String term){return "%"+LibraryQuery.escape(term.trim())+"%";}
 }

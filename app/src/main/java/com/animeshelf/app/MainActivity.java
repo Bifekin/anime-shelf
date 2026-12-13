@@ -268,6 +268,8 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
 
+    private static final int SEARCH_REQUEST=5301;
+    private String searchRevision;
     private void resumeLibrary(){
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
@@ -278,7 +280,15 @@ public class MainActivity extends BaseGalleryActivity {
             try{MetadataQueue.changed(app);}
             catch(Exception error){android.util.Log.w("AnimeShelf","Cannot refresh pending metadata",error);}
         });
-        if(!firstResume)onFilesChanged();
+        if(!firstResume&&searchRevision!=null){
+            String before=searchRevision;
+            searchRevision=null;
+            TaskUi.worker.execute(()->{
+                boolean changed=true;
+                try{changed=!before.equals(BrowseIndexCache.revision(AppDatabase.get(app)));}
+                finally{if(changed)runOnUiThread(()->{if(foreground&&!isDestroyed())onFilesChanged();});}
+            });
+        }else if(!firstResume)onFilesChanged();
         else com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
         firstResume=false;
         if(startupGallery!=null){
@@ -654,7 +664,9 @@ public class MainActivity extends BaseGalleryActivity {
         selectionActions.addView(b);
     }
 
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if(request==SEARCH_REQUEST){searchRevision=result==RESULT_OK&&data!=null?data.getStringExtra("revision"):null;return;}
+        if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
         scheduleMetadataCount();
         if(photosGrid==null)return;
@@ -753,7 +765,7 @@ public class MainActivity extends BaseGalleryActivity {
         });
     }
     void navigate(int index){
-        if(index==NavigationMenu.SEARCH){startActivity(new Intent(this,GlobalSearchActivity.class));return;}
+        if(index==NavigationMenu.SEARCH){startActivityForResult(new Intent(this,GlobalSearchActivity.class),SEARCH_REQUEST);return;}
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}
         if(index==NavigationMenu.FILE_TASKS){startActivity(new Intent(this,FileJobsActivity.class));return;}

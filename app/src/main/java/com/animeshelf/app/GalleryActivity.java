@@ -119,7 +119,10 @@ public class GalleryActivity extends BaseGalleryActivity {
             filename=value;load();
         });
         selectBtn.setOnClickListener(v->viewMenu());
-        android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->DisplayOptions.show(this,v,browseQuery(),this::load));getWindow().setStatusBarColor(getColor(R.color.toolbar));
+        android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->{
+            if(getIntent().getBooleanExtra("searchManage",false))Ui.toast(this,"已锁定搜索顺序，返回搜索页可修改排序");
+            else DisplayOptions.show(this,v,browseQuery(),this::load);
+        });getWindow().setStatusBarColor(getColor(R.color.toolbar));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
         findViewById(R.id.btnTag).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::tagMedia));
@@ -493,6 +496,22 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(pager==null){
             pager=new PagedGrid(this,grid,adapter,count->{
                 if(checkingDuplicates||duplicateResults()&&!pager.ready())return;
+                if(pager.ready()&&getIntent().hasExtra("searchPick")){
+                    long pick=getIntent().getLongExtra("searchPick",0);
+                    getIntent().removeExtra("searchPick");
+                    int expected=getIntent().getIntExtra("searchCount",-1);
+                    if(expected!=pager.rawSearchCount()||!java.util.Objects.equals(getIntent().getStringExtra("searchRevision"),pager.searchRevision())){
+                        Ui.toast(this,"结果已变化，原 "+expected+" 张，当前 "+pager.rawSearchCount()+" 张，请重新核对");
+                        finish();
+                        return;
+                    }
+                    if(count>0){
+                        adapter.setSelectionMode(true);
+                        if(pick>0&&pager.hasSearchId(pick))adapter.toggleFromTap(pick);
+                        else if(pick>0)Ui.toast(this,"结果已变化，请重新选择");
+                        else if(getIntent().getBooleanExtra("searchAll",false))pager.toggleAll();
+                    }
+                }
                 ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
                 if("stack".equals(mode)&&count<2&&pager.ready())checkStackExists();
                 if(duplicateResults()){
@@ -513,8 +532,13 @@ public class GalleryActivity extends BaseGalleryActivity {
             pager.scrollSettled=this::saveFolderPosition;
         }
         LibraryQuery q=browseQuery();
+        if(getIntent().getBooleanExtra("searchManage",false)&&!q.foldStacks)pager.forceExpanded();
         if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";}
-        else DisplayOptions.applyMedia(this,q);
+        else if(getIntent().hasExtra("searchPick")){
+            long anchor=getIntent().getLongExtra("searchAnchor",0);
+            pager.load(q,anchor==0?null:new PagedGrid.Position(new long[]{anchor},0,-1,0));
+            return;
+        }else if(!getIntent().getBooleanExtra("searchManage",false))DisplayOptions.applyMedia(this,q);
         if(duplicateResults()){
             if(adapter.getCount()==0||grid.getVisibility()!=View.VISIBLE){
                 duplicateStatus("正在载入查找结果","");

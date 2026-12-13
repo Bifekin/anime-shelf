@@ -1,0 +1,159 @@
+package com.animeshelf.app;
+
+import android.os.*;
+import android.widget.EditText;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class) @Config(sdk=34)
+public class LiveSearchTest {
+    private AppDatabase db;
+    private final CancellationSignal signal=new CancellationSignal();
+    @Before public void start()throws Exception{
+        new ActivitySmokeTest().setup();
+        db=AppDatabase.get(RuntimeEnvironment.getApplication());
+    }
+    private long add(String name){
+        Models.MediaItem item=new Models.MediaItem();
+        item.uri="content://test/"+name;item.name=name;item.volume="primary";item.relativePath="Pictures/A/";
+        item.width=1920;item.height=1080;item.dateModified=1700000000000L;
+        return db.upsertMedia(item);
+    }
+    @Test public void aliasScopesAndDynamicRules(){
+        long a=add("海边.jpg"),b=add("海边2.png"),id=db.createTag("初音未来");
+        db.addTagToMedia(a,id,"MANUAL",1);assertTrue(db.renameTag(id,"Miku"));
+        SearchSpec s=new SearchSpec();s.term="初音";
+        assertEquals(List.of(a),s.query().ids(db));
+        var hits=new SearchCandidates(db,s,signal,4).get(0,s.fields);
+        assertEquals("tag:"+id,hits.get(0).key());
+        assertTrue(hits.get(0).label().contains("初音未来"));
+        s.filters.put(hits.get(0).key(),"Miku");
+        s.filters.put("orientation","landscape");s.filters.put("minDate","2023-11-01");
+        s.filters.put("maxDate","2023-11-30");
+        s.term="海边";
+        assertEquals(List.of(a),SearchSpec.parse(s.json()).query().ids(db));
+        assertThrows(IllegalArgumentException.class,()->s.saveAlbum(db,"不兼容",signal));
+        s.fields.retainAll(EnumSet.of(GlobalSearch.Category.FILES));
+        long album=s.saveAlbum(db,"海边图片",signal);
+        var q=new LibraryQuery();q.mode="smart";q.id=album;
+        assertEquals(List.of(a),q.ids(db));
+        db.addTagToMedia(b,id,"MANUAL",1);
+        assertEquals(Set.of(a,b),new HashSet<>(q.ids(db)));
+        s.filters.put("exclude:"+id,"Miku");
+        assertThrows(IllegalArgumentException.class,()->s.query().ids(db));
+    }
+    @Test public void scopeUnionsPrivacyAndInvalidReferences(){
+        long a=add("a.jpg"),b=add("b.jpg"),c=add("c.jpg");
+        long x=db.createAlbum("父级",null,false,""),y=db.createAlbum("孩子",x,false,"");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("INSERT INTO album_items(album_id,media_id) VALUES("+x+","+a+"),("+y+","+b+"),("+y+","+c+")");
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id="+c);
+        SearchSpec s=new SearchSpec();s.term="父级";
+        assertEquals(Set.of(a,b),new HashSet<>(s.query().ids(db)));
+        assertEquals(2,new SearchCandidates(db,s,signal,10).get(3,s.fields).size());
+        s.term="";s.filters.put("album:"+x,"父级");s.filters.put("album:"+y,"孩子");
+        assertEquals(Set.of(a,b),new HashSet<>(s.raw(db,signal)));
+        var folders=new SearchCandidates(db,s,signal,10).get(4,s.fields);
+        assertTrue(folders.stream().anyMatch(h->h.key().equals("folder:primary|Pictures")));
+        s.filters.put("folder:primary|Pictures","Pictures");s.filters.put("children","1");
+        assertEquals(Set.of(a,b),new HashSet<>(s.raw(db,signal)));
+        s.filters.remove("folder:primary|Pictures");s.filters.remove("children");
+        s.filters.put("folder:primary|Pictures/A","A");
+        assertEquals(Set.of(a,b),new HashSet<>(s.raw(db,signal)));
+        s.filters.put("album:999999","missing");
+        assertThrows(IllegalArgumentException.class,()->s.raw(db,signal));
+    }
+    @Test public void noIndexRepairAndNoSnapshotDuringInput(){
+        long id=add("双字_%中文.jpg");
+        var sql=db.getWritableDatabase();
+        GlobalSearch.syncBigrams(db);
+        sql.execSQL("UPDATE media SET name='新词_%中文.jpg' WHERE id="+id);
+        var s=new SearchSpec();
+        for(String word:List.of("新","新词","新词_%","_%","中文","jpg")){
+            s.term=word;
+            assertEquals(word,List.of(id),s.query().ids(db));
+        }
+        assertEquals(1,sql.compileStatement("SELECT count(*) FROM media_bigram_dirty").simpleQueryForLong());
+        assertEquals(0,sql.compileStatement("SELECT count(*) FROM global_search_media").simpleQueryForLong());
+        signal.cancel();
+        assertThrows(OperationCanceledException.class,()->s.raw(db,signal));
+    }
+    @Test public void historyBoundedPrivateAndSeparate(){
+        var history=new SearchHistory(db.context());history.enabled=true;history.recent.clear();history.saved.clear();
+        SearchSpec s=new SearchSpec();
+        for(int i=0;i<24;i++){s.term="test"+i;history.record(s);}
+        s.term=" TEST23 ";history.save(null,"常用",s);
+        assertEquals(20,history.recent.size());assertEquals("test22",history.recent.get(1).name());
+        history.enabled=false;history.recent.clear();history.persist();history.record(s);
+        var next=new SearchHistory(db.context());assertTrue(next.recent.isEmpty());assertEquals(1,next.saved.size());
+    }
+    @Test public void managementLocksOrderAndAllMatchesBeyondPreview()throws Exception{
+        for(int i=0;i<120;i++)add("frozen"+i+".jpg");
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            SearchSpec spec=new SearchSpec();spec.term="frozen";spec.fold=false;spec.ascending=true;
+            screen.apply(spec);
+            PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+            assertEquals(120,pager.rawSearchCount());
+            assertNull(pager.selectionToken);
+            ReflectionHelpers.callInstanceMethod(screen,"manage",ReflectionHelpers.ClassParameter.from(long.class,0L),
+                    ReflectionHelpers.ClassParameter.from(boolean.class,true));
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+            var intent=Shadows.shadowOf(screen).getNextStartedActivity();
+            assertNotNull(intent);
+            var frozen=LibraryQuery.parse(intent.getStringExtra("query"));
+            assertFalse(frozen.rule.startsWith("live:"));
+            assertEquals(pager.searchOrder(),frozen.ids(db));
+            try(var gallery=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+                PagedGrid selection=ReflectionHelpers.getField(gallery.get(),"pager");
+                selection.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+                MediaAdapter adapter=ReflectionHelpers.getField(gallery.get(),"adapter");
+                assertFalse(gallery.get().isFinishing());
+                assertEquals(120,adapter.getSelected().size());
+            }
+            add("frozen-new.jpg");
+            assertEquals(120,frozen.ids(db).size());
+            assertEquals(121,spec.query().ids(db).size());
+        }
+    }
+    @Test public void composingTextDoesNotStartSearch(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            EditText input=ReflectionHelpers.getField(host.get(),"input");
+            var ime=new android.view.inputmethod.BaseInputConnection(input,true){
+                @Override public android.text.Editable getEditable(){return input.getText();}
+            };
+            var main=Shadows.shadowOf(Looper.getMainLooper());
+            ime.setComposingText("chu",1);main.idleFor(java.time.Duration.ofMillis(500));
+            assertFalse((boolean)ReflectionHelpers.getField(host.get(),"dispatched"));
+            ime.commitText("初",1);main.idleFor(java.time.Duration.ofMillis(200));
+            assertTrue((boolean)ReflectionHelpers.getField(host.get(),"dispatched"));
+        }
+    }
+    @Test public void twentyEditsOnlyDispatchLatest()throws Exception{
+        long id=add("search19.jpg");
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            EditText input=ReflectionHelpers.getField(screen,"input");
+            PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+            var main=Shadows.shadowOf(Looper.getMainLooper());
+            for(int i=0;i<20;i++){
+                input.setText("search"+i);
+                main.idleFor(java.time.Duration.ofMillis(60));
+                assertFalse((boolean)ReflectionHelpers.getField(screen,"dispatched"));
+            }
+            main.idleFor(java.time.Duration.ofMillis(125));
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+            assertEquals(List.of(id),pager.searchOrder());
+            assertNull(pager.selectionToken);
+            input.setText("");
+            assertFalse((boolean)ReflectionHelpers.getField(screen,"ready"));
+        }
+    }
+}

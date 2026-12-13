@@ -1,0 +1,33 @@
+<resources>
+    <string name="live_search_hint">搜索图片、标签、相册…</string>
+    <string name="live_search_back">返回</string>
+    <string name="live_search_clear">清空文字</string>
+    <string name="live_search_filter">筛选</string>
+    <string name="live_search_manage">管理</string>
+    <string name="live_search_more">排序、匹配依据与保存搜索</string>
+    <string name="live_search_tabs">综合|图片|标签|相册|文件夹|更多</string>
+    <string name="live_search_empty">没有匹配图片</string>
+    <string name="live_search_loading">继续匹配中…</string>
+    <string name="live_search_no_hits">没有匹配实体</string>
+    <string name="live_search_recent">最近搜索</string>
+    <string name="live_search_clear_recent">清空最近搜索</string>
+    <string name="live_search_history">记录最近搜索</string>
+    <string name="live_search_shortcuts">快速筛选</string>
+    <string name="live_search_saved">已保存的搜索</string>
+    <string name="live_search_busy">正在准备，返回可取消…</string>
+    <string name="live_search_save">保存搜索</string>
+    <string name="live_search_smart">保存为智能相册</string>
+    <string name="live_search_plain">平铺所有命中</string>
+    <string name="live_search_fold">折叠堆叠</string>
+    <string name="live_search_all">全选当前结果项</string>
+    <string name="live_search_why">首个可见图片的匹配依据</string>
+    <string name="live_search_display">排序、分组与筛选</string>
+    <string name="live_search_remove">"删除 "</string>
+    <string name="live_search_add">"加入条件 "</string>
+    <string name="live_search_count">%1$d 张 · %2$d 项</string>
+    <string name="live_search_apply">应用筛选</string>
+    <string name="live_search_reset">重置</string>
+    <string name="live_search_cancel">取消</string>
+    <string name="live_search_fields">匹配字段</string>
+    <string name="live_search_advanced">更多条件</string>
+</resources>

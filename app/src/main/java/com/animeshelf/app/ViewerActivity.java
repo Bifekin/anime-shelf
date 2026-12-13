@@ -159,7 +159,10 @@ public class ViewerActivity extends BaseGalleryActivity {
             io.execute(()->{
                 try{long[] selected;
                     try{
-                        if(stackGrid&&savedInstanceState!=null){
+                        if(getIntent().getBooleanExtra("fromSearch",false)&&
+                                (savedInstanceState!=null||!java.util.Objects.equals(getIntent().getStringExtra("searchRevision"),BrowseIndexCache.revision(db)))){
+                            selected=stackScope.ids(db).stream().mapToLong(Long::longValue).toArray();
+                        }else if(stackGrid&&savedInstanceState!=null){
                             selected=stackScope.ids(db).stream().mapToLong(Long::longValue).toArray();
                         }else selected=SelectionStore.readArray(this,getIntent().getStringExtra("selection"));
                     }
@@ -244,7 +247,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             Ui.toast(this,"无法保存核对选择，请重试");
             return;
         }
-        if(compareGroup&&media!=null)setResult(RESULT_OK,new Intent().putExtra("lastViewed",media.id));
+        if((compareGroup||getIntent().getBooleanExtra("fromSearch",false))&&media!=null)setResult(RESULT_OK,new Intent().putExtra("lastViewed",media.id));
         super.finish();
     }
 

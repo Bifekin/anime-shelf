@@ -80,7 +80,34 @@ public final class StackUi {
 
     static void withScope(Activity activity, List<Long> ids, LibraryQuery query, Consumer<List<Long>> action) {
         StackSelection.Targets selection = targets(ids);
-        if (selection == null || !wholeGroupEnabled(activity)) {
+        boolean search=query!=null&&"globalSearch".equals(query.mode)&&activity.getIntent().getBooleanExtra("searchManage",false);
+        boolean whole=wholeGroupEnabled(activity);
+        if(search){
+            if(ids.isEmpty())return;
+            LibraryQuery frozen=LibraryQuery.parse(query.json());
+            String revision=activity.getIntent().getStringExtra("searchRevision");
+            boolean expand=whole&&selection!=null;
+            int expected=expand?selection.expandedSize:ids.size();
+            TaskUi.interactionWorker.execute(()->{
+                try{
+                    AppDatabase db=AppDatabase.get(activity);
+                    var resolved=new StackRepository(db).expand(ids,expand?selection.stacks:List.of(),frozen);
+                    boolean valid=revision!=null&&revision.equals(BrowseIndexCache.revision(db));
+                    activity.runOnUiThread(()->{
+                        if(activity.isFinishing()||activity.isDestroyed()||!sameScope(activity,whole))return;
+                        if(!valid||resolved.size()!=expected){
+                            Ui.toast(activity,"选区已变化，原 "+expected+" 张，现可操作 "+resolved.size()+" 张，请返回搜索重新核对");
+                            return;
+                        }
+                        action.accept(resolved);
+                    });
+                }catch(Exception failure){
+                    activity.runOnUiThread(()->{if(!activity.isDestroyed())Ui.toast(activity,SidecarManager.message(failure));});
+                }
+            });
+            return;
+        }
+        if (selection == null || !whole) {
             action.accept(selection == null ? ids : new java.util.ArrayList<>(ids));
             return;
         }

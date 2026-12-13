@@ -1,0 +1,33 @@
+<resources>
+    <string name="live_search_hint">画像・タグ・アルバムを検索…</string>
+    <string name="live_search_back">戻る</string>
+    <string name="live_search_clear">文字を消去</string>
+    <string name="live_search_filter">絞り込み</string>
+    <string name="live_search_manage">管理</string>
+    <string name="live_search_more">並び替え・一致理由・検索の保存</string>
+    <string name="live_search_tabs">すべて|画像|タグ|アルバム|フォルダ|その他</string>
+    <string name="live_search_empty">該当する画像がありません</string>
+    <string name="live_search_loading">検索中…</string>
+    <string name="live_search_no_hits">候補がありません</string>
+    <string name="live_search_recent">検索履歴</string>
+    <string name="live_search_clear_recent">履歴を消去</string>
+    <string name="live_search_history">検索履歴を記録</string>
+    <string name="live_search_shortcuts">クイックフィルタ</string>
+    <string name="live_search_saved">保存した検索</string>
+    <string name="live_search_busy">準備中… 戻るとキャンセル</string>
+    <string name="live_search_save">検索を保存</string>
+    <string name="live_search_smart">スマートアルバムとして保存</string>
+    <string name="live_search_plain">すべての一致を表示</string>
+    <string name="live_search_fold">スタックを折りたたむ</string>
+    <string name="live_search_all">検索結果をすべて選択</string>
+    <string name="live_search_why">先頭の表示画像の一致理由</string>
+    <string name="live_search_display">並び替え・グループ・絞り込み</string>
+    <string name="live_search_remove">"削除 "</string>
+    <string name="live_search_add">"条件に追加 "</string>
+    <string name="live_search_count">%1$d 枚 · %2$d 件</string>
+    <string name="live_search_apply">適用</string>
+    <string name="live_search_reset">リセット</string>
+    <string name="live_search_cancel">キャンセル</string>
+    <string name="live_search_fields">検索対象</string>
+    <string name="live_search_advanced">詳細条件</string>
+</resources>

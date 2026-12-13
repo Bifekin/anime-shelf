@@ -51,14 +51,13 @@ public class ActivitySmokeTest {
             View root=activity.findViewById(android.R.id.content);
             EditText input=org.robolectric.util.ReflectionHelpers.getField(activity,"input");
             Button open=org.robolectric.util.ReflectionHelpers.getField(activity,"open");
-            java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getField(activity,"worker");
+            PagedGrid pager=org.robolectric.util.ReflectionHelpers.getField(activity,"pager");
+            java.util.concurrent.ExecutorService worker=pager.worker;
             input.setText("previous-query");
-            text(root,"搜索").performClick();
+            input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
             worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-            View names=text(root,"文件名  1");
-            assertNotNull(names);
-            names.performClick();
+            assertEquals(1,pager.total);
             assertTrue(open.isEnabled());
 
             java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);

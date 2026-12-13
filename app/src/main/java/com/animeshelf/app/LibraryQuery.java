@@ -7,6 +7,7 @@ import java.util.*;
 
 /** One query contract for browsing, counts, bulk selection and viewer navigation. */
 public final class LibraryQuery {
+    transient android.os.CancellationSignal searchSignal;
     public int ratingBucket=-1;
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
     public String filename="";
@@ -206,6 +207,13 @@ public final class LibraryQuery {
                 else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
                 break;
             case "globalSearch":
+                if(rule.startsWith("live:")){
+                    if(db==null)throw new IllegalArgumentException("实时搜索需要图库");
+                    SmartRule.Sql search=SearchSpec.parse(rule.substring(5)).compile(db,searchSignal);
+                    w+=" AND ("+search.where+")";
+                    a.addAll(search.args);
+                    return search instanceof GlobalSearch.IdFilter?new GlobalSearch.IdFilter(w,a):new SmartRule.Sql(w,a);
+                }
                 w+=byId?" AND EXISTS(SELECT 1 FROM global_search_media g WHERE g.token=? AND g.media_id=m.id)"
                         :" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
                 a.add(rule);

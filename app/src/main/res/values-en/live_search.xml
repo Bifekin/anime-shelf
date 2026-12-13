@@ -1,0 +1,33 @@
+<resources>
+    <string name="live_search_hint">Search media, tags, albums…</string>
+    <string name="live_search_back">Back</string>
+    <string name="live_search_clear">Clear text</string>
+    <string name="live_search_filter">Filter</string>
+    <string name="live_search_manage">Manage</string>
+    <string name="live_search_more">Sort, explain matches and save search</string>
+    <string name="live_search_tabs">All|Media|Tags|Albums|Folders|More</string>
+    <string name="live_search_empty">No matching media</string>
+    <string name="live_search_loading">Searching…</string>
+    <string name="live_search_no_hits">No suggestions</string>
+    <string name="live_search_recent">Recent searches</string>
+    <string name="live_search_clear_recent">Clear recent searches</string>
+    <string name="live_search_history">Keep search history</string>
+    <string name="live_search_shortcuts">Quick filters</string>
+    <string name="live_search_saved">Saved searches</string>
+    <string name="live_search_busy">Preparing… Back to cancel</string>
+    <string name="live_search_save">Save search</string>
+    <string name="live_search_smart">Save as smart album</string>
+    <string name="live_search_plain">Show all matches</string>
+    <string name="live_search_fold">Fold stacks</string>
+    <string name="live_search_all">Select all results</string>
+    <string name="live_search_why">Why the first visible item matched</string>
+    <string name="live_search_display">Sort, group and filter</string>
+    <string name="live_search_remove">"Remove "</string>
+    <string name="live_search_add">"Add filter "</string>
+    <string name="live_search_count">%1$d media · %2$d items</string>
+    <string name="live_search_apply">Apply</string>
+    <string name="live_search_reset">Reset</string>
+    <string name="live_search_cancel">Cancel</string>
+    <string name="live_search_fields">Search fields</string>
+    <string name="live_search_advanced">More filters</string>
+</resources>
