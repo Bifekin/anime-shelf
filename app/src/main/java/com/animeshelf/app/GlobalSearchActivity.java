@@ -159,6 +159,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
         pager.onLoadError(error->{ready=false;open.setEnabled(false);status.setText(SidecarManager.message(error));});
         grid.setOnMediaClickListener(this::view);
+        grid.setSelectOnLongPress(false);
         grid.setOnMediaLongClickListener(pos->manage(adapter.getItem(pos).id,false));
         grid.addOnScrollListener(new RecyclerView.OnScrollListener(){
             @Override public void onScrollStateChanged(RecyclerView view,int state){

@@ -138,6 +138,12 @@ public final class MediaRecyclerView extends RecyclerView {
     private int lastPrefetchEnd = -1;
 
     private boolean dragSelecting;
+    private boolean selectOnLongPress = true;
+
+    /** Navigation-only previews delegate selection to the destination gallery. */
+    public void setSelectOnLongPress(boolean enabled) {
+        selectOnLongPress = enabled;
+    }
     private boolean dragCancelDispatched;
     private boolean dragSelectValue = true;
     private int dragStartMedia = -1;
@@ -487,6 +493,10 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     private void dispatchLongClick(int mediaIndex) {
+        if (!selectOnLongPress) {
+            if (onMediaLongClick != null) onMediaLongClick.accept(mediaIndex);
+            return;
+        }
         if (dragSelectHandler != null) {
             dragSelectHandler.begin(mediaIndex);
         } else if (media != null && mediaIndex >= 0 && mediaIndex < media.getCount()) {

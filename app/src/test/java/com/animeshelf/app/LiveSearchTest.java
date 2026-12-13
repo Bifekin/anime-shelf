@@ -92,6 +92,39 @@ public class LiveSearchTest {
         history.enabled=false;history.recent.clear();history.persist();history.record(s);
         var next=new SearchHistory(db.context());assertTrue(next.recent.isEmpty());assertEquals(1,next.saved.size());
     }
+    @Test public void longPressSelectsOnlyInDestinationGallery()throws Exception{
+        add("preview-a.jpg");add("preview-b.jpg");
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            SearchSpec spec=new SearchSpec();spec.term="preview";spec.fold=false;
+            screen.apply(spec);
+            PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+            MediaAdapter preview=ReflectionHelpers.getField(screen,"adapter");
+            long pick=preview.getItem(0).id;
+            Object grid=ReflectionHelpers.getField(screen,"grid");
+            ReflectionHelpers.callInstanceMethod(grid,"dispatchLongClick",ReflectionHelpers.ClassParameter.from(int.class,0));
+            assertFalse(preview.isSelectionMode());assertTrue(preview.getSelected().isEmpty());
+            ReflectionHelpers.callInstanceMethod(grid,"updateDragSelect",ReflectionHelpers.ClassParameter.from(int.class,1));
+            assertTrue(preview.getSelected().isEmpty());
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+            var intent=Shadows.shadowOf(screen).getNextStartedActivity();
+            assertNotNull(intent);assertEquals(pick,intent.getLongExtra("searchPick",-1));
+            assertTrue(preview.getSelected().isEmpty());
+            host.pause().stop();
+            try(var gallery=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+                PagedGrid selection=ReflectionHelpers.getField(gallery.get(),"pager");
+                selection.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+                MediaAdapter target=ReflectionHelpers.getField(gallery.get(),"adapter");
+                assertTrue(target.isSelectionMode());assertEquals(Set.of(pick),target.getSelected());
+                Object targetGrid=ReflectionHelpers.getField(gallery.get(),"grid");
+                assertTrue((boolean)ReflectionHelpers.getField(targetGrid,"selectOnLongPress"));
+            }
+            host.restart().start().resume();main.idle();
+            assertTrue(preview.getSelected().isEmpty());assertFalse(preview.isSelectionMode());
+        }
+    }
     @Test public void managementLocksOrderAndAllMatchesBeyondPreview()throws Exception{
         for(int i=0;i<120;i++)add("frozen"+i+".jpg");
         var main=Shadows.shadowOf(Looper.getMainLooper());
