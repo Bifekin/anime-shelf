@@ -1,146 +1,181 @@
 package com.animeshelf.app;
 
-import android.app.*;
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import static com.animeshelf.app.SearchDraft.*;
 
 final class SearchFilters {
-    private final GlobalSearchActivity host;
-    private final SearchSpec draft;
-    private final Dialog sheet;
-    private final LinearLayout body;
-    private final List<Runnable> updates=new ArrayList<>();
-    private static final String[] KEYS={"minRating","maxRating","minDate","maxDate","minSize","maxSize","minWidth","minHeight","extension","minTags","maxTags"};
-    private static final String[] LABELS={"最低星级","最高星级","修改日起 yyyy-MM-dd","修改日止 yyyy-MM-dd","最小字节","最大字节","最小宽度 px","最小高度 px","扩展名","最少标签","最多标签"};
-    static String label(String key,String value){
-        if(key.contains(":"))return (key.startsWith("exclude:")?"排除 ":"")+value;
-        int i=Arrays.asList(KEYS).indexOf(key);
-        if(i>=0)return LABELS[i]+" "+value;
-        return switch(key){
-            case "favorite"->"收藏";case "pending"->"待保存";case "untagged"->"无标签";
-            case "rating"->value.equals("0")?"未评分":value+" 星";
-            case "children"->"包含子目录";case "any"->"任一标签";
-            case "type"->value.equals("video")?"视频":value.equals("gif")?"动图":"图片";
-            case "orientation"->value.equals("landscape")?"横图":value.equals("portrait")?"竖图":"方图";
-            case "stack"->value.equals("none")?"未堆叠":value.equals("cover")?"主图":"已堆叠";
-            default->value;
-        };
+    final GlobalSearchActivity host;
+    final SearchDraft draft;
+    final Dialog sheet;
+    final SearchStyle ui;
+    private final ScrollView scroll;
+    private final LinearLayout body,advanced;
+    private final Button apply;
+    private final Map<String,Header> rows=new LinkedHashMap<>();
+    private final SearchEditors editors;
+    private String expanded;
+    private boolean more;
+    private int layoutVersion;
+
+    private final class Header {
+        final LinearLayout root,bar;
+        final ImageView arrow;
+        final TextView value;
+        Header(LinearLayout parent,String key,String glyph){
+            root=TagUi.column(host);parent.addView(root);
+            bar=ui.row();bar.setTag("row:"+key);bar.setMinimumHeight(ui.dp(56));root.addView(bar);
+            bar.setPadding(ui.dp(4),ui.dp(4),0,ui.dp(4));
+            bar.addView(ui.glyph(glyph,ui.accent));
+            TextView title=Ui.title(host,ui.title(key),15);
+            bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            value=Ui.muted(host,"");value.setTextSize(14);value.setGravity(Gravity.END);
+            bar.addView(value,new LinearLayout.LayoutParams(0,-2,1.35f));
+            arrow=ui.glyph("down",ui.muted);bar.addView(arrow);
+            View line=new View(host);line.setBackgroundColor(host.getColor(R.color.line));root.addView(line,new LinearLayout.LayoutParams(-1,1));
+            bar.setOnClickListener(v->toggle(key));
+            rows.put(key,this);
+        }
     }
-    SearchFilters(GlobalSearchActivity host,SearchSpec current){
-        this.host=host;draft=SearchSpec.parse(current.json());
+
+    SearchFilters(GlobalSearchActivity host,SearchSpec committed,String target,Bundle state){
+        this.host=host;ui=new SearchStyle(host);
+        draft=new SearchDraft(state==null?committed:SearchSpec.parse(state.getString("draft")));
+        if(state!=null){
+            Bundle pending=state.getBundle("pending");
+            if(pending!=null)for(String key:pending.keySet())draft.pending.put(key,pending.getString(key));
+            target=state.getString("expanded");
+        }
+        editors=new SearchEditors(this,state);
         sheet=new Dialog(host);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout root=TagUi.column(host);
-        ScrollView scroll=new ScrollView(host);
-        body=TagUi.column(host);
-        int pad=Ui.dp(host,16);
-        body.setPadding(pad,pad,pad,pad);
-        scroll.addView(body);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
-        build();
-        LinearLayout actions=new LinearLayout(host);
-        action(actions,host.getString(R.string.live_search_reset),()->{
-            sheet.dismiss();
-            SearchSpec blank=new SearchSpec();blank.term=current.term;
-            new SearchFilters(host,blank);
-        });
-        action(actions,host.getString(R.string.live_search_cancel),sheet::dismiss);
-        action(actions,host.getString(R.string.live_search_apply),()->{
-            try{
-                for(Runnable update:updates)update.run();
-                if(draft.fields.isEmpty())throw new IllegalArgumentException("至少选择一个匹配字段");
-                for(String suffix:List.of("Rating","Size","Tags","Date")){
-                    String min=draft.filters.get("min"+suffix),max=draft.filters.get("max"+suffix);
-                    if(min!=null&&max!=null&&("Date".equals(suffix)?min.compareTo(max)>0:Long.parseLong(min)>Long.parseLong(max)))
-                        throw new IllegalArgumentException("下限不能超过上限");
-                }
-                sheet.dismiss();host.apply(draft);
-            }catch(IllegalArgumentException e){Ui.toast(host,e.getMessage());}
-        });
-        root.addView(actions);
-        sheet.setContentView(root);
-        sheet.show();
-        Window window=sheet.getWindow();
-        window.setGravity(Gravity.BOTTOM);
-        window.setLayout(-1,-2);
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-    }
-    private void action(LinearLayout row,String title,Runnable click){
-        Button b=Ui.button(host,title);b.setOnClickListener(v->click.run());
-        row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
-    }
-    private void section(String title){
-        TextView t=new TextView(host);t.setText(title);t.setTextSize(17);body.addView(t);
-    }
-    private void choice(String title,String current,String keys,String labels,java.util.function.Consumer<String> save){
-        section(title);
-        List<String> options=Arrays.asList(keys.split(",",-1));
-        Spinner spinner=new Spinner(host);
-        spinner.setAdapter(new ArrayAdapter<>(host,android.R.layout.simple_spinner_dropdown_item,labels.split(",")));
-        spinner.setSelection(Math.max(0,options.indexOf(current)));
-        body.addView(spinner,new LinearLayout.LayoutParams(-1,Ui.dp(host,48)));
-        updates.add(()->save.accept(options.get(spinner.getSelectedItemPosition())));
-    }
-    private void filter(String title,String key,String keys){
-        StringJoiner labels=new StringJoiner(",");labels.add("不限");
-        for(String value:keys.split(","))labels.add(label(key,value));
-        choice(title,draft.filters.get(key),","+keys,labels.toString(),value->put(key,value));
-    }
-    private void put(String key,String value){
-        if(value.isEmpty())draft.filters.remove(key);else draft.filters.put(key,value);
-    }
-    private void check(String label,boolean initial,java.util.function.Consumer<Boolean> update){
-        CheckBox c=new CheckBox(host);c.setText(label);c.setChecked(initial);body.addView(c);
-        updates.add(()->update.accept(c.isChecked()));
-    }
-    private void build(){
-        section("范围与标签 · 未指定时搜索全部可见图库");
-        LinearLayout selected=TagUi.column(host);body.addView(selected);
-        Runnable refresh=()->{
-            selected.removeAllViews();
-            for(var e:draft.filters.entrySet())if(e.getKey().contains(":")){
-                String key=e.getKey();
-                Button b=Ui.button(host,label(key,e.getValue())+" ×");
-                b.setOnClickListener(v->{draft.filters.remove(key);selected.removeView(v);});
-                selected.addView(b);
+        LinearLayout root=new LinearLayout(host){
+            @Override protected void onMeasure(int width,int height){
+                int available=MeasureSpec.getSize(height);
+                if(available==0)available=getResources().getDisplayMetrics().heightPixels;
+                super.onMeasure(width,MeasureSpec.makeMeasureSpec((int)(available*.86f),MeasureSpec.AT_MOST));
             }
         };
-        refresh.run();
-        for(String name:List.of("标签","排除标签","相册","文件夹","来源")){
-            if(name.equals("来源")&&!host.originsEnabled)continue;
-            Button b=Ui.button(host,"＋ "+name);
-            b.setOnClickListener(v->host.choose(draft,name,refresh));body.addView(b);
-        }
-        for(String key:List.of("children","any","favorite","untagged","pending"))
-            check(label(key,"1"),draft.filters.containsKey(key),on->put(key,on?"1":""));
-        filter("媒体类型","type","image,video,gif");
-        filter("方向","orientation","landscape,portrait,square");
-        filter("评分","rating","0,1,2,3,4,5");
-        filter("堆叠","stack","stacked,none,cover");
-        section(host.getString(R.string.live_search_fields));
-        for(var field:new SearchSpec().fields)check(field.label,draft.fields.contains(field),on->{
-            if(on)draft.fields.add(field);else draft.fields.remove(field);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(Ui.roundRect(host.getColor(R.color.dialog_panel),ui.dp(20)));
+        root.setPadding(ui.dp(10),ui.dp(4),ui.dp(10),ui.dp(6));
+        LinearLayout top=ui.row();root.addView(top);
+        TextView title=Ui.title(host,ui.str(R.string.live_search_filter),19);
+        title.setPadding(ui.dp(12),0,0,0);
+        top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        ui.action(top,ui.str(R.string.live_search_reset),this::reset).setTag("reset");
+        scroll=new ScrollView(host);body=TagUi.column(host);scroll.addView(body);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
+        new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"search");
+        new Header(body,"advanced","settings");
+        advanced=TagUi.column(host);body.addView(advanced);
+        String[] icons={"starOutline","restore","fileTasks","photos","edit","tag"};
+        for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
+        new Header(body,DISPLAY,"sort");
+        LinearLayout bottom=ui.row();root.addView(bottom);
+        Button cancel=ui.action(bottom,ui.str(R.string.live_search_cancel),sheet::dismiss);
+        cancel.setTag("cancel");cancel.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        apply=ui.action(bottom,"",()->{
+            if(!draft.valid())return;
+            normalize(draft.spec);
+            boolean changed=!draft.same(committed);
+            sheet.dismiss();
+            if(changed)host.apply(draft.spec);
         });
-        section(host.getString(R.string.live_search_advanced));
-        for(int i=0;i<KEYS.length;i++){
-            String key=KEYS[i];
-            EditText edit=new EditText(host);edit.setSingleLine();edit.setHint(LABELS[i]);
-            edit.setText(draft.filters.get(key));body.addView(edit);
-            updates.add(()->{
-                String value=edit.getText().toString().trim();
-                if(!value.isEmpty()&&!key.equals("extension")){
-                    if(key.endsWith("Date")){
-                        try{java.time.LocalDate.parse(value);}catch(Exception invalid){throw new IllegalArgumentException("日期格式应为 yyyy-MM-dd");}
-                    }else if(!value.matches("[0-9]{1,15}")||key.endsWith("Rating")&&Long.parseLong(value)>5)
-                        throw new IllegalArgumentException("请检查数值和星级范围");
-                }
-                put(key,value);
-            });
+        apply.setTag("apply");apply.setTextColor(Color.WHITE);
+        apply.setBackground(Ui.roundRect(SearchStyle.BLUE,ui.dp(16)));
+        apply.setLayoutParams(new LinearLayout.LayoutParams(0,-2,2));
+        sheet.setContentView(root);sheet.setCanceledOnTouchOutside(true);
+        Window w=sheet.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        w.setGravity(Gravity.BOTTOM);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        sheet.setOnDismissListener(dialog->{
+            editors.cancel();
+            if(host.panel==this)host.panel=null;
+        });
+        more=state==null?draft.advanced()>0:state.getBoolean("more");
+        if(target!=null&&ADVANCED.contains(target))more=true;
+        refresh();sheet.show();w.setLayout(-1,-2);
+        if(target!=null)toggle(target);
+        if(state!=null)scroll.post(()->scroll.scrollTo(0,state.getInt("scroll")));
+    }
+
+    void save(Bundle state){
+        state.putString("draft",draft.spec.json());state.putString("expanded",expanded);
+        state.putBoolean("more",more);state.putInt("scroll",scroll.getScrollY());
+        Bundle pending=new Bundle();draft.pending.forEach(pending::putString);
+        state.putBundle("pending",pending);editors.save(state);
+    }
+    void stopLookup(){editors.stopLookup();}
+    void originsChanged(){editors.originsChanged();}
+    void dismiss(){editors.cancel();sheet.dismiss();}
+    private void collapse(){
+        editors.cancel();
+        if(expanded==null)return;
+        LinearLayout root=rows.get(expanded).root;
+        if(root.getChildCount()>2)root.removeViewAt(2);
+        expanded=null;
+    }
+    private void reset(){
+        ++layoutVersion;collapse();draft.reset();more=false;editors.reset();refresh();
+    }
+    private void toggle(String key){
+        Header header=rows.get(key);
+        int before=top(header.bar)-scroll.getScrollY();
+        boolean closing=key.equals(expanded);
+        collapse();
+        if("advanced".equals(key))more=!more;
+        else if(!closing){
+            expanded=key;
+            LinearLayout box=TagUi.column(host);box.setPadding(ui.dp(8),0,ui.dp(8),ui.dp(8));
+            header.root.addView(box);editors.open(box,key);
         }
-        choice("排序",draft.sort,"modified,taken,takenModified,name,rating,size,path","修改时间,拍摄时间,拍摄或修改时间,名称,评分,大小,路径",s->draft.sort=s);
-        choice("分组",draft.grouping,"none,day,month,year","不分组,日,月,年",s->draft.grouping=s);
-        check("升序",draft.ascending,v->draft.ascending=v);
-        check(host.getString(R.string.live_search_fold),draft.fold,v->draft.fold=v);
+        refresh();
+        int version=++layoutVersion;
+        scroll.post(()->{
+            if(version!=layoutVersion||!sheet.isShowing())return;
+            int y=top(header.bar);
+            int wanted=Math.max(0,Math.min(before,scroll.getHeight()-Math.min(header.root.getHeight(),ui.dp(164))));
+            scroll.scrollTo(0,Math.max(0,y-wanted));
+        });
+    }
+    private int top(View v){
+        int y=0;
+        while(v!=scroll){y+=v.getTop();v=(View)v.getParent();}
+        return y;
+    }
+    void refresh(){
+        Set<String> items=items(draft.spec);
+        int count=items.size(),advancedCount=draft.advanced();
+        advanced.setVisibility(more?View.VISIBLE:View.GONE);
+        for(var pair:rows.entrySet()){
+            String key=pair.getKey();Header h=pair.getValue();
+            boolean open=key.equals("advanced")?more:key.equals(expanded);
+            String label;
+            if(key.equals("advanced"))label=advancedCount==0?"":host.getString(R.string.sf_set,ui.number(advancedCount));
+            else if(key.equals(DISPLAY))label=editors.displaySummary();
+            else if(ADVANCED.contains(key))label=ui.label(draft,key);
+            else if(key.equals(FIELDS))label=items.contains(FIELDS)?editors.fieldSummary():ui.str(R.string.sf_all);
+            else{
+                StringJoiner join=new StringJoiner(" · ");
+                for(String item:items)if(group(item).equals(key))join.add(ui.label(draft,item));
+                label=join.toString();
+            }
+            boolean bad=!draft.valid(key);
+            if(bad)label=ui.str(key.equals(FIELDS)?R.string.sf_required:key.equals(SCOPE)?R.string.sf_conflict:R.string.sf_error);
+            h.value.setTextColor(bad?0xffeb655e:label.isEmpty()?ui.muted:ui.accent);
+            if(label.isEmpty())label=ui.str(R.string.sf_any);
+            if(!label.contentEquals(h.value.getText()))h.value.setText(label);
+            h.arrow.setRotation(open?180:0);
+            h.bar.setContentDescription(ui.title(key)+" · "+label+" · "+ui.str(open?R.string.sf_expanded:R.string.sf_collapsed));
+        }
+        boolean valid=draft.valid();
+        apply.setEnabled(valid);apply.setAlpha(valid?1f:.45f);
+        String caption=ui.str(R.string.live_search_apply)+(count>0?" · "+count:"");
+        if(!caption.contentEquals(apply.getText()))apply.setText(caption);
     }
 }
