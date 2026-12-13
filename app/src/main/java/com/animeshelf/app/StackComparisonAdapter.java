@@ -196,7 +196,7 @@ final class StackComparisonAdapter extends RecyclerView.Adapter<StackComparisonA
             name.setTextColor(owner.getColor(R.color.text));
             stats.setPadding(0,dp(4),0,0);
             for(TextView label:List.of(spec,stats,badge)){
-                label.setMaxLines(label==stats?3:1);
+                label.setMaxLines(label==stats?3:label==spec?2:1);
                 label.setEllipsize(TextUtils.TruncateAt.END);
             }
             changes.setOrientation(LinearLayout.VERTICAL);

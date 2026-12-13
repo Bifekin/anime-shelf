@@ -182,6 +182,28 @@ public final class SimilarReview {
         return groups;
     }
 
+    // Match the grid's pending, filename and group filters, restricted to selected leaders.
+    // A visible subset must never grant permission to merge the rest of a group.
+    Set<Long> completeInScope(List<Group> groups,LibraryQuery scope){
+        Set<Long> valid=new HashSet<>();
+        if(!scope.similarClusters())return valid;
+        var condition=scope.where(db);
+        for(int start=0;start<groups.size();start+=400){
+            Map<Long,Integer> sizes=new LinkedHashMap<>();
+            for(Group group:groups.subList(start,Math.min(start+400,groups.size())))
+                sizes.put(group.leader(),group.members().size());
+            String query="SELECT g.leader,COUNT(*) FROM "+scope.from(sizes.keySet())
+                    +" WHERE "+condition.where+" GROUP BY g.leader";
+            try(Cursor rows=db.getReadableDatabase().rawQuery(query,condition.args.toArray(new String[0]))){
+                while(rows.moveToNext()){
+                    long leader=rows.getLong(0);
+                    if(rows.getInt(1)==sizes.getOrDefault(leader,-1))valid.add(leader);
+                }
+            }
+        }
+        return valid;
+    }
+
     /** A normal gallery selection has no similarity run. Snapshot it in the user's order. */
     record SingleSelection(Group group,List<Candidate> items,Map<Long,Annotations> details) {}
 

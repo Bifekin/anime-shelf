@@ -95,6 +95,20 @@ public class MediaMetadataMergerTest {
         assertEquals(0, DatabaseUtils.longForQuery(jobs.getReadableDatabase(), "SELECT COUNT(*) FROM tasks", null));
     }
 
+    @Test public void sharedXmpSiblingAndVisibilityChangesRejectWholeMerge() throws Exception {
+        MediaMetadataMerger.Choice choice = choice(keep, copy);
+        assertThrows(java.io.IOException.class, () -> MediaMetadataMerger.mergeUnion(context,
+                List.of(choice), epoch, com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision() - 1));
+        noTasks();
+        File sibling = new File(new File(keep.path).getParentFile(), "same.png");
+        Files.write(sibling.toPath(), new byte[]{4,3,2,1});
+        db.addTagToMedia(copy.id,"副本","MANUAL",1);
+        var error = assertThrows(java.io.IOException.class, () -> submit(choice));
+        assertTrue(error.getMessage(), error.getMessage().contains("共享 XMP"));
+        assertTrue(db.getTagsForMedia(keep.id).isEmpty());
+        noTasks();
+    }
+
     @Test public void mergesEveryGroupBeforeSubmittingOneRecoverableTrashTask() throws Exception {
         Models.MediaItem a = image("third", 2, 0), b = image("fourth", 2, a.id);
         long tag = db.createTag("共同");

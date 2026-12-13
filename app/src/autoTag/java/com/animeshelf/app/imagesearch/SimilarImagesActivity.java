@@ -88,7 +88,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private volatile int filterToken;
     private android.app.AlertDialog filterDialog;
     private LinearLayout reviewActions;
-    private Button stackSelected,ignoreSelected;
+    private Button stackSelected,mergeSelected,ignoreSelected;
     private String resultError;
     private volatile int request;
     private boolean active, resultsLoaded, indexReloadScheduled;
@@ -220,8 +220,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         Ui.bg(reviewActions,getColor(R.color.toolbar),26);
         stackSelected=reviewButton("堆叠",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),true));
         ignoreSelected=reviewButton("忽略",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),false));
-        reviewActions.addView(stackSelected);
-        reviewActions.addView(ignoreSelected);
+        mergeSelected=reviewButton(getString(R.string.stack_dedup_action),()->review.mergeSelected(pager.selectedSimilarGroups(),adapter.getSelectedList()));
+        reviewActions.setPadding(dp(5),dp(4),dp(5),dp(4));
+        for(Button action:java.util.List.of(stackSelected,mergeSelected,ignoreSelected)){
+            var layout=new LinearLayout.LayoutParams(-2,-2);
+            if(action!=stackSelected)layout.setMarginStart(dp(7));
+            reviewActions.addView(action,layout);
+        }
         selectionBar.addView(reviewActions);
         selectionTop = SelectionUi.top(this, adapter::getSelectedList, this::currentQuery);
         ((ViewGroup) TitleCountLayout.toolbarOf(title)).addView(selectionTop);
@@ -299,9 +304,15 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         reload(true);
     }
 
+    boolean sameSelection(Set<Long> selected,LibraryQuery scope){
+        return reviewing()&&pager.ready()&&selected.equals(adapter.getSelected())&&scope.json().equals(currentQuery().json());
+    }
+
     private Button reviewButton(String label,Runnable action){
         Button button=Ui.button(this,label);
         button.setMinWidth(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(8),0,dp(8),0);
         button.setTextSize(13);
         button.setTextColor(Color.WHITE);
         Ui.bg(button,0x33ffffff,18);
@@ -595,9 +606,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         var counts=similarReviewMode&&pager!=null?pager.selectedSimilarGroups():java.util.Map.<Long,Integer>of();
         int stackable=0;
         for(int count:counts.values())if(count>=2)stackable++;
-        stackSelected.setText(counts.size()>1?"按组堆叠 ("+stackable+" 组)":"堆叠");
+        stackSelected.setText(counts.size()>1?"按组堆叠":"堆叠");
+        stackSelected.setContentDescription(stackSelected.getText()+"，"+stackable+" 组");
+        mergeSelected.setEnabled(!counts.isEmpty());
         stackSelected.setEnabled(stackable>0);
-        ignoreSelected.setText(counts.size()>1?"忽略所选组 ("+counts.size()+" 组)":"忽略");
+        ignoreSelected.setContentDescription("忽略所选 "+counts.size()+" 组");
         ignoreSelected.setEnabled(!counts.isEmpty());
         grid.recyclerAdapter().setGroupReview(similarReviewMode?review:null,mode,counts);
         bindFilters();

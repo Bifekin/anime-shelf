@@ -109,6 +109,188 @@ public class SimilarConflictWorkbenchTest {
         return ShadowAlertDialog.getLatestAlertDialog();
     }
 
+    private static Button mergeAll(SimilarImagesActivity activity)throws Exception {
+        idle(activity);
+        var menu=activity.showMenu();
+        assertTrue(menu.getMenu().performIdentifierAction(40,0));
+        menu.dismiss();
+        idle(activity);
+        PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
+        pager.selectAll();
+        Button merge=(Button)ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"合并同图");
+        assertNotNull("Same-directory copies need an explicit merge action",merge);
+        return merge;
+    }
+
+    @Test public void mergeLocalCopiesWithDifferentNamesOnlyAfterConfirmation()throws Exception{
+        long a=add("Local","first.jpg",1,0),b=add("Local","second.jpg",1,a);
+        db.addTagToMedia(a,"甲","MANUAL",1);
+        db.addTagToMedia(b,"乙","MANUAL",1);
+        db.setRating(b,5);
+        db.setFavorite(b,true);
+        long album=db.createAlbum("示例",null,false,null);
+        db.addToAlbum(album,List.of(b));
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var activity=host.get();
+            Button merge=mergeAll(activity);
+            press(merge);
+            merge.performClick();
+            idle(activity);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(find(dialog,"合并同图 · 1 / 1"));
+            assertEquals(View.GONE,find(dialog,"汇聚并堆叠").getVisibility());
+            Object review=ReflectionHelpers.getField(activity,"review");
+            Object workbench=ReflectionHelpers.getField(review,"workbench");
+            RecyclerView grid=ReflectionHelpers.getField(workbench,"grid");
+            GalleryInteractionTest.layout(dialog.getWindow().getDecorView(),340,690);
+            press(grid.getChildAt(0));
+            press(find(dialog,"合并并回收副本"));
+            press(ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE));
+            idle(activity);
+            assertEquals(0,taskCount());
+            assertEquals(1,db.getTagsForMedia(a).size());
+            press(find(dialog,"合并并回收副本"));
+            Button confirm=ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE);
+            press(confirm);
+            confirm.performClick();
+            idle(activity);
+            assertEquals(1,taskCount());
+            assertEquals(2,db.getTagsForMedia(a).size());
+            assertEquals(5,db.getMedia(a).rating);
+            assertTrue(db.getMedia(a).favorite);
+            assertEquals(1,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM album_items WHERE album_id="+album+" AND media_id="+a,null));
+            assertEquals("PENDING",new SidecarManager(context,db).job(a).status);
+            String task=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getStringExtra("task");
+            jobs.run(task,ignored->{});
+            assertEquals("COMPLETE",jobs.summary(task).status);
+            assertEquals(0,db.mediaState(a));
+            assertEquals(1,db.mediaState(b));
+        }
+    }
+
+    @Test public void mergeMixedBatchKeepsManualChoiceAndSkipsOtherVersions()throws Exception{
+        long a=add("海边","a.jpg",1,0),b=add("海边","另存.jpg",1,a);
+        long c=add("A","c.jpg",2,0),d=add("B","d.jpg",2,c);
+        long e=add("A","same.jpg",3,0),f=add("B","same.jpg",4,e);
+        db.addTagToMedia(c,"内容","MANUAL",1);
+        db.addTagToMedia(b,"不优先","MANUAL",1);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var activity=host.get();
+            press(mergeAll(activity));
+            idle(activity);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(find(dialog,"合并同图 · 1 / 2"));
+            Object review=ReflectionHelpers.getField(activity,"review");
+            Object workbench=ReflectionHelpers.getField(review,"workbench");
+            RecyclerView grid=ReflectionHelpers.getField(workbench,"grid");
+            GalleryInteractionTest.layout(dialog.getWindow().getDecorView(),340,690);
+            press(grid.getChildAt(0));
+            press(find(dialog,"下一组"));idle(activity);
+            assertNotNull(find(dialog,"跨目录 · 2 张 · 留 1 张"));
+            press(find(dialog,"合并 2 组同图"));
+            var batch=ShadowAlertDialog.getLatestAlertDialog();
+            var policy=(android.widget.RadioButton)find(batch,"标签与元数据更全");
+            policy.performClick();
+            assertTrue(policy.isChecked());
+            assertEquals(0,taskCount());
+            press(batch.getButton(AlertDialog.BUTTON_POSITIVE));idle(activity);
+            assertEquals(1,taskCount());
+            String task=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getStringExtra("task");
+            assertEquals(2,jobs.items(task).size());
+            jobs.run(task,ignored->{});
+            assertEquals("COMPLETE",jobs.summary(task).status);
+            for(long id:List.of(a,c,e,f)){
+                assertEquals(0,db.mediaState(id));
+                assertEquals(0,db.getMedia(id).stackId);
+            }
+            for(long id:List.of(b,d))assertEquals(1,db.mediaState(id));
+            assertEquals(0,new SimilarReview(context).ignoredCount());
+        }
+    }
+
+    @Test public void mergePreviewExcludesPartialIgnoredStaleAndReservedRows()throws Exception{
+        long a=add("A","a.jpg",1,0),b=add("A","b.jpg",1,a);
+        long c=add("A","c.jpg",2,0),d=add("B","d.jpg",2,c);
+        long e=add("A","e.jpg",3,0),f=add("A","f.jpg",3,e);
+        long g=add("A","g.jpg",4,0),h=add("A","h.jpg",4,g);
+        long i=add("A","i.jpg",5,0),j=add("A","j.jpg",5,i);
+        long k=add("A","k.jpg",6,0),l=add("A","l.jpg",6,k);
+        var store=new SimilarReview(context);
+        var scope=SimilarImageClusters.gridQuery();
+        scope.onlyPendingSimilar=true;
+        store.ignore(store.forLeaders(List.of(e),scope));
+        var pending=new StackConflictWorkbenchDialog.Queue(store.forLeaders(List.of(c),scope),scope,FileJobs.epoch(context));
+        pending.manual.put(c,d);
+        pending.skipped.add(c);
+        var counts=Map.of(a,1,c,2,e,2,g,2,i,2,k,2);
+        var ids=List.of(a,c,d,e,f,g,h,i,j,k,l);
+        sql.execSQL("UPDATE image_search_features SET digest=NULL WHERE media_id="+h);
+        sql.execSQL("UPDATE media SET offline=1 WHERE id="+j);
+        var plan=StackConflictWorkbenchDialog.Queue.forMerge(store,counts,ids,scope,FileJobs.epoch(context),pending);
+        assertEquals(1,plan.remaining());
+        assertEquals(k,plan.groups.get(0).leader());
+        assertTrue(plan.exclusions(),plan.exclusions().contains("跳过 5 组"));
+        assertEquals(Map.of(c,d),pending.manual);
+        assertTrue(pending.skipped.contains(c));
+        assertEquals(1,pending.remaining());
+        pending.filter(LibraryQuery.SAME);
+        assertEquals(0,pending.remaining());
+        pending.filter(LibraryQuery.CROSS|LibraryQuery.EXACT);
+        assertEquals(1,pending.remaining());
+        pending.filter(LibraryQuery.NAMED);
+        assertEquals(0,pending.remaining());
+        pending.filter(0);
+        assertEquals(Map.of(c,d),pending.manual);
+        assertTrue(pending.skipped.contains(c));
+        scope.filename="k.jpg";
+        assertEquals(0,StackConflictWorkbenchDialog.Queue.forMerge(store,counts,ids,scope,FileJobs.epoch(context),pending).remaining());
+        assertEquals(0,taskCount());
+    }
+
+    @Test public void mergeConfirmationRejectsLaterScopeAndMembershipChanges()throws Exception{
+        long a=add("Local","first.jpg",1,0),b=add("Local","copy.jpg",1,a);
+        db.addTagToMedia(b,"不应写入","MANUAL",1);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var activity=host.get();
+            press(mergeAll(activity));idle(activity);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            press(find(dialog,"合并并回收副本"));
+            var confirmation=ShadowAlertDialog.getLatestAlertDialog();
+            add("Local","late.jpg",1,a);
+            press(confirmation.getButton(AlertDialog.BUTTON_POSITIVE));idle(activity);
+            assertEquals(0,taskCount());
+            assertTrue(db.getTagsForMedia(a).isEmpty());
+            assertEquals(0,db.mediaState(a));
+            assertEquals(0,db.mediaState(b));
+        }
+    }
+
+    @Test public void mergeSkipRemovesGroupEvenWhenNavigatingBack()throws Exception{
+        long a=add("Local","a.jpg",1,0),b=add("Local","b.jpg",1,a);
+        long c=add("Local","c.jpg",2,0),d=add("Local","d.jpg",2,c);
+        long e=add("Local","e.jpg",3,0),f=add("Local","f.jpg",3,e);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var activity=host.get();
+            press(mergeAll(activity));idle(activity);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            press(find(dialog,"下一组"));idle(activity);
+            press(find(dialog,"跳过"));idle(activity);
+            press(find(dialog,"上一组"));idle(activity);
+            assertNotNull(find(dialog,"合并同图 · 1 / 3"));
+            press(find(dialog,"合并 2 组同图"));
+            var confirmation=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(find(confirmation,"图片最近修改"));
+            assertNotNull(find(confirmation,"标签与元数据更全"));
+            assertNull(find(confirmation,"最新文件夹位置"));
+            assertNull(find(confirmation,"路径更浅"));
+            press(confirmation.getButton(AlertDialog.BUTTON_POSITIVE));
+            idle(activity);
+            String task=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getStringExtra("task");
+            assertEquals(2,jobs.items(task).size());
+            for(var item:jobs.items(task))assertTrue(item.media!=c&&item.media!=d);
+        }
+    }
+
     @Test public void mixedBatchStacksFifteenWithoutBlockingAndOffersRemainingFive()throws Exception{
         List<Long> local=new ArrayList<>();
         for(int i=0;i<15;i++){
@@ -291,6 +473,12 @@ public class SimilarConflictWorkbenchTest {
             assertTrue(group.crossDirectory());
         }
         assertEquals(2*total,store.candidates(groups,Map.of()).size());
+        Map<Long,Integer> counts=new java.util.HashMap<>();
+        for(var group:groups)counts.put(group.leader(),2);
+        long started=System.nanoTime();
+        var plan=StackConflictWorkbenchDialog.Queue.forMerge(store,counts,all,query,FileJobs.epoch(context),null);
+        System.out.println("MERGE104 plan groups="+plan.remaining()+" elapsed_ms="+((System.nanoTime()-started)/1_000_000));
+        assertEquals(total,plan.remaining());
         assertEquals(0,taskCount());
     }
 

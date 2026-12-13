@@ -23,4 +23,12 @@
     <string name="selection_single_total">単独 · 対象 %1$d 枚</string>
     <string name="selection_move_scope">移動範囲を確認</string>
     <string name="selection_scope_changed">範囲が変わりました。操作を選び直してください</string>
+    <string name="stack_dedup_action">同一画像を統合</string>
+    <string name="stack_dedup_next">次へ</string>
+    <string name="stack_dedup_local">同じフォルダ</string>
+    <string name="stack_dedup_cross">別フォルダ</string>
+    <string name="stack_dedup_summary">%1$s · %2$d 枚 · 1 枚残す</string>
+    <string name="stack_dedup_stale">%1$s · %2$d 枚 · ハッシュ変更</string>
+    <string name="stack_dedup_batch">%1$d 組の同一画像を統合</string>
+    <string name="stack_dedup_hint">%1$s · タップで残す画像を選択、長押しで拡大%2$s</string>
 </resources>

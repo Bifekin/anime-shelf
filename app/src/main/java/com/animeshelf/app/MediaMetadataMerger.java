@@ -159,6 +159,10 @@ public final class MediaMetadataMerger {
 
     /** Called only after confirmation. Returns one TRASH task ID for FileWorkUi to start. */
     public static String mergeUnion(Context context, List<Choice> confirmed, long expectedEpoch) throws Exception {
+        return mergeUnion(context, confirmed, expectedEpoch, com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+    }
+
+    static String mergeUnion(Context context, List<Choice> confirmed, long expectedEpoch, long visibility) throws Exception {
         List<Choice> choices = List.copyOf(confirmed);
         if (choices.isEmpty() || FileJobs.epoch(context) != expectedEpoch) throw stale();
         FileOperations files = new FileOperations(context);
@@ -189,6 +193,7 @@ public final class MediaMetadataMerger {
                 files.requireSourceSnapshot(item, Objects.requireNonNull(proofs.get(item.id)).toString());
                 checkXmp(files, item);
             }
+            if (visibility != com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()) throw stale();
             Map<Long, String> redundant = new LinkedHashMap<>();
             sql.beginTransactionNonExclusive();
             try {
@@ -220,6 +225,7 @@ public final class MediaMetadataMerger {
                 }
                 if (BuildConfig.AUTO_TAG) AssistRecommendationCache.endBulkTags(sql);
                 sql.execSQL("UPDATE library_settings SET [value]='0' WHERE [key]='sync_import'");
+                if (visibility != com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()) throw stale();
                 LibrarySchema.bumpLibraryRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
@@ -285,6 +291,7 @@ public final class MediaMetadataMerger {
         if (access.hasPendingWrite(dir, canonical) || access.hasPendingWrite(dir, legacy))
             throw new IOException("XMP 写入尚未恢复，请核对后重试");
         TransferDirectories.Listing listing = files.directories.get(dir);
+        if (listing.sharesCanonicalXmp(item.name)) throw new IOException("同名图片可能共享 XMP，请先核对");
         StorageAccess.Ref primary = listing.named(canonical);
         StorageAccess.Ref alternate = legacy == null ? null : listing.named(legacy);
         // Also probe misses on local volumes with coarse directory timestamps. A new XMP

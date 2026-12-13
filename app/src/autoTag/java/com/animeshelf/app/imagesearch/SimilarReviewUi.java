@@ -28,12 +28,19 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
     private final Set<Long> inFlightClusters=new LinkedHashSet<>();
     private StackConflictWorkbenchDialog.Queue pending;
     private StackConflictWorkbenchDialog workbench;
+    private StackConflictWorkbenchDialog.Queue merging;
+    private record ReviewSession(StackConflictWorkbenchDialog.Queue pending,StackConflictWorkbenchDialog.Queue merging){}
+    private int mergeRequest;
 
     SimilarReviewUi(SimilarImagesActivity activity){
         this.activity=activity;
         store=new SimilarReview(activity);
         if(activity.getLastNonConfigurationInstance() instanceof StackConflictWorkbenchDialog.Queue queue)
             pending=queue;
+        else if(activity.getLastNonConfigurationInstance() instanceof ReviewSession session){
+            pending=session.pending();
+            merging=session.merging();
+        }
     }
 
     @Override public void onChanged(boolean clearSelection){activity.refreshReview(clearSelection);}
@@ -86,6 +93,44 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
         if(reserved.isEmpty())return;
         LibraryQuery scope=activity.currentQuery();
         process(reserved,scope,()->store.forSelection(ids,scope),stack,true);
+    }
+
+    void mergeSelected(Map<Long,Integer> counts,List<Long> ids){
+        if(!isActive()||counts.isEmpty()||!inFlightClusters.isEmpty()
+                ||merging!=null&&(merging.showing()||merging.submitting()))return;
+        List<Long> leaders=reserve(counts.keySet());
+        int request=++mergeRequest;
+        LibraryQuery scope=activity.currentQuery();
+        long epoch=FileJobs.epoch(activity);
+        long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
+        var protectedQueue=pending!=null&&pending.valid(activity)?pending:null;
+        var requested=Map.copyOf(counts);
+        List<Long> selected=List.copyOf(ids);
+        run(()->StackConflictWorkbenchDialog.Queue.forMerge(store,requested,selected,scope,epoch,protectedQueue),queue->{
+            inFlightClusters.removeAll(leaders);
+            if(!isActive()||request!=mergeRequest)return;
+            if(!queue.valid(activity)||visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()
+                    ||!activity.sameSelection(Set.copyOf(selected),scope)){
+                Ui.toast(activity,"选择或图库已变化，请重新选择");
+                return;
+            }
+            if(queue.remaining()==0){
+                new AlertDialog.Builder(activity).setTitle("没有可合并的同图")
+                        .setMessage("请完整选中内容完全相同的相似组。文件名可以不同。\n"+queue.exclusions())
+                        .setPositiveButton("知道了",null).show();
+                return;
+            }
+            merging=queue;
+            openMerge();
+        },()->inFlightClusters.removeAll(leaders));
+    }
+
+    private void openMerge(){
+        if(!isActive()||!merging.valid(activity)||merging.submitting())return;
+        ActionSnackbar.dismiss(activity);
+        if(workbench!=null)workbench.detach();
+        workbench=new StackConflictWorkbenchDialog(activity,this,store,merging);
+        workbench.show();
     }
 
     private List<Long> reserve(Collection<Long> leaders){
@@ -189,16 +234,20 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
 
     Object retain(){
         // No Activity, bitmap or consent dialog is retained. Never resubmit a file task on rotation.
+        if(merging!=null&&merging.showing()&&!merging.submitting())return new ReviewSession(pending,merging);
         return pending!=null&&!pending.submitting()?pending:null;
     }
 
     void resume(){
-        if(pending!=null&&pending.showing()&&workbench==null)openPending();
+        if(merging!=null&&merging.showing()&&workbench==null)openMerge();
+        else if(pending!=null&&pending.showing()&&workbench==null)openPending();
     }
 
     void close(){
         ActionSnackbar.dismiss(activity);
         if(workbench!=null)workbench.detach();
+        mergeRequest++;
+        merging=null;
         workbench=null;
         pending=null;
     }

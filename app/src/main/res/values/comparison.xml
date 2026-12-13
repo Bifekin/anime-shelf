@@ -23,4 +23,12 @@
     <string name="selection_single_total">仅主图 · 实际处理 %1$d 张</string>
     <string name="selection_move_scope">确认移动范围</string>
     <string name="selection_scope_changed">范围已切换，请重新选择操作</string>
+    <string name="stack_dedup_action">合并同图</string>
+    <string name="stack_dedup_next">下一组</string>
+    <string name="stack_dedup_local">同目录</string>
+    <string name="stack_dedup_cross">跨目录</string>
+    <string name="stack_dedup_summary">%1$s · %2$d 张 · 留 1 张</string>
+    <string name="stack_dedup_stale">%1$s · %2$d 张 · 摘要已变</string>
+    <string name="stack_dedup_batch">合并 %1$d 组同图</string>
+    <string name="stack_dedup_hint">%1$s · 点按指定保留图，长按查看大图%2$s</string>
 </resources>

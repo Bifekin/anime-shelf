@@ -125,6 +125,10 @@ public final class StackConflictWorkbenchDialog {
         final LibraryQuery scope;
         final long epoch,visibility;
         final Set<Long> completed=new HashSet<>();
+        final Set<Long> skipped=new HashSet<>();
+        final String exclusions;
+        final boolean mergeOnly;
+        private final Set<Long> reservedIds=new HashSet<>();
         final Map<Long,Group> mergeable=new java.util.LinkedHashMap<>();
         final Map<Long,Long> manual=new HashMap<>();
         int position;
@@ -134,6 +138,12 @@ public final class StackConflictWorkbenchDialog {
         final java.util.NavigableSet<Integer> available=new java.util.TreeSet<>();
 
         public Queue(List<Group> groups,LibraryQuery scope,long epoch){
+            this(groups,scope,epoch,null);
+        }
+
+        private Queue(List<Group> groups,LibraryQuery scope,long epoch,String exclusions){
+            mergeOnly=exclusions!=null;
+            this.exclusions=exclusions;
             this.groups=List.copyOf(groups);
             this.scope=LibraryQuery.parse(scope.json());
             this.epoch=epoch;
@@ -141,15 +151,50 @@ public final class StackConflictWorkbenchDialog {
             for(int i=0;i<groups.size();i++){
                 available.add(i);
                 Group group=groups.get(i);
+                if(!mergeOnly)reservedIds.addAll(group.members());
                 if(group.identical()&&!group.ignored())mergeable.put(group.leader(),group);
             }
+        }
+
+        public String exclusions(){return exclusions;}
+
+        // Called on the worker. Keep pending cross-directory choices in their original queue.
+        public static Queue forMerge(SimilarReview store,Map<Long,Integer> counts,List<Long> ids,
+                                     LibraryQuery scope,long epoch,Queue pending){
+            List<Group> eligible=new ArrayList<>();
+            int partial=0,ignored=0,other=0,reserved=0,missing=counts.size();
+            for(Group group:store.forSelection(ids,scope)){
+                Integer count=counts.get(group.leader());
+                if(count==null||count!=group.selected().size())continue;
+                missing--;
+                if(group.ignored())ignored++;
+                else if(group.members().size()!=count)partial++;
+                else if(!group.identical())other++;
+                else if(pending!=null&&group.members().stream().anyMatch(pending.reservedIds::contains))reserved++;
+                else eligible.add(group);
+            }
+            Set<Long> visible=store.completeInScope(eligible,scope);
+            missing+=eligible.size()-visible.size();
+            eligible.removeIf(g->!visible.contains(g.leader()));
+            List<String> reasons=new ArrayList<>();
+            if(partial>0)reasons.add("未选完整 "+partial+" 组");
+            if(ignored>0)reasons.add("已忽略 "+ignored+" 组");
+            if(other>0)reasons.add("摘要不同、缺失或成员不可用 "+other+" 组");
+            if(reserved>0)reasons.add("已在跨目录队列 "+reserved+" 组，请从更多菜单继续");
+            if(missing>0)reasons.add("范围或分组已变 "+missing+" 组");
+            int included=0;
+            for(Group group:eligible)included+=group.selected().size();
+            String skipped=reasons.isEmpty()?"":"跳过 "+(counts.size()-eligible.size())+" 组（"+(ids.size()-included)
+                    +" 张） · "+String.join("，",reasons);
+            return new Queue(eligible,scope,epoch,skipped);
         }
 
         private int mask;
         private int filteredTotal;
         private final Map<Integer,Integer> ordinals=new HashMap<>();
         private boolean matches(Group group){
-            return (mask&LibraryQuery.SAME)==0
+            return ((mask&LibraryQuery.SAME)==0||!group.crossDirectory())
+                    &&((mask&LibraryQuery.CROSS)==0||group.crossDirectory())
                     &&((mask&LibraryQuery.NAMED)==0||group.sameName())
                     &&((mask&LibraryQuery.EXACT)==0||group.identical());
         }
@@ -173,10 +218,14 @@ public final class StackConflictWorkbenchDialog {
             return result;
         }
         private int duplicateCount(){
-            if((mask&LibraryQuery.NAMED)==0)return mergeable.size();
+            if(mask==0)return mergeable.size();
             int count=0;
-            for(Group group:mergeable.values())if(group.sameName())count++;
+            for(Group group:mergeable.values())if(matches(group))count++;
             return count;
+        }
+        private String report(){
+            if(!mergeOnly)return "";
+            return (exclusions.isEmpty()?"":"\n"+exclusions)+(skipped.isEmpty()?"":"\n手动跳过 "+skipped.size()+" 组");
         }
         private int number(){return mask==0?position+1:ordinals.getOrDefault(position,position+1);}
         private int total(){return mask==0?groups.size():filteredTotal;}
@@ -244,7 +293,7 @@ public final class StackConflictWorkbenchDialog {
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        head.addView(ToolbarIcons.button(owner,"close","关闭跨目录处理",dialog::dismiss));
+        head.addView(ToolbarIcons.button(owner,"close",queue.mergeOnly?"关闭合并预览":"关闭跨目录处理",dialog::dismiss));
         summary=row(body);
         kind=Ui.title(owner,"",13);
         kind.setMaxLines(2);
@@ -272,20 +321,31 @@ public final class StackConflictWorkbenchDialog {
         divider=Ui.divider(owner);
         body.addView(divider);
         navigation=row(body);
-        if(single!=null)navigation.setVisibility(View.GONE);
+        if(!hasNavigation())navigation.setVisibility(View.GONE);
         previous=action(owner.getString(R.string.stack_previous),()->navigate(-1));
-        skip=action(owner.getString(R.string.stack_skip),()->{queue.mergeable.remove(current().leader());navigate(1);});
-        ignore=action(owner.getString(R.string.stack_ignore),this::ignore);
-        if(!host.canIgnore())ignore.setVisibility(View.GONE);
+        skip=action(owner.getString(R.string.stack_skip),this::skipGroup);
+        ignore=queue.mergeOnly?action(owner.getString(R.string.stack_dedup_next),()->navigate(1)):action(owner.getString(R.string.stack_ignore),this::ignore);
+        if(queue.mergeOnly&&queue.groups.size()==1){
+            previous.setVisibility(View.GONE);
+            skip.setVisibility(View.GONE);
+            ignore.setVisibility(View.GONE);
+        }else if(!host.canIgnore()&&!queue.mergeOnly)ignore.setVisibility(View.GONE);
         for(Button b:List.of(previous,skip,ignore))navigation.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
         actions=row(body);
-        merge=action(owner.getString(R.string.stack_merge),this::confirmOne);
+        merge=action(owner.getString(R.string.stack_merge),()->{
+            if(queue.mergeOnly&&queue.groups.size()>1)confirmBatch();else confirmOne();
+        });
         move=action(owner.getString(R.string.stack_move),this::converge);
+        if(queue.mergeOnly)move.setVisibility(View.GONE);
         Ui.bg(merge,Ui.alpha(owner.getColor(R.color.dialog_action),36),12);
         actions.addView(merge,new LinearLayout.LayoutParams(0,dp(48),1.2f));
         actions.addView(move,new LinearLayout.LayoutParams(0,dp(48),1));
         compact=action(owner.getString(R.string.stack_actions),this::allActions);
         body.addView(compact,new LinearLayout.LayoutParams(-1,-2));
+    }
+
+    private boolean hasNavigation(){
+        return single==null&&(!queue.mergeOnly||queue.groups.size()>1);
     }
 
     // Only the recycled preview is flexible. Its parent never supplies an unbounded height.
@@ -302,7 +362,7 @@ public final class StackConflictWorkbenchDialog {
             int spec=MeasureSpec.makeMeasureSpec(Math.max(1,inner),MeasureSpec.EXACTLY);
             int pad=getPaddingTop()+getPaddingBottom();
             int h=measureFixed(head,spec),s=measureFixed(summary,spec);
-            int nav=single==null?measureFixed(navigation,spec):0;
+            int nav=hasNavigation()?measureFixed(navigation,spec):0;
             int controls=measureFixed(actions,spec),menu=measureFixed(compact,spec);
             int info=hint.length()==0?0:measureFixed(hint,spec);
             int space=cap-pad-h-s-controls-dp(1);
@@ -314,7 +374,7 @@ public final class StackConflictWorkbenchDialog {
             boolean showHeader=cap-pad-h-menu>dp(64);
             head.setVisibility(showHeader?VISIBLE:GONE);
             summary.setVisibility(tiny?GONE:VISIBLE);
-            navigation.setVisibility(simple||single!=null?GONE:VISIBLE);
+            navigation.setVisibility(simple||!hasNavigation()?GONE:VISIBLE);
             actions.setVisibility(simple?GONE:VISIBLE);
             compact.setVisibility(simple?VISIBLE:GONE);
             int fixed=pad+(showHeader?h:0)+(tiny?0:s)+(simple?menu:nav+controls)+dp(1);
@@ -457,7 +517,7 @@ public final class StackConflictWorkbenchDialog {
         cards.enabled(ready);
         previous.setEnabled(idle&&queue.find(queue.position-1,-1)>=0);
         skip.setEnabled(idle);
-        ignore.setEnabled(ready&&host.canIgnore());
+        ignore.setEnabled(queue.mergeOnly?idle&&queue.find(queue.position+1,1)>=0:ready&&host.canIgnore());
         other.setEnabled(ready);
         move.setEnabled(ready);
         merge.setEnabled(ready&&canMerge);
@@ -511,10 +571,10 @@ public final class StackConflictWorkbenchDialog {
         int token=++generation;
         Group group=current();
         queue.mergeable.remove(group.leader());
-        title.setText("跨目录处理 · "+queue.number()+" / "+queue.total());
+        title.setText((queue.mergeOnly?"合并同图 · ":"跨目录处理 · ")+queue.number()+" / "+queue.total());
         candidates=List.of();
         cards.replace(List.of(),Map.of());
-        kind.setText("跨目录 · "+group.selected().size()+" 张");
+        kind.setText((queue.mergeOnly?"核对中":"跨目录")+" · "+group.selected().size()+" 张");
         hint.setText("正在读取图片和标注…");
         merge.setVisibility(View.GONE);
         bulk.setVisibility(View.GONE);
@@ -532,9 +592,15 @@ public final class StackConflictWorkbenchDialog {
                     String label=canMerge?"完全同图":group.members().size()>items.size()?"部分选中":"跨目录相似";
                     kind.setText(label+(group.sameName()?" · 同名":"")+" · "+items.size()+" 张");
                     merge.setVisibility(canMerge?View.VISIBLE:View.GONE);
-                    if(canMerge)queue.mergeable.put(group.leader(),group);
+                    if(canMerge&&!queue.skipped.contains(group.leader()))queue.mergeable.put(group.leader(),group);
                     int count=queue.duplicateCount();
-                    bulk.setVisibility(count>=2?View.VISIBLE:View.GONE);
+                    if(queue.mergeOnly){
+                        String location=owner.getString(group.crossDirectory()?R.string.stack_dedup_cross:R.string.stack_dedup_local);
+                        kind.setText(owner.getString(canMerge?R.string.stack_dedup_summary:R.string.stack_dedup_stale,
+                                location,items.size()));
+                        if(queue.groups.size()>1)merge.setText(owner.getString(R.string.stack_dedup_batch,count));
+                    }
+                    bulk.setVisibility(!queue.mergeOnly&&count>=2?View.VISIBLE:View.GONE);
                     bulk.setText(owner.getString(R.string.stack_bulk,count));
                     present(group,items,annotations);
                 });
@@ -562,6 +628,11 @@ public final class StackConflictWorkbenchDialog {
     private void describe(){
         String instruction=queue.manual.containsKey(current().leader())?"已手选保留图":
                 candidates.stream().allMatch(c->c.folderModified()>0)?"默认保留最近更新目录中的图片":"默认保留最近修改的图片";
+        if(queue.mergeOnly){
+            if(!current().crossDirectory()&&!queue.manual.containsKey(current().leader()))instruction="默认保留最近修改的图片";
+            hint.setText(owner.getString(R.string.stack_dedup_hint,instruction,queue.report()));
+            return;
+        }
         hint.setText(instruction+" · 点按切换，长按查看大图\n"
                 +(canMerge?"去重会合并标注和相册。汇聚会保留全部图片，同名自动编号。"
                 :"仅汇聚所选图片到主图目录，保留全部版本，同名自动编号。"));
@@ -573,6 +644,16 @@ public final class StackConflictWorkbenchDialog {
         queue.manual.put(current().leader(),id);
         cards.select(id,false);
         describe();
+    }
+
+    private void skipGroup(){
+        queue.skipped.add(current().leader());
+        queue.mergeable.remove(current().leader());
+        if(queue.mergeOnly){
+            queue.available.remove(queue.position);
+            if(queue.find(queue.position+1,1)<0){navigate(-1);return;}
+        }
+        navigate(1);
     }
 
     private void navigate(int step){
@@ -607,7 +688,8 @@ public final class StackConflictWorkbenchDialog {
             if(host.isActive())host.onChanged(single!=null);
             return;
         }
-        if(queue.completed.contains(current().leader()))navigate(1);
+        if(queue.mergeOnly)dialog.dismiss();
+        else if(queue.completed.contains(current().leader()))navigate(1);
         else load();
     }
 
@@ -635,9 +717,9 @@ public final class StackConflictWorkbenchDialog {
         if(!valid()||!canMerge)return;
         MediaItem keep=candidates.stream().map(Candidate::image).filter(m->m.id==chosen).findFirst().orElseThrow();
         Group group=current();
-        confirmation=new AlertDialog.Builder(owner).setTitle("合并元数据并去重")
+        confirmation=new AlertDialog.Builder(owner).setTitle(queue.mergeOnly?"确认合并 1 组":"合并元数据并去重")
                 .setMessage("保留 "+keep.relativePath+keep.name+"\n合并标签、普通相册、收藏和最高评分。核对文件内容一致后，将其余 "
-                        +(candidates.size()-1)+" 张移入回收站，保留图的 XMP 将标为待保存。")
+                        +(candidates.size()-1)+" 张移入回收站，保留图的 XMP 将标为待保存。"+queue.report())
                 .setNegativeButton("取消",null).setPositiveButton(R.string.stack_merge,(d,w)->
                         submit(List.of(group),StackKeepPolicy.LATEST_FOLDER)).show();
     }
@@ -645,26 +727,31 @@ public final class StackConflictWorkbenchDialog {
     private void confirmBatch(){
         if(!valid())return;
         List<Group> groups=queue.duplicates();
-        if(groups.size()<2)return;
+        if(groups.isEmpty()||!queue.mergeOnly&&groups.size()<2)return;
         int copies=0;
         for(Group group:groups)copies+=group.selected().size()-1;
         RadioGroup choices=new RadioGroup(owner);
         choices.setPadding(dp(16),dp(8),dp(16),0);
-        TextView note=Ui.muted(owner,"仅处理完整选中的 "+groups.size()+" 组同图。核验内容后合并标注与普通相册，将 "
-                +copies+" 张副本移入回收站。跳过的组不处理。手选保留图优先，其余按下列规则选择。");
+        boolean localOnly=groups.stream().noneMatch(Group::crossDirectory);
+        String ties=localOnly?"条件相同时保留最近修改的图片。"
+                :"同目录内条件相同时保留最近修改的图片。跨目录平局优先最近更新的目录，缺少目录时间时比较图片修改时间。";
+        TextView note=Ui.muted(owner,"保留 "+groups.size()+" 张，将 "+copies+" 张副本移入回收站。核验内容一致后合并标签、普通相册与收藏，取最高评分。"
+                +"保留图的 XMP 待保存。"+queue.report()+"\n\n手选优先。元数据按标签数、收藏、评分依次比较。"+ties);
         choices.addView(note);
-        StackKeepPolicy[] policies=StackKeepPolicy.values();
+        StackKeepPolicy[] policies=localOnly
+                ?new StackKeepPolicy[]{StackKeepPolicy.LATEST_FOLDER,StackKeepPolicy.RICHEST_METADATA}
+                :StackKeepPolicy.values();
         for(var policy:policies){
             RadioButton button=new RadioButton(owner);
             button.setId(View.generateViewId());
-            button.setText(policy.label());
+            button.setText(localOnly&&policy==StackKeepPolicy.LATEST_FOLDER?"图片最近修改":policy.label());
             button.setMinHeight(dp(48));
             choices.addView(button);
         }
         choices.check(choices.getChildAt(1).getId());
         android.widget.ScrollView scroll=new android.widget.ScrollView(owner);
         scroll.addView(choices);
-        confirmation=new AlertDialog.Builder(owner).setTitle("一键去重同图").setView(scroll)
+        confirmation=new AlertDialog.Builder(owner).setTitle(queue.mergeOnly?"确认合并 "+groups.size()+" 组":"一键去重同图").setView(scroll)
                 .setNegativeButton("取消",null).setPositiveButton("确认去重",(d,w)->{
                     int which=choices.indexOfChild(choices.findViewById(choices.getCheckedRadioButtonId()))-1;
                     if(which>=0)submit(groups,policies[which]);
@@ -680,6 +767,8 @@ public final class StackConflictWorkbenchDialog {
         busy("正在校验 "+groups.size()+" 组文件并合并标注…");
         FileWorkUi.submit(owner,"同图去重",false,()->{
             if(!queue.valid(app))throw new IOException("图库或显隐范围已变化");
+            if(queue.mergeOnly&&store.completeInScope(groups,queue.scope).size()!=groups.size())
+                throw new IOException("选择范围已变化，请重新选择");
             List<MediaMetadataMerger.Choice> batch=new ArrayList<>();
             for(int start=0;start<groups.size();start+=100){
                 List<Group> part=groups.subList(start,Math.min(groups.size(),start+100));
@@ -693,7 +782,7 @@ public final class StackConflictWorkbenchDialog {
                     batch.add(new MediaMetadataMerger.Choice(group,keep,images));
                 }
             }
-            return MediaMetadataMerger.mergeUnion(app,batch,queue.epoch);
+            return MediaMetadataMerger.mergeUnion(app,batch,queue.epoch,queue.visibility);
         },()->accepted(groups),this::failed);
     }
 }
