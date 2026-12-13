@@ -278,6 +278,17 @@ public class MediaRecyclerViewTest {
             badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
             assertEquals("−",badge.getText().toString());
             assertEquals(badge.getWidth(),badge.getHeight());
+            assertNotNull(holder.itemView.getForeground());
+            grid.recyclerAdapter().setShowInlineStackOutline(false);
+            GalleryInteractionTest.layout(grid,360,440);
+            holder=grid.getChildViewHolder(grid.getChildAt(0));
+            assertNull(holder.itemView.getForeground());
+            badge=org.robolectric.util.ReflectionHelpers.getField(holder,"stackBadge");
+            assertEquals("−",badge.getText().toString());
+            assertEquals(View.VISIBLE,((View)badge.getParent()).getVisibility());
+            grid.recyclerAdapter().setShowInlineStackOutline(true);
+            GalleryInteractionTest.layout(grid,360,440);
+            assertNotNull(grid.getChildAt(0).getForeground());
 
             Models.MediaItem primary=sampleItems(1).get(0);
             primary.stackId=cover.stackId;

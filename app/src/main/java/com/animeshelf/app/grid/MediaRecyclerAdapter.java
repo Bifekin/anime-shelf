@@ -205,6 +205,14 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean showFilenames;
     private boolean highlightMemberStacks;
 
+    private boolean showInlineStackOutline=true;
+
+    public void setShowInlineStackOutline(boolean show){
+        if(showInlineStackOutline==show)return;
+        showInlineStackOutline=show;
+        if(!entries.isEmpty())notifyItemRangeChanged(0,entries.size(),PAYLOAD_BADGES);
+    }
+
     public void setHighlightMemberStacks(boolean enabled) {
         if (highlightMemberStacks == enabled) return;
         highlightMemberStacks = enabled;
@@ -897,7 +905,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         Models.MediaItem item=entry.media;
         ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
         boolean highlight = highlightMemberStacks && item.stackId > 0 && entry.expandedStackId == 0;
-        long outlineId = entry.expandedStackId > 0 ? entry.expandedStackId : highlight ? item.stackId : 0;
+        long outlineId = entry.expandedStackId > 0 && showInlineStackOutline
+                ? entry.expandedStackId : highlight ? item.stackId : 0;
         if (outlineId > 0) holder.showStackOutline(outlineId);
         else holder.clearStackOutline();
 

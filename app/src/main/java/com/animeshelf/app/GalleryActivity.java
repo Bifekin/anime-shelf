@@ -81,6 +81,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         MarqueeTitleUi.enable(title);
 
         grid = findViewById(R.id.grid);
+        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         originalMediaId = getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0);
         grid.recyclerAdapter().setOriginalMediaId(originalMediaId);
         empty = findViewById(R.id.empty);
@@ -152,6 +153,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if(grid!=null)grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         StartupView.gallery(this,browseQuery(),titleText,nestedFolder);
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);

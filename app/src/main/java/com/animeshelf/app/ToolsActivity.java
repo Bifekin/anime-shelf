@@ -90,6 +90,8 @@ public class ToolsActivity extends BaseGalleryActivity {
             section(getString(R.string.settings_section_ai));
             modelRow=button(getString(R.string.settings_model_management),getString(R.string.settings_model_management_hint),
                     ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelManagementActivity")));
+            button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",
+                    ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.HarukaDictionaryActivity")));
         }else{
             modelRow=null;
         }
@@ -101,6 +103,8 @@ public class ToolsActivity extends BaseGalleryActivity {
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
         displayToggle(getString(R.string.settings_hide_home_shortcuts),getString(R.string.settings_hide_home_shortcuts_hint),"hideHomeShortcuts");
         displayToggle(getString(R.string.settings_show_media_group_headers),getString(R.string.settings_show_media_group_headers_hint),"showMediaGroupHeaders",true);
+        displayToggle("原地展开堆叠高亮框","原地展开版本组时，在缩略图周边显示分组颜色边框",
+                DisplayOptions.PREF_INLINE_STACK_OUTLINE,true);
         displayToggle(getString(R.string.settings_remember_position),getString(R.string.settings_remember_position_hint),"rememberFolderPosition");
         displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
         displayToggle(getString(R.string.settings_auto_advance_quick_tag),getString(R.string.settings_auto_advance_quick_tag_hint),"autoAdvanceQuickTag");

@@ -246,6 +246,7 @@ public class MainActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if(photosGrid!=null)photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         foreground=true;
         boolean hideShortcuts=hideHomeShortcuts();
         int visibility=hideShortcuts?View.GONE:View.VISIBLE;
@@ -536,6 +537,7 @@ public class MainActivity extends BaseGalleryActivity {
         PullScanLayout frame = new PullScanLayout(this);
 
         photosGrid = new MediaRecyclerView(this);
+        photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         photosGrid.setClipToPadding(false);
         applyBottomChromePadding();
         photosAdapter = new MediaAdapter(this);

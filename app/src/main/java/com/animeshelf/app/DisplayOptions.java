@@ -6,6 +6,11 @@ import android.view.*;
 import java.util.*;
 
 public final class DisplayOptions {
+    public static final String PREF_INLINE_STACK_OUTLINE="showInlineStackOutline";
+    public static boolean showInlineStackOutline(Context context){
+        return context.getSharedPreferences("display",0).getBoolean(PREF_INLINE_STACK_OUTLINE,true);
+    }
+
     public static void apply(Context c,LibraryQuery q){
         readOrder(c.getSharedPreferences("display",0),q);
         if("manual".equals(q.sort)&&!"album".equals(q.mode))q.sort="modified";

@@ -102,6 +102,7 @@ public class MediaRecyclerAdapterStackOutlineTest {
         adapter.submitList(List.of(MediaRecyclerAdapter.Entry.media(primary, 0),
                 MediaRecyclerAdapter.Entry.media(member, 1), MediaRecyclerAdapter.Entry.media(other, 2),
                 MediaRecyclerAdapter.Entry.media(single, 3)));
+        adapter.setShowInlineStackOutline(false);
         adapter.setOnStackClick(item -> fail("Similar thumbnails must open the photo"));
         adapter.setOnStackOpen(id -> fail("Similar thumbnails must keep their normal long press"));
         adapter.setHighlightMemberStacks(true);

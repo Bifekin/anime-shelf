@@ -26,7 +26,16 @@ public class SettingsLayoutTest {
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             assertNotNull(text(a.body,a.getString(R.string.origin_title)));
-            int expectedActions=22+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?1:0);
+            int expectedActions=23+(BuildConfig.IMAGE_SEARCH?1:0)+(BuildConfig.AUTO_TAG?2:0);
+            assertEquals(BuildConfig.AUTO_TAG,text(a.body,"Haruka Base 448 翻译词典")!=null);
+            Switch outlines=(Switch)text(a.body,"原地展开堆叠高亮框");
+            assertNotNull(outlines);
+            assertTrue(outlines.isChecked());
+            assertTrue(DisplayOptions.showInlineStackOutline(a));
+            outlines.performClick();
+            assertFalse(DisplayOptions.showInlineStackOutline(a));
+            outlines.performClick();
+            assertTrue(DisplayOptions.showInlineStackOutline(a));
             assertNotNull(text(a.body,"同名多格式自动堆叠"));
             assertEquals(BuildConfig.IMAGE_SEARCH,text(a.body,a.getString(R.string.settings_similar))!=null);
             assertEquals(expectedActions,actions(a.body).size());assertEquals(0,images(a.body));
