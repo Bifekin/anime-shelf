@@ -11,10 +11,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Retains the current picture and its ±2 neighbors in distance-priority order. */
 public final class ViewerPreviews implements AutoCloseable {
-    private static final int MAX_EDGE=1280;
-    private static final long MAX_PIXELS=1280L*1280L;
-    private static final int MIN_CACHE_BYTES=10*1024*1024;
-    private static final int MAX_CACHE_BYTES=32*1024*1024;
+    final int maxEdge;
+    private final long maxPixels;
+    private final boolean lowRam;
+    private static final int MIN_CACHE_BYTES=16*1024*1024;
+    private static final int MAX_CACHE_BYTES=64*1024*1024;
     private static final Comparator<Runnable> PRIORITY_ORDER=(left,right)->{
         int lp=left instanceof PriorityTask pt?pt.priority:Integer.MAX_VALUE;
         int rp=right instanceof PriorityTask pt?pt.priority:Integer.MAX_VALUE;
@@ -53,7 +54,12 @@ public final class ViewerPreviews implements AutoCloseable {
         context=c.getApplicationContext();
         changed=callback;
         reader=source;
-        maxCacheBytes=computeCacheBudget();
+        var metrics=c.getResources().getDisplayMetrics();
+        maxEdge=previewEdge(Math.max(metrics.widthPixels,metrics.heightPixels));
+        maxPixels=(long)maxEdge*maxEdge;
+        var manager=context.getSystemService(android.app.ActivityManager.class);
+        lowRam=manager!=null&&manager.isLowRamDevice();
+        maxCacheBytes=computeCacheBudget(Runtime.getRuntime().maxMemory());
         AtomicInteger seq=new AtomicInteger(1);
         worker=new ThreadPoolExecutor(2,2,30L,TimeUnit.SECONDS,new PriorityBlockingQueue<>(11,PRIORITY_ORDER),runnable->{
             Thread thread=new Thread(runnable,"viewer-preview-"+seq.getAndIncrement());
@@ -63,8 +69,9 @@ public final class ViewerPreviews implements AutoCloseable {
         });
         worker.allowCoreThreadTimeOut(true);
     }
-    private static int computeCacheBudget(){
-        long share=Runtime.getRuntime().maxMemory()/12L;
+    static int previewEdge(int screenEdge){return Math.max(1600,Math.min(2048,screenEdge));}
+    static int computeCacheBudget(long heap){
+        long share=heap/8L;
         return (int)Math.max(MIN_CACHE_BYTES,Math.min(MAX_CACHE_BYTES,share));
     }
     Bitmap decode(Models.MediaItem item,CancellationSignal signal)throws Exception{
@@ -74,12 +81,12 @@ public final class ViewerPreviews implements AutoCloseable {
         return ImageDecoder.decodeBitmap(TiledDrawable.source(context,uri),(decoder,info,source)->{
             if(signal!=null)signal.throwIfCanceled();
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();
-            float ratio=Math.min(1f,(float)MAX_EDGE/Math.max(1,Math.max(w,h)));
+            float ratio=Math.min(1f,(float)maxEdge/Math.max(1,Math.max(w,h)));
             long pixels=(long)Math.max(1,Math.round(w*ratio))*Math.max(1,Math.round(h*ratio));
-            if(pixels>MAX_PIXELS)ratio*=(float)Math.sqrt((double)MAX_PIXELS/pixels);
+            if(pixels>maxPixels)ratio*=(float)Math.sqrt((double)maxPixels/pixels);
             decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-            decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
+            if(lowRam)decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
         });
     }
     static String key(Models.MediaItem item){return item.uri+"@"+ThumbnailLoader.mediaVersion(item);}
@@ -140,19 +147,13 @@ public final class ViewerPreviews implements AutoCloseable {
         long total=totalCacheBytes();
         if(total+incomingBytes<=maxCacheBytes)return true;
         List<String> priority=new ArrayList<>(wanted);
-        for(int i=priority.size()-1;i>=0&&total+incomingBytes>maxCacheBytes;i--){
-            String candidate=priority.get(i);
-            if(candidate.equals(incomingKey))continue;
-            Bitmap removed=cache.remove(candidate);
-            if(removed!=null)total-=bitmapBytes(removed);
-        }
-        if(total+incomingBytes>maxCacheBytes){
-            for(Iterator<Map.Entry<String,Bitmap>> it=cache.entrySet().iterator();it.hasNext()&&total+incomingBytes>maxCacheBytes;){
-                Map.Entry<String,Bitmap> entry=it.next();
-                if(entry.getKey().equals(incomingKey))continue;
-                total-=bitmapBytes(entry.getValue());
-                it.remove();
-            }
+        // A late gallery decode must not evict the current image or a closer stack neighbor.
+        int rank=priority.indexOf(incomingKey);
+        long protectedBytes=0;
+        for(int i=0;i<rank;i++)protectedBytes+=bitmapBytes(cache.get(priority.get(i)));
+        if(protectedBytes+incomingBytes>maxCacheBytes)return false;
+        for(int i=priority.size()-1;i>rank&&total+incomingBytes>maxCacheBytes;i--){
+            total-=bitmapBytes(cache.remove(priority.get(i)));
         }
         return total+incomingBytes<=maxCacheBytes;
     }

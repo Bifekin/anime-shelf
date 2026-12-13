@@ -30,6 +30,9 @@ final class ViewerStackStrip {
     private Models.MediaItem pending;
     private long[] pendingOrder;
     private Runnable coverChanged;
+    private Runnable groupReady;
+    private final android.widget.ImageButton cover;
+    private Boolean primaryState;
     private int selected = RecyclerView.NO_POSITION;
     private final CenteredStrip focus;
     private final android.widget.Button previous,next;
@@ -51,35 +54,54 @@ final class ViewerStackStrip {
                 }
             }
         };
+        int stride=Ui.dp(activity,54)+2*Ui.dp(activity,3);
         tiles.setLayoutManager(new LinearLayoutManager(activity,RecyclerView.HORIZONTAL,false){
             @Override protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state,@NonNull int[] space){
                 // Keep one neighbouring thumbnail ready even if the viewport is a single tile.
-                space[0]=space[1]=getPaddingLeft()+Ui.dp(activity,64);
+                space[0]=space[1]=getPaddingLeft()+stride;
             }
         });
         tiles.setHasFixedSize(true);
         tiles.setItemAnimator(null);
         tiles.setAdapter(versions);
-        focus=new CenteredStrip(tiles,Ui.dp(activity,56)+2*Ui.dp(activity,4),this::select);
+        focus=new CenteredStrip(tiles,stride,this::select);
         previous=arrow("‹",R.string.compare_previous,-1);
         next=arrow("›",R.string.compare_next,1);
-        shell.addView(previous,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
-        shell.addView(tiles, new LinearLayout.LayoutParams(0, Ui.dp(activity, 64), 1));
-        shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
-        var cover=StackUi.action(activity,"设主图",()->{
-            if(current!=null&&selected>=0)
-                StackUi.cover(activity,current.id(),current.images().get(selected).id,query,coverChanged);
-        });
-        cover.setTextSize(13);
-        cover.setPadding(0,0,0,0);
-        cover.setMinWidth(0);
-        cover.setMinimumWidth(0);
-        int control=Math.max(Ui.dp(activity,48),(int)Math.ceil(cover.getPaint().measureText("设主图"))+Ui.dp(activity,4));
-        shell.addView(cover,new LinearLayout.LayoutParams(control,-1));
+        LinearLayout dock=new LinearLayout(activity){
+            @Override protected void dispatchDraw(android.graphics.Canvas canvas){
+                super.dispatchDraw(canvas);
+                int line=Ui.dp(activity,1);
+                canvas.drawRect(getWidth()-line,0,getWidth(),getHeight(),vertical);
+                canvas.drawRect(0,getHeight()/2f,getWidth()-line,getHeight()/2f+line,horizontal);
+            }
+            final android.graphics.Paint vertical=divider(0x26ffffff),horizontal=divider(0x1affffff);
+            private android.graphics.Paint divider(int color){
+                var paint=new android.graphics.Paint();
+                paint.setColor(color);
+                return paint;
+            }
+        };
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setBackgroundColor(0x730c1220);
         var grid=ToolbarIcons.button(activity,"grid","打开版本组网格",()->{
             if(current!=null)StackUi.openStackGrid(activity,current.id(),query);
         });
-        shell.addView(grid,0,new LinearLayout.LayoutParams(control,-1));
+        grid.setImageDrawable(new ToolbarIcons.Icon("grid",0xffffffff));
+        cover=ToolbarIcons.button(activity,"starOutline","设为当前主图",()->{
+            if(current==null||selected<0||requested!=selected)return;
+            long id=current.images().get(selected).id;
+            if(id!=current.cover())StackUi.cover(activity,current.id(),id,query,coverChanged);
+        });
+        for(var button:List.of(grid,cover)){
+            int x=Ui.dp(activity,11),y=Ui.dp(activity,8);
+            button.setPadding(x,y,x,y);
+            button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            dock.addView(button,new LinearLayout.LayoutParams(-1,0,1));
+        }
+        shell.addView(dock,new LinearLayout.LayoutParams(Ui.dp(activity,38),-1));
+        shell.addView(previous,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
+        shell.addView(tiles,new LinearLayout.LayoutParams(0,Ui.dp(activity,64),1));
+        shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
         bottom.addView(shell,Math.max(0,bottom.getChildCount()-1),
                 new LinearLayout.LayoutParams(-1,Ui.dp(activity,64)));
         shell.setVisibility(View.GONE);
@@ -88,7 +110,10 @@ final class ViewerStackStrip {
     private android.widget.Button arrow(String text,int description,int delta){
         var button=Ui.dialogActionButton(activity,text);
         button.setTextColor(android.graphics.Color.WHITE);
-        button.setTextSize(24);
+        button.setTextSize(20);
+        button.setPadding(0,0,0,0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
         button.setContentDescription(activity.getString(description));
         button.setOnClickListener(v->select(requested+delta));
         return button;
@@ -102,10 +127,34 @@ final class ViewerStackStrip {
     private void arrows(){
         previous.setEnabled(requested>0);
         next.setEnabled(current!=null&&requested+1<current.images().size());
+        previous.setAlpha(previous.isEnabled()?1f:.35f);
+        next.setAlpha(next.isEnabled()?1f:.35f);
+        boolean primary=current!=null&&selected>=0&&current.images().get(selected).id==current.cover();
+        if(primaryState==null||primaryState!=primary){
+            primaryState=primary;
+            cover.setSelected(primary);
+            cover.setImageDrawable(new ToolbarIcons.Icon(primary?"star":"starOutline",primary?0xffffe08c:0xffffffff));
+            String hint=primary?"当前已是主图":"设为当前主图";
+            cover.setContentDescription(hint);
+            cover.setTooltipText(hint);
+        }
+        cover.setClickable(!primary&&requested==selected);
     }
     void recenter(){requested=selected;focus.center(selected);arrows();}
 
     void onCoverChanged(Runnable callback){coverChanged=callback;}
+    void onGroupReady(Runnable callback){groupReady=callback;}
+
+    List<Models.MediaItem> neighborVersions(int radius){
+        if(current==null||selected<0||radius<=0)return List.of();
+        var images=current.images();
+        List<Models.MediaItem> result=new java.util.ArrayList<>();
+        for(int step=1;step<=radius&&step<images.size();step++){
+            if(selected+step<images.size())result.add(images.get(selected+step));
+            if(selected>=step)result.add(images.get(selected-step));
+        }
+        return result;
+    }
 
     void load(Models.MediaItem image,int clickedPosition){
         load(image,clickedPosition,null);
@@ -164,7 +213,8 @@ final class ViewerStackStrip {
     void show(StackRepository.VersionGroup group, int position) {
         int previous = selected;
         selected = position;
-        if (current != group) {
+        boolean newGroup=current!=group;
+        if(newGroup){
             int oldCount = versions.getItemCount();
             current = group;
             if (oldCount > 0) versions.notifyItemRangeRemoved(0, oldCount);
@@ -176,6 +226,8 @@ final class ViewerStackStrip {
         }
         recenter();
         updateVisibility();
+        // Cached selections are retained by ViewerActivity.load after it updates gallery neighbors.
+        if(newGroup&&group!=null&&groupReady!=null)groupReady.run();
     }
 
     private final class Versions extends RecyclerView.Adapter<Tile> {
@@ -225,8 +277,8 @@ final class ViewerStackStrip {
 
         Tile(FrameLayout tile) {
             super(tile);
-            int edge = Ui.dp(activity, 56);
-            int margin = Ui.dp(activity, 4);
+            int edge = Ui.dp(activity, 54);
+            int margin = Ui.dp(activity, 3);
             RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(edge, edge);
             params.setMargins(margin, margin, margin, margin);
             tile.setLayoutParams(params);

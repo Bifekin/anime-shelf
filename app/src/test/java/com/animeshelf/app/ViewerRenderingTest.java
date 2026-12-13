@@ -466,6 +466,13 @@ public class ViewerRenderingTest {
         GalleryInteractionTest.layout(root,420,800);
     }
 
+    private static void seedSmallThumbnail(ViewerActivity viewer,Models.MediaItem target){
+        var loader=ThumbnailLoader.get(viewer);
+        Bitmap small=Bitmap.createBitmap(320,240,Bitmap.Config.ARGB_8888);
+        loader.memory.put(ThumbnailLoader.key(target.uri,320,ThumbnailLoader.mediaVersion(target),false),small);
+        assertSame(small,loader.peek(target,320));
+    }
+
     @Test public void inlineSnapshotIsUsedOnceAndInvalidatedOnExternalChange()throws Exception{
         StackRepositoryTest f=new StackRepositoryTest();
         f.prepare();
@@ -492,6 +499,26 @@ public class ViewerRenderingTest {
             assertTrue(viewer.viewing(b));
             assertEquals(0,field(strip,"selected"));
             assertEquals(b,((StackRepository.VersionGroup)field(strip,"current")).cover());
+            var previews=(ViewerPreviews)field(viewer,"previews");
+            assertEquals(java.util.List.of(b,a,c).stream().map(id->ViewerPreviews.key(f.db.getMedia(id))).toList(),
+                    new java.util.ArrayList<>(previews.wanted));
+            previews.close();
+            var hold=new java.util.concurrent.CountDownLatch(1);
+            var sharp=drawable(640,800);
+            ZoomImageView image=viewer.findViewById(R.id.image);
+            image.setImageDrawable(sharp);
+            org.robolectric.util.ReflectionHelpers.setField(viewer,"previews",
+                    new ViewerPreviews(viewer,viewer::updatePreviews,item->{
+                        hold.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                        return sharp.getBitmap();
+                    }));
+            try{
+                seedSmallThumbnail(viewer,f.db.getMedia(a));
+                ((android.view.View)field(strip,"next")).performClick();
+                assertNotNull(field(viewer,"awaiting"));
+                assertSame(sharp,image.getDrawable());
+                assertTrue(viewer.viewing(b));
+            }finally{hold.countDown();}
         }
     }
 
@@ -525,7 +552,10 @@ public class ViewerRenderingTest {
             viewer.jumpTo(2);
             settleStack(viewer);
             var shell=(android.widget.LinearLayout)field(strip,"shell");
-            shell.getChildAt(shell.getChildCount()-1).performClick();
+            var dock=(android.widget.LinearLayout)shell.getChildAt(0);
+            var star=dock.getChildAt(1);
+            assertEquals("设为当前主图",star.getContentDescription());
+            assertTrue(star.performClick());
             TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             settleStack(viewer);
             assertTrue(viewer.viewing(c));
@@ -533,6 +563,9 @@ public class ViewerRenderingTest {
             assertEquals(0,field(strip,"selected"));
             assertEquals(c,((StackRepository.VersionGroup)field(strip,"current")).cover());
             assertArrayEquals(new long[]{c,a,b,d},(long[])field(viewer,"ids"));
+            assertEquals("当前已是主图",star.getTooltipText());
+            assertTrue(star.isSelected());
+            assertFalse(star.isClickable());
             assertEquals(a,((Models.MediaItem)field(viewer,"after")).id);
             ((ViewerPreviews)field(viewer,"previews")).close();
             var slow=new java.util.concurrent.CountDownLatch(1);
@@ -544,7 +577,9 @@ public class ViewerRenderingTest {
                         return bitmap;
                     }));
             try{
+                seedSmallThumbnail(viewer,f.db.getMedia(a));
                 ((android.view.View)field(strip,"next")).performClick();
+                assertSame(bitmap,((BitmapDrawable)((ZoomImageView)viewer.findViewById(R.id.image)).getDrawable()).getBitmap());
                 assertNotNull(field(viewer,"awaiting"));
                 viewer.jumpTo(3);
                 assertNull(field(viewer,"awaiting"));
