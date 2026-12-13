@@ -19,7 +19,8 @@ final class SearchEditors {
     private final SearchSpec spec;
     private final List<Runnable> bindings=new ArrayList<>();
     private final String[] sorts={"modified","taken","takenModified","name","rating","size","path"};
-    private final String[] groups={"none","day","month","year"};
+    private final String[] groups={"none","day","week","month","year"};
+    private String lastUnit;
     private Runnable refreshLookup;
     private LinearLayout matches;
     private Button originButton;
@@ -35,13 +36,16 @@ final class SearchEditors {
 
     SearchEditors(SearchFilters panel,Bundle state){
         this.panel=panel;host=panel.host;ui=panel.ui;d=panel.draft;spec=d.spec;
+        lastUnit="none".equals(spec.grouping)?"day":spec.grouping;
         if(state!=null){
+            lastUnit=state.getString("lastUnit",lastUnit);
             scopeType=state.getString("scope","");keyword=state.getString("keyword","");
             dateKey=state.getString("endpoint","minDate");
             if(state.containsKey("month"))month=YearMonth.parse(state.getString("month"));
         }
     }
     void save(Bundle state){
+        state.putString("lastUnit",lastUnit);
         state.putString("scope",scopeType);state.putString("keyword",keyword);
         state.putString("endpoint",dateKey);if(month!=null)state.putString("month",month.toString());
     }
@@ -76,23 +80,33 @@ final class SearchEditors {
         b.setPadding(0,ui.dp(2),0,ui.dp(2));b.setMinHeight(0);b.setMinimumHeight(ui.dp(44));
         b.setTextSize(size);
     }
-    private Button choice(LinearLayout row,String title,BooleanSupplier checked,Runnable change){
-        Button button=ui.action(row,title,()->{change.run();refresh();});
-        bindings.add(()->ui.mark(button,checked.getAsBoolean()));
-        return button;
+    private SearchWrap section(LinearLayout box,String title){
+        if(title!=null)caption(box,title);
+        SearchWrap wrap=new SearchWrap(host,true);box.addView(wrap);
+        return wrap;
     }
-    private void options(LinearLayout box,String title,String[] values,String[] labels,Supplier<String> get,Consumer<String> set){
-        caption(box,title);
-        LinearLayout row=line(box);
-        int perLine=values.length;
-        if(ui.large||ui.narrow)perLine=Math.min(4,perLine);
-        for(int i=0;i<values.length;i++){
-            if(i>0&&i%perLine==0)row=line(box);
-            String value=values[i];
-            Button button=choice(row,labels[i],()->value.equals(get.get()),()->set.accept(value));
-            compact(button,values.length>5?(i==1?11:12):13);
-            equal(button,i%perLine==0?0:values.length>5?4:6);
-        }
+    private CompoundButton option(SearchWrap row,String tag,String label,boolean multiple,
+                                  BooleanSupplier selected,Runnable change){
+        CompoundButton b=multiple?new CheckBox(host):new RadioButton(host);
+        b.setTag(tag);b.setText(label);b.setTextSize(13);b.setGravity(Gravity.CENTER);
+        b.setButtonDrawable(null);b.setStateListAnimator(null);b.setIncludeFontPadding(false);
+        b.setMinimumWidth(ui.dp(48));b.setMinimumHeight(ui.dp(48));
+        b.setOnClickListener(v->{change.run();refresh();});
+        row.addView(b,new LinearLayout.LayoutParams(-2,-2));
+        var check=ui.drawable("check",ui.accent);
+        check.setBounds(0,0,ui.dp(14),ui.dp(14));
+        b.setCompoundDrawablePadding(ui.dp(2));
+        bindings.add(()->{
+            boolean active=selected.getAsBoolean();
+            b.setChecked(active);
+            ui.surface(b,active?ui.tint:ui.tone,12,active?ui.accent:0,4);
+            b.setTextColor(active?ui.accent:ui.ink);
+            b.setCompoundDrawablesRelative(active?check:null,null,null,null);
+            // Reserve the check width in both states so a choice never moves under the finger.
+            int gap=active?0:ui.dp(14)+ui.dp(2);
+            b.setPadding(ui.dp(7)+gap/2,ui.dp(7),ui.dp(7)+gap-gap/2,ui.dp(7));
+        });
+        return b;
     }
     private void flag(LinearLayout box,String key){
         CheckBox check=new CheckBox(host);check.setText(ui.title(key));check.setMinHeight(ui.dp(48));
@@ -138,11 +152,10 @@ final class SearchEditors {
         refresh();
     }
     private void common(LinearLayout box){
-        LinearLayout flags=line(box);
+        SearchWrap flags=section(box,null);
         for(String key:List.of("favorite","untagged","pending")){
-            Button b=choice(flags,ui.title(key),()->spec.filters.containsKey(key),
+            option(flags,"flag:"+key,ui.title(key),true,()->spec.filters.containsKey(key),
                     ()->d.edit(key,spec.filters.containsKey(key)?"":"1"));
-            compact(b,13);equal(b,flags.getChildCount()==1?0:6);
         }
         for(String key:List.of("type","orientation","rating","stack")){
             String[] values=switch(key){
@@ -151,9 +164,14 @@ final class SearchEditors {
                 case "rating"->new String[]{"","0","1","2","3","4","5"};
                 default->new String[]{"","stacked","none","cover"};
             };
-            String[] labels=new String[values.length];
-            for(int i=0;i<values.length;i++)labels[i]=i>0&&key.equals("rating")?ui.rating(values[i]):ui.title(values[i]);
-            options(box,key.equals("type")?str(R.string.sv_media):ui.title(key),values,labels,()->d.input(key),v->d.edit(key,v));
+            SearchWrap row=section(box,key.equals("type")?str(R.string.sv_media):ui.title(key));
+            for(String value:values){
+                boolean rating=key.equals("rating")&&!value.isEmpty();
+                if(rating&&value.equals("1")&&host.getResources().getConfiguration().screenWidthDp<560)
+                    row=section(box,null);
+                String label=rating?ui.rating(value):ui.title(value);
+                option(row,key+":"+value,label,false,()->value.equals(d.input(key)),()->d.edit(key,value));
+            }
         }
     }
     private String field(GlobalSearch.Category field){return str(R.string.sf_fields).split(",")[field.ordinal()];}
@@ -197,20 +215,42 @@ final class SearchEditors {
         all.setTag("allFields");all.setTextColor(ui.accent);all.setMinimumHeight(ui.dp(48));
         all.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
     }
-    private String option(String[] values,int labels,String current){
-        int i=Arrays.asList(values).indexOf(current);return i<0?current:str(labels).split(",")[i];
-    }
-    String displaySummary(){
-        return option(sorts,R.string.sf_sorts,spec.sort)+" · "+str(spec.ascending?R.string.sf_asc:R.string.sf_desc)
-                +" · "+option(groups,R.string.sf_groups,spec.grouping)+" · "+str(spec.fold?R.string.live_search_fold:R.string.live_search_plain);
-    }
+    void resetDisplay(){lastUnit="day";refresh();}
     private void display(LinearLayout box){
-        options(box,str(R.string.sf_sort),sorts,str(R.string.sf_sorts).split(","),()->spec.sort,v->spec.sort=v);
-        options(box,str(R.string.sf_group),groups,str(R.string.sf_groups).split(","),()->spec.grouping,v->spec.grouping=v);
-        LinearLayout row=ui.strip(box);
-        choice(row,str(R.string.sf_asc),()->spec.ascending,()->spec.ascending=true);
-        choice(row,str(R.string.sf_desc),()->!spec.ascending,()->spec.ascending=false);
-        choice(row,str(R.string.live_search_fold),()->spec.fold,()->spec.fold=!spec.fold);
+        SearchWrap order=section(box,str(R.string.sf_sort));
+        String[] labels=str(R.string.sf_sorts).split(",");
+        for(int i=0;i<sorts.length;i++){
+            String key=sorts[i];
+            option(order,"sort:"+key,labels[i],false,()->key.equals(spec.sort),()->spec.sort=key);
+        }
+        SearchWrap direction=section(box,str(R.string.sf_direction));
+        option(direction,"desc",str(R.string.sf_desc),false,()->!spec.ascending,()->spec.ascending=false);
+        option(direction,"asc",str(R.string.sf_asc),false,()->spec.ascending,()->spec.ascending=true);
+        SearchWrap grouping=section(box,str(R.string.sf_group));
+        String[] units=str(R.string.sf_groups).split(",");
+        for(int i=0;i<groups.length;i++){
+            String unit=groups[i];
+            var b=option(grouping,"group:"+unit,units[i],false,()->unit.equals(spec.grouping),()->{
+                spec.grouping=unit;
+                if(!unit.equals("none"))lastUnit=unit;
+            });
+            if(i>0)bindings.add(()->b.setVisibility(MediaSections.chronological(spec.sort)?View.VISIBLE:View.GONE));
+        }
+        // For non-date sorts any non-none value enables the sort's own grouping.
+        // Preserve the stored date unit so returning to a date sort restores it.
+        var bySort=option(grouping,"group:bySort","",false,()->!"none".equals(spec.grouping),()->spec.grouping=lastUnit);
+        bindings.add(()->{
+            int label=switch(spec.sort){
+                case "name"->R.string.sf_by_name;case "rating"->R.string.sf_by_rating;
+                case "size"->R.string.sf_by_size;case "path"->R.string.sf_by_folder;
+                default->0;
+            };
+            bySort.setVisibility(label==0?View.GONE:View.VISIBLE);
+            if(label!=0)bySort.setText(label);
+        });
+        SearchWrap stacks=section(box,str(R.string.sf_stack_mode));
+        option(stacks,"fold",str(R.string.live_search_fold),false,()->spec.fold,()->spec.fold=true);
+        option(stacks,"plain",str(R.string.live_search_plain),false,()->!spec.fold,()->spec.fold=false);
     }
     private LinearLayout presets;
     private void preset(LinearLayout box,String title,String group,String min,String max){

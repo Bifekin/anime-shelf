@@ -169,9 +169,12 @@ public class SearchFilterUiTest {
             int w=Ui.dp(a,390),h=Ui.dp(a,785);
             layout(frame,w,h);
             int top=card.getTop(),base=card.getHeight();
-            assertEquals((h-base)/2,top);
+            assertEquals(h/13,top);
+            assertTrue(base>=h*.70&&base<=h*.91);
+            assertEquals(SearchDraft.COMMON,ReflectionHelpers.getField(p,"expanded"));
+            assertFlow((SearchWrap)find(p,"flag:favorite").getParent());
             find(p,"row:scope").performClick();layout(frame,w,h);
-            assertEquals(top,card.getTop());assertTrue(card.getHeight()>base);
+            assertEquals(top,card.getTop());assertTrue(card.getHeight()<base);
             assertFlow((SearchWrap)find(p,"lookup:2").getParent());
             assertFlow((SearchWrap)find(p,"scopeFlags"));
             find(p,"row:fields").performClick();layout(frame,w,h);
@@ -179,6 +182,105 @@ public class SearchFilterUiTest {
             layout(frame,w,Ui.dp(a,320));assertTrue(card.getBottom()<frame.getHeight());
             layout(frame,w,h);assertEquals(top,card.getTop());
             layout(frame,Ui.dp(a,840),h);assertEquals(Ui.dp(a,640),card.getWidth());
+        }
+    }
+    private static boolean checked(SearchFilters panel,String tag){
+        return ((CompoundButton)find(panel,tag)).isChecked();
+    }
+    @Test public void commonDefaultsCanBeCollapsedAndRestored(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var p=show(host.get(),null);
+            for(String key:List.of("type","orientation","rating","stack"))assertTrue(checked(p,key+":"));
+            for(String key:List.of("favorite","untagged","pending")){
+                find(p,"flag:"+key).performClick();assertTrue(checked(p,"flag:"+key));
+            }
+            find(p,"rating:0").performClick();find(p,"rating:5").performClick();
+            assertFalse(checked(p,"rating:0"));assertTrue(checked(p,"rating:5"));
+            find(p,"row:common").performClick();
+            host.recreate();
+            p=host.get().panel;
+            assertNull(ReflectionHelpers.getField(p,"expanded"));
+            find(p,"row:common").performClick();
+            assertTrue(checked(p,"rating:5"));assertTrue(checked(p,"flag:pending"));
+            find(p,"cancel").performClick();
+            assertEquals("0",host.get().badge.getText().toString());
+        }
+    }
+    @Test public void displayDoesNotMigratePreferencesOrCreateSearchHistory(){
+        var app=RuntimeEnvironment.getApplication();
+        var prefs=app.getSharedPreferences("display",0);
+        prefs.edit().putString("sort","taken").putString("dateGrouping","week")
+                .putBoolean("showMediaGroupHeaders",true).apply();
+        var history=new SearchHistory(app);
+        history.recent.clear();history.persist();
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();SearchSpec inherited=ReflectionHelpers.getField(a,"spec");
+            assertEquals("taken",inherited.sort);assertEquals("week",inherited.grouping);
+            inherited.term="display";a.apply(inherited);
+            var p=show(a,SearchDraft.DISPLAY);
+            find(p,"sort:path").performClick();find(p,"group:none").performClick();
+            find(p,"apply").performClick();
+            assertEquals("taken",prefs.getString("sort",""));
+            assertEquals("week",prefs.getString("dateGrouping",""));
+            assertTrue(new SearchHistory(app).recent.isEmpty());
+        }
+    }
+    @Test public void displayIsIndependentAndGroupingTracksSort(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();var original=sample();original.grouping="week";a.apply(original);
+            int initial=ReflectionHelpers.getField(a,"generation");
+            var p=show(a,SearchDraft.DISPLAY);
+            assertEquals(a.getString(R.string.sf_display),((TextView)find(p,"panelTitle")).getText());
+            assertEquals(a.getString(R.string.sf_confirm),((TextView)find(p,"apply")).getText());
+            assertNull(p.sheet.findViewById(android.R.id.content).findViewWithTag("row:display"));
+            assertTrue(checked(p,"group:week"));
+            for(String key:List.of("modified","taken","takenModified","name","rating","size","path")){
+                find(p,"sort:"+key).performClick();
+                assertTrue(checked(p,"sort:"+key));
+                boolean date=MediaSections.chronological(key);
+                assertEquals(date?View.VISIBLE:View.GONE,find(p,"group:week").getVisibility());
+                assertEquals(date?View.GONE:View.VISIBLE,find(p,"group:bySort").getVisibility());
+            }
+            find(p,"group:none").performClick();find(p,"group:bySort").performClick();
+            find(p,"sort:taken").performClick();
+            assertTrue(checked(p,"group:week"));find(p,"asc").performClick();find(p,"plain").performClick();
+            find(p,"reset").performClick();
+            assertTrue(checked(p,"sort:modified"));assertTrue(checked(p,"group:none"));
+            assertTrue(checked(p,"desc"));assertTrue(checked(p,"fold"));
+            assertEquals(original.filters,p.draft.spec.filters);
+            find(p,"cancel").performClick();
+            assertEquals(initial,(int)ReflectionHelpers.getField(a,"generation"));
+            assertEquals("week",original.grouping);
+            p=show(a,SearchDraft.DISPLAY);find(p,"sort:takenModified").performClick();
+            find(p,"plain").performClick();find(p,"asc").performClick();
+            find(p,"apply").performClick();
+            SearchSpec committed=ReflectionHelpers.getField(a,"spec");
+            assertEquals("takenModified",committed.sort);assertEquals("week",committed.grouping);
+            assertTrue(committed.ascending);assertFalse(committed.fold);
+            assertEquals(initial+1,(int)ReflectionHelpers.getField(a,"generation"));
+            find(show(a,SearchDraft.DISPLAY),"apply").performClick();
+            assertEquals(initial+1,(int)ReflectionHelpers.getField(a,"generation"));
+            assertEquals("3",a.badge.getText().toString());
+        }
+    }
+    @Test @Config(qualifiers="w320dp-h650dp-night")
+    public void displaySurvivesRecreationAndShortWindow(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            var p=show(a,SearchDraft.DISPLAY);
+            find(p,"group:week").performClick();find(p,"sort:size").performClick();
+            find(p,"group:none").performClick();
+            host.recreate();a=host.get();p=a.panel;
+            assertTrue(checked(p,"sort:size"));assertTrue(checked(p,"group:none"));
+            find(p,"group:bySort").performClick();find(p,"sort:modified").performClick();
+            assertTrue(checked(p,"group:week"));
+            View card=find(p,"filterCard"),frame=(View)card.getParent();
+            for(int h:new int[]{650,300,650}){
+                layout(frame,Ui.dp(a,320),Ui.dp(a,h));
+                assertTrue(card.getBottom()<frame.getHeight());
+                assertFlow((SearchWrap)find(p,"sort:name").getParent());
+                assertTrue(((View)find(p,"apply").getParent()).getBottom()<=card.getHeight());
+            }
         }
     }
     @Test public void recreationRestoresDraftButNotAppliedCount(){

@@ -70,10 +70,15 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             spec=SearchSpec.parse(state.getString("spec"));tab=state.getInt("tab");
             if(state.containsKey("ids"))anchor=new PagedGrid.Position(state.getLongArray("ids"),state.getInt("at"),-1,state.getInt("y"));
         }else{
-            LibraryQuery pref=new LibraryQuery();
-            DisplayOptions.readOrder(getSharedPreferences("display",0),pref);
-            spec.sort="custom".equals(pref.sort)?"modified":pref.sort;
-            spec.grouping=pref.grouping;spec.ascending=Boolean.TRUE.equals(pref.ascending);
+            // Search inherits display defaults but must not migrate the gallery preferences.
+            var prefs=getSharedPreferences("display",0);
+            String order=prefs.getString("sort","modified");
+            spec.sort=switch(order){
+                case "taken","takenModified","name","rating","size","path" -> order;
+                default -> "modified";
+            };
+            spec.grouping=DisplayOptions.showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";
+            spec.ascending=prefs.getBoolean("sortAscending",false);
         }
         LinearLayout page=TagUi.column(this);page.setFitsSystemWindows(true);
         ui=new SearchStyle(this);

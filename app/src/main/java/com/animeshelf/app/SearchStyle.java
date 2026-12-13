@@ -192,7 +192,11 @@ final class SearchStyle {
             default->title(item);
         };
     }
-    String rating(String v){return v.equals("0")?str(R.string.sf_unrated):v+" "+str(R.string.sf_stars);}
+    String rating(String v){
+        if(v.equals("0"))return str(R.string.sf_unrated);
+        if(v.length()!=1||v.charAt(0)<'1'||v.charAt(0)>'5')return v;
+        return a.getResources().getQuantityString(R.plurals.sf_star_count,Integer.parseInt(v),v);
+    }
     String summary(SearchSpec spec){
         SearchDraft d=new SearchDraft(spec);
         StringJoiner text=new StringJoiner(" · ");

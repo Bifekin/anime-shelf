@@ -24,6 +24,25 @@ public class LiveSearchTest {
         item.width=1920;item.height=1080;item.dateModified=1700000000000L;
         return db.upsertMedia(item);
     }
+    @Test public void liveGridUsesTakenTimeAndFallsBackOnlyForCombinedSort()throws Exception{
+        long a=add("chronology-a.jpg"),b=add("chronology-b.jpg"),c=add("chronology-c.jpg");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET date_taken=3000,date_modified=1000 WHERE id="+a);
+        sql.execSQL("UPDATE media SET date_taken=1000,date_modified=3000 WHERE id="+b);
+        sql.execSQL("UPDATE media SET date_taken=0,date_modified=2000 WHERE id="+c);
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+            var orders=Map.of("modified",List.of(b,c,a),"taken",List.of(a,b,c),"takenModified",List.of(a,c,b));
+            for(String key:List.of("modified","taken","takenModified")){
+                SearchSpec spec=new SearchSpec();spec.term="chronology";spec.sort=key;spec.grouping="week";
+                screen.apply(SearchSpec.parse(spec.json()));
+                pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
+                assertEquals(key,orders.get(key),pager.searchOrder());
+            }
+        }
+    }
     @Test public void aliasScopesAndDynamicRules(){
         long a=add("海边.jpg"),b=add("海边2.png"),id=db.createTag("初音未来");
         db.addTagToMedia(a,id,"MANUAL",1);assertTrue(db.renameTag(id,"Miku"));

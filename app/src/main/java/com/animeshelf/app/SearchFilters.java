@@ -17,6 +17,7 @@ final class SearchFilters {
     private final ScrollView scroll;
     private final LinearLayout body,advanced;
     private final Button apply;
+    private final boolean display;
     private final Map<String,Header> rows=new LinkedHashMap<>();
     private final SearchEditors editors;
     private String expanded;
@@ -57,6 +58,8 @@ final class SearchFilters {
             if(pending!=null)for(String key:pending.keySet())draft.pending.put(key,pending.getString(key));
             target=state.getString("expanded");
         }
+        display=DISPLAY.equals(target)||state!=null&&state.getBoolean("displayOnly");
+        if(state==null&&target==null)target=COMMON;
         editors=new SearchEditors(this,state);
         sheet=new Dialog(host);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -65,10 +68,9 @@ final class SearchFilters {
         root.setBackground(ui.shape(ui.bg,24,0));
         root.setPadding(0,ui.dp(8),0,ui.dp(14));
         root.setClickable(true);
-        // Center once. Growing editors consume the space below the card before scrolling.
-        // A short viewport (IME or landscape) can temporarily lift it without losing its anchor.
+        // Anchor to the available viewport, independently of the expanded section.
         FrameLayout viewport=new FrameLayout(host){
-            private int anchor=-1,initialHeight,cardTop,occluded;
+            private int cardTop,occluded;
             private final android.graphics.Rect visible=new android.graphics.Rect();
             private final int[] position=new int[2];
             { getViewTreeObserver().addOnGlobalLayoutListener(this::updateVisibleArea); }
@@ -86,19 +88,13 @@ final class SearchFilters {
                 int h=full>occluded?full-occluded:full;
                 int margin=ui.dp(ui.narrow?12:16);
                 int cardWidth=Math.min(ui.dp(640),Math.max(0,w-2*margin));
-                int edge=Math.min(ui.dp(20),h/24);
-                int limit=h-2*edge;
-                if(anchor>=0){
-                    cardTop=h>=initialHeight?anchor:Math.max(edge,Math.min(anchor,h-edge-ui.dp(480)));
-                    limit=h-edge-cardTop;
-                }
+                cardTop=h/13;
+                int limit=h-cardTop-Math.min(ui.dp(18),h/28);
                 root.measure(MeasureSpec.makeMeasureSpec(cardWidth,MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
-                if(anchor<0)cardTop=(h-root.getMeasuredHeight())/2;
                 setMeasuredDimension(w,full);
             }
             @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
-                if(anchor<0&&getHeight()>0){anchor=cardTop;initialHeight=getHeight();}
                 int left=(getWidth()-root.getMeasuredWidth())/2;
                 root.layout(left,cardTop,left+root.getMeasuredWidth(),cardTop+root.getMeasuredHeight());
             }
@@ -106,7 +102,8 @@ final class SearchFilters {
         viewport.addView(root);
         viewport.setOnClickListener(v->sheet.cancel());
         LinearLayout top=ui.row();top.setPadding(ui.dp(19),0,ui.dp(10),0);root.addView(top);
-        top.addView(ui.text(ui.str(R.string.live_search_filter),18,ui.ink,true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView heading=ui.text(ui.str(display?R.string.sf_display:R.string.live_search_filter),18,ui.ink,true);
+        heading.setTag("panelTitle");top.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         Button reset=ui.action(top,ui.str(R.string.live_search_reset),this::reset);
         reset.setTag("reset");reset.setTextColor(ui.accent);ui.line(root,0);
         scroll=new ScrollView(host);scroll.setVerticalScrollBarEnabled(false);
@@ -122,8 +119,7 @@ final class SearchFilters {
         });
         body=TagUi.column(host);scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
-        boolean display=DISPLAY.equals(target)||state!=null&&state.getBoolean("displayOnly");
-        if(display)new Header(body,DISPLAY,"sort");
+        if(display)body.setPadding(ui.side,0,ui.side,ui.dp(12));
         else{
             new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"fields");
             new Header(body,"advanced","settings");
@@ -159,12 +155,13 @@ final class SearchFilters {
         if(target!=null&&ADVANCED.contains(target))more=true;
         refresh();sheet.show();
         w.setLayout(-1,-1);
-        if(target!=null)toggle(target);
+        if(display)editors.open(body,DISPLAY);
+        else if(target!=null)toggle(target);
         if(state!=null)scroll.post(()->scroll.scrollTo(0,state.getInt("scroll")));
     }
 
     void save(Bundle state){
-        state.putBoolean("displayOnly",rows.containsKey(DISPLAY));
+        state.putBoolean("displayOnly",display);
         state.putString("draft",draft.spec.json());state.putString("expanded",expanded);
         state.putBoolean("more",more);state.putInt("scroll",scroll.getScrollY());
         Bundle pending=new Bundle();draft.pending.forEach(pending::putString);
@@ -181,12 +178,12 @@ final class SearchFilters {
         expanded=null;
     }
     private void reset(){
-        ++layoutVersion;collapse();
-        if(rows.containsKey(DISPLAY)){
+        ++layoutVersion;
+        if(display){
             SearchSpec defaults=new SearchSpec();draft.spec.sort=defaults.sort;draft.spec.grouping=defaults.grouping;
-            draft.spec.ascending=defaults.ascending;draft.spec.fold=defaults.fold;toggle(DISPLAY);return;
+            draft.spec.ascending=defaults.ascending;draft.spec.fold=defaults.fold;editors.resetDisplay();return;
         }
-        draft.reset();more=false;editors.reset();refresh();
+        collapse();draft.reset();more=false;editors.reset();refresh();
     }
     private void toggle(String key){
         Header header=rows.get(key);
@@ -260,7 +257,6 @@ final class SearchFilters {
             boolean open=key.equals("advanced")?more:key.equals(expanded);
             String label;
             if(key.equals("advanced"))label=advancedCount==0?"":host.getString(R.string.sf_set,ui.number(advancedCount));
-            else if(key.equals(DISPLAY))label=editors.displaySummary();
             else if(ADVANCED.contains(key))label=ui.label(draft,key);
             else if(key.equals(FIELDS))label=items.contains(FIELDS)?editors.fieldSummary():ui.str(R.string.sf_all);
             else{
@@ -269,7 +265,9 @@ final class SearchFilters {
                     for(String item:List.of("favorite","untagged","pending","type","orientation","rating","stack"))
                         if(items.contains(item))join.add(ui.label(draft,item));
                 }else for(String item:items)if(group(item).equals(key))join.add(ui.label(draft,item));
-                label=join.toString();
+                label=open&&key.equals(COMMON)&&join.length()>0
+                        ?host.getString(R.string.sf_set,ui.number((int)items.stream().filter(k->group(k).equals(COMMON)).count()))
+                        :join.toString();
             }
             boolean bad=!draft.valid(key);
             if(bad)label=ui.str(key.equals(FIELDS)?R.string.sf_required:key.equals(SCOPE)?R.string.sf_conflict:R.string.sf_error);
@@ -287,7 +285,7 @@ final class SearchFilters {
         }
         boolean valid=draft.valid();
         apply.setEnabled(valid);apply.setAlpha(valid?1f:.45f);
-        String caption=ui.str(R.string.live_search_apply)+(count>0?" · "+count:"");
+        String caption=display?ui.str(R.string.sf_confirm):ui.str(R.string.live_search_apply)+(count>0?" · "+count:"");
         if(!caption.contentEquals(apply.getText()))apply.setText(caption);
     }
 }

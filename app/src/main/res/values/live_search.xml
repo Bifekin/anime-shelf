@@ -32,7 +32,7 @@
     <string name="live_search_advanced">更多条件</string>
     <string name="sf_common">常用筛选</string>
     <string name="sf_scope">范围与标签</string>
-    <string name="sf_display">显示设置</string>
+    <string name="sf_display">排序与显示</string>
     <string name="sf_rating">星级区间</string>
     <string name="sf_date">修改日期</string>
     <string name="sf_size">文件大小</string>
@@ -92,7 +92,7 @@
     <string name="sf_asc">升序</string>
     <string name="sf_desc">降序</string>
     <string name="sf_sorts">修改时间,拍摄时间,拍摄或修改时间,名称,评分,大小,路径</string>
-    <string name="sf_groups">不分组,日,月,年</string>
+    <string name="sf_groups">不分组,日,周,月,年</string>
     <string name="sf_fields">文件名,文件夹和路径,标签和别名,标签组,普通相册,智能相册,媒体属性,评分和状态,模型推荐</string>
     <string name="sf_lookup">查找</string>
     <string name="sf_reset_hint">长按清空筛选</string>
@@ -113,4 +113,14 @@
     <string name="sf_order">按勾选顺序展示</string>
     <string name="sf_shortcut_five">五星</string>
     <string name="sf_select_all">全选</string>
+    <string name="sf_confirm">应用</string>
+    <string name="sf_direction">排序方向</string>
+    <string name="sf_stack_mode">堆叠显示</string>
+    <string name="sf_by_name">名称首字符</string>
+    <string name="sf_by_rating">按评分</string>
+    <string name="sf_by_size">大小区间</string>
+    <string name="sf_by_folder">所在文件夹</string>
+    <plurals name="sf_star_count">
+        <item quantity="other">%1$s 星</item>
+    </plurals>
 </resources>

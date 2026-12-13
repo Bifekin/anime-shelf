@@ -32,7 +32,7 @@
     <string name="live_search_advanced">詳細条件</string>
     <string name="sf_common">よく使う条件</string>
     <string name="sf_scope">範囲とタグ</string>
-    <string name="sf_display">表示設定</string>
+    <string name="sf_display">並び順と表示</string>
     <string name="sf_rating">評価範囲</string>
     <string name="sf_date">更新日</string>
     <string name="sf_size">ファイルサイズ</string>
@@ -78,7 +78,7 @@
     <string name="sf_portrait">縦長</string>
     <string name="sf_square">正方形</string>
     <string name="sf_stacked">スタック済み</string>
-    <string name="sf_none">未整理</string>
+    <string name="sf_none">未スタック</string>
     <string name="sf_cover">カバー</string>
     <string name="sf_children">サブフォルダを含む</string>
     <string name="sf_either">いずれかのタグ</string>
@@ -92,7 +92,7 @@
     <string name="sf_asc">昇順</string>
     <string name="sf_desc">降順</string>
     <string name="sf_sorts">更新日時,撮影日時,撮影または更新日時,名前,評価,サイズ,パス</string>
-    <string name="sf_groups">なし,日,月,年</string>
+    <string name="sf_groups">なし,日,週,月,年</string>
     <string name="sf_fields">ファイル名,フォルダとパス,タグと別名,タググループ,アルバム,スマートアルバム,属性,評価と状態,モデル</string>
     <string name="sf_lookup">検索</string>
     <string name="sf_reset_hint">長押しで解除</string>
@@ -113,4 +113,14 @@
     <string name="sf_order">選択した順に表示</string>
     <string name="sf_shortcut_five">5つ星</string>
     <string name="sf_select_all">すべて選択</string>
+    <string name="sf_confirm">適用</string>
+    <string name="sf_direction">並び方向</string>
+    <string name="sf_stack_mode">スタック表示</string>
+    <string name="sf_by_name">名前の先頭文字</string>
+    <string name="sf_by_rating">評価別</string>
+    <string name="sf_by_size">サイズ範囲</string>
+    <string name="sf_by_folder">フォルダ別</string>
+    <plurals name="sf_star_count">
+        <item quantity="other">%1$sつ星</item>
+    </plurals>
 </resources>
