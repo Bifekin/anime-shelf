@@ -1,23 +1,46 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.graphics.Color;
+import android.graphics.*;
+import android.graphics.drawable.*;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
 
 final class SearchStyle {
     final Activity a;
-    final int accent,ink,muted,tint;
+    final int accent,ink,muted,tint,tone,rule,bg,head,field,side;
+    final boolean narrow,large;
     static final int BLUE=0xff2769c7;
     SearchStyle(Activity a){
         this.a=a;
-        ink=a.getColor(R.color.text);muted=a.getColor(R.color.muted);
-        accent=Color.red(ink)>150?0xff93bdff:0xff1859ae;
-        tint=Ui.alpha(accent,32);
+        boolean dark=Color.red(a.getColor(R.color.text))>150;
+        ink=dark?0xffeff4ff:0xff172338;
+        muted=dark?0xffa6b3c7:0xff616d80;
+        accent=dark?0xff95bdf0:BLUE;
+        tint=dark?0xff202938:0xffe7effa;
+        tone=dark?0xff202731:0xfff2f5f9;
+        rule=dark?0xff303946:0xffe6ebf2;
+        head=dark?0xff164b97:BLUE;
+        bg=dark?0xff11151c:Color.WHITE;
+        field=dark?0xff192738:Color.WHITE;
+        var cfg=a.getResources().getConfiguration();
+        narrow=cfg.screenWidthDp<356;
+        large=cfg.fontScale>1.18f;
+        side=dp(narrow?12:16);
     }
     int dp(int v){return Ui.dp(a,v);}
     String str(int res){return a.getString(res);}
+    GradientDrawable shape(int color,int radius,int border){
+        GradientDrawable d=Ui.roundRect(color,dp(radius));
+        if(border!=0)d.setStroke(dp(1),border);
+        return d;
+    }
+    void surface(View v,int color,int radius,int border,int inset){
+        Drawable base=shape(color,radius,border);
+        if(inset>0)base=new InsetDrawable(base,0,dp(inset),0,dp(inset));
+        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(Ui.alpha(accent,40)),base,shape(Color.WHITE,radius,0)));
+    }
     LinearLayout row(){
         LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);
         return row;
@@ -28,31 +51,110 @@ final class SearchStyle {
         LinearLayout row=row();scroll.addView(row);parent.addView(scroll);
         return row;
     }
-    LinearLayout pill(LinearLayout parent){
-        LinearLayout row=row();row.setBackground(Ui.roundRect(tint,dp(24)));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
-        lp.setMargins(dp(4),dp(3),dp(4),dp(3));parent.addView(row,lp);
+    TextView text(String label,float size,int color,boolean bold){
+        TextView t=new TextView(a);t.setText(label);t.setTextSize(size);t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        if(bold)t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+    void line(LinearLayout parent,int horizontal){
+        View line=new View(a);line.setBackgroundColor(rule);
+        var lp=new LinearLayout.LayoutParams(-1,Math.max(1,dp(1)/2));
+        lp.setMargins(horizontal,0,horizontal,0);parent.addView(line,lp);
+    }
+    LinearLayout pill(LinearLayout parent){return pill(parent,false,false);}
+    LinearLayout pill(LinearLayout parent,boolean applied,boolean recent){
+        LinearLayout row=row();row.setMinimumHeight(dp(44));
+        row.setBackground(new InsetDrawable(shape(applied?tint:tone,recent?20:11,0),0,dp(5),0,dp(5)));
+        // InsetDrawable reports its optical inset as padding. Keep the hit target at 44 dp.
+        row.setPadding(0,0,0,0);
+        var lp=new LinearLayout.LayoutParams(-2,-2);
+        if(!recent)lp.rightMargin=dp(7);
+        parent.addView(row,lp);
         return row;
     }
-    ImageButton icon(LinearLayout row,String key,String label,int color,Runnable action){
-        ImageButton icon=ToolbarIcons.button(a,key,label,action);
-        icon.setImageDrawable(new ToolbarIcons.Icon(key,color));row.addView(icon);
-        return icon;
+    Button split(LinearLayout row,String title,String symbol,boolean applied,boolean recent,Runnable click){
+        if(symbol!=null)row.addView(glyph(symbol,ink,15,30));
+        Button b=action(row,title,click);b.setTextSize(13);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setSingleLine();b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setMaxWidth(dp(190));b.setTextColor(applied?accent:ink);
+        b.setPadding(dp(symbol!=null?0:10),0,dp(8),0);
+        if(symbol!=null)row.getChildAt(0).setOnClickListener(v->click.run());
+        if(!recent){
+            View separator=new View(a);separator.setBackgroundColor(Ui.alpha(accent,60));
+            row.addView(separator,new LinearLayout.LayoutParams(dp(1),dp(15)));
+        }
+        return b;
     }
-    ImageView glyph(String key,int color){
-        ImageView g=new ImageView(a);g.setImageDrawable(new ToolbarIcons.Icon(key,color));
+    ImageButton icon(LinearLayout row,String key,String label,int color,Runnable action){
+        return icon(row,key,label,color,21,44,action);
+    }
+    ImageButton icon(LinearLayout row,String key,String label,int color,int size,int width,Runnable action){
+        ImageButton icon=ToolbarIcons.button(a,key,label,action);
+        icon.setImageDrawable(drawable(key,color));icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int p=dp(width-size)/2;
+        icon.setPadding(p,0,p,0);
+        surface(icon,Color.TRANSPARENT,20,0,0);
+        row.addView(icon,new LinearLayout.LayoutParams(dp(width),dp(44)));return icon;
+    }
+    ImageView glyph(String key,int color){return glyph(key,color,18,36);}
+    ImageView glyph(String key,int color,int size,int width){
+        ImageView g=new ImageView(a);g.setImageDrawable(drawable(key,color));
         g.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        int p=dp(7);g.setPadding(p,p,p,p);
-        g.setLayoutParams(new LinearLayout.LayoutParams(dp(36),dp(36)));return g;
+        int p=dp(width-size)/2;g.setPadding(p,p,p,p);
+        g.setLayoutParams(new LinearLayout.LayoutParams(dp(width),dp(width)));return g;
+    }
+    Drawable drawable(String key,int color){
+        String path=switch(key){
+            case "heart" -> "M12 21L4 13C-3 6 6 -1 12 6C18 -1 27 6 20 13Z";
+            case "bookmark" -> "M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16Z";
+            case "folder" -> "M2 7Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z";
+            case "tag" -> "M3 3H12L22 13L13 22L3 12ZM8 8H8.2";
+            case "starOutline" -> "M12 2L15 8L22 9L17 14L18 21L12 18L6 21L7 14L2 9L9 8Z";
+            case "fields" -> "M3 5H21M6 12H18M9 19H15";
+            case "filter" -> "M2 5H7M11 5H22M2 12H14M18 12H22M2 19H5M9 19H22M7 3H11V7H7ZM14 10H18V14H14ZM5 17H9V21H5Z";
+            case "calendar" -> "M3 5H21V21H3ZM3 10H21M8 3V7M16 3V7M8 14H8.1M12 14H12.1M16 14H16.1M8 18H8.1M12 18H12.1";
+            case "disk" -> "M2 14L6 5H18L22 14V20H2ZM2 14H22M6 17H6.1M10 17H10.1";
+            case "dimensions" -> "M11 3H3V21H11V13H3M14 21H21V13M11 13L21 3M15 3H21V9";
+            case "file" -> "M5 2H14L20 8V22H5ZM14 2V8H20M5 17L10 12L16 18M14 16L17 13L20 16M9 8H9.1";
+            case "stack" -> "M2 7L12 2L22 7L12 12ZM2 12L12 17L22 12M2 17L12 22L22 17";
+            case "wide" -> "M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5Z";
+            case "pin" -> "M15 3L21 9L17 10L14 15L15 19L5 9L9 10L14 7ZM10 14L3 21";
+            case "chevron" -> "M6 9L12 15L18 9";
+            case "left" -> "M15 5L8 12L15 19";
+            case "select" -> "M2 6L4 8L8 4M12 6H22M2 16L4 18L8 14M12 16H22";
+            case "unrated" -> "M12 2A10 10 0 1 1 11.99 2Z";
+            case "clear" -> "M12 2A10 10 0 1 1 11.99 2ZM9 9L15 15M9 15L15 9";
+            case "collection" -> "M4 3H20V21H4ZM9 3V12L12 10L15 12V3";
+            default -> null;
+        };
+        if(path==null)return new ToolbarIcons.Icon(key,color);
+        Path outline=androidx.core.graphics.PathParser.createPathFromPathData(path);
+        Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+        pen.setColor(color);pen.setStrokeWidth(1.7f);pen.setStrokeCap(Paint.Cap.ROUND);pen.setStrokeJoin(Paint.Join.ROUND);pen.setStyle(Paint.Style.STROKE);
+        if(key.equals("unrated"))pen.setPathEffect(new DashPathEffect(new float[]{2,3},0));
+        return new Drawable(){
+            public void draw(Canvas c){
+                int save=c.save();float side=Math.min(getBounds().width(),getBounds().height());
+                c.translate(getBounds().exactCenterX()-side/2,getBounds().exactCenterY()-side/2);
+                c.scale(side/24f,side/24f);c.drawPath(outline,pen);c.restoreToCount(save);
+            }
+            public void setAlpha(int alpha){pen.setAlpha(alpha);}
+            public void setColorFilter(ColorFilter filter){pen.setColorFilter(filter);}
+            public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+        };
     }
     Button action(LinearLayout parent,String title,Runnable click){
-        Button b=Ui.button(a,title);b.setMinHeight(dp(48));b.setMinWidth(dp(48));
-        b.setMinimumWidth(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());
-        parent.addView(b);return b;
+        Button b=Ui.button(a,title);b.setStateListAnimator(null);b.setLetterSpacing(0);
+        b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setIncludeFontPadding(false);b.setTextColor(ink);b.setTextSize(14);
+        b.setPadding(dp(7),0,dp(7),0);
+        b.setOnClickListener(v->click.run());parent.addView(b);return b;
     }
-    void mark(Button b,boolean selected){
-        b.setSelected(selected);b.setBackground(Ui.roundRect(selected?tint:Color.TRANSPARENT,dp(18)));
-        b.setTextColor(selected?accent:ink);
+    void mark(Button b,boolean selected){mark(b,selected,tone,11,3);}
+    void mark(Button b,boolean selected,int normal,int radius,int inset){
+        b.setSelected(selected);surface(b,selected?tint:normal,radius,selected?accent:0,inset);
+        b.setTextColor(selected?accent:ink);b.setTypeface(selected?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
     }
     String title(String key){
         return str(switch(key){

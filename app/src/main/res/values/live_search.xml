@@ -99,4 +99,15 @@
     <string name="sf_edit">编辑</string>
     <string name="sf_nothing">没有可用项，请调整范围</string>
     <string name="sf_all">全部</string>
+    <string name="sv_library">全部可见图库</string>
+    <string name="sv_min">最小</string>
+    <string name="sv_max">最大</string>
+    <string name="sv_minwidth">最小宽</string>
+    <string name="sv_minheight">最小高</string>
+    <string name="sv_full">全高清</string>
+    <string name="sv_format">格式</string>
+    <string name="sv_to">至</string>
+    <string name="sv_low">最低星级</string>
+    <string name="sv_high">最高星级</string>
+    <string name="sv_media">媒体类型</string>
 </resources>

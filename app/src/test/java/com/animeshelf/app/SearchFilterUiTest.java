@@ -154,6 +154,39 @@ public class SearchFilterUiTest {
             assertFalse((boolean)ReflectionHelpers.getField(a,"dispatched"));
         }
     }
+    @Test @Config(qualifiers="w360dp-h780dp")
+    public void sharedRangeHasTwoIndependentThumbsAndCalendarFitsWithoutScrolling(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();a.apply(sample());
+            var p=show(a,"Size");
+            SeekBar low=(SeekBar)find(p,"slider:minSize"),high=(SeekBar)find(p,"slider:maxSize");
+            assertSame(low.getParent(),high.getParent());
+            SearchRange track=(SearchRange)low.getParent();
+            int w=Ui.dp(a,300),h=Ui.dp(a,44);
+            track.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+            track.layout(0,0,w,h);
+            for(int action:new int[]{0,2,1}){
+                float x=Ui.dp(a,15)+(w-2*Ui.dp(a,15))*(action==0?.1f:.25f);
+                android.view.MotionEvent event=android.view.MotionEvent.obtain(0,0,action,x,h/2f,0);
+                track.dispatchTouchEvent(event);event.recycle();
+            }
+            assertEquals("5",p.draft.input("minSize"));assertEquals("12",p.draft.input("maxSize"));
+            assertEquals(1,low.getKeyProgressIncrement());
+            find(p,"row:Date").performClick();
+            LinearLayout week=(LinearLayout)find(p,"weekdays");
+            assertEquals(7,week.getChildCount());
+            for(android.view.ViewParent v=week.getParent();v!=null;v=v.getParent())assertFalse(v instanceof HorizontalScrollView);
+            find(p,"row:Tags").performClick();
+            assertSame(find(p,"slider:minTags").getParent(),find(p,"slider:maxTags").getParent());
+            find(p,"cancel").performClick();
+            assertEquals("3",a.badge.getText().toString());
+            a.findViewById(android.R.id.content).findViewWithTag("filters").performLongClick();
+            assertEquals("0",a.badge.getText().toString());
+            SearchSpec original=ReflectionHelpers.getField(a,"spec");
+            assertEquals("海边",original.term);
+        }
+    }
     @Test public void draftNeverDispatchesUntilApply(){
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             var a=host.get();a.apply(sample());

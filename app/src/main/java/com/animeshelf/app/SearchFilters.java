@@ -25,19 +25,25 @@ final class SearchFilters {
 
     private final class Header {
         final LinearLayout root,bar;
-        final ImageView arrow;
-        final TextView value;
+        final ImageView arrow,icon;
+        final TextView title,value;
         Header(LinearLayout parent,String key,String glyph){
+            boolean band=key.equals("advanced");
             root=TagUi.column(host);parent.addView(root);
-            bar=ui.row();bar.setTag("row:"+key);bar.setMinimumHeight(ui.dp(56));root.addView(bar);
-            bar.setPadding(ui.dp(4),ui.dp(4),0,ui.dp(4));
-            bar.addView(ui.glyph(glyph,ui.accent));
-            TextView title=Ui.title(host,ui.title(key),15);
-            bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-            value=Ui.muted(host,"");value.setTextSize(14);value.setGravity(Gravity.END);
-            bar.addView(value,new LinearLayout.LayoutParams(0,-2,1.35f));
-            arrow=ui.glyph("down",ui.muted);bar.addView(arrow);
-            View line=new View(host);line.setBackgroundColor(host.getColor(R.color.line));root.addView(line,new LinearLayout.LayoutParams(-1,1));
+            bar=ui.row();bar.setTag("row:"+key);bar.setMinimumHeight(ui.dp(band?41:46));root.addView(bar);
+            bar.setPadding(ui.side,0,ui.side,0);
+            if(band)bar.setBackgroundColor(ui.tone);
+            icon=ui.glyph(glyph,ui.muted,17,17);
+            if(!band)bar.addView(icon);
+            title=ui.text(ui.title(key),band?14:14.5f,ui.ink,band);
+            title.setPadding(band?0:ui.dp(9),ui.dp(6),ui.dp(8),ui.dp(6));
+            title.setMaxWidth(host.getResources().getDisplayMetrics().widthPixels*2/5);
+            bar.addView(title);
+            value=ui.text("",band?12:ui.narrow?12:13,ui.muted,false);
+            value.setPadding(0,ui.dp(7),ui.dp(8),ui.dp(7));value.setGravity(band?Gravity.START:Gravity.END);
+            bar.addView(value,new LinearLayout.LayoutParams(0,-2,1));
+            arrow=ui.glyph("chevron",ui.muted,16,16);bar.addView(arrow);
+            if(!band)ui.line(root,0);else root.addView(new View(host),new LinearLayout.LayoutParams(-1,0));
             bar.setOnClickListener(v->toggle(key));
             rows.put(key,this);
         }
@@ -62,24 +68,44 @@ final class SearchFilters {
             }
         };
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(Ui.roundRect(host.getColor(R.color.dialog_panel),ui.dp(20)));
-        root.setPadding(ui.dp(10),ui.dp(4),ui.dp(10),ui.dp(6));
-        LinearLayout top=ui.row();root.addView(top);
-        TextView title=Ui.title(host,ui.str(R.string.live_search_filter),19);
-        title.setPadding(ui.dp(12),0,0,0);
-        top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        ui.action(top,ui.str(R.string.live_search_reset),this::reset).setTag("reset");
-        scroll=new ScrollView(host);body=TagUi.column(host);scroll.addView(body);
+        float r=ui.dp(24);
+        var bg=ui.shape(ui.bg,0,0);bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+        root.setBackground(bg);root.setPadding(0,ui.dp(8),0,ui.dp(14));
+        View handle=new View(host);handle.setBackground(ui.shape(ui.rule,2,0));
+        var grip=new LinearLayout.LayoutParams(ui.dp(34),ui.dp(4));grip.gravity=Gravity.CENTER_HORIZONTAL;
+        grip.bottomMargin=ui.dp(3);root.addView(handle,grip);
+        LinearLayout top=ui.row();top.setPadding(ui.dp(19),0,ui.dp(10),0);root.addView(top);
+        top.addView(ui.text(ui.str(R.string.live_search_filter),18,ui.ink,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button reset=ui.action(top,ui.str(R.string.live_search_reset),this::reset);
+        reset.setTag("reset");reset.setTextColor(ui.accent);ui.line(root,0);
+        scroll=new ScrollView(host);scroll.setVerticalScrollBarEnabled(false);
+        scroll.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
+            if(b-t>=ob-ot||expanded==null||!(scroll.findFocus() instanceof EditText edit))return;
+            Header current=rows.get(expanded);
+            if(current!=null)scroll.post(()->{
+                if(edit.hasFocus()&&edit.isAttachedToWindow()){
+                    int start=top(current.bar);
+                    scroll.scrollTo(0,Math.max(start,top(edit)+edit.getHeight()+ui.dp(12)-scroll.getHeight()));
+                }
+            });
+        });
+        body=TagUi.column(host);scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
-        new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"search");
-        new Header(body,"advanced","settings");
+        boolean display=DISPLAY.equals(target)||state!=null&&state.getBoolean("displayOnly");
+        if(display)new Header(body,DISPLAY,"sort");
+        else{
+            new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"fields");
+            new Header(body,"advanced","settings");
+        }
         advanced=TagUi.column(host);body.addView(advanced);
-        String[] icons={"starOutline","restore","fileTasks","photos","edit","tag"};
-        for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
-        new Header(body,DISPLAY,"sort");
-        LinearLayout bottom=ui.row();root.addView(bottom);
+        String[] icons={"starOutline","calendar","disk","dimensions","file","tag"};
+        if(!display)for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
+        ui.line(root,0);
+        LinearLayout bottom=ui.row();bottom.setPadding(ui.side,ui.dp(12),ui.side,0);root.addView(bottom);
         Button cancel=ui.action(bottom,ui.str(R.string.live_search_cancel),sheet::dismiss);
-        cancel.setTag("cancel");cancel.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        cancel.setTag("cancel");cancel.setTextSize(15);cancel.setMinimumHeight(ui.dp(48));
+        cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);ui.surface(cancel,ui.tone,14,0,1);
+        var lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=ui.dp(10);cancel.setLayoutParams(lp);
         apply=ui.action(bottom,"",()->{
             if(!draft.valid())return;
             normalize(draft.spec);
@@ -88,23 +114,26 @@ final class SearchFilters {
             if(changed)host.apply(draft.spec);
         });
         apply.setTag("apply");apply.setTextColor(Color.WHITE);
-        apply.setBackground(Ui.roundRect(SearchStyle.BLUE,ui.dp(16)));
+        apply.setTextSize(15);apply.setMinimumHeight(ui.dp(48));apply.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        ui.surface(apply,SearchStyle.BLUE,14,0,1);
         apply.setLayoutParams(new LinearLayout.LayoutParams(0,-2,2));
         sheet.setContentView(root);sheet.setCanceledOnTouchOutside(true);
         Window w=sheet.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        w.setGravity(Gravity.BOTTOM);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        w.setGravity(Gravity.BOTTOM);w.setDimAmount(.36f);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         sheet.setOnDismissListener(dialog->{
             editors.cancel();
             if(host.panel==this)host.panel=null;
         });
         more=state==null?draft.advanced()>0:state.getBoolean("more");
         if(target!=null&&ADVANCED.contains(target))more=true;
-        refresh();sheet.show();w.setLayout(-1,-2);
+        refresh();sheet.show();
+        w.setLayout(host.getResources().getConfiguration().screenWidthDp>600?ui.dp(560):-1,-2);
         if(target!=null)toggle(target);
         if(state!=null)scroll.post(()->scroll.scrollTo(0,state.getInt("scroll")));
     }
 
     void save(Bundle state){
+        state.putBoolean("displayOnly",rows.containsKey(DISPLAY));
         state.putString("draft",draft.spec.json());state.putString("expanded",expanded);
         state.putBoolean("more",more);state.putInt("scroll",scroll.getScrollY());
         Bundle pending=new Bundle();draft.pending.forEach(pending::putString);
@@ -121,26 +150,67 @@ final class SearchFilters {
         expanded=null;
     }
     private void reset(){
-        ++layoutVersion;collapse();draft.reset();more=false;editors.reset();refresh();
+        ++layoutVersion;collapse();
+        if(rows.containsKey(DISPLAY)){
+            SearchSpec defaults=new SearchSpec();draft.spec.sort=defaults.sort;draft.spec.grouping=defaults.grouping;
+            draft.spec.ascending=defaults.ascending;draft.spec.fold=defaults.fold;toggle(DISPLAY);return;
+        }
+        draft.reset();more=false;editors.reset();refresh();
     }
     private void toggle(String key){
         Header header=rows.get(key);
         int before=top(header.bar)-scroll.getScrollY();
+        boolean initial=!header.bar.isLaidOut();
+        body.setPadding(0,0,0,0);
         boolean closing=key.equals(expanded);
         collapse();
         if("advanced".equals(key))more=!more;
         else if(!closing){
             expanded=key;
-            LinearLayout box=TagUi.column(host);box.setPadding(ui.dp(8),0,ui.dp(8),ui.dp(8));
-            header.root.addView(box);editors.open(box,key);
+            LinearLayout box=TagUi.column(host);
+            boolean detail=ADVANCED.contains(key);
+            int x=ui.dp(ui.narrow?7:12);
+            if(detail){box.setBackground(ui.shape(ui.tone,14,0));box.setPadding(x,ui.dp(9),x,ui.dp(6));}
+            var lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(ui.side,0,ui.side,ui.dp(10));
+            header.root.addView(box,lp);editors.open(box,key);
         }
         refresh();
         int version=++layoutVersion;
-        scroll.post(()->{
-            if(version!=layoutVersion||!sheet.isShowing())return;
-            int y=top(header.bar);
-            int wanted=Math.max(0,Math.min(before,scroll.getHeight()-Math.min(header.root.getHeight(),ui.dp(164))));
-            scroll.scrollTo(0,Math.max(0,y-wanted));
+        body.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                body.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(version!=layoutVersion||!sheet.isShowing())return true;
+                int y=top(header.bar),height=scroll.getHeight();
+                int visible=Math.min(height,header.root.getHeight());
+                int wanted=Math.max(0,Math.min(before,height-visible));
+                if(initial&&expanded!=null&&ADVANCED.contains(expanded)){
+                    // Keep the closest complete previous row visible on a direct chip jump.
+                    int limit=Math.max(0,body.getHeight()-height);
+                    int desired=y;
+                    for(Header row:rows.values()){
+                        int rowTop=top(row.bar);
+                        if(rowTop>=limit&&rowTop<desired)desired=rowTop;
+                    }
+                    if(limit>0&&key.equals("Rating")&&height-visible>=ui.dp(41))
+                        desired=top(rows.get("advanced").bar);
+                    if(limit>0&&key.equals("Date")&&height-visible>=ui.dp(47))
+                        desired=top(rows.get("Rating").bar);
+                    if(desired>limit){
+                        int target=desired;
+                        body.setPadding(0,0,0,target-limit);
+                        body.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+                            public boolean onPreDraw(){
+                                body.getViewTreeObserver().removeOnPreDrawListener(this);
+                                if(version==layoutVersion)scroll.scrollTo(0,target);
+                                return true;
+                            }
+                        });
+                        return false;
+                    }
+                    wanted=y-desired;
+                }
+                scroll.scrollTo(0,Math.max(0,y-wanted));return true;
+            }
         });
     }
     private int top(View v){
@@ -162,12 +232,21 @@ final class SearchFilters {
             else if(key.equals(FIELDS))label=items.contains(FIELDS)?editors.fieldSummary():ui.str(R.string.sf_all);
             else{
                 StringJoiner join=new StringJoiner(" · ");
-                for(String item:items)if(group(item).equals(key))join.add(ui.label(draft,item));
+                if(key.equals(COMMON)){
+                    for(String item:List.of("favorite","untagged","pending","type","orientation","rating","stack"))
+                        if(items.contains(item))join.add(ui.label(draft,item));
+                }else for(String item:items)if(group(item).equals(key))join.add(ui.label(draft,item));
                 label=join.toString();
             }
             boolean bad=!draft.valid(key);
             if(bad)label=ui.str(key.equals(FIELDS)?R.string.sf_required:key.equals(SCOPE)?R.string.sf_conflict:R.string.sf_error);
-            h.value.setTextColor(bad?0xffeb655e:label.isEmpty()?ui.muted:ui.accent);
+            boolean band=key.equals("advanced");
+            boolean chosen=key.equals(FIELDS)?items.contains(FIELDS):!label.isEmpty()&&!band;
+            if(key.equals(SCOPE)&&label.isEmpty())label=ui.str(R.string.sv_library);
+            h.icon.setColorFilter(chosen?ui.accent:ui.muted);
+            h.title.setTypeface(open||band?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
+            h.value.setTypeface(chosen?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
+            h.value.setTextColor(bad?0xffd9473b:chosen||band?ui.accent:ui.muted);
             if(label.isEmpty())label=ui.str(R.string.sf_any);
             if(!label.contentEquals(h.value.getText()))h.value.setText(label);
             h.arrow.setRotation(open?180:0);

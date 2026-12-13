@@ -63,7 +63,18 @@ final class SearchEditors {
     }
     private String str(int id){return ui.str(id);}
     private void caption(LinearLayout box,String title){
-        TextView t=Ui.muted(host,title);t.setTextSize(14);t.setPadding(0,ui.dp(6),0,0);box.addView(t);
+        TextView t=ui.text(title,13,ui.ink,true);t.setPadding(0,ui.dp(10),0,ui.dp(4));box.addView(t);
+    }
+    private LinearLayout line(LinearLayout parent){
+        LinearLayout row=ui.row();parent.addView(row);return row;
+    }
+    private void equal(View v,int gap){
+        var p=new LinearLayout.LayoutParams(0,-2,1);
+        p.leftMargin=ui.dp(gap);v.setLayoutParams(p);
+    }
+    private void compact(Button b,int size){
+        b.setPadding(0,ui.dp(2),0,ui.dp(2));b.setMinHeight(0);b.setMinimumHeight(ui.dp(44));
+        b.setTextSize(size);
     }
     private Button choice(LinearLayout row,String title,BooleanSupplier checked,Runnable change){
         Button button=ui.action(row,title,()->{change.run();refresh();});
@@ -72,10 +83,15 @@ final class SearchEditors {
     }
     private void options(LinearLayout box,String title,String[] values,String[] labels,Supplier<String> get,Consumer<String> set){
         caption(box,title);
-        LinearLayout row=ui.strip(box);
+        LinearLayout row=line(box);
+        int perLine=values.length;
+        if(ui.large||ui.narrow)perLine=Math.min(4,perLine);
         for(int i=0;i<values.length;i++){
+            if(i>0&&i%perLine==0)row=line(box);
             String value=values[i];
-            choice(row,labels[i],()->value.equals(get.get()),()->set.accept(value));
+            Button button=choice(row,labels[i],()->value.equals(get.get()),()->set.accept(value));
+            compact(button,values.length>5?(i==1?11:12):13);
+            equal(button,i%perLine==0?0:values.length>5?4:6);
         }
     }
     private void flag(LinearLayout box,String key){
@@ -91,14 +107,7 @@ final class SearchEditors {
         box.addView(check);
     }
     void open(LinearLayout box,String key){
-        if(ADVANCED.contains(key)){
-            LinearLayout tools=ui.row();box.addView(tools);
-            tools.setGravity(Gravity.END);
-            ui.action(tools,str(R.string.sf_clear),()->{
-                d.clear(key);if(key.equals("Date")){month=YearMonth.now();dateKey="minDate";}
-                refresh();
-            }).setTag("clear:"+key);
-        }
+        presets=null;
         switch(key){
             case COMMON -> common(box);
             case SCOPE -> scope(box);
@@ -108,24 +117,33 @@ final class SearchEditors {
             case "Date" -> dates(box);
             case "Size","Tags" -> numeric(box,key);
             case "Dimensions" -> {
-                input(box,"minWidth",str(R.string.sf_width)+" ≥ px");
-                input(box,"minHeight",str(R.string.sf_height)+" ≥ px");
-                LinearLayout row=ui.strip(box);
-                for(String pair:List.of("1920×1080","2560×1440","3840×2160")){
-                    String[] parts=pair.split("×");preset(row,pair,key,parts[0],parts[1]);
-                }
+                endpoints(box,key);
+                preset(box,str(R.string.sv_full),key,"1920","1080");
+                preset(box,"2K",key,"2560","1440");preset(box,"4K",key,"3840","2160");
             }
             case "Extension" -> {
-                input(box,"extension",ui.title(key));
-                LinearLayout row=ui.strip(box);
+                input(line(box),"extension",str(R.string.sv_format),"");
                 for(String ext:List.of("JPG","PNG","WEBP","GIF"))
-                    choice(row,ext,()->ext.equalsIgnoreCase(spec.filters.get("extension")),()->d.edit("extension",ext));
+                    preset(box,ext,key,ext.toLowerCase(Locale.ROOT),"");
             }
+        }
+        if(presets!=null){
+            Button clear=ui.action(presets,str(R.string.sf_clear),()->{
+                d.clear(key);if(key.equals("Date")){month=YearMonth.now();dateKey="minDate";}
+                refresh();
+            });
+            clear.setTag("clear:"+key);clear.setTextColor(ui.accent);compact(clear,12);
+            clear.setMinWidth(ui.dp(42));
         }
         refresh();
     }
     private void common(LinearLayout box){
-        for(String key:List.of("favorite","untagged","pending"))flag(box,key);
+        LinearLayout flags=line(box);
+        for(String key:List.of("favorite","untagged","pending")){
+            Button b=choice(flags,ui.title(key),()->spec.filters.containsKey(key),
+                    ()->d.edit(key,spec.filters.containsKey(key)?"":"1"));
+            compact(b,13);equal(b,flags.getChildCount()==1?0:6);
+        }
         for(String key:List.of("type","orientation","rating","stack")){
             String[] values=switch(key){
                 case "type"->new String[]{"","image","video","gif"};
@@ -135,7 +153,7 @@ final class SearchEditors {
             };
             String[] labels=new String[values.length];
             for(int i=0;i<values.length;i++)labels[i]=i>0&&key.equals("rating")?ui.rating(values[i]):ui.title(values[i]);
-            options(box,ui.title(key),values,labels,()->d.input(key),v->d.edit(key,v));
+            options(box,key.equals("type")?str(R.string.sv_media):ui.title(key),values,labels,()->d.input(key),v->d.edit(key,v));
         }
     }
     private String field(GlobalSearch.Category field){return str(R.string.sf_fields).split(",")[field.ordinal()];}
@@ -170,20 +188,44 @@ final class SearchEditors {
         choice(row,str(R.string.sf_desc),()->!spec.ascending,()->spec.ascending=false);
         choice(row,str(R.string.live_search_fold),()->spec.fold,()->spec.fold=!spec.fold);
     }
-    private void preset(LinearLayout row,String title,String group,String min,String max){
-        ui.action(row,title,()->{d.range(group,min,max);refresh();}).setTextColor(ui.accent);
+    private LinearLayout presets;
+    private void preset(LinearLayout box,String title,String group,String min,String max){
+        if(presets==null||ui.large&&presets.getChildCount()==2){
+            presets=line(box);presets.setPadding(0,ui.dp(2),0,0);
+        }
+        var keys=keys(group);
+        Button b=ui.action(presets,title,()->{
+            if(group.equals("Extension"))d.edit("extension",min);
+            else d.range(group,min,max);
+            if(group.equals("Date"))month=YearMonth.from(LocalDate.parse(max));
+            refresh();
+        });
+        equal(b,presets.getChildCount()==1?0:6);compact(b,12);
+        bindings.add(()->{
+            boolean match=group.equals("Extension")?min.equals(spec.filters.get("extension")):
+                    min.equals(d.input(keys.get(0)))&&max.equals(d.input(keys.get(1)));
+            ui.mark(b,match,ui.bg,9,5);
+        });
     }
     private void rating(LinearLayout box){
-        LinearLayout row=ui.strip(box);
-        preset(row,str(R.string.sf_unrated),"Rating","0","0");
-        preset(row,str(R.string.sf_four),"Rating","4","5");
-        preset(row,str(R.string.sf_five),"Rating","5","5");
         for(String key:keys("Rating")){
-            caption(box,str(key.startsWith("min")?R.string.sf_low:R.string.sf_high));
-            LinearLayout line=ui.strip(box);
-            for(String v:List.of("","0","1","2","3","4","5"))
-                choice(line,v.isEmpty()?str(R.string.sf_any):v,()->d.input(key).equals(v),()->d.edit(key,v));
+            TextView label=ui.text(str(key.startsWith("min")?R.string.sv_low:R.string.sv_high),12,ui.muted,false);
+            label.setPadding(0,key.startsWith("max")?ui.dp(5):0,0,0);box.addView(label);
+            LinearLayout row=line(box);
+            for(String v:List.of("","0","1","2","3","4","5")){
+                Button b=ui.action(row,v.isEmpty()?str(R.string.sf_any):v,()->{d.edit(key,v);refresh();});
+                compact(b,ui.narrow?12:13);equal(b,v.isEmpty()?0:4);
+                b.setContentDescription(label.getText()+" "+(v.isEmpty()?str(R.string.sf_any):ui.rating(v)));
+                bindings.add(()->{
+                    boolean selected=d.input(key).equals(v);b.setSelected(selected);
+                    b.setTextColor(selected?android.graphics.Color.WHITE:ui.ink);
+                    ui.surface(b,selected?SearchStyle.BLUE:ui.bg,8,0,4);
+                });
+            }
         }
+        preset(box,str(R.string.sf_unrated),"Rating","0","0");
+        preset(box,str(R.string.sf_four),"Rating","4","5");
+        preset(box,str(R.string.sf_five),"Rating","5","5");
     }
     private TextWatcher watch(Consumer<String> change){
         return new TextWatcher(){
@@ -192,9 +234,34 @@ final class SearchEditors {
             public void afterTextChanged(Editable text){if(!updating)change.accept(text.toString());}
         };
     }
-    private void input(LinearLayout box,String key,String hint){
-        EditText field=new EditText(host);field.setTag(key);field.setHint(hint);field.setSingleLine(true);
-        field.setMinHeight(ui.dp(48));field.setContentDescription(hint);
+    private void endpoints(LinearLayout box,String group){
+        boolean px=group.equals("Dimensions");
+        String unit=px?"px":group.equals("Size")?"MB":str(R.string.sf_pieces);
+        LinearLayout pair=line(box);
+        var config=host.getResources().getConfiguration();
+        boolean wrap=px&&(ui.large||ui.narrow)||config.fontScale>1.35f&&config.screenWidthDp<420;
+        if(wrap)pair.setOrientation(LinearLayout.VERTICAL);
+        List<String> names=keys(group);
+        input(pair,names.get(0),str(px?R.string.sv_minwidth:R.string.sv_min),unit);
+        if(!wrap){
+            TextView divider=ui.text(px?"×":"–",14,ui.muted,false);divider.setGravity(Gravity.CENTER);
+            pair.addView(divider,new LinearLayout.LayoutParams(ui.dp(22),-2));
+        }
+        input(pair,names.get(1),str(px?R.string.sv_minheight:R.string.sv_max),unit);
+    }
+    private void input(LinearLayout parent,String key,String hint,String unit){
+        LinearLayout box=ui.row();
+        boolean stacked=parent.getOrientation()==LinearLayout.VERTICAL;
+        var lp=new LinearLayout.LayoutParams(stacked?-1:0,-2,stacked?0:1);
+        if(stacked&&parent.getChildCount()>0)lp.topMargin=ui.dp(6);
+        parent.addView(box,lp);
+        int pad=ui.dp(ui.narrow?6:10);box.setPadding(pad,0,pad,0);
+        box.setBackground(ui.shape(ui.bg,10,ui.rule));box.addView(ui.text(hint,12,ui.muted,false));
+        EditText field=new EditText(host);field.setTag(key);field.setSingleLine(true);
+        field.setTextColor(ui.ink);field.setBackground(null);field.setPadding(ui.dp(2),0,ui.dp(2),0);
+        field.setGravity(Gravity.CENTER);field.setTextSize(16);
+        field.setOnFocusChangeListener((v,on)->box.setBackground(ui.shape(ui.bg,10,on?ui.accent:ui.rule)));
+        field.setMinHeight(ui.dp(44));field.setContentDescription(hint+" "+unit);
         if(!key.equals("extension"))field.setRawInputType(InputType.TYPE_CLASS_NUMBER|
                 (key.endsWith("Size")?InputType.TYPE_NUMBER_FLAG_DECIMAL:0));
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
@@ -203,7 +270,8 @@ final class SearchEditors {
             String next=d.input(key);
             if(!next.contentEquals(field.getText())){field.setText(next);field.setSelection(field.length());}
         });
-        box.addView(field);
+        box.addView(field,new LinearLayout.LayoutParams(0,-2,1));
+        if(!unit.isEmpty())box.addView(ui.text(unit,12,ui.muted,false));
     }
     private int ticks(String key,int scale){
         try{return new BigDecimal(d.input(key)).multiply(BigDecimal.valueOf(scale))
@@ -212,15 +280,12 @@ final class SearchEditors {
     }
     private void numeric(LinearLayout box,String group){
         boolean size=group.equals("Size");int scale=size?2:1;
-        LinearLayout row=ui.strip(box);
-        preset(row,size?"≤1 MB":str(R.string.sf_untagged),group,size?"":"0",size?"1":"0");
-        preset(row,size?"1–5 MB":"1–5",group,"1","5");
-        preset(row,size?"≥10 MB":"≥10",group,"10","");
+        endpoints(box,group);
+        SearchRange range=new SearchRange(ui);box.addView(range,new LinearLayout.LayoutParams(-1,ui.dp(44)));
         List<String> keys=keys(group);
         for(String key:keys){
             String hint=str(key.startsWith("min")?R.string.sf_low:R.string.sf_high)+(size?" MB":"");
-            input(box,key,hint);
-            SeekBar bar=new SeekBar(host);bar.setContentDescription(hint);bar.setTag("slider:"+key);
+            SeekBar bar=range.thumb(key.startsWith("min")?0:1);bar.setContentDescription(ui.title(group)+" "+hint);bar.setTag("slider:"+key);
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onStartTrackingTouch(SeekBar b){}
                 public void onStopTrackingTouch(SeekBar b){}
@@ -231,11 +296,16 @@ final class SearchEditors {
             });
             bindings.add(()->{
                 int max=Math.max(size?40:30,Math.max(ticks(keys.get(0),scale),ticks(keys.get(1),scale)));
-                bar.setMax(max);
+                bar.setMax(max);bar.setKeyProgressIncrement(1);
+                bar.setContentDescription(ui.title(group)+" "+hint+" "+(d.input(key).isEmpty()?str(R.string.sf_any):d.input(key)));
                 bar.setProgress(d.input(key).isEmpty()&&key.startsWith("max")?max:ticks(key,scale));
             });
-            box.addView(bar,new LinearLayout.LayoutParams(-1,ui.dp(48)));
         }
+        bindings.add(range::update);
+        String unit=size?" MB":" "+str(R.string.sf_pieces);
+        preset(box,size?"≤ 1 MB":str(R.string.sf_untagged),group,size?"":"0",size?"1":"0");
+        preset(box,"1–5"+unit,group,"1","5");
+        preset(box,"≥ 10"+unit,group,"10","");
     }
     private LocalDate date(String key){
         try{return LocalDate.parse(d.input(key));}catch(DateTimeException ignored){return null;}
@@ -246,50 +316,48 @@ final class SearchEditors {
             if(value==null)value=date("maxDate");
             month=value==null?YearMonth.now():YearMonth.from(value);
         }
-        LinearLayout presets=ui.strip(box);
-        for(int days:new int[]{7,30,0}){
-            int label=days==7?R.string.sf_week:days==30?R.string.sf_month:R.string.sf_year;
-            ui.action(presets,str(label),()->{
-                LocalDate now=LocalDate.now();month=YearMonth.from(now);
-                d.range("Date",(days==0?now.withDayOfYear(1):now.minusDays(days-1)).toString(),now.toString());
-                refresh();
-            }).setTag(days==7?"week":days==30?"month":"year");
-        }
+        LinearLayout endpoints=line(box);
         for(String endpoint:keys("Date")){
-            LinearLayout row=ui.row();box.addView(row);
             String title=str(endpoint.startsWith("min")?R.string.sf_start:R.string.sf_end);
-            Button b=choice(row,title,()->dateKey.equals(endpoint),()->{
-                dateKey=endpoint;if(date(endpoint)!=null)month=YearMonth.from(date(endpoint));
+            if(endpoint.startsWith("max")){
+                TextView to=ui.text(str(R.string.sv_to),13,ui.ink,false);to.setGravity(Gravity.CENTER);
+                endpoints.addView(to,new LinearLayout.LayoutParams(ui.dp(28),-2));
+            }
+            Button b=ui.action(endpoints,title,()->{
+                dateKey=endpoint;if(date(endpoint)!=null)month=YearMonth.from(date(endpoint));refresh();
             });
-            b.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-            bindings.add(()->b.setText(host.getString(R.string.sf_endpoint,title,
-                    d.input(endpoint).isEmpty()?str(R.string.sf_any):d.input(endpoint))));
-            ui.icon(row,"close",str(R.string.sf_clear)+title,ui.muted,()->{d.edit(endpoint,"");dateKey=endpoint;refresh();});
+            b.setOnLongClickListener(v->{d.edit(endpoint,"");dateKey=endpoint;refresh();return true;});
+            compact(b,13);equal(b,0);
+            bindings.add(()->{
+                String value=d.input(endpoint).replace('-','.');
+                b.setText(value.isEmpty()?title:value);b.setContentDescription(title+" "+value);
+                boolean selected=dateKey.equals(endpoint);b.setSelected(selected);
+                b.setTextColor(selected?ui.accent:ui.ink);ui.surface(b,ui.bg,8,selected?ui.accent:0,1);
+            });
         }
-        LinearLayout nav=ui.row();box.addView(nav);
-        ui.icon(nav,"back",str(R.string.sf_prev),ui.accent,()->{month=month.minusMonths(1);refresh();});
-        TextView title=Ui.title(host,"",16);title.setGravity(Gravity.CENTER);
+        LinearLayout nav=line(box);
+        ui.icon(nav,"left",str(R.string.sf_prev),ui.ink,17,44,()->{month=month.minusMonths(1);refresh();});
+        TextView title=ui.text("",14,ui.ink,true);title.setGravity(Gravity.CENTER);
         nav.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        ui.icon(nav,"back",str(R.string.sf_next),ui.accent,()->{month=month.plusMonths(1);refresh();}).setRotation(180);
-        HorizontalScrollView calendar=new HorizontalScrollView(host);
-        LinearLayout weeks=TagUi.column(host);calendar.addView(weeks);box.addView(calendar);
+        ui.icon(nav,"left",str(R.string.sf_next),ui.ink,17,44,()->{month=month.plusMonths(1);refresh();}).setRotation(180);
         Locale locale=host.getResources().getConfiguration().getLocales().get(0);
-        int cell=Math.max(ui.dp(48),(host.getResources().getDisplayMetrics().widthPixels-ui.dp(40))/7);
-        LinearLayout days=ui.row();weeks.addView(days);
+        LinearLayout weeks=TagUi.column(host);box.addView(weeks);
+        LinearLayout days=line(weeks);days.setTag("weekdays");
         for(DayOfWeek day:DayOfWeek.values()){
-            TextView label=Ui.muted(host,day.getDisplayName(java.time.format.TextStyle.NARROW,locale));
-            label.setGravity(Gravity.CENTER);days.addView(label,new LinearLayout.LayoutParams(cell,-2));
+            TextView label=ui.text(day.getDisplayName(java.time.format.TextStyle.NARROW,locale),12,ui.muted,false);
+            label.setGravity(Gravity.CENTER);label.setMinHeight(ui.dp(23));days.addView(label);
+            equal(label,day==DayOfWeek.MONDAY?0:4);
         }
         List<Button> cells=new ArrayList<>();
         for(int week=0;week<6;week++){
             LinearLayout line=ui.row();weeks.addView(line);
             for(int day=0;day<7;day++){
-                Button b=ui.action(line,"",()->{});b.setPadding(0,0,0,0);
-                b.setLayoutParams(new LinearLayout.LayoutParams(cell,-2));cells.add(b);
+                Button b=ui.action(line,"",()->{});compact(b,13);
+                equal(b,day==0?0:4);cells.add(b);
             }
         }
         bindings.add(()->{
-            title.setText(month.format(DateTimeFormatter.ofPattern("uuuu MMMM",locale)));
+            title.setText(month.format(DateTimeFormatter.ofPattern(locale.getLanguage().equals("zh")?"uuuu 年 M 月":"uuuu MMMM",locale)));
             LocalDate start=date("minDate"),end=date("maxDate");
             int first=month.atDay(1).getDayOfWeek().getValue()-1;
             for(int i=0;i<cells.size();i++){
@@ -300,10 +368,10 @@ final class SearchEditors {
                 if(!show)continue;
                 LocalDate value=month.atDay(day);
                 b.setText(ui.number(day));b.setContentDescription(value.toString());
-                ui.mark(b,start!=null&&end!=null&&!value.isBefore(start)&&!value.isAfter(end));
-                if(value.equals(start)||value.equals(end)){
-                    b.setBackground(Ui.roundRect(SearchStyle.BLUE,ui.dp(22)));b.setTextColor(android.graphics.Color.WHITE);b.setSelected(true);
-                }
+                boolean edge=value.equals(start)||value.equals(end);
+                boolean between=start!=null&&end!=null&&value.isAfter(start)&&value.isBefore(end);
+                b.setSelected(edge);b.setTextColor(edge?android.graphics.Color.WHITE:between?ui.accent:ui.ink);
+                ui.surface(b,edge?SearchStyle.BLUE:between?ui.tint:ui.bg,8,0,2);
                 b.setOnClickListener(v->{
                     d.edit(dateKey,value.toString());
                     if(dateKey.equals("minDate"))dateKey="maxDate";
@@ -311,6 +379,12 @@ final class SearchEditors {
                 });
             }
         });
+        LocalDate today=LocalDate.now();
+        for(int daysBack:new int[]{7,30,0}){
+            int label=daysBack==7?R.string.sf_week:daysBack==30?R.string.sf_month:R.string.sf_year;
+            preset(box,str(label),"Date",(daysBack==0?today.withDayOfYear(1):today.minusDays(daysBack-1)).toString(),today.toString());
+            presets.getChildAt(presets.getChildCount()-1).setTag(daysBack==7?"week":daysBack==30?"month":"year");
+        }
     }
     private void scope(LinearLayout box){
         LinearLayout selected=ui.strip(box);

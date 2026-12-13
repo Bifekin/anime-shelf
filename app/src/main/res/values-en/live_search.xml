@@ -99,4 +99,15 @@
     <string name="sf_edit">Edit</string>
     <string name="sf_nothing">No matches in this scope</string>
     <string name="sf_all">All</string>
+    <string name="sv_library">Visible library</string>
+    <string name="sv_min">Min</string>
+    <string name="sv_max">Max</string>
+    <string name="sv_minwidth">Width</string>
+    <string name="sv_minheight">Height</string>
+    <string name="sv_full">Full HD</string>
+    <string name="sv_format">Format</string>
+    <string name="sv_to">to</string>
+    <string name="sv_low">Minimum rating</string>
+    <string name="sv_high">Maximum rating</string>
+    <string name="sv_media">Media type</string>
 </resources>
