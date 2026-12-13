@@ -606,6 +606,8 @@ public class GalleryActivity extends BaseGalleryActivity {
         long itemId=adapter.getItem(position).id;
         Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",pager.representativeId(itemId));it.putExtra("index",pager.absolutePosition(position));
         if(pager.representativeId(itemId)!=itemId)it.putExtra("stackVersion",itemId);
+        long[] order=pager.expandedStackOrder(adapter.getItem(position));
+        if(order!=null)it.putExtra("stackOrder",order);
         View thumb=grid!=null?grid.findViewWithTag(itemId):null;
         android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
         if(transition!=null)startActivity(it,transition);else startActivity(it);

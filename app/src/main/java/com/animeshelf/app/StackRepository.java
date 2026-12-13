@@ -99,7 +99,7 @@ final class StackRepository {
     }
 
     private SmartRule.Sql scope(LibraryQuery query) {
-        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "stack".equals(query.mode))
+        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "similarImages".equals(query.mode) || "stack".equals(query.mode))
                 ? query.whereForIds(db)
                 : new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all")
                         + HiddenSql.notPending("m"), List.of());
@@ -255,6 +255,10 @@ final class StackRepository {
     private record ExpansionOrder(String from,String order) {}
 
     Map<Long,List<Models.MediaItem>> expandedGroups(Collection<Long> stackIds,LibraryQuery source) {
+        return orderedMembers(stackIds,source);
+    }
+
+    private Map<Long,List<Models.MediaItem>> orderedMembers(Collection<Long> stackIds,LibraryQuery source) {
         if(stackIds.isEmpty())return Map.of();
         SmartRule.Sql visible=scope(source);
         Set<Long> unique=new LinkedHashSet<>(stackIds);
@@ -307,20 +311,11 @@ final class StackRepository {
     }
 
     List<VersionGroup> groups(Collection<Long> stackIds, LibraryQuery query) {
-        SmartRule.Sql scope = scope(query);
-        Map<Long, List<Models.MediaItem>> byStack = new LinkedHashMap<>();
-        Map<Long, Long> cover = new LinkedHashMap<>();
-        List<Long> requested = new ArrayList<>(new LinkedHashSet<>(stackIds));
-        for (int offset = 0, page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
-                offset < requested.size(); offset += page) {
-            List<Long> part = requested.subList(offset, Math.min(offset + page, requested.size()));
-            List<String> args = new ArrayList<>(scope.args);
-            args.addAll(List.of(args(part)));
-            String where = " WHERE (" + scope.where + ") AND si.stack_id IN (" + marks(part.size()) + ")"
-                    + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)"
-                    + " ORDER BY si.stack_id,si.sort_order,m.date_modified DESC,m.id DESC";
-            for (Models.MediaItem image : db.windowMedia(MEMBERS, where, args.toArray(new String[0])))
-                byStack.computeIfAbsent(image.stackId, ignored -> new ArrayList<>()).add(image);
+        Map<Long,List<Models.MediaItem>> byStack=orderedMembers(stackIds,query);
+        Map<Long,Long> cover=new LinkedHashMap<>();
+        List<Long> requested=new ArrayList<>(new LinkedHashSet<>(stackIds));
+        for(int offset=0;offset<requested.size();offset+=PAGE){
+            List<Long> part=requested.subList(offset,Math.min(offset+PAGE,requested.size()));
             try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT id,cover_media_id FROM media_stacks WHERE id IN ("
                     + marks(part.size()) + ")", args(part))) {
                 while (rows.moveToNext()) cover.put(rows.getLong(0), rows.getLong(1));
@@ -333,6 +328,30 @@ final class StackRepository {
                 result.add(new VersionGroup(stack, cover.getOrDefault(stack, 0L), images));
         }
         return result;
+    }
+
+    // Read the entire visible set without ORDER BY. Reject stale, duplicate or out-of-scope IDs.
+    VersionGroup bindOrdered(long stack,long[] order,LibraryQuery query) {
+        if(order==null||order.length<2)return null;
+        SmartRule.Sql visible=scope(query);
+        List<String> args=new ArrayList<>(visible.args);
+        args.add(Long.toString(stack));
+        String where=" WHERE ("+visible.where+") AND si.stack_id=?"
+                +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id)";
+        List<Models.MediaItem> rows=db.windowMedia(MEMBERS,where,args.toArray(new String[0]));
+        if(rows.size()!=order.length)return null;
+        Map<Long,Models.MediaItem> byId=new HashMap<>();
+        for(var row:rows)byId.put(row.id,row);
+        List<Models.MediaItem> images=new ArrayList<>(order.length);
+        for(long id:order){
+            var row=byId.remove(id);
+            if(row==null)return null;
+            images.add(row);
+        }
+        try(Cursor cursor=db.getReadableDatabase().rawQuery("SELECT cover_media_id FROM media_stacks WHERE id=?",
+                new String[]{Long.toString(stack)})){
+            return cursor.moveToFirst()?new VersionGroup(stack,cursor.getLong(0),images):null;
+        }
     }
 
     List<Long> expand(Collection<Long> chosen, Collection<Long> stacks, LibraryQuery query) {

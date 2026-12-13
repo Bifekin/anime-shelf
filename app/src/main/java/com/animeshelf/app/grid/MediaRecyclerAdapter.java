@@ -281,9 +281,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                     List<Models.MediaItem> members=expanded.isEmpty()?null:expanded.get(item.stackId);
                     if(members==null)entries.add(Entry.media(item,mediaIndex++));
                     else{
-                        entries.add(Entry.media(item,mediaIndex++,item.stackId,true));
-                        for(Models.MediaItem member:members)
-                            if(member.id!=item.id)entries.add(Entry.media(member,mediaIndex++,item.stackId,false));
+                        for(Models.MediaItem member:members){
+                            boolean representative=member.id==item.id;
+                            entries.add(Entry.media(representative?item:member,mediaIndex++,item.stackId,representative));
+                        }
                     }
                 }
             }

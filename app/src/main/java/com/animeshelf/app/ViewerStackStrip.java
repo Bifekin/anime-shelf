@@ -28,6 +28,8 @@ final class ViewerStackStrip {
     private final AtomicInteger generation = new AtomicInteger();
     private StackRepository.VersionGroup current;
     private Models.MediaItem pending;
+    private long[] pendingOrder;
+    private Runnable coverChanged;
     private int selected = RecyclerView.NO_POSITION;
     private final CenteredStrip focus;
     private final android.widget.Button previous,next;
@@ -66,7 +68,7 @@ final class ViewerStackStrip {
         shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
         var cover=StackUi.action(activity,"设主图",()->{
             if(current!=null&&selected>=0)
-                StackUi.cover(activity,current.id(),current.images().get(selected).id,query,null);
+                StackUi.cover(activity,current.id(),current.images().get(selected).id,query,coverChanged);
         });
         cover.setTextSize(13);
         cover.setPadding(0,0,0,0);
@@ -103,30 +105,37 @@ final class ViewerStackStrip {
     }
     void recenter(){requested=selected;focus.center(selected);arrows();}
 
-    void load(Models.MediaItem image, int clickedPosition) {
+    void onCoverChanged(Runnable callback){coverChanged=callback;}
+
+    void load(Models.MediaItem image,int clickedPosition){
+        load(image,clickedPosition,null);
+    }
+
+    void load(Models.MediaItem image, int clickedPosition,long[] orderedIds) {
         int token = generation.incrementAndGet();
         pending = null;
+        pendingOrder = null;
         if (image == null || image.stackId == 0 || image.offline || image.video) {
             show(null, RecyclerView.NO_POSITION);
             return;
         }
-        // A direct tap already identifies the exact member. External changes still reload the group.
-        if (clickedPosition >= 0 && current != null && current.id() == image.stackId
-                && clickedPosition < current.images().size() && current.images().get(clickedPosition).id == image.id) {
-            show(current, clickedPosition);
-            return;
+        if(current!=null&&current.id()==image.stackId){
+            int at=clickedPosition>=0&&clickedPosition<current.images().size()
+                    &&current.images().get(clickedPosition).id==image.id?clickedPosition:indexOf(current,image.id);
+            if(at>=0){show(current,at);return;}
         }
-        if (current != null && (current.id() != image.stackId || current.images().get(selected).id != image.id))
-            show(null, RecyclerView.NO_POSITION);
+        if(current!=null)show(null,RecyclerView.NO_POSITION);
         if (!controls) {
             pending = image;
+            pendingOrder = orderedIds;
             return;
         }
         TaskUi.interactionWorker.execute(() -> {
             if (generation.get() != token) return;
-            List<StackRepository.VersionGroup> groups = new StackRepository(AppDatabase.get(activity))
-                    .groups(List.of(image.stackId), query);
-            StackRepository.VersionGroup group = groups.isEmpty() ? null : groups.get(0);
+            StackRepository repository=new StackRepository(AppDatabase.get(activity));
+            var bound=repository.bindOrdered(image.stackId,orderedIds,query);
+            StackRepository.VersionGroup group=bound!=null?bound:
+                    repository.groups(List.of(image.stackId),query).stream().findFirst().orElse(null);
             int position = indexOf(group, image.id);
             activity.runOnUiThread(() -> {
                 if (generation.get() != token || activity.isFinishing() || activity.isDestroyed()) return;
@@ -146,7 +155,7 @@ final class ViewerStackStrip {
 
     void controls(boolean visible) {
         controls = visible;
-        if (visible && pending != null) load(pending, RecyclerView.NO_POSITION);
+        if (visible && pending != null) load(pending, RecyclerView.NO_POSITION,pendingOrder);
         updateVisibility();
     }
 

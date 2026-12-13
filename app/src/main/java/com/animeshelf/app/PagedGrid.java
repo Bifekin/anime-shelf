@@ -310,6 +310,19 @@ public final class PagedGrid implements AutoCloseable {
     }
     long representativeId(long id){return expandedOrder==null?id:expandedOrder.representative(id);}
 
+    long[] expandedStackOrder(Models.MediaItem item){
+        List<Models.MediaItem> group=expandedMembers.get(item.stackId);
+        // Keep the optional Intent payload bounded even for exceptionally large stacks.
+        if(group==null||group.size()>8192)return null;
+        long[] order=new long[group.size()];
+        boolean found=false;
+        for(int i=0;i<order.length;i++){
+            order[i]=group.get(i).id;
+            found|=order[i]==item.id;
+        }
+        return found?order:null;
+    }
+
     private List<Long> orderedSelection(Set<Long> selection){
         List<Long> result=new ArrayList<>(selection.size());
         IdOrder order=displayOrder();
@@ -780,10 +793,9 @@ public final class PagedGrid implements AutoCloseable {
     private List<Models.MediaItem> inlineItems(List<Models.MediaItem> window){
         List<Models.MediaItem> display=new ArrayList<>();
         for(Models.MediaItem cover:window){
-            display.add(cover);
             List<Models.MediaItem> members=expandedMembers.get(cover.stackId);
-            if(members!=null)for(Models.MediaItem member:members)
-                if(member.id!=cover.id)display.add(member);
+            if(members==null)display.add(cover);
+            else for(Models.MediaItem member:members)display.add(member.id==cover.id?cover:member);
         }
         return display;
     }

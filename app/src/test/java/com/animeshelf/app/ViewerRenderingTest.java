@@ -451,6 +451,109 @@ public class ViewerRenderingTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
+    private static Object field(Object host,String name){
+        return org.robolectric.util.ReflectionHelpers.getField(host,name);
+    }
+
+    private static void settleStack(ViewerActivity viewer)throws Exception{
+        java.util.concurrent.ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(viewer,"io");
+        io.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        settleFileUpdates(viewer);
+        TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        var root=viewer.findViewById(android.R.id.content);
+        GalleryInteractionTest.layout(root,420,800);
+        GalleryInteractionTest.layout(root,420,800);
+    }
+
+    @Test public void inlineSnapshotIsUsedOnceAndInvalidatedOnExternalChange()throws Exception{
+        StackRepositoryTest f=new StackRepositoryTest();
+        f.prepare();
+        long a=f.image("a.jpg","Inline/",10,8,8,10).id;
+        long b=f.image("b.jpg","Inline/",20,8,8,10).id;
+        long c=f.image("c.jpg","Inline/",30,8,8,10).id;
+        long stack=f.stacks.group(java.util.List.of(a,b,c),null);
+        var q=new LibraryQuery();
+        q.foldStacks=true;
+        var intent=new android.content.Intent(f.context,ViewerActivity.class)
+                .putExtra("query",q.json()).putExtra("selectedId",a)
+                .putExtra("stackVersion",b).putExtra("stackOrder",new long[]{c,b,a});
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            ViewerActivity viewer=host.get();
+            settleStack(viewer);
+            Object strip=field(viewer,"stackStrip");
+            assertTrue(viewer.viewing(b));
+            var group=(StackRepository.VersionGroup)field(strip,"current");
+            assertArrayEquals(new long[]{c,b,a},group.images().stream().mapToLong(m->m.id).toArray());
+            assertEquals(1,field(strip,"selected"));
+            f.stacks.covers(java.util.Map.of(stack,b),null);
+            viewer.onFilesChanged();
+            settleStack(viewer);
+            assertTrue(viewer.viewing(b));
+            assertEquals(0,field(strip,"selected"));
+            assertEquals(b,((StackRepository.VersionGroup)field(strip,"current")).cover());
+        }
+    }
+
+    @Test public void stackGridTapAndCoverKeepOneCursor()throws Exception{
+        StackRepositoryTest f=new StackRepositoryTest();
+        f.prepare();
+        long a=f.image("a.jpg","View/",10,8,8,10).id;
+        long b=f.image("b.jpg","View/",20,8,8,10).id;
+        long c=f.image("c.jpg","View/",30,8,8,10).id;
+        long d=f.image("d.jpg","View/",40,8,8,10).id;
+        var q=new LibraryQuery();
+        q.mode="stack";
+        q.sort="stack";
+        q.id=f.stacks.group(java.util.List.of(d,c,b,a),null);
+        var intent=new android.content.Intent(f.context,ViewerActivity.class)
+                .putExtra("query",q.json()).putExtra("selectedId",c);
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            ViewerActivity viewer=host.get();
+            settleStack(viewer);
+            Object strip=field(viewer,"stackStrip");
+            assertEquals(2,field(strip,"selected"));
+            var tiles=(androidx.recyclerview.widget.RecyclerView)field(strip,"tiles");
+            var tile=tiles.findViewHolderForAdapterPosition(2).itemView;
+            assertTrue(tile.isSelected());
+            assertEquals(tiles.getWidth()/2f,(tile.getLeft()+tile.getRight())/2f,2f);
+            ((android.view.View)field(strip,"next")).performClick();
+            settleStack(viewer);
+            assertTrue(viewer.viewing(d));
+            assertEquals(3,field(viewer,"index"));
+            assertEquals(3,field(strip,"requested"));
+            viewer.jumpTo(2);
+            settleStack(viewer);
+            var shell=(android.widget.LinearLayout)field(strip,"shell");
+            shell.getChildAt(shell.getChildCount()-1).performClick();
+            TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            settleStack(viewer);
+            assertTrue(viewer.viewing(c));
+            assertEquals(0,field(viewer,"index"));
+            assertEquals(0,field(strip,"selected"));
+            assertEquals(c,((StackRepository.VersionGroup)field(strip,"current")).cover());
+            assertArrayEquals(new long[]{c,a,b,d},(long[])field(viewer,"ids"));
+            assertEquals(a,((Models.MediaItem)field(viewer,"after")).id);
+            ((ViewerPreviews)field(viewer,"previews")).close();
+            var slow=new java.util.concurrent.CountDownLatch(1);
+            var bitmap=Bitmap.createBitmap(80,100,Bitmap.Config.ARGB_8888);
+            ((ZoomImageView)viewer.findViewById(R.id.image)).setImageBitmap(bitmap);
+            org.robolectric.util.ReflectionHelpers.setField(viewer,"previews",
+                    new ViewerPreviews(viewer,viewer::updatePreviews,item->{
+                        if(item.id==a)slow.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                        return bitmap;
+                    }));
+            try{
+                ((android.view.View)field(strip,"next")).performClick();
+                assertNotNull(field(viewer,"awaiting"));
+                viewer.jumpTo(3);
+                assertNull(field(viewer,"awaiting"));
+                assertTrue(viewer.viewing(d));
+                assertEquals(3,field(strip,"selected"));
+            }finally{slow.countDown();}
+        }
+    }
+
     @Test public void stackRefreshKeepsTheUsersNewPhotoAndPrunesRemovedRows()throws Exception{
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();

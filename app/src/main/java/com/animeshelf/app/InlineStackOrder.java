@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -8,7 +7,7 @@ import java.util.TreeMap;
 
 /** Maps display positions to the paged representative order without copying its full index. */
 final class InlineStackOrder implements PagedGrid.IdOrder {
-    private record Span(int start, int extraBefore, List<Long> members) {}
+    private record Span(int start, int extraBefore, long[] members) {}
 
     private final PagedGrid.IdOrder base;
     private final TreeMap<Integer, Span> byBase = new TreeMap<>();
@@ -28,20 +27,27 @@ final class InlineStackOrder implements PagedGrid.IdOrder {
         int offset=0;
         for(var entry:positions.entrySet()){
             long cover=base.idAt(entry.getKey());
-            List<Long> extra=new ArrayList<>();
-            for (Models.MediaItem member : members.getOrDefault(entry.getValue(),List.of()))
-                if(member.id!=cover)extra.add(member.id);
-            if(extra.isEmpty())continue;
-            Span span=new Span(entry.getKey(),offset,extra);
+            // One base card is replaced by the entire ordered span, including the representative.
+            List<Models.MediaItem> ordered=members.getOrDefault(entry.getValue(),List.of());
+            if(ordered.isEmpty())continue;
+            // Older callers can supply only the extra rows. Preserve the base card in that case.
+            boolean hasCover=false;
+            for(var row:ordered)if(row.id==cover){hasCover=true;break;}
+            long[] ids=new long[ordered.size()+(hasCover?0:1)];
+            if(ids.length<2)continue;
+            int next=0;
+            if(!hasCover)ids[next++]=cover;
+            for(var row:ordered)ids[next++]=row.id;
+            Span span=new Span(entry.getKey(),offset,ids);
             int display=span.start+offset;
             byBase.put(span.start,span);
             byDisplay.put(display,span);
-            for(int k=0;k<extra.size();k++){
-                long member=extra.get(k);
-                extraPositions.put(member,display+1+k);
-                representatives.put(member,cover);
+            for(int k=0;k<ids.length;k++){
+                long member=ids[k];
+                extraPositions.put(member,display+k);
+                if(member!=cover)representatives.put(member,cover);
             }
-            offset+=extra.size();
+            offset+=ids.length-1;
         }
         extraCount=offset;
     }
@@ -58,15 +64,15 @@ final class InlineStackOrder implements PagedGrid.IdOrder {
         var before=byBase.lowerEntry(position);
         if(before==null)return position;
         Span span=before.getValue();
-        return position+span.extraBefore+span.members.size();
+        return position+span.extraBefore+span.members.length-1;
     }
 
     @Override public long idAt(int position) {
-        var before=byDisplay.lowerEntry(position);
+        var before=byDisplay.floorEntry(position);
         if(before==null)return base.idAt(position);
         Span span=before.getValue();
-        int relative=position-before.getKey()-1;
-        if(relative<span.members.size())return span.members.get(relative);
-        return base.idAt(position-span.extraBefore-span.members.size());
+        int relative=position-before.getKey();
+        if(relative<span.members.length)return span.members[relative];
+        return base.idAt(position-span.extraBefore-span.members.length+1);
     }
 }

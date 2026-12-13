@@ -53,6 +53,29 @@ public class SimilarSessionTest {
         assertEquals((at+1)+" / "+total,((android.widget.TextView)viewer.findViewById(R.id.counter)).getText().toString());
     }
 
+    @Test public void stackStripUsesStackOrderWithoutChangingComparisonOrder() throws Exception{
+        for(int i=1;i<=4;i++)add(i,1,"Art","page"+i+".jpg",i+10,null);
+        var repository=new StackRepository(db);
+        long stack=repository.group(List.of(4L,2L,1L),null);
+        repository.covers(Map.of(stack,2L),null);
+        var query=SimilarImageClusters.groupQuery(1);
+        Intent launch=new Intent(db.context(),ViewerActivity.class).putExtra("query",query.json()).putExtra("selectedId",1L);
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,launch).setup().visible()){
+            var viewer=host.get();
+            settleViewer(viewer);
+            TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            settleViewer(viewer);
+            ViewerStackStrip strip=ReflectionHelpers.getField(viewer,"stackStrip");
+            StackRepository.VersionGroup group=ReflectionHelpers.getField(strip,"current");
+            assertArrayEquals(new long[]{2,1,4},group.images().stream().mapToLong(m->m.id).toArray());
+            assertArrayEquals(new long[]{1,2,3,4},(long[])ReflectionHelpers.getField(viewer,"ids"));
+            ReflectionHelpers.<android.view.View>getField(strip,"next").performClick();
+            settleViewer(viewer);
+            assertTrue(viewer.viewing(4));
+            checkCenter(viewer,3,4);
+        }
+    }
+
     @Test public void realViewerCentersBothEndsAndRestoresById() throws Exception{
         for(int n=0;n<8;n++)add(1+n,1,"Art","page"+n+".jpg",n+10,null);
         var query=SimilarImageClusters.groupQuery(1);

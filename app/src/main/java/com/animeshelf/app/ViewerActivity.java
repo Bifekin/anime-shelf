@@ -23,6 +23,8 @@ public class ViewerActivity extends BaseGalleryActivity {
     private boolean compareGroup;
     boolean comparingGroup(){return compareGroup;}
     private long stackVersion;
+    private long[] inlineOrder;
+    private boolean stackGrid;
     static final String REVIEW_SELECTION="viewerReviewSelection", REVIEW_LABEL="viewerReviewLabel";
 
     private AppDatabase db;
@@ -92,7 +94,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         ids = getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
         compareGroup="similarImages".equals(stackScope.mode);
-        if ((stackScope.canFoldStacks() || "stack".equals(stackScope.mode)) && getIntent().hasExtra("query")
+        stackGrid="stack".equals(stackScope.mode);
+        if(savedInstanceState==null)inlineOrder=getIntent().getLongArrayExtra("stackOrder");
+        if ((stackScope.canFoldStacks() || stackGrid || compareGroup) && getIntent().hasExtra("query")
                 && getIntent().getStringExtra(REVIEW_SELECTION)==null && !getIntent().getBooleanExtra("readOnlyReview",false)) {
             versionScope = stackScope;
         }
@@ -154,7 +158,11 @@ public class ViewerActivity extends BaseGalleryActivity {
             counter.setText("正在加载…");
             io.execute(()->{
                 try{long[] selected;
-                    try{selected=SelectionStore.readArray(this,getIntent().getStringExtra("selection"));}
+                    try{
+                        if(stackGrid&&savedInstanceState!=null){
+                            selected=stackScope.ids(db).stream().mapToLong(Long::longValue).toArray();
+                        }else selected=SelectionStore.readArray(this,getIntent().getStringExtra("selection"));
+                    }
                     catch(Exception missing){
                         if(reviewSelection!=null)throw missing;
                         java.util.List<Long> found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);
@@ -404,6 +412,8 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void load(){ load(-1); }
 
     private void load(int versionPosition){
+        // A swipe supersedes a slower strip request, even if its preview arrives later.
+        if(lastIndex!=index&&!comparisonSwitch)cancelComparison();
         int clickedVersion=lastIndex==index?versionPosition:-1;
         Models.MediaItem previous=media;
         if(lastIndex!=index){
@@ -419,12 +429,22 @@ public class ViewerActivity extends BaseGalleryActivity {
             stackStrip = new ViewerStackStrip(this,findViewById(R.id.viewerBottom),versionScope,(id,position) -> {
                 if(media==null)return;
                 if(media.id==id){cancelComparison();stackStrip.recenter();return;}
+                if(stackGrid||compareGroup){
+                    pager.interruptPage();
+                    if(position<ids.length&&ids[position]==id){compareAt(position);return;}
+                    for(int i=0;i<ids.length;i++)if(ids[i]==id){compareAt(i);return;}
+                    refreshFiles(true);
+                    return;
+                }
                 Models.MediaItem target=viewerItem(id);
                 if(target!=null&&target.stackId==media.stackId)stage(new PendingPage(target,index,position));
+                else refreshFiles(true);
             });
+            stackStrip.onCoverChanged(this::onFilesChanged);
             stackStrip.controls(controlsVisible);
         }
-        if(stackStrip!=null)stackStrip.load(media,clickedVersion);
+        if(stackStrip!=null)stackStrip.load(media,stackGrid?index:clickedVersion,stackGrid?ids:inlineOrder);
+        inlineOrder=null;
         actionsEnabled(media!=null);
         if (media == null) {
             finish();
@@ -778,10 +798,12 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void refreshFiles(boolean forcePrune){
         if(awaiting!=null)cancelComparison();
+        inlineOrder=null;
+        if(stackStrip!=null)stackStrip.load(null,-1);
         long[] snapshot=ids;
         if(snapshot==null||snapshot.length==0)return;
         long requestedId=stackVersion>0?stackVersion:snapshot[index];
-        if(stackStrip!=null&&media!=null&&media.stackId>0&&!getIntent().getBooleanExtra("slideshow",false)){
+        if(!compareGroup&&stackStrip!=null&&media!=null&&media.stackId>0&&!getIntent().getBooleanExtra("slideshow",false)){
             refreshStackFiles(snapshot,media.id);
             return;
         }

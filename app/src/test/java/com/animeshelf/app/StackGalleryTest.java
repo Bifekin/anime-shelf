@@ -23,6 +23,45 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34)
 public class StackGalleryTest {
+    @Test public void customInlineOrderKeepsRepresentativeInItsOwnSlot() throws Exception {
+        StackRepositoryTest f=new StackRepositoryTest();
+        f.prepare();
+        long a=f.image("a.jpg","Order/",10,8,8,10).id;
+        long b=f.image("b.jpg","Order/",20,8,8,10).id;
+        long c=f.image("c.jpg","Order/",30,8,8,10).id;
+        LibraryQuery q=new LibraryQuery();
+        q.mode="stack";
+        q.id=f.stacks.group(List.of(a,b,c),null);
+        var sort=new MediaSort(f.context,q);
+        sort.setLocal(true);
+        sort.prefs.edit().putString(sort.key("sort"),"custom").apply();
+        CustomOrder.save(f.db,q,List.of(c,a,b));
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            MediaRecyclerView grid=new MediaRecyclerView(host.get());
+            MediaAdapter adapter=new MediaAdapter(host.get());
+            grid.setMediaAdapter(adapter);
+            host.get().setContentView(grid);
+            try(PagedGrid pager=new PagedGrid(host.get(),grid,adapter,ignored->{})){
+                pager.load(new LibraryQuery());
+                idlePager(pager);
+                pager.toggleStackExpand(adapter.getItem(0));
+                idleInteraction();
+                long[] order={c,a,b};
+                assertArrayEquals(order,pager.expandedStackOrder(adapter.getItem(0)));
+                assertArrayEquals(order,grid.recyclerAdapter().getCurrentList().stream()
+                        .filter(e->e.isMedia()).mapToLong(e->e.media.id).toArray());
+                for(int i=0;i<3;i++){
+                    assertEquals(order[i],adapter.getItem(i).id);
+                    assertEquals(a,pager.representativeId(order[i]));
+                    assertEquals(0,pager.absolutePosition(i));
+                }
+                assertNull(f.stacks.bindOrdered(q.id,new long[]{a,b},q));
+                assertNull(f.stacks.bindOrdered(q.id,new long[]{a,a,b},q));
+                assertEquals(b,f.stacks.bindOrdered(q.id,new long[]{b,a,c},q).images().get(0).id);
+            }
+        }
+    }
+
     @Test public void individualAndAllStackModesCanBeSwitchedAndCollapsed() throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();

@@ -45,12 +45,15 @@ public class StackSelectionTest {
         assertEquals(30L,order.representative(31));
         assertEquals(119L,order.idAt(21));
         assertEquals(20L,order.idAt(22));
-        assertEquals(31L,order.idAt(24));
+        assertEquals(31L,order.idAt(23));
+        assertEquals(30L,order.idAt(24));
         for(int i=0;i<order.size();i++)assertEquals(i,order.position(order.idAt(i)));
         PagedGrid.IndexedRange drag=new PagedGrid.IndexedRange(order,21,Set.of(),true);
         Set<Long> ids=new java.util.HashSet<>();
         assertTrue(drag.move(ids,31L));
-        assertEquals(Set.of(119L,20L,30L,31L),ids);
+        assertEquals(Set.of(119L,20L,31L),ids);
+        assertTrue(drag.move(ids,30L));
+        assertEquals(Set.of(119L,20L,31L,30L),ids);
     }
 
     private static Models.MediaItem media(long id){
