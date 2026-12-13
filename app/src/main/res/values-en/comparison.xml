@@ -31,4 +31,5 @@
     <string name="stack_dedup_stale">%1$s · Images (%2$d) · Hash changed</string>
     <string name="stack_dedup_batch">Merge groups (%1$d)</string>
     <string name="stack_dedup_hint">%1$s · Tap to keep, hold to preview%2$s</string>
+    <string name="stack_local_copies">Merge identical copies within each folder</string>
 </resources>

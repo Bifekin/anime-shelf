@@ -61,7 +61,7 @@ public final class StackUi {
         return ids instanceof StackSelection.Targets targets ? targets : null;
     }
 
-    static boolean wholeGroupEnabled(Activity activity) {
+    static boolean wholeGroupEnabled(android.content.Context activity) {
         return activity.getSharedPreferences("display",0).getBoolean("selectionStackWholeGroup",true);
     }
 

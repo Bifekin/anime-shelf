@@ -31,4 +31,5 @@
     <string name="stack_dedup_stale">%1$s · %2$d 张 · 摘要已变</string>
     <string name="stack_dedup_batch">合并 %1$d 组同图</string>
     <string name="stack_dedup_hint">%1$s · 点按指定保留图，长按查看大图%2$s</string>
+    <string name="stack_local_copies">同目录同图去重</string>
 </resources>

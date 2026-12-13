@@ -121,9 +121,13 @@ final class SelectionActions {
                 menu.add(5,43,43,"取消堆叠");
             }
         }
+        if(SameFolderCopies.supports(q)&&(options.images>=2||
+                stacks!=null&&StackUi.wholeGroupEnabled(a)&&stacks.expandedSize>1))
+            menu.add(5,49,44,R.string.stack_local_copies);
         long openStack=viewedStack;
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
+                case 49:SameFolderCopies.start(a,ids,q,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
                 case 47:StackUi.withScope(a,ids,q,chosen->StackConflictWorkbenchDialog.showSingle(a,chosen,q,done));break;

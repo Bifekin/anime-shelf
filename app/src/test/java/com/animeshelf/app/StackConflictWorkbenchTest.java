@@ -72,6 +72,213 @@ public class StackConflictWorkbenchTest {
         return null;
     }
 
+    private AlertDialog local(Activity a,List<Long> ids,LibraryQuery scope)throws Exception {
+        Button anchor=new Button(a);
+        a.setContentView(anchor);
+        var menu=SelectionActions.show(a,anchor,ids,scope,()->updates++);
+        drain();
+        assertNotNull("Missing explicit same-folder dedup action",menu.getMenu().findItem(49));
+        assertTrue(menu.getMenu().performIdentifierAction(49,0));
+        menu.dismiss();
+        drain();
+        StackConflictWorkbenchDialog.contentChecks.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
+        drain();
+        AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(dialog.isShowing());
+        GalleryInteractionTest.layout(dialog.getWindow().getDecorView(),340,690);
+        return dialog;
+    }
+
+    @Test public void localCopiesInDifferentFoldersUseIndependentKeepersWithoutAnIndex()throws Exception{
+        long one=add("Alpha/",1700000000000L,1,"one.jpg"),two=add("Alpha/",1700000001000L,1,"two.jpg");
+        long three=add("Beta/",1700000002000L,1,"three.jpg"),four=add("Beta/",1700000003000L,1,"four.jpg");
+        long other=add("Alpha/",1700000004000L,3,"different.jpg");
+        db.addTagToMedia(one,"原始","MANUAL",1);
+        db.addTagToMedia(two,"合并","MANUAL",1);
+        db.setRating(two,4);
+        db.setFavorite(two,true);
+        long album=db.createAlbum("相册",null,false,null);
+        db.addToAlbum(album,List.of(two));
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var dialog=local(host.get(),List.of(one,two,three,four,other),new LibraryQuery());
+            View root=dialog.getWindow().getDecorView();
+            assertNotNull(ActivitySmokeTest.text(root,"合并同图 · 1 / 2"));
+            assertTrue(grid(root).getChildAt(0).performClick());
+            assertTrue(ActivitySmokeTest.text(root,"合并 2 组同图").performClick());
+            var confirm=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(jobs.list().isEmpty());
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drain();
+            assertEquals(1,jobs.list().size());
+            String task=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getStringExtra("task");
+            assertEquals(2,jobs.items(task).size());
+            jobs.run(task,ignored->{});
+            assertEquals("COMPLETE",jobs.summary(task).status);
+            assertEquals(2,db.getTagsForMedia(one).size());
+            assertEquals(4,db.getMedia(one).rating);
+            assertTrue(db.getMedia(one).favorite);
+            assertEquals("PENDING",new SidecarManager(fixture.context,db).job(one).status);
+            assertEquals(1,android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                    "SELECT COUNT(*) FROM album_items WHERE album_id="+album+" AND media_id="+one,null));
+            for(long id:List.of(one,four,other))assertEquals(0,db.mediaState(id));
+            for(long id:List.of(two,three))assertEquals(1,db.mediaState(id));
+        }
+    }
+
+    private SameFolderCopies.Plan scan(Activity a,List<Long> ids,LibraryQuery query)throws Exception{
+        return SameFolderCopies.scan(a,ids,query,SameFolderCopies.Scope.capture(a,query),()->false,text->{});
+    }
+
+    @Test public void localCompleteCollapsedStackAndStackPageProtectUnselectedMembers()throws Exception{
+        long a=add("V/",1700000000000L,7,"first.jpg"),b=add("V/",1700000001000L,7,"second.jpg");
+        var query=new LibraryQuery();
+        query.foldStacks=true;
+        long stack=new StackRepository(db).group(List.of(a,b),query);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var owner=host.get();
+            var cards=new StackSelection.Targets(List.of(b),List.of(new StackSelection.Card(stack,2)),2);
+            StackUi.setWholeGroupEnabled(owner,false);
+            Button anchor=new Button(owner);owner.setContentView(anchor);
+            var menu=SelectionActions.show(owner,anchor,cards,query,null);
+            assertNull(menu.getMenu().findItem(49));
+            menu.dismiss();
+            StackUi.setWholeGroupEnabled(owner,true);
+            var page=new LibraryQuery();page.mode="stack";page.id=stack;
+            assertEquals(1,scan(owner,List.of(a,b),page).groups().size());
+            assertTrue(scan(owner,List.of(a),page).groups().isEmpty());
+            var dialog=local(owner,cards,query);
+            View root=dialog.getWindow().getDecorView();
+            assertEquals(2,grid(root).getAdapter().getItemCount());
+            ActivitySmokeTest.text(root,"合并并回收副本").performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drain();
+            assertEquals(1,jobs.list().size());
+            String task=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getStringExtra("task");
+            jobs.run(task,ignored->{});
+            assertEquals("COMPLETE",jobs.summary(task).status);
+            assertEquals(1,db.mediaState(a));assertEquals(0,db.mediaState(b));
+            assertEquals(1700000001000L,new File(db.getMedia(b).path).lastModified());
+        }
+    }
+
+    @Test public void localScopeAndByteChecksRejectUnselectedVersionsVolumesAndHiddenImages()throws Exception{
+        long a=add("One/",1700000000000L,1,"one.jpg"),b=add("One/",1700000001000L,1,"two.jpg");
+        long c=add("One/",1700000002000L,2,"other.jpg"),d=add("One/",1700000003000L,1,"more.jpg");
+        var ids=List.of(a,b,c,d);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var owner=host.get();var query=new LibraryQuery();
+            long album=db.createAlbum("Subset",null,false,null);
+            db.addToAlbum(album,List.of(a,c));
+            var subset=new LibraryQuery();subset.mode="album";subset.id=album;
+            assertTrue(scan(owner,ids,subset).groups().isEmpty());
+            db.addToAlbum(album,List.of(b));
+            assertEquals(List.of(a,b),scan(owner,ids,subset).groups().get(0).members());
+            query.filename="one.jpg";
+            assertTrue(scan(owner,ids,query).groups().isEmpty());
+            query.filename="";
+            var sql=db.getWritableDatabase();
+            sql.execSQL("UPDATE media SET volume='externalOther' WHERE id="+d);
+            assertEquals(List.of(a,b),scan(owner,ids,query).groups().get(0).members());
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id="+b);
+            assertTrue(scan(owner,ids,query).groups().isEmpty());
+            sql.execSQL("UPDATE media SET hidden=0 WHERE id="+b);
+            for(String flag:List.of("offline","is_video","excluded")){
+                sql.execSQL("UPDATE media SET "+flag+"=1 WHERE id="+b);
+                assertTrue(scan(owner,ids,query).groups().isEmpty());
+                sql.execSQL("UPDATE media SET "+flag+"=0 WHERE id="+b);
+            }
+            new StackRepository(db).group(List.of(a,b,c),query);
+            assertTrue(scan(owner,ids,query).groups().isEmpty());
+            assertTrue(scan(owner,List.of(a,b),query).groups().isEmpty());
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
+    @Test public void localCancelAndChangedFileCannotSubmit()throws Exception{
+        long a=add("V/",1700000000000L,7,"first.jpg"),b=add("V/",1700000001000L,7,"second.jpg");
+        db.addTagToMedia(a,"不可写入","MANUAL",1);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var owner=host.get();var query=new LibraryQuery();var ids=List.of(a,b);
+            java.util.concurrent.atomic.AtomicBoolean stop=new java.util.concurrent.atomic.AtomicBoolean();
+            assertThrows(java.io.IOException.class,()->SameFolderCopies.scan(owner,ids,query,
+                    SameFolderCopies.Scope.capture(owner,query),stop::get,text->stop.set(true)));
+            var dialog=local(owner,ids,query);
+            View root=dialog.getWindow().getDecorView();
+            ActivitySmokeTest.text(root,"合并并回收副本").performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            drain();
+            assertTrue(jobs.list().isEmpty());
+            File file=new File(db.getMedia(a).path);
+            long stamp=file.lastModified();
+            Files.write(file.toPath(),new byte[]{3,1,4,9});
+            assertTrue(file.setLastModified(stamp));
+            ActivitySmokeTest.text(root,"合并并回收副本").performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drain();
+            assertTrue(jobs.list().isEmpty());
+            assertTrue(db.getTagsForMedia(b).isEmpty());
+            assertEquals(0,db.mediaState(a));assertEquals(0,db.mediaState(b));
+        }
+    }
+
+    @Test public void localSingleShowsSkipsAndStopsIfSelectionModeChanges()throws Exception{
+        long a=add("Art/",1700000000000L,1,"first.jpg"),b=add("Art/",1700000001000L,1,"second.jpg");
+        long other=add("Art/",1700000002000L,9,"other.jpg");
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var owner=host.get();
+            var dialog=local(owner,List.of(a,b,other),new LibraryQuery());
+            ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"合并并回收副本").performClick();
+            AlertDialog confirm=ShadowAlertDialog.getLatestAlertDialog();
+            android.widget.TextView message=confirm.findViewById(android.R.id.message);
+            assertTrue(message.getText().toString(),message.getText().toString().contains("同目录无可合并副本 1 张"));
+            StackUi.setWholeGroupEnabled(owner,!StackUi.wholeGroupEnabled(owner));
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();drain();
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
+    @Test public void localRevalidatesAlbumBeforeWriteAndDoesNotTrustRecordedHash()throws Exception{
+        long a=add("Art/",1700000000000L,1,"first.jpg"),b=add("Art/",1700000001000L,1,"second.jpg");
+        long other=add("Art/",1700000002000L,9,"other.jpg");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET hash=printf('%064d',4) WHERE id IN("+a+","+other+")");
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var owner=host.get();
+            var selection=List.of(a,b,other);
+            long album=db.createAlbum("待核对",null,false,null);
+            db.addToAlbum(album,selection);
+            var query=new LibraryQuery();query.mode="album";query.id=album;
+            var plan=scan(owner,selection,query);
+            assertEquals(List.of(a,b),plan.groups().get(0).members());
+            sql.execSQL("DELETE FROM album_items WHERE album_id="+album+" AND media_id="+b);
+            assertThrows(java.io.IOException.class,()->plan.requireScope(owner,db,java.util.Set.of(a,b)));
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
+    @Test @Config(sdk=34) public void localLargeSelectionHashesOnlyPossibleCopies()throws Exception{
+        var ids=new java.util.ArrayList<Long>();
+        db.getWritableDatabase().beginTransaction();
+        try{
+            for(int i=0;i<202;i++){
+                ids.add(add("Bulk/",1700000000000L+i*1000L,i,"a"+i+".jpg"));
+                ids.add(add("Bulk/",1700000000000L+i*1000L,i,"b"+i+".jpg"));
+            }
+            for(int i=0;i<25;i++)ids.add(add("Solo"+i+"/",1700000000000L,1,"other.jpg"));
+            db.getWritableDatabase().setTransactionSuccessful();
+        }finally{db.getWritableDatabase().endTransaction();}
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            long started=System.nanoTime();
+            var plan=scan(host.get(),ids,new LibraryQuery());
+            System.out.println("MERGE105 selected="+ids.size()+" hashed="+plan.hashed()+" groups="+plan.groups().size()
+                    +" ms="+((System.nanoTime()-started)/1_000_000));
+            assertEquals(202,plan.groups().size());
+            assertEquals(404,plan.hashed());
+            assertEquals(1,plan.directories());
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
     private View open(Activity a,List<Long> ids,LibraryQuery query) throws Exception {
         Button anchor=new Button(a);
         a.setContentView(anchor);

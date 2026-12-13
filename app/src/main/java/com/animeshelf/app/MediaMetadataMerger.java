@@ -34,7 +34,7 @@ public final class MediaMetadataMerger {
         return true;
     }
 
-    private record Image(long id, String uri, String path, String volume, String folder, String parent,
+    record Image(long id, String uri, String path, String volume, String folder, String parent,
                          String name, long size, long modified, long stack, String hash) {
         Image(Models.MediaItem m, String digest) {
             this(m.id, m.uri, m.path, m.volume, m.relativePath, m.documentParent,
@@ -81,7 +81,7 @@ public final class MediaMetadataMerger {
 
     // A displayed group can be a filtered subset. Count raw active-run members separately
     // before accepting any live rows, so hidden, pending and stale members cannot disappear.
-    private static final String LIVE = AutoTagStore.LIVE + " AND m.hidden=0"
+    static final String LIVE = AutoTagStore.LIVE + " AND m.hidden=0"
             + " AND NOT EXISTS(SELECT 1 FROM hidden_records h WHERE h.media_id=m.id)"
             + " AND NOT EXISTS(SELECT 1 FROM file_journal f WHERE f.media_id=m.id AND " + FileOperations.RECOVERABLE + ")"
             + " AND NOT EXISTS(SELECT 1 FROM sidecar_receipts r WHERE r.media_id=m.id)"
@@ -163,6 +163,11 @@ public final class MediaMetadataMerger {
     }
 
     static String mergeUnion(Context context, List<Choice> confirmed, long expectedEpoch, long visibility) throws Exception {
+        return mergeUnion(context, confirmed, expectedEpoch, visibility, null);
+    }
+
+    static String mergeUnion(Context context, List<Choice> confirmed, long expectedEpoch, long visibility,
+                             SameFolderCopies.Plan local) throws Exception {
         List<Choice> choices = List.copyOf(confirmed);
         if (choices.isEmpty() || FileJobs.epoch(context) != expectedEpoch) throw stale();
         FileOperations files = new FileOperations(context);
@@ -180,7 +185,7 @@ public final class MediaMetadataMerger {
         for (Choice choice : choices) {
             for (Models.MediaItem item : current(files.db, choice)) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("去重已取消");
-                proofs.put(item.id, verifyImage(files, item, owners, choice.digest()));
+                proofs.put(item.id, verifyImage(files, item, owners, choice.digest(), local));
                 members.add(item);
             }
         }
@@ -197,6 +202,7 @@ public final class MediaMetadataMerger {
             Map<Long, String> redundant = new LinkedHashMap<>();
             sql.beginTransactionNonExclusive();
             try {
+                if (local != null) local.requireScope(context, files.db, ids);
                 for (Choice choice : choices) current(files.db, choice);
                 if (DatabaseUtils.longForQuery(sql, "SELECT CAST([value] AS INTEGER) FROM library_settings"
                         + " WHERE [key]='sync_import'", null) != 0) throw stale();
@@ -226,6 +232,7 @@ public final class MediaMetadataMerger {
                 if (BuildConfig.AUTO_TAG) AssistRecommendationCache.endBulkTags(sql);
                 sql.execSQL("UPDATE library_settings SET [value]='0' WHERE [key]='sync_import'");
                 if (visibility != com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()) throw stale();
+                if (local != null && !local.scope().valid(context)) throw stale();
                 LibrarySchema.bumpLibraryRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
@@ -261,9 +268,10 @@ public final class MediaMetadataMerger {
     }
 
     private static JSONObject verifyImage(FileOperations files, Models.MediaItem item, Set<String> owners,
-                                          String expectedHash) throws Exception {
+                                          String expectedHash, SameFolderCopies.Plan local) throws Exception {
         StorageAccess access = files.storage;
         StorageAccess.Ref dir = access.requireOrdinaryLocation(access.directory(item), "无法处理隐藏目录中的图片");
+        if (local != null) local.verifyFolder(item.id, dir);
         StorageAccess.Ref image = files.directories.get(dir).named(item.name);
         if (image == null || item.size <= 0 || image.size() != item.size || image.modified() <= 0) throw stale();
         if (image.file != null) {
@@ -326,7 +334,7 @@ public final class MediaMetadataMerger {
             if (!ordinary && !hash.equalsIgnoreCase(item.hash)) throw stale();
             if (item.id != keep && item.stackId != 0 && item.stackId != proof.getLong("dedupStack")) throw stale();
             JSONObject expected = item.id == keep ? proof.getJSONObject("dedupKeepProof") : proof;
-            FileOperations.compareProof(expected, verifyImage(files, item, owners, hash));
+            FileOperations.compareProof(expected, verifyImage(files, item, owners, hash, null));
         }
         for (Models.MediaItem item : rows) checkXmp(files, item);
         // New edits to the redundant row, or removal of annotations on the keeper, must not
