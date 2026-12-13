@@ -815,6 +815,8 @@ public class CommercialPerformanceGateTest {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
                 assertSame("Reopening must reuse cached view hierarchy",
                         firstOverlay, viewer.tagSheetForTest().overlayForTest());
+                System.out.println("QUICK103 catalog/open/tap/bind/reopen ms " + coldCatalogMs + "/"
+                        + openMainThreadMs + "/" + tapMainThreadMs + "/" + bindMs + "/" + reopenMs);
                 assertTrue("Warm reopen with 3,000 tags exceeded 25ms: " + reopenMs + "ms", reopenMs < 25L);
             }
         } finally {

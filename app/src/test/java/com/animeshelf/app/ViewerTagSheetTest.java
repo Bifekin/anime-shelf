@@ -70,6 +70,123 @@ public class ViewerTagSheetTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
+    private TextView chip(ViewerTagSheet sheet, long tag) {
+        layoutTree(sheet.overlayForTest(), 400, 850);
+        return visibleChips(sheet.chipRecyclerViewForTest()).stream()
+                .filter(v -> Long.valueOf(tag).equals(v.getTag()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing chip " + tag));
+    }
+
+    private ActivityController<ViewerActivity> openViewer() {
+        ActivityController<ViewerActivity> host = Robolectric.buildActivity(ViewerActivity.class,
+                new Intent(context, ViewerActivity.class).putExtra("ids", new long[]{media1, media2, media3})).setup();
+        settle();
+        return host;
+    }
+
+    private ViewerTagSheet coldOpen(ViewerActivity viewer) throws Exception {
+        TagCatalogCache.invalidate();
+        viewer.openQuickTagSheet();
+        ViewerTagSheet sheet = viewer.tagSheetForTest();
+        // Drain the serial reader, leaving the posted catalog callback on the paused main looper.
+        TaskUi.interactionWorker.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        return sheet;
+    }
+
+    @Test public void coldCatalogAfterSwipePreservesSecondImageAndTapDirection() throws Exception {
+        long a = db.createTag("A"), b = db.createTag("B");
+        db.addTagToMedia(media1, a, "MANUAL", 1);
+        db.addTagToMedia(media2, b, "MANUAL", 1);
+        try (ActivityController<ViewerActivity> host = openViewer()) {
+            ViewerTagSheet sheet = coldOpen(host.get());
+            assertEquals(0, sheet.rowCountForTest());
+            sheet.bindMedia(db.getMedia(media2), 1, 3);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue("B must keep its own tag", chip(sheet, b).isSelected());
+            assertFalse(chip(sheet, a).isSelected());
+            chip(sheet, a).performClick();
+            sheet.awaitPendingWorkForTest();
+            assertEquals(java.util.Set.of(a, b), db.getTagIdsForMedia(media2));
+            assertEquals(java.util.Set.of(a), db.getTagIdsForMedia(media1));
+        }
+    }
+
+    @Test public void coldCatalogAfterRoundTripKeepsNewerSelectionForSameId() throws Exception {
+        long a = db.createTag("A");
+        try (ActivityController<ViewerActivity> host = openViewer()) {
+            ViewerTagSheet sheet = coldOpen(host.get());
+            sheet.bindMedia(db.getMedia(media2), 1, 3);
+            db.addTagToMedia(media1, a, "MANUAL", 1);
+            sheet.bindMedia(db.getMedia(media1), 0, 3);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(chip(sheet, a).isSelected());
+        }
+    }
+
+    @Test public void coldCatalogInvalidationAndExplicitReloadCannotRollBackNewTap() throws Exception {
+        db.createTag("A");
+        try (ActivityController<ViewerActivity> host = openViewer()) {
+            ViewerTagSheet sheet = coldOpen(host.get());
+            long b = db.createTag("B");
+            TagCatalogCache.invalidate();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            sheet.awaitPendingWorkForTest();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(chip(sheet, b).isSelected());
+            sheet.dismiss(false);
+            coldOpen(host.get());
+            assertNotEquals(View.VISIBLE, sheet.chipRecyclerViewForTest().getVisibility());
+            sheet.reloadCatalog();
+            // Synchronous layout without draining the stale callback first.
+            View root = sheet.overlayForTest();
+            root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(850, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 400, 850);
+            visibleChips(sheet.chipRecyclerViewForTest()).stream()
+                    .filter(v -> Long.valueOf(b).equals(v.getTag())).findFirst().orElseThrow().performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(chip(sheet, b).isSelected());
+            sheet.awaitPendingWorkForTest();
+            assertTrue(db.getTagIdsForMedia(media1).contains(b));
+        }
+    }
+
+    @Test public void queuedWritesSurviveRepeatsReopenAndAutoAdvance() throws Exception {
+        long a = db.createTag("A");
+        try (ActivityController<ViewerActivity> host = openViewer()) {
+            ViewerTagSheet sheet = coldOpen(host.get());
+            sheet.dismiss(false);
+            host.get().openQuickTagSheet();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            TaskUi.quickWriteWorker.submit(() -> release.await(15, java.util.concurrent.TimeUnit.SECONDS));
+            try {
+                chip(sheet, a).performClick();
+                sheet.bindMedia(db.getMedia(media2), 1, 3);
+                assertFalse(chip(sheet, a).isSelected());
+                sheet.bindMedia(db.getMedia(media1), 0, 3);
+                assertTrue(chip(sheet, a).isSelected());
+                chip(sheet, a).performClick();
+                sheet.dismiss(false);
+                host.get().openQuickTagSheet();
+                assertFalse(chip(sheet, a).isSelected());
+                host.get().findViewById(R.id.tagSheetAutoAdvance).performClick();
+                chip(sheet, a).performClick();
+                assertTrue(chip(sheet, a).isSelected());
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250));
+                TextView counter = host.get().findViewById(R.id.tagSheetCounter);
+                assertEquals("2 / 3", counter.getText().toString());
+                assertFalse(chip(sheet, a).isSelected());
+                assertTrue(db.getTagIdsForMedia(media1).isEmpty());
+            } finally {
+                release.countDown();
+                sheet.awaitPendingWorkForTest();
+            }
+            assertEquals(java.util.Set.of(a), db.getTagIdsForMedia(media1));
+            assertTrue(db.getTagIdsForMedia(media2).isEmpty());
+        }
+    }
+
     private static void dispatchSwipe(View target, float startX, float startY, float endX, float endY, long durationMs) {
         long downTime = SystemClock.uptimeMillis();
         int steps = 6;

@@ -107,6 +107,8 @@ final class ViewerTagSheet {
     private boolean showing;
     private boolean dismissing;
     private int bindGeneration;
+    // Changing images must not cancel the only in-flight catalog/row pack for this sheet.
+    private int selectionGeneration;
     private int dismissGeneration;
     private Runnable pendingAdvance;
     private boolean metadataDirty;
@@ -196,6 +198,12 @@ final class ViewerTagSheet {
         if (warm != null) {
             applyWarmOpen(warm, media.id, token);
         } else {
+            // Reused rows still belong to the previous opening until the new snapshot arrives.
+            activeSnapshot = null;
+            invalidatePackedCache();
+            chipList.setVisibility(View.INVISIBLE);
+            emptyView.setVisibility(View.GONE);
+            groupSelector.setEnabled(false);
             loadCatalogAsync(media.id, token);
         }
     }
@@ -229,6 +237,7 @@ final class ViewerTagSheet {
     }
 
     private void loadCatalogAsync(long mediaId, int token) {
+        final int selectionToken = selectionGeneration;
         final int targetWidth = resolveAvailableChipWidth();
         final TextPaint bgPaint = chipStyle.copyMeasurePaint();
         final int padH = chipStyle.chipPadH;
@@ -249,6 +258,10 @@ final class ViewerTagSheet {
                 if (token != bindGeneration || !isShowing() || activity.isFinishing() || activity.isDestroyed()) {
                     return;
                 }
+                if (snap.tagRevision >= 0 && !TagCatalogCache.isSnapshotCurrent(db, snap)) {
+                    loadCatalogAsync(currentMedia.id, token);
+                    return;
+                }
                 if (packedSnapshot != snap || packedWidth != targetWidth) {
                     packedByGroup.clear();
                 }
@@ -257,8 +270,11 @@ final class ViewerTagSheet {
                 selectedGroupId = groupId;
                 updateGroupSelectorLabel();
 
-                appliedTagIds.clear();
-                appliedTagIds.addAll(applied);
+                // A newer bind (even A -> B -> A) or tap owns the selection, not this read.
+                if (selectionToken == selectionGeneration && currentMedia.id == mediaId) {
+                    appliedTagIds.clear();
+                    appliedTagIds.addAll(applied);
+                }
                 visibleTags = tags;
                 packedRows = packed.rows;
                 tagRowIndex = packed.tagRowIndex;
@@ -284,6 +300,7 @@ final class ViewerTagSheet {
     void bindMedia(Models.MediaItem media, int index, int total) {
         if (!isShowing() || media == null) return;
         cancelPendingAdvance();
+        selectionGeneration++;
         currentMedia = media;
         currentIndex = index;
         currentTotal = total;
@@ -995,6 +1012,7 @@ final class ViewerTagSheet {
 
     private void updateGroupSelectorLabel() {
         if (groupSelector == null) return;
+        groupSelector.setEnabled(true);
         TagGroups.Group active = selectedGroupId == TagGroups.ALL ? null : findGroup(availableGroups, selectedGroupId);
         String name = active != null ? active.name : activity.getString(R.string.viewer_tag_all_tags);
         groupSelector.setText(name + " ▾");
@@ -1032,17 +1050,18 @@ final class ViewerTagSheet {
     }
 
     private Set<Long> readAppliedTagIds(long mediaId) {
-        Set<Long> ids = db.getTagIdsForMedia(mediaId);
+        // A writer may commit and remove its entry while SQLite is returning an older
+        // snapshot. Capture the latest intent first, without holding the lock across I/O.
+        Map<Long, PendingMutation> pending;
         synchronized (pendingLock) {
-            Map<Long, PendingMutation> pending = pendingMutations.get(mediaId);
-            if (pending != null && !pending.isEmpty()) {
-                for (Map.Entry<Long, PendingMutation> entry : pending.entrySet()) {
-                    if (entry.getValue().applied) {
-                        ids.add(entry.getKey());
-                    } else {
-                        ids.remove(entry.getKey());
-                    }
-                }
+            Map<Long, PendingMutation> live = pendingMutations.get(mediaId);
+            pending = live == null ? null : new HashMap<>(live);
+        }
+        Set<Long> ids = db.getTagIdsForMedia(mediaId);
+        if (pending != null) {
+            for (Map.Entry<Long, PendingMutation> entry : pending.entrySet()) {
+                if (entry.getValue().applied) ids.add(entry.getKey());
+                else ids.remove(entry.getKey());
             }
         }
         return ids;
@@ -1268,7 +1287,8 @@ final class ViewerTagSheet {
     }
 
     private void toggleTag(Models.Tag tag, TextView chipView) {
-        if (currentMedia == null || tag == null) return;
+        if (!isShowing() || activeSnapshot == null || currentMedia == null || tag == null) return;
+        selectionGeneration++;
         final long mediaId = currentMedia.id;
         final long tagId = tag.id;
         final boolean adding = !appliedTagIds.contains(tagId);
