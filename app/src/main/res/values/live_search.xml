@@ -110,4 +110,7 @@
     <string name="sv_low">最低星级</string>
     <string name="sv_high">最高星级</string>
     <string name="sv_media">媒体类型</string>
+    <string name="sf_order">按勾选顺序展示</string>
+    <string name="sf_shortcut_five">五星</string>
+    <string name="sf_select_all">全选</string>
 </resources>

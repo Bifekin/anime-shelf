@@ -122,6 +122,7 @@ final class SearchStyle {
             case "pin" -> "M15 3L21 9L17 10L14 15L15 19L5 9L9 10L14 7ZM10 14L3 21";
             case "chevron" -> "M6 9L12 15L18 9";
             case "left" -> "M15 5L8 12L15 19";
+            case "check" -> "M4 12L10 18L21 6";
             case "select" -> "M2 6L4 8L8 4M12 6H22M2 16L4 18L8 14M12 16H22";
             case "unrated" -> "M12 2A10 10 0 1 1 11.99 2Z";
             case "clear" -> "M12 2A10 10 0 1 1 11.99 2ZM9 9L15 15M9 15L15 9";

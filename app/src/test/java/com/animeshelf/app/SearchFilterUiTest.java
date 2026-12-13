@@ -92,9 +92,16 @@ public class SearchFilterUiTest {
                 assertEquals(before-1,p.draft.advanced());
             }
             find(p,"row:fields").performClick();
-            LinearLayout fields=(LinearLayout)((ViewGroup)find(p,"row:fields").getParent()).getChildAt(2);
+            SearchWrap fields=(SearchWrap)find(p,"fieldChoices");
             for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c)c.performClick();
             assertFalse(find(p,"apply").isEnabled());
+            find(p,"allFields").performClick();
+            assertTrue(find(p,"apply").isEnabled());
+            assertEquals(new SearchSpec().fields,p.draft.spec.fields);
+            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c){
+                assertTrue(c.isChecked());
+                assertTrue(c.createAccessibilityNodeInfo().isChecked());
+            }
             find(p,"reset").performClick();find(p,"cancel").performClick();
             assertEquals(initial,(int)ReflectionHelpers.getField(a,"generation"));
         }
@@ -115,15 +122,63 @@ public class SearchFilterUiTest {
                         root.measure(View.MeasureSpec.makeMeasureSpec(Ui.dp(a,width),View.MeasureSpec.EXACTLY),
                                 View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));
                         root.layout(0,0,root.getMeasuredWidth(),root.getMeasuredHeight());
-                        assertTrue(root.getHeight()<=height*.86f+1);
+                        View card=find(p,"filterCard");
+                        assertTrue(card.getLeft()>0&&card.getRight()<root.getWidth());
+                        assertTrue(card.getTop()>0&&card.getBottom()<height);
                         View action=find(p,"apply");
                         assertTrue(action.getHeight()>=Ui.dp(a,48));
-                        assertTrue(((View)action.getParent()).getBottom()<=root.getHeight());
-                        assertTrue(action.getRight()<=root.getWidth());
+                        assertTrue(((View)action.getParent()).getBottom()<=card.getHeight());
+                        assertTrue(action.getRight()<=card.getWidth());
                     }
                     p.dismiss();
                 }
             }finally{resources.getDisplayMetrics().scaledDensity=old;}
+        }
+    }
+    private static void layout(View view,int w,int h){
+        view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+        view.layout(0,0,w,h);
+    }
+    private static void assertFlow(SearchWrap flow){
+        int lastRight=0,lastTop=-1;
+        for(int i=0;i<flow.getChildCount();i++){
+            View item=flow.getChildAt(i);
+            if(item.getVisibility()==View.GONE)continue;
+            assertTrue(item.getRight()<=flow.getWidth());
+            assertTrue(item.getHeight()>=Ui.dp(item.getContext(),48));
+            if(item.getTop()==lastTop)assertTrue(item.getLeft()>lastRight);
+            lastTop=item.getTop();lastRight=item.getRight();
+        }
+    }
+    @Test @Config(qualifiers="w390dp-h785dp")
+    public void cardAnchorsAndChoicesWrap(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            SearchHistory history=new SearchHistory(a);ReflectionHelpers.setField(a,"history",history);
+            history.quick.clear();history.quick.addAll(List.of("横图","收藏","已堆叠","未评分","五星"));
+            ReflectionHelpers.callInstanceMethod(a,"home");
+            SearchWrap shortcuts=a.findViewById(android.R.id.content).findViewWithTag("shortcuts");
+            shortcuts.measure(View.MeasureSpec.makeMeasureSpec(Ui.dp(a,220),View.MeasureSpec.EXACTLY),0);
+            shortcuts.layout(0,0,shortcuts.getMeasuredWidth(),shortcuts.getMeasuredHeight());
+            assertFlow(shortcuts);assertEquals(5,shortcuts.getChildCount());
+            assertEquals(a.getString(R.string.sf_landscape),shortcuts.getChildAt(0).getContentDescription());
+            assertTrue(shortcuts.getChildAt(4).getTop()>0);
+            var p=show(a,null);
+            View card=find(p,"filterCard"),frame=(View)card.getParent();
+            int w=Ui.dp(a,390),h=Ui.dp(a,785);
+            layout(frame,w,h);
+            int top=card.getTop(),base=card.getHeight();
+            assertEquals((h-base)/2,top);
+            find(p,"row:scope").performClick();layout(frame,w,h);
+            assertEquals(top,card.getTop());assertTrue(card.getHeight()>base);
+            assertFlow((SearchWrap)find(p,"lookup:2").getParent());
+            assertFlow((SearchWrap)find(p,"scopeFlags"));
+            find(p,"row:fields").performClick();layout(frame,w,h);
+            assertEquals(top,card.getTop());assertFlow((SearchWrap)find(p,"fieldChoices"));
+            layout(frame,w,Ui.dp(a,320));assertTrue(card.getBottom()<frame.getHeight());
+            layout(frame,w,h);assertEquals(top,card.getTop());
+            layout(frame,Ui.dp(a,840),h);assertEquals(Ui.dp(a,640),card.getWidth());
         }
     }
     @Test public void recreationRestoresDraftButNotAppliedCount(){
@@ -187,11 +242,13 @@ public class SearchFilterUiTest {
             assertEquals("海边",original.term);
         }
     }
-    @Test public void draftNeverDispatchesUntilApply(){
+    @Test public void draftNeverDispatchesUntilApply()throws Exception{
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             var a=host.get();a.apply(sample());
             int initial=ReflectionHelpers.getField(a,"generation");
             PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+            // Ensure applying the draft cannot discard the still-queued initial search.
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             long jobs=pager.worker.getTaskCount();
             SearchFilters p=show(a,"Size");
             assertEquals(3,p.draft.advanced());assertEquals("3",a.badge.getText().toString());
@@ -209,7 +266,10 @@ public class SearchFilterUiTest {
             assertEquals(initial,(int)ReflectionHelpers.getField(a,"generation"));
             assertEquals(jobs,pager.worker.getTaskCount());
             find(p,"apply").performClick();
-            assertEquals(jobs+1,pager.worker.getTaskCount());
+            // getTaskCount can miss a job between dequeue and worker acquisition.
+            // A FIFO barrier ensures the applied query has finished before counting.
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(jobs+2,pager.worker.getTaskCount());
             assertEquals(initial+1,(int)ReflectionHelpers.getField(a,"generation"));
             assertEquals("4",a.badge.getText().toString());
             p=show(a,"Size");assertEquals("5",p.draft.input("minSize"));find(p,"apply").performClick();

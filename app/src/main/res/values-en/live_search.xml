@@ -110,4 +110,7 @@
     <string name="sv_low">Minimum rating</string>
     <string name="sv_high">Maximum rating</string>
     <string name="sv_media">Media type</string>
+    <string name="sf_order">Shown in selection order</string>
+    <string name="sf_shortcut_five">5 stars</string>
+    <string name="sf_select_all">Select all</string>
 </resources>

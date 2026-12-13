@@ -371,6 +371,13 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 .setOnMenuItemClickListener(item->{history.recent.clear();history.persist();home();return true;});
         menu.show();
     }
+    private String shortcutLabel(String key){
+        return switch(key){
+            case "收藏"->ui.title("favorite");case "无标签"->ui.title("untagged");
+            case "五星"->getString(R.string.sf_shortcut_five);case "未评分"->ui.rating("0");
+            case "已堆叠"->ui.title("stacked");default->ui.title("landscape");
+        };
+    }
     private void home(){
         list.removeAllViews();
         scroll.scrollTo(0,0);
@@ -396,26 +403,21 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             list.addView(new View(this),new LinearLayout.LayoutParams(-1,ui.dp(15)));
         }
         LinearLayout header=section(R.string.live_search_shortcuts);
-        var config=getResources().getConfiguration();
-        int columns=config.screenWidthDp<340&&ui.large||config.fontScale>1.5f&&config.screenWidthDp<420?2:3;
-        LinearLayout shortcuts=null;
-        int pos=0;
+        SearchWrap shortcuts=new SearchWrap(this);
+        shortcuts.setTag("shortcuts");list.addView(shortcuts);
         for(String key:history.quick){
-            if(pos%columns==0){
-                shortcuts=ui.row();var line=new LinearLayout.LayoutParams(-1,-2);
-                line.topMargin=ui.dp(pos==0?2:8);list.addView(shortcuts,line);
-            }
             String glyph=switch(key){
                 case "收藏"->"heart";case "无标签"->"tag";case "五星"->"starOutline";
                 case "未评分"->"unrated";case "已堆叠"->"stack";default->"wide";
             };
-            LinearLayout item=ui.row();item.setMinimumHeight(ui.dp(53));item.setGravity(Gravity.CENTER);
-            ui.surface(item,ui.tone,14,0,0);
-            item.addView(ui.glyph(glyph,ui.accent,ui.narrow?17:19,ui.narrow?21:26));
-            TextView text=ui.text(key,ui.narrow?13:14,ui.ink,false);text.setPadding(ui.dp(3),0,ui.dp(3),0);
-            item.addView(text);item.setContentDescription(key);
-            var cell=new LinearLayout.LayoutParams(0,-2,1);if(pos%columns!=0)cell.leftMargin=ui.dp(8);
-            shortcuts.addView(item,cell);pos++;
+            LinearLayout item=ui.row();item.setMinimumHeight(ui.dp(48));
+            ui.surface(item,ui.tone,24,0,6);
+            item.setPadding(ui.dp(10),ui.dp(7),ui.dp(11),ui.dp(7));
+            item.addView(ui.glyph(glyph,ui.accent,16,16));
+            String label=shortcutLabel(key);
+            TextView text=ui.text(label,13,ui.ink,false);text.setPadding(ui.dp(5),0,0,0);
+            item.addView(text);item.setContentDescription(label);
+            shortcuts.addView(item,new LinearLayout.LayoutParams(-2,-2));
             item.setOnClickListener(v->{
             switch(key){
                 case "收藏"->spec.filters.put("favorite","1");
@@ -428,17 +430,13 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             apply(spec);
             });
         }
-        while(pos%columns!=0){
-            var lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=ui.dp(8);
-            shortcuts.addView(new View(this),lp);pos++;
-        }
         button(header,getString(R.string.sf_edit),()->{
             List<String> next=new ArrayList<>(history.quick);
             boolean[] checked=new boolean[SearchHistory.shortcuts.size()];
             for(int i=0;i<checked.length;i++)checked[i]=next.contains(SearchHistory.shortcuts.get(i));
-            new AlertDialog.Builder(this).setTitle("按勾选顺序展示").setMultiChoiceItems(SearchHistory.shortcuts.toArray(new String[0]),checked,
+            new AlertDialog.Builder(this).setTitle(R.string.sf_order).setMultiChoiceItems(SearchHistory.shortcuts.stream().map(this::shortcutLabel).toArray(String[]::new),checked,
                     (d,i,on)->{String key=SearchHistory.shortcuts.get(i);if(on)next.add(key);else next.remove(key);})
-                    .setPositiveButton("应用",(d,i)->{history.quick.clear();history.quick.addAll(next);history.persist();home();})
+                    .setPositiveButton(R.string.live_search_apply,(d,i)->{history.quick.clear();history.quick.addAll(next);history.persist();home();})
                     .setNegativeButton(getString(R.string.live_search_cancel),null).show();
         }).setTextColor(ui.accent);
         if(!normal||history.saved.isEmpty())return;

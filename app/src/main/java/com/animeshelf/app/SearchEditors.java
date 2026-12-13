@@ -161,17 +161,41 @@ final class SearchEditors {
         StringJoiner join=new StringJoiner(" · ");
         for(var value:spec.fields)join.add(field(value));return join.toString();
     }
+    private SearchWrap choices(LinearLayout box){
+        SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
+        return wrap;
+    }
+    private void styleChip(TextView chip,boolean checked,int padding){
+        ui.surface(chip,checked?ui.tint:ui.tone,24,checked?ui.accent:ui.rule,5);
+        chip.setTextColor(checked?ui.accent:ui.ink);
+        chip.setPadding(ui.dp(padding),ui.dp(7),ui.dp(padding),ui.dp(7));
+        chip.setMinimumWidth(ui.dp(48));chip.setMinimumHeight(ui.dp(48));
+    }
     private void fields(LinearLayout box){
+        SearchWrap wrap=choices(box);wrap.setTag("fieldChoices");
         for(var value:new SearchSpec().fields){
-            CheckBox c=new CheckBox(host);c.setMinHeight(ui.dp(48));c.setText(field(value));c.setChecked(spec.fields.contains(value));
-            c.setOnClickListener(v->{if(c.isChecked())spec.fields.add(value);else spec.fields.remove(value);refresh();});
-            box.addView(c);
+            CheckBox chip=new CheckBox(host);
+            chip.setButtonDrawable(null);chip.setStateListAnimator(null);
+            chip.setText(field(value));chip.setTextSize(13);chip.setGravity(Gravity.CENTER);
+            chip.setCompoundDrawablePadding(ui.dp(4));
+            var mark=ui.drawable("check",ui.accent);
+            mark.setBounds(0,0,ui.dp(15),ui.dp(15));
+            chip.setCompoundDrawablesRelative(mark,null,null,null);
+            chip.setOnClickListener(v->{
+                if(chip.isChecked())spec.fields.add(value);else spec.fields.remove(value);
+                refresh();
+            });
+            bindings.add(()->{
+                boolean checked=spec.fields.contains(value);
+                chip.setChecked(checked);
+                mark.setAlpha(checked?255:0);
+                styleChip(chip,checked,12);
+            });
+            wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
-        ui.action(box,str(R.string.sf_all),()->{
-            d.clear(FIELDS);
-            for(int i=0;i<box.getChildCount();i++)if(box.getChildAt(i) instanceof CheckBox c)c.setChecked(true);
-            refresh();
-        });
+        Button all=ui.action(wrap,str(R.string.sf_select_all),()->{d.clear(FIELDS);refresh();});
+        all.setTag("allFields");all.setTextColor(ui.accent);all.setMinimumHeight(ui.dp(48));
+        all.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
     }
     private String option(String[] values,int labels,String current){
         int i=Arrays.asList(values).indexOf(current);return i<0?current:str(labels).split(",")[i];
@@ -388,8 +412,9 @@ final class SearchEditors {
     }
     private void scope(LinearLayout box){
         LinearLayout selected=ui.strip(box);
-        LinearLayout types=ui.strip(box),finder=TagUi.column(host);
-        flag(box,"children");flag(box,"any");
+        LinearLayout types=choices(box),finder=TagUi.column(host);
+        SearchWrap flags=choices(box);flags.setTag("scopeFlags");
+        flag(flags,"children");flag(flags,"any");
         box.addView(finder);
         Runnable render=()->{
             selected.removeAllViews();
@@ -405,8 +430,13 @@ final class SearchEditors {
         bindings.add(render);
         for(String type:List.of("tag","exclude","album","folder","origin")){
             int kind=switch(type){case "album"->3;case "folder"->4;case "origin"->5;default->2;};
-            Button b=choice(types,ui.title(type),()->type.equals(scopeType),()->{
-                keyword="";scopeType=type;finder(finder,type,kind,true);
+            Button b=ui.action(types,ui.title(type),()->{
+                keyword="";scopeType=type;finder(finder,type,kind,true);refresh();
+            });
+            b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+            bindings.add(()->{
+                b.setSelected(type.equals(scopeType));
+                styleChip(b,b.isSelected(),8);
             });
             b.setTag("lookup:"+(type.equals("exclude")?"exclude":kind));
             if(type.equals("origin")){

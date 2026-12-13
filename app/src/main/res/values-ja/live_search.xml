@@ -110,4 +110,7 @@
     <string name="sv_low">最低評価</string>
     <string name="sv_high">最高評価</string>
     <string name="sv_media">メディアの種類</string>
+    <string name="sf_order">選択した順に表示</string>
+    <string name="sf_shortcut_five">5つ星</string>
+    <string name="sf_select_all">すべて選択</string>
 </resources>
