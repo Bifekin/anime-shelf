@@ -116,6 +116,27 @@ public class SimilarReviewScrollTest {
 
     private int generation() { return ReflectionHelpers.getField(pager, "generation"); }
 
+    @Test public void filterSurvivesRotationAtThirteenthGroup() throws Exception {
+        try (var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()) {
+            enterReview(host.get());
+            long[] anchor=grid.scrollAnchor();
+            ReflectionHelpers.callInstanceMethod(host.get(),"applyFilters",
+                    ReflectionHelpers.ClassParameter.from(int.class,LibraryQuery.SAME));
+            settle();
+            assertEquals(LibraryQuery.SAME,pager.query.groupFilters());
+            assertArrayEquals(anchor,grid.scrollAnchor());
+            host.recreate();
+            pager=ReflectionHelpers.getField(host.get(),"pager");
+            reader=ReflectionHelpers.getField(host.get(),"reader");
+            grid=ReflectionHelpers.getField(host.get(),"grid");
+            settle();
+            assertEquals(LibraryQuery.SAME,pager.query.groupFilters());
+            assertTrue(pager.query.onlyPendingSimilar);
+            assertEquals(anchor[0],grid.scrollAnchor()[0]);
+            assertEquals(anchor[1],grid.scrollAnchor()[1],2);
+        }
+    }
+
     @Test public void batchStackRemovesVisibleGroupsInPlaceWithOneAnimatedRefresh() throws Exception {
         try (var host = Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()) {
             SimilarImagesActivity activity = host.get();

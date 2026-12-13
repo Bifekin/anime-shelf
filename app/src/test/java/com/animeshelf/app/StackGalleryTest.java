@@ -50,9 +50,9 @@ public class StackGalleryTest {
                 SelectionUi.updateScope(top,adapter.selected);
                 android.widget.FrameLayout pill=(android.widget.FrameLayout)top.getChildAt(0);
                 TextView label=(TextView)pill.getChildAt(0);
-                assertEquals("整组 18",label.getText().toString());
+                assertEquals("18",label.getText().toString());
                 pill.performClick();
-                assertEquals("仅主图",label.getText().toString());
+                assertEquals("1",label.getText().toString());
 
                 pager.toggleStackExpand(first);
                 idleInteraction();

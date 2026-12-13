@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compare_unavailable">原图已不可用，已重新核对当前相似组</string>
+    <string name="compare_previous">上一张</string>
+    <string name="compare_next">下一张</string>
+    <string name="compare_jump">第 %1$d 张，共 %2$d 张，%3$s</string>
+    <string name="compare_loading">正在加载第 %1$d 张</string>
+    <string name="compare_retry">加载失败，点按重试</string>
+    <string name="stack_scope_single">仅主图，共 %1$d 张，点击切换为含整组</string>
+    <string name="stack_scope_whole">含整组，共 %1$d 张，点击切换为仅主图</string>
+    <string name="stack_scope_total">已选 %1$d 项，共 %2$d 项。点击全选或取消全选</string>
+    <string name="stack_actions">操作</string>
+    <string name="stack_detail">查看差异</string>
+    <string name="stack_other">选其他目录…</string>
+    <string name="stack_merge">合并并回收副本</string>
+    <string name="stack_move">汇聚并堆叠</string>
+    <string name="stack_previous">上一组</string>
+    <string name="stack_skip">跳过</string>
+    <string name="stack_ignore">忽略此组</string>
+    <string name="stack_bulk">一键去重同图 (%1$d)</string>
+    <string name="origin_filename_rule">文件名符合 %1$s 的编号格式（%2$s）</string>
+    <string name="selection_stack_total">整组 · 实际处理 %1$d 张（含未展开成员）</string>
+    <string name="selection_single_total">仅主图 · 实际处理 %1$d 张</string>
+    <string name="selection_move_scope">确认移动范围</string>
+    <string name="selection_scope_changed">范围已切换，请重新选择操作</string>
+</resources>

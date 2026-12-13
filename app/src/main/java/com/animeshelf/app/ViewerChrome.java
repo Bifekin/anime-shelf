@@ -81,7 +81,7 @@ final class ViewerChrome {
         for(int i=0;i<stars.size();i++)stars.get(i).glyph("quickStar",i<rating);
     }
 
-    boolean on(int n){return prefs.getBoolean(keys[n],defaults[n]);}
+    boolean on(int n){return prefs.getBoolean(keys[n],defaults[n]||owner.comparingGroup()&&(n==7||n==8));}
     void settings(){if(owner.readOnly())return;boolean[] draft=new boolean[keys.length];for(int n=0;n<draft.length;n++)draft[n]=on(n);new AlertDialog.Builder(owner).setTitle("大图面板显示").setMultiChoiceItems(labels,draft,(d,n,checked)->draft[n]=checked).setPositiveButton("应用",(d,n)->{SharedPreferences.Editor e=prefs.edit();for(int k=0;k<keys.length;k++)e.putBoolean(keys[k],draft[k]);e.apply();if(media!=null){update(media,ids,index);owner.refreshChrome();}}).setNeutralButton("恢复默认",(d,n)->{SharedPreferences.Editor e=prefs.edit();for(String key:keys)e.remove(key);e.apply();if(media!=null){update(media,ids,index);owner.refreshChrome();}}).setNegativeButton("取消",null).show();}
     void visibility(int id,boolean show){owner.findViewById(id).setVisibility(show?View.VISIBLE:View.GONE);}
     void update(Models.MediaItem m,long[] all,int at){media=m;ids=all;index=at;
@@ -116,11 +116,16 @@ final class ViewerChrome {
         boolean present=owner.hasCurrentMedia(),info=owner.informationVisible&&present,bars=visible&&present;
         boolean browse=!owner.readOnly();
         boolean showActionBar=bars&&browse;
-        boolean showFilmstrip=bars&&on(7)&&browse;
+        boolean stripArea=on(7)||owner.comparingGroup()&&on(8);
+        boolean showFilmstrip=bars&&stripArea&&browse;
         boolean showBottom=present&&(info||showActionBar);
 
         View infoView=owner.findViewById(R.id.viewerInformation);
         View filmstrip=owner.findViewById(R.id.viewerFilmstrip);
+        if(owner.comparingGroup()){
+            filmstrip.setVisibility(on(7)?View.VISIBLE:View.INVISIBLE);
+            filmstrip=(View)filmstrip.getParent();
+        }
         View actionBar=owner.findViewById(R.id.viewerActionBar);
         View bottom=owner.findViewById(R.id.viewerBottom);
 
@@ -138,7 +143,7 @@ final class ViewerChrome {
         visibility(R.id.btnNext,bars&&on(8)&&browse);
 
         if(info&&wasBottom&&wasActionBar!=showActionBar){
-            animateBottomStack(infoView,filmstrip,actionBar,bottom,showActionBar,on(7)&&browse);
+            animateBottomStack(infoView,filmstrip,actionBar,bottom,showActionBar,stripArea&&browse);
             return;
         }
         if(!showBottom||!wasBottom||!info){

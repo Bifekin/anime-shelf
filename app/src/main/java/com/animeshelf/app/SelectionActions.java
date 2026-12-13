@@ -144,6 +144,16 @@ final class SelectionActions {
                     }
                     break;
                 case 9:a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));break;
+                case 1:
+                    if(stacks==null)FileActionUi.perform(a,ids,"move");
+                    else{
+                        boolean whole=StackUi.wholeGroupEnabled(a);
+                        StackUi.withScope(a,ids,q,chosen->Ui.confirm(a,a.getString(R.string.selection_move_scope),
+                                StackUi.scopeSummary(a,whole,chosen.size()),()->{
+                                    if(StackUi.sameScope(a,whole))FileActionUi.perform(a,chosen,"move");
+                                }));
+                    }
+                    break;
                 default:StackUi.withScope(a,ids,q,chosen->scopedAction(a,q,n,chosen,done));
             }
             return true;
@@ -152,7 +162,7 @@ final class SelectionActions {
 
     private static void scopedAction(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){
         switch(action){
-            case 0:case 1:FileActionUi.perform(a,ids,action==0?"copy":"move");break;
+            case 0:FileActionUi.perform(a,ids,"copy");break;
             case 3:AsyncBatch.album(a,ids,done);break;
             case 4:case 5:metadata(a,ids,action==5,done);break;
             case 10:VaultActivity.fromGallery(a,ids);break;

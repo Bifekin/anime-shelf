@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_filter">絞り込み</string>
+    <string name="group_filter_title">類似グループの絞り込み</string>
+    <string name="group_dirs">フォルダ範囲</string>
+    <string name="group_any">すべて</string>
+    <string name="group_same">同一フォルダのみ</string>
+    <string name="group_cross">異なるフォルダのみ</string>
+    <string name="group_extra">追加条件</string>
+    <string name="group_named">同じファイル名</string>
+    <string name="group_exact">完全に同一</string>
+    <string name="group_reset">リセット</string>
+    <string name="group_apply">適用</string>
+    <string name="group_clear">絞り込みを解除</string>
+    <string name="group_none">該当するグループがありません</string>
+    <string name="group_hash">全画像の有効で一致するハッシュが必要です。メニューから索引を更新できます。</string>
+    <string name="group_remove">条件外の選択を解除します（%1$d 枚）。</string>
+    <string name="group_changed">選択または結果が変わりました。再度適用してください</string>
+    <string name="image_selection_total">%2$d 枚中 %1$d 枚を選択。タップして選択終了</string>
+</resources>

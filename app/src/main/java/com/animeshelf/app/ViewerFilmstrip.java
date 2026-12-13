@@ -12,7 +12,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 /** Browses the viewer's full image order while recycling thumbnail views. */
 public final class ViewerFilmstrip extends RecyclerView {
-    private final LinearLayoutManager layout;
+    private final CenteredStrip focus;
     private final Thumbnails thumbnails=new Thumbnails();
     private final int tileWidth,sideMargin;
     private long[] ids=new long[0];
@@ -24,8 +24,13 @@ public final class ViewerFilmstrip extends RecyclerView {
         super(context,attrs);
         tileWidth=Ui.dp(context,68);
         sideMargin=Ui.dp(context,2);
-        layout=new LinearLayoutManager(context,HORIZONTAL,false);
-        setLayoutManager(layout);
+        setLayoutManager(new LinearLayoutManager(context,HORIZONTAL,false){
+            @Override protected void calculateExtraLayoutSpace(RecyclerView.State state,int[] extra){
+                super.calculateExtraLayoutSpace(state,extra);
+                if(getPaddingLeft()>0)extra[0]=extra[1]=getPaddingLeft();
+            }
+        });
+        focus=new CenteredStrip(this,tileWidth+sideMargin*2,position->{if(owner!=null)owner.jumpTo(position);});
         setHasFixedSize(true);
         setItemAnimator(null);
         setAdapter(thumbnails);
@@ -33,6 +38,7 @@ public final class ViewerFilmstrip extends RecyclerView {
 
     void showImage(ViewerActivity activity,Models.MediaItem media,long[] ordered,int position){
         owner=activity;
+        focus.comparison=activity.comparingGroup();
         current=media;
         int previous=selected;
         selected=position;
@@ -44,21 +50,15 @@ public final class ViewerFilmstrip extends RecyclerView {
             thumbnails.notifyItemChanged(selected);
             if(previous==selected)return;
         }
-        stopScroll();
-        centerSelected();
+        recenter();
     }
 
     @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){
         super.onSizeChanged(width,height,oldWidth,oldHeight);
-        if(width!=oldWidth)centerSelected();
+        if(focus!=null&&width!=oldWidth)recenter();
     }
 
-    private void centerSelected(){
-        if(selected!=NO_POSITION){
-            int offset=Math.max(0,(getWidth()-tileWidth-2*sideMargin)/2);
-            layout.scrollToPositionWithOffset(selected,offset);
-        }
-    }
+    void recenter(){focus.center(selected);}
 
     private final class Thumbnails extends Adapter<Tile> {
         @Override public int getItemCount(){return ids.length;}
@@ -74,7 +74,7 @@ public final class ViewerFilmstrip extends RecyclerView {
             Tile tile=new Tile(image);
             image.setOnClickListener(v->{
                 int position=tile.getBindingAdapterPosition();
-                if(position!=NO_POSITION)owner.jumpTo(position);
+                if(position!=NO_POSITION){focus.center(selected);owner.jumpTo(position);}
             });
             return tile;
         }
@@ -91,9 +91,12 @@ public final class ViewerFilmstrip extends RecyclerView {
                 image.setImageDrawable(null);
                 image.setContentDescription(null);
             }else{
-                image.setContentDescription("转到第 "+(position+1)+" 张："+item.name);
+                image.setContentDescription(getContext().getString(R.string.compare_jump,position+1,ids.length,item.name));
                 ThumbnailLoader.get(getContext()).load(item,image,160);
             }
+        }
+        @Override public void onViewRecycled(Tile tile){
+            ThumbnailLoader.get(getContext()).cancel(tile.image);
         }
     }
 

@@ -32,7 +32,7 @@ import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk=34,qualifiers="w360dp-h720dp-mdpi")
+@Config(sdk=34,qualifiers="zh-rCN-w360dp-h720dp-mdpi")
 public class SimilarConflictWorkbenchTest {
     Context context;
     AppDatabase db;
@@ -219,6 +219,12 @@ public class SimilarConflictWorkbenchTest {
             idle(activity);
             Button filter=ReflectionHelpers.getField(activity,"crossFilter");
             press(filter);
+            var filters=ShadowAlertDialog.getLatestAlertDialog();
+            var cross=(android.widget.RadioButton)find(filters,activity.getString(R.string.group_cross));
+            cross.performClick();
+            assertTrue(cross.isChecked());
+            assertFalse(filter.isSelected());
+            press(filters.getButton(AlertDialog.BUTTON_POSITIVE));
             idle(activity);
             assertTrue(filter.isSelected());
             PagedGrid pager=ReflectionHelpers.getField(activity,"pager");

@@ -9,9 +9,13 @@ public final class TrashUi {
     private static final int SELECTION_PAGE=400;
 
     public static void confirm(Activity activity,List<Long> selection){
+        confirm(activity,selection,null);
+    }
+
+    static void confirm(Activity activity,List<Long> selection,Boolean whole){
         List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
         AppDatabase db=AppDatabase.get(activity);
-        SelectionUi.check(activity,ids,()->inspect(db,ids),state->confirmChecked(activity,db,ids,state));
+        SelectionUi.check(activity,ids,()->inspect(db,ids),state->confirmChecked(activity,db,ids,state,whole));
     }
 
     private record State(int offline,int trashed) {}
@@ -28,7 +32,7 @@ public final class TrashUi {
         return new State(offline,trashed);
     }
 
-    private static void confirmChecked(Activity activity,AppDatabase db,List<Long> ids,State state){
+    private static void confirmChecked(Activity activity,AppDatabase db,List<Long> ids,State state,Boolean whole){
         int offline=state.offline,trashed=state.trashed;
         if(offline>0&&offline<ids.size()){Ui.toast(activity,"请分别处理离线记录和可用媒体");return;}
         if(offline==ids.size()){
@@ -45,7 +49,9 @@ public final class TrashUi {
         }
         if(trashed==ids.size()){purge(activity,ids);return;}
         if(trashed>0){Ui.toast(activity,"请分别选择图库图片或回收站图片");return;}
-        Ui.confirm(activity,"移入回收站","将移动 "+ids.size()+" 张图片及其标注文件，可从回收站恢复。未保存的标签和评分仍保留。",()->{
+        String description=whole==null?"":StackUi.scopeSummary(activity,whole,ids.size())+"\n";
+        Ui.confirm(activity,"移入回收站",description+"将移动 "+ids.size()+" 张图片及其标注文件，可从回收站恢复。未保存的标签和评分仍保留。",()->{
+            if(whole!=null&&!StackUi.sameScope(activity,whole))return;
             submitDelete(activity,ids,"TRASH");
         });
     }

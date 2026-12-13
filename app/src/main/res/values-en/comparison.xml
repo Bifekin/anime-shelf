@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compare_unavailable">Image unavailable. The group was checked again.</string>
+    <string name="compare_previous">Previous image</string>
+    <string name="compare_next">Next image</string>
+    <string name="compare_jump">Image %1$d of %2$d, %3$s</string>
+    <string name="compare_loading">Loading image %1$d</string>
+    <string name="compare_retry">Load failed. Tap to retry.</string>
+    <string name="stack_scope_single">Single images, %1$d. Switch to whole stacks</string>
+    <string name="stack_scope_whole">Whole stacks, %1$d selected. Switch to single images</string>
+    <string name="stack_scope_total">Selected %1$d of %2$d. Select all or clear</string>
+    <string name="stack_actions">Actions</string>
+    <string name="stack_detail">View differences</string>
+    <string name="stack_other">Other folder…</string>
+    <string name="stack_merge">Merge and trash copies</string>
+    <string name="stack_move">Move and stack</string>
+    <string name="stack_previous">Previous group</string>
+    <string name="stack_skip">Skip</string>
+    <string name="stack_ignore">Ignore group</string>
+    <string name="stack_bulk">Merge exact copies (%1$d)</string>
+    <string name="origin_filename_rule">Filename matches the %1$s identifier format (%2$s)</string>
+    <string name="selection_stack_total">Whole stacks · %1$d in total, including collapsed members</string>
+    <string name="selection_single_total">Single images · %1$d in total</string>
+    <string name="selection_move_scope">Confirm move scope</string>
+    <string name="selection_scope_changed">Selection scope changed. Choose the action again.</string>
+</resources>

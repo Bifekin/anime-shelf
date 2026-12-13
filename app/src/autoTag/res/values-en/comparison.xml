@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_filter">Filter</string>
+    <string name="group_filter_title">Filter similar groups</string>
+    <string name="group_dirs">Folders</string>
+    <string name="group_any">All</string>
+    <string name="group_same">Same folder only</string>
+    <string name="group_cross">Different folders only</string>
+    <string name="group_extra">Additional conditions</string>
+    <string name="group_named">Same filename</string>
+    <string name="group_exact">Identical files</string>
+    <string name="group_reset">Reset</string>
+    <string name="group_apply">Apply</string>
+    <string name="group_clear">Clear filters</string>
+    <string name="group_none">No matching groups</string>
+    <string name="group_hash">All members need matching, current hashes. Update the index from the menu if needed.</string>
+    <string name="group_remove">Selections outside the new filter will be cleared (%1$d).</string>
+    <string name="group_changed">Selection or results changed. Apply again.</string>
+    <string name="image_selection_total">Selected %1$d of %2$d. Tap to exit selection</string>
+</resources>

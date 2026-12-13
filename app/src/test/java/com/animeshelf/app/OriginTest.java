@@ -159,7 +159,7 @@ public class OriginTest {
                 .put(new Rule("word","sample","fantia",false,false).json())
                 .put(new Rule("glob","Art_??_*","lofter",false,true).json());
         var cfg=new JSONObject().put("rules",rules).put("prefixAuto",true);
-        var batch=new OriginRules(cfg.toString()).new Batch();
+        var batch=new OriginRules(cfg.toString()).new Batch(fixture.context);
         assertEquals("pixiv",batch.match("primary","Downloads","PiXiV_123456789_p0 (2).jpg",Set.of()).platform());
         assertEquals(HINT,batch.match("primary","Downloads","123456789_p0 (1).png",Set.of()).state());
         for(String name:List.of("123456789.jpg","IMG_0001.jpg","random.jpg"))
@@ -171,7 +171,7 @@ public class OriginTest {
         assertEquals(HINT,batch.match("SD","Test","sample.png",Set.of()).state());
         assertEquals("lofter",batch.match("SD","Test","ART_37_done.jpg",Set.of()).platform());
         assertEquals(CONFLICT,batch.match("primary","Pictures/Pixiv","wallpaper.jpg",Set.of("x")).state());
-        assertEquals(HINT,new OriginRules("{}").new Batch().match("primary","out","pixiv_123456789_p0.jpg",Set.of()).state());
+        assertEquals(HINT,new OriginRules("{}").new Batch(fixture.context).match("primary","out","pixiv_123456789_p0.jpg",Set.of()).state());
         rules.put(new Rule("folder","primary|Pictures/Pixiv","x",false,true).json());
         assertThrows(IllegalArgumentException.class,()->new OriginRules(cfg.toString()));
 

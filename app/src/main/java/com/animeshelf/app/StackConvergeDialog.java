@@ -71,15 +71,13 @@ public final class StackConvergeDialog {
 
     private static void render(Activity activity,LibraryQuery scope,StackConvergeCoordinator.Plan plan,
                                StorageAccess.Ref chosen,Runnable closed,SelectionVersion version)throws Exception{
-        LinearLayout body=TagUi.column(activity);
+        android.widget.ListView options=new android.widget.ListView(activity);
+        options.setDivider(null);
+        int[] selectedIndex={0};
         TextView summary=Ui.muted(activity,"");
         int padding=Ui.dp(activity,16);
         summary.setPadding(padding,padding,padding,0);
-        body.addView(summary);
-        RadioGroup options=new RadioGroup(activity);
-        body.addView(options);
-        ScrollView scroll=new ScrollView(activity);
-        scroll.addView(body);
+        options.addHeaderView(summary,null,false);
         List<StackConvergeCoordinator.Directory> choices=new ArrayList<>(plan.directories());
         if(chosen!=null){
             String key=StackConvergeCoordinator.key(new StorageAccess(activity).resolved(chosen));
@@ -88,7 +86,7 @@ public final class StackConvergeDialog {
             choices.add(0,existing.isPresent()?existing.get():new StackConvergeCoordinator.Directory(
                     key,chosen,StackConvergeCoordinator.label(chosen),List.of()));
         }
-        List<Integer> rowIds=new ArrayList<>();
+
         java.util.Map<String,Long> bytesByDirectory=new java.util.HashMap<>();
         long totalBytes=0;
         for(var dir:plan.directories()){
@@ -96,48 +94,57 @@ public final class StackConvergeDialog {
             bytesByDirectory.put(dir.key(),bytes);
             totalBytes+=bytes;
         }
-        for(int i=0;i<choices.size();i++){
-            var dir=choices.get(i);
-            int incoming=plan.ids().size()-dir.images().size();
-            long bytes=totalBytes-bytesByDirectory.getOrDefault(dir.key(),0L);
-            RadioButton row=new RadioButton(activity);
-            row.setId(android.view.View.generateViewId());
-            rowIds.add(row.getId());
-            row.setText(dir.label()+(i==0&&chosen==null?" · 推荐 · 最新":"")+"\n已有 "+dir.images().size()
-                    +" 张 · 需移入 "+incoming+" 张（"+Formatter.formatFileSize(activity,bytes)+"）");
-            row.setMinHeight(Ui.dp(activity,56));
-            options.addView(row,new RadioGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        long total=totalBytes;
         CheckBox numbering=new CheckBox(activity);
         numbering.setText("同名文件或 XMP 自动编号，保留原文件");
         numbering.setChecked(true);
-        body.addView(numbering);
+        options.addFooterView(numbering,null,false);
         TextView other=ToolbarChoices.row(activity,"选择其他目录…");
-        body.addView(other);
+        options.addFooterView(other,null,false);
+        options.setAdapter(new android.widget.BaseAdapter(){
+            @Override public int getCount(){return choices.size();}
+            @Override public Object getItem(int i){return choices.get(i);}
+            @Override public long getItemId(int i){return i;}
+            @Override public android.view.View getView(int i,android.view.View recycled,ViewGroup parent){
+                RadioButton row=recycled instanceof RadioButton old?old:new RadioButton(activity);
+                var dir=choices.get(i);
+                long bytes=total-bytesByDirectory.getOrDefault(dir.key(),0L);
+                row.setChecked(selectedIndex[0]==i);
+                row.setMinHeight(Ui.dp(activity,56));
+                row.setText(dir.label()+(i==0&&chosen==null?" · 推荐 · 最新":"")+"\n已有 "+dir.images().size()
+                        +" 张 · 需移入 "+(plan.ids().size()-dir.images().size())+" 张（"+Formatter.formatFileSize(activity,bytes)+"）");
+                row.setClickable(false);
+                row.setFocusable(false);
+                return row;
+            }
+        });
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(StackConvergeCoordinator.TITLE)
-                .setView(scroll).setNegativeButton("取消",null).setPositiveButton("移动并堆叠",null).create();
+                .setView(options).setNegativeButton(android.R.string.cancel,null).setPositiveButton("移动并堆叠",null).create();
         boolean[] choosingOther={false};
         dialog.setOnDismissListener(d->{if(!choosingOther[0]&&closed!=null)closed.run();});
         dialog.show();
         DisplayOptions.plain(dialog);
-        options.setOnCheckedChangeListener((group,id)->{
-            int position=rowIds.indexOf(id);
-            if(position<0)return;
+        java.util.function.IntConsumer choose=position->{
+            if(position<0||position>=choices.size())return;
+            selectedIndex[0]=position;
+            options.invalidateViews();
             var selected=choices.get(position);
-            List<String> sources=plan.directories().stream().filter(d->!d.key().equals(selected.key()))
-                    .map(d->d.label()+" "+d.images().size()+" 张").collect(java.util.stream.Collectors.toList());
-            summary.setText(sources.isEmpty()?"所选图片已在同一目录":
-                    "将从 "+String.join("、",sources)+" 移入 "+selected.label()+"，完成后组成 "+plan.ids().size()+" 张版本堆叠");
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!sources.isEmpty());
-        });
-        options.check(rowIds.get(0));
+            int incoming=plan.ids().size()-selected.images().size();
+            summary.setText(incoming==0?"所选图片已在同一目录":
+                    "从 "+(choices.size()-1)+" 个目录移入 "+incoming+" 张\n"
+                            +selected.label()+"\n完成后组成 "+plan.ids().size()+" 张版本堆叠");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(incoming>0);
+        };
+        options.setOnItemClickListener((p,v,index,id)->choose.accept(index-options.getHeaderViewsCount()));
+        choose.accept(0);
         other.setOnClickListener(v->{
             choosingOther[0]=true;
             dialog.dismiss();
             FileActionUi.get(activity).chooseConverge(plan.ids(),scope,closed,version);
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            var destination=choices.get(rowIds.indexOf(options.getCheckedRadioButtonId()));
+            v.setEnabled(false);
+            var destination=choices.get(selectedIndex[0]);
             boolean numberConflicts=numbering.isChecked();
             Context app=activity.getApplicationContext();
             dialog.dismiss();

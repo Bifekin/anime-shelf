@@ -402,6 +402,82 @@ public final class PagedGrid implements AutoCloseable {
         else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
     }
 
+    private String similarRun="";
+    private String restoringRun="";
+    private Position restoringPosition;
+
+    public String similarRun(){return similarRun;}
+
+    public void saveSimilarAnchor(android.os.Bundle out){
+        Position pos=pendingQuery!=null?pendingPosition:position();
+        if(pos==null||pos.ids.length==0)return;
+        out.putString("anchorRun",similarRun.isEmpty()?restoringRun:similarRun);
+        out.putLongArray("anchorIds",pos.ids);
+        out.putInt("anchorIndex",pos.index);
+        out.putInt("anchorOffset",pos.offset);
+        out.putLong("anchorLeader",index.similarLeaders.getOrDefault(pos.ids[0],0L));
+    }
+
+    public void restoreSimilarAnchor(android.os.Bundle state){
+        long[] ids=state.getLongArray("anchorIds");
+        if(ids==null||ids.length==0)return;
+        restoringPosition=new Position(ids,state.getInt("anchorIndex"),-1,state.getInt("anchorOffset"),
+                state.getLong("anchorLeader"));
+        restoringRun=state.getString("anchorRun","");
+    }
+
+    public long[] groupNeighbors(long id,long leader){
+        int at=index.position(id);
+        if(at<0)return new long[0];
+        long[] nearby=new long[16];
+        int n=0;
+        for(int step:new int[]{1,-1}){
+            for(int i=at+step;i>=0&&i<index.size()&&n<nearby.length;i+=step){
+                long other=index.idAt(i);
+                if(index.similarLeaders.getOrDefault(other,0L)!=leader)break;
+                nearby[n++]=other;
+            }
+        }
+        return Arrays.copyOf(nearby,n);
+    }
+
+    public void returnToImage(long id){
+        if(id<=0||!initialized||!query.similarClusters())return;
+        int at=index.position(id);
+        if(at<0)return;
+        int local=at-windowStart;
+        if(local>=0&&local<adapter.getCount()&&local>=grid.firstMediaPosition()&&local<=grid.lastMediaPosition())return;
+        if(local>=0&&local<adapter.getCount())grid.restoreAnchor(new long[]{id,0});
+        else seek(at);
+    }
+
+    public void changeSimilarQuery(LibraryQuery next){
+        if(!hasLoadedOrPending()){
+            load(next,restoringPosition);
+            return;
+        }
+        Position old=pendingQuery!=null?pendingPosition:position();
+        if(old!=null&&old.ids.length>0){
+            long id=old.ids[0];
+            old=new Position(new long[]{id},0,-1,old.offset,index.similarLeaders.getOrDefault(id,0L));
+        }
+        reload(next,old);
+    }
+
+    private Position similarAnchor(ScrollIndex loaded,Position pos,String run,String previous){
+        if(pos==null||pos.ids.length==0||!run.equals(previous))return null;
+        if(loaded.position(pos.ids[0])>=0)return pos;
+        long leader=pos.stack;
+        if(leader>0){
+            for(int i=0;i<loaded.size();i++){
+                long id=loaded.idAt(i);
+                if(loaded.similarLeaders.getOrDefault(id,0L)==leader)
+                    return new Position(new long[]{id},i,-1,pos.offset);
+            }
+        }
+        return pos.ids.length==1?null:pos;
+    }
+
     public void load(LibraryQuery source){load(source,null);}
 
     void load(LibraryQuery source,Position position){
@@ -462,6 +538,7 @@ public final class PagedGrid implements AutoCloseable {
         int at=index.position(representativeId(anchor[0]));
         if(at<0)return null;
         Position nearby=positionAt(at,(int)anchor[1]);
+        if(query.similarClusters())return new Position(nearby.ids,at,-1,nearby.offset,index.similarLeaders.getOrDefault(anchor[0],0L));
         int local=at-windowStart;
         long stack=local>=0&&local<baseWindow.size()?baseWindow.get(local).stackId:0;
         if(stack==0)return nearby;
@@ -807,6 +884,7 @@ public final class PagedGrid implements AutoCloseable {
         pendingQuery=spec;
         pendingPosition=position;
         int previousStart=windowStart;
+        String previousRun=similarRun.isEmpty()?restoringRun:similarRun;
         String prevToken=selectionToken;
         long prevHash=selectionHash;
         int prevCount=selectionCount;
@@ -814,10 +892,12 @@ public final class PagedGrid implements AutoCloseable {
             try{
                 for(int attempt=0;attempt<2;attempt++){
                     if(spec.foldStacks)new StackRepository(db).reconcile();
+                    String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
+                            db.getReadableDatabase(),"SELECT COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')",null):"";
                     ScrollIndex loaded=readIndex(spec,token);
                     if(loaded==null||token!=generation)return;
                     int count=loaded.size();
-                    Position anchor=foldedAnchor(loaded,position);
+                    Position anchor=spec.similarClusters()?similarAnchor(loaded,position,run,previousRun):foldedAnchor(loaded,position);
                     int location=anchor==null?0:anchor.locate(loaded,count);
                     int pageStart=location<PAGE&&(anchor==null||previousStart==0||anchor.prefix()>=0)?0:seekStart(location,count);
                     int pageEnd=Math.min(count,pageStart+(position==null?PAGE:PAGE*2));
@@ -851,6 +931,9 @@ public final class PagedGrid implements AutoCloseable {
                     activity.runOnUiThread(()->{
                         if(!current(token))return;
                         pendingQuery=null;pendingPosition=null;
+                        similarRun=run;
+                        restoringPosition=null;
+                        restoringRun="";
                         query=spec;index=loaded;selectionToken=saved;selectionHash=loaded.idsHash;selectionCount=count;total=count;
                         windowStart=start;windowEnd=limit;
                         dateLabel=dateFormat(spec);
@@ -872,13 +955,13 @@ public final class PagedGrid implements AutoCloseable {
                         adapter.getSelected().removeIf(id->displayOrder().position(id)<0&&!retainedPicks.contains(id));
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
                         installWindow(page);
-                        if(position!=null&&position.prefix()>=0&&grid.hasPrefix())
-                            grid.restoreAnchor(new long[]{Long.MIN_VALUE,position.prefix(),position.offset()});
-                        else if(position!=null&&position.ids().length>0&&!page.isEmpty()){
-                            long oldTop=position.ids()[0];
+                        if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
+                            grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});
+                        else if(anchor!=null&&anchor.ids().length>0&&!page.isEmpty()){
+                            long oldTop=anchor.ids()[0];
                             long top=expandedOrder!=null&&expandedOrder.representative(oldTop)==loaded.idAt(fallback)
                                     &&expandedOrder.position(oldTop)>=0?oldTop:loaded.idAt(fallback);
-                            grid.restoreAnchor(new long[]{top,position.offset()});
+                            grid.restoreAnchor(new long[]{top,anchor.offset()});
                         }
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         busy=false;initialized=true;

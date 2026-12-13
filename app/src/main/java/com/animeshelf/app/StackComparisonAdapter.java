@@ -138,13 +138,14 @@ final class StackComparisonAdapter extends RecyclerView.Adapter<StackComparisonA
             lp.topMargin=dp(3);
             card.changes.addView(chip,lp);
         }
-        if(additions.size()>2){
-            TextView more=Ui.muted(owner,"全部差异 ("+additions.size()+")");
-            more.setMinHeight(dp(36));
+        if(additions.size()>2||image.name.length()>20||card.path.getText().length()>28){
+            TextView more=Ui.muted(owner,owner.getString(R.string.stack_detail)+" ("+additions.size()+")");
+            more.setMinHeight(dp(48));
             more.setGravity(Gravity.CENTER_VERTICAL);
             more.setOnClickListener(v->{
-                if(enabled)new AlertDialog.Builder(owner).setTitle(image.name)
-                        .setMessage(String.join("\n",additions)).setPositiveButton("关闭",null).show();
+                if(enabled)new AlertDialog.Builder(owner).setTitle(R.string.stack_detail)
+                        .setMessage(card.path.getText()+"\n"+image.name+"\n"+String.join("\n",additions))
+                        .setPositiveButton(android.R.string.ok,null).show();
             });
             card.changes.addView(more);
         }
@@ -194,6 +195,10 @@ final class StackComparisonAdapter extends RecyclerView.Adapter<StackComparisonA
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             name.setTextColor(owner.getColor(R.color.text));
             stats.setPadding(0,dp(4),0,0);
+            for(TextView label:List.of(spec,stats,badge)){
+                label.setMaxLines(label==stats?3:1);
+                label.setEllipsize(TextUtils.TruncateAt.END);
+            }
             changes.setOrientation(LinearLayout.VERTICAL);
             for(View v:List.of(path,name,spec,stats,changes))root.addView(v,new LinearLayout.LayoutParams(-1,-2));
         }

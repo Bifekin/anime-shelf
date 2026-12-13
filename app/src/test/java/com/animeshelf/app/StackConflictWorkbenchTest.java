@@ -23,7 +23,7 @@ import org.robolectric.shadows.ShadowAlertDialog;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk={29,34},qualifiers="w360dp-h720dp-mdpi")
+@Config(sdk={29,34},qualifiers="zh-rCN-w360dp-h720dp-mdpi")
 public class StackConflictWorkbenchTest {
     private final StackRepositoryTest fixture=new StackRepositoryTest();
     private AppDatabase db;
@@ -95,6 +95,90 @@ public class StackConflictWorkbenchTest {
         }
         assertTrue(jobs.list().isEmpty());
         return root;
+    }
+
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w360dp-h720dp-mdpi")
+    public void smallPanelWrapsAndFiveHundredCardsStayRecycled() throws Exception {
+        var ids=new java.util.ArrayList<Long>();
+        for(int i=0;i<500;i++){
+            String folder=(i%2==0?"Art/":"Backup/")+"Collection/Folder/";
+            ids.add(fixture.image("version-"+i+".jpg",folder,1700000000000L+i,100,100,i+1).id);
+        }
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            int previousHeight=0;
+            for(int count:new int[]{2,20,100,500}){
+                View root=open(host.get(),ids.subList(0,count),new LibraryQuery());
+                var list=grid(root);
+                View panel=(View)list.getParent();
+                panel.measure(View.MeasureSpec.makeMeasureSpec(340,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(690,View.MeasureSpec.AT_MOST));
+                panel.layout(0,0,340,panel.getMeasuredHeight());
+                assertEquals(count,list.getAdapter().getItemCount());
+                assertTrue(list.getChildCount()>0&&list.getChildCount()<=12);
+                assertTrue(list.getHeight()>100);
+                if(count==2)previousHeight=panel.getHeight();
+                else assertTrue("two="+previousHeight+" count="+count+" height="+panel.getHeight()
+                        +" list="+list.getHeight()+" first="+list.getChildAt(0).getHeight(),previousHeight<panel.getHeight());
+                View action=ActivitySmokeTest.text(panel,"汇聚并堆叠");
+                if(!action.isShown())action=ActivitySmokeTest.text(panel,"操作");
+                assertTrue(action.isShown()&&action.isEnabled());
+                android.graphics.Rect visible=new android.graphics.Rect();
+                assertTrue(action.getGlobalVisibleRect(visible));
+                assertTrue(visible.height()>=44);
+                list.scrollToPosition(count-1);
+                GalleryInteractionTest.layout(list,list.getWidth(),list.getHeight());
+                assertNotNull(list.findViewHolderForAdapterPosition(count-1));
+                assertTrue(action.getGlobalVisibleRect(visible));
+                assertTrue(visible.height()>=44);
+                dialogClose();
+            }
+        }
+    }
+    private static void dialogClose(){
+        ShadowAlertDialog.getLatestAlertDialog().dismiss();
+        drain();
+    }
+
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w640dp-h320dp-land-mdpi")
+    public void compactMenuDoesNotBypassConfirmation() throws Exception {
+        long first=add("One/",1700000000000L,3),second=add("Two/",1700000001000L,3);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            View root=open(host.get(),List.of(first,second),new LibraryQuery());
+            GalleryInteractionTest.layout(root,610,260);
+            View more=ActivitySmokeTest.text(root,"操作");
+            assertTrue(more.isShown());
+            assertTrue(more.getGlobalVisibleRect(new android.graphics.Rect()));
+            assertTrue(more.performClick());
+            var menu=ShadowAlertDialog.getLatestAlertDialog().getListView();
+            assertEquals("合并并回收副本",menu.getItemAtPosition(0));
+            menu.performItemClick(null,0,0);
+            drain();
+            var confirm=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(confirm.getButton(AlertDialog.BUTTON_POSITIVE));
+            assertTrue(confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
+            drain();
+            assertTrue(jobs.list().isEmpty());
+        }
+    }
+
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w360dp-h720dp-mdpi")
+    public void rotationKeepsManualPrimaryWithoutSubmitting()throws Exception{
+        long first=add("East/",1700000000000L,1),second=add("West/",1700000001000L,1);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            View root=open(host.get(),List.of(first,second),new LibraryQuery());
+            assertTrue(grid(root).getChildAt(0).performClick());
+            host.recreate();
+            drain();
+            StackConflictWorkbenchDialog.contentChecks.submit(()->{}).get(15,java.util.concurrent.TimeUnit.SECONDS);
+            drain();
+            AlertDialog restored=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(restored.isShowing());
+            View content=restored.getWindow().getDecorView();
+            GalleryInteractionTest.layout(content,340,690);
+            assertTrue(grid(content).getChildAt(0).isSelected());
+            assertTrue(jobs.list().isEmpty());
+            dialogClose();
+        }
     }
 
     @Test public void mixedVideosAndImagesDoNotOfferAnIncompleteCrossDirectoryMove() throws Exception {

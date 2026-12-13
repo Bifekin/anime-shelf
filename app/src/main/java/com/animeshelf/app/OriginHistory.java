@@ -42,7 +42,7 @@ final class OriginHistory {
         children=o.getBoolean("children");
         recheck=o.getBoolean("recheck");
         cursor=o.getLong("cursor");
-        if(o.getLong("version")!=rules.version||o.getLong("epoch")!=store.epoch||cursor<0||cursor>upper)
+        if(o.optInt("pack",-1)!=SourceFilenameRules.VERSION||o.getLong("version")!=rules.version||o.getLong("epoch")!=store.epoch||cursor<0||cursor>upper)
             throw new IllegalStateException();
         previewed=true;
         validate();
@@ -54,6 +54,7 @@ final class OriginHistory {
     }
     private String checkpoint(long id) throws JSONException {
         return new JSONObject().put("epoch",store.epoch).put("version",rules.version).put("library",library)
+                .put("pack",SourceFilenameRules.VERSION)
                 .put("folder",folder).put("children",children).put("recheck",recheck)
                 .put("upper",upper).put("cursor",id).toString();
     }
@@ -110,7 +111,7 @@ final class OriginHistory {
                 if(draft==null&&busy()){Thread.sleep(100);continue;}
                 validate();
                 List<OriginStore.Row> page=page(after,limit);
-                OriginRules.Batch batch=(draft==null?rules:draft).new Batch();
+                OriginRules.Batch batch=(draft==null?rules:draft).new Batch(store.db.context());
                 List<OriginStore.Change> changes=new ArrayList<>();
                 for(OriginStore.Row row:page){
                     if(cancelled.getAsBoolean())return;

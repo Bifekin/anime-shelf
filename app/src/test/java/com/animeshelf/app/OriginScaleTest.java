@@ -70,7 +70,7 @@ public class OriginScaleTest {
         for(int i=0;i<200;i++){
             rules.put(new OriginRules.Rule("glob","*word"+i+"_*",i%2==0?"x":"pixiv",false,true).json());
         }
-        var batch=new OriginRules(new JSONObject().put("rules",rules).toString()).new Batch();
+        var batch=new OriginRules(new JSONObject().put("rules",rules).toString()).new Batch(db.context());
         String deep="path/".repeat(100);
         assertNull(batch.match("primary",deep,"z".repeat(4096)+".png",Set.of()));
         assertEquals(OriginRules.CONFLICT,batch.match("primary",deep,"word0_word1_.png",Set.of()).state());

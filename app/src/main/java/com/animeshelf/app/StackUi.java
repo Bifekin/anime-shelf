@@ -69,6 +69,15 @@ public final class StackUi {
         activity.getSharedPreferences("display",0).edit().putBoolean("selectionStackWholeGroup",whole).apply();
     }
 
+    static String scopeSummary(Activity a,boolean whole,int count){
+        return a.getString(whole?R.string.selection_stack_total:R.string.selection_single_total,count);
+    }
+    static boolean sameScope(Activity a,boolean whole){
+        if(wholeGroupEnabled(a)==whole)return true;
+        Ui.toast(a,a.getString(R.string.selection_scope_changed));
+        return false;
+    }
+
     static void withScope(Activity activity, List<Long> ids, LibraryQuery query, Consumer<List<Long>> action) {
         StackSelection.Targets selection = targets(ids);
         if (selection == null || !wholeGroupEnabled(activity)) {
@@ -80,7 +89,7 @@ public final class StackUi {
             try {
                 List<Long> resolved = new StackRepository(AppDatabase.get(activity)).expand(ids, selection.stacks, scope);
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (activity.isFinishing() || activity.isDestroyed()||!sameScope(activity,true)) return;
                     if (resolved.isEmpty()) Ui.toast(activity, "所选版本已变化，请刷新后重试");
                     else action.accept(resolved);
                 });

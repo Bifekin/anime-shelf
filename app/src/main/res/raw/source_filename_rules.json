@@ -1,0 +1,272 @@
+{
+  "formatVersion": 1,
+  "contentVersion": 1,
+  "extensions": [
+    "jpg",
+    "jpeg",
+    "png",
+    "webp",
+    "bmp",
+    "gif",
+    "avif",
+    "heic",
+    "heif",
+    "jpe",
+    "tif",
+    "tiff",
+    "jxl"
+  ],
+  "rules": [
+    {
+      "id": "PX01",
+      "revision": 1,
+      "platform": "pixiv",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "pixiv_{id}_p{page}",
+          "pixiv-{id}-p{page}",
+          "[pixiv] {id}_p{page}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Pixiv marker, artwork ID and page",
+      "positive": "pixiv_123456789_p0.jpg",
+      "negative": "notpixiv_123456789_p0.jpg"
+    },
+    {
+      "id": "PX02",
+      "revision": 1,
+      "platform": "pixiv",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "{work}_p{n}"
+        ]
+      },
+      "policy": "SUGGEST",
+      "validated": false,
+      "description": "Page notation without a platform marker",
+      "positive": "123456789_p0.jpg",
+      "negative": "1234_p0.jpg"
+    },
+    {
+      "id": "PX03",
+      "revision": 1,
+      "platform": "pixiv",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "{work}_p{n}_master1200",
+          "{work}_p{n}_square1200",
+          "{work}_p{n}_custom1200"
+        ]
+      },
+      "policy": "SUGGEST",
+      "validated": false,
+      "description": "Page notation with a size variant",
+      "positive": "123456789_p0_master1200.jpg",
+      "negative": "123456789_p0_backup.jpg"
+    },
+    {
+      "id": "TW01",
+      "revision": 1,
+      "platform": "x",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "twitter_{post}_{part}",
+          "[twitter] {post}_{part}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Twitter marker, long post ID and sequence",
+      "positive": "twitter_1823456789012345678_1.jpg",
+      "negative": "twitter_12345678901234_1.jpg"
+    },
+    {
+      "id": "TW02",
+      "revision": 1,
+      "platform": "x",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "x_{post}_{part}"
+        ]
+      },
+      "policy": "SUGGEST",
+      "validated": false,
+      "description": "Ambiguous X marker with long ID",
+      "positive": "x_1823456789012345678_1.jpg",
+      "negative": "x_01.jpg"
+    },
+    {
+      "id": "DB01",
+      "revision": 1,
+      "platform": "danbooru",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "danbooru_{id}",
+          "danbooru_{id}_{hex}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Danbooru marker and post ID",
+      "positive": "danbooru_1234567.jpg",
+      "negative": "danbooru_1234567_ab.jpg"
+    },
+    {
+      "id": "GB01",
+      "revision": 1,
+      "platform": "gelbooru",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "gelbooru_{id}",
+          "gelbooru_{id}_{hex}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Gelbooru marker and post ID",
+      "positive": "gelbooru_1234567.jpg",
+      "negative": "gelbooru_0000.jpg"
+    },
+    {
+      "id": "YD01",
+      "revision": 1,
+      "platform": "yandere",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "yande.re {id} {title}",
+          "yandere_{id}_{hex}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Exact yande.re domain or named ID with a hex suffix",
+      "positive": "yande.re 123456 night sky.jpg",
+      "negative": "yandeXre 123456 night sky.jpg"
+    },
+    {
+      "id": "KN01",
+      "revision": 1,
+      "platform": "konachan",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "konachan.com - {id} - {title}",
+          "konachan.net - {id} - {title}",
+          "konachan_{id}_{hex}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Exact Konachan domain or named ID with a hex suffix",
+      "positive": "Konachan.net - 123456 - night sky.jpg",
+      "negative": "KonachanXnet - 123456 - sky.jpg"
+    },
+    {
+      "id": "FB01",
+      "revision": 1,
+      "platform": "fanbox",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "fanbox_{id}_{page}",
+          "pixivfanbox_{id}_{page}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "FANBOX post and sequence",
+      "positive": "pixivfanbox_1234567_01.jpg",
+      "negative": "fanbox_12.jpg"
+    },
+    {
+      "id": "FT01",
+      "revision": 1,
+      "platform": "fantia",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "fantia_{id}_{id}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Fantia post and image IDs",
+      "positive": "fantia_123456_7654321.jpg",
+      "negative": "fantia_123456_0.jpg"
+    },
+    {
+      "id": "WB01",
+      "revision": 1,
+      "platform": "weibo",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "weibo_{id}_{page}",
+          "微博_{id}_{page}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Weibo post and sequence",
+      "positive": "微博_5123456789012345_01.jpg",
+      "negative": "weibo_wallpaper.jpg"
+    },
+    {
+      "id": "BL01",
+      "revision": 1,
+      "platform": "bilibili",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "bilibili_{id}_{page}",
+          "bilibili_cv{id}_{page}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "Bilibili post or article and sequence",
+      "positive": "bilibili_cv12345678_1.jpg",
+      "negative": "bilibili_cv123.jpg"
+    },
+    {
+      "id": "LF01",
+      "revision": 1,
+      "platform": "lofter",
+      "enabled": true,
+      "type": "template",
+      "parameters": {
+        "templates": [
+          "lofter_{id}_{page}"
+        ]
+      },
+      "policy": "AUTO",
+      "validated": false,
+      "description": "LOFTER post and sequence",
+      "positive": "lofter_123456789_02.jpg",
+      "negative": "lofter_123_1_extra.jpg"
+    }
+  ]
+}

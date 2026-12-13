@@ -271,7 +271,7 @@ final class OriginStore {
     int manual(OriginRules rules,List<Row> selected,String key){
         if(key!=null&&!rules.keys(false).contains(key))throw new IllegalArgumentException();
         int count=0;
-        OriginRules.Batch batch=rules.new Batch();
+        OriginRules.Batch batch=rules.new Batch(db.context());
         for(int start=0;start<selected.size();start+=PAGE){
             List<Change> changes=new ArrayList<>();
             for(Row row:selected.subList(start,Math.min(selected.size(),start+PAGE))){
@@ -300,7 +300,7 @@ final class OriginStore {
             OriginStore store=new OriginStore(db);
             OriginRules rules=store.config();
             if(!rules.enabled)return;
-            OriginRules.Batch batch=rules.new Batch();
+            OriginRules.Batch batch=rules.new Batch(db.context());
             for(int start=0;start<items.size();start+=PAGE){
                 List<Models.MediaItem> part=items.subList(start,Math.min(start+PAGE,items.size()));
                 String[] args=new String[part.size()];
@@ -331,7 +331,7 @@ final class OriginStore {
         if(ids.isEmpty())return 0;
         OriginRules rules=config();
         if(!rules.enabled)return 0;
-        OriginRules.Batch batch=rules.new Batch();
+        OriginRules.Batch batch=rules.new Batch(db.context());
         List<Change> changes=new ArrayList<>();
         for(Row row:rows(ids)){
             if(!row.available||row.locked())continue;

@@ -29,6 +29,9 @@ final class ViewerStackStrip {
     private StackRepository.VersionGroup current;
     private Models.MediaItem pending;
     private int selected = RecyclerView.NO_POSITION;
+    private final CenteredStrip focus;
+    private final android.widget.Button previous,next;
+    private int requested=-1;
     private boolean controls = true;
 
     ViewerStackStrip(Activity activity, LinearLayout bottom, LibraryQuery query, SwitchVersion switchVersion) {
@@ -37,23 +40,68 @@ final class ViewerStackStrip {
         this.switchVersion = switchVersion;
         shell = new LinearLayout(activity);
         shell.setBackgroundColor(0xbf172035);
-        tiles = new RecyclerView(activity);
-        tiles.setLayoutManager(new LinearLayoutManager(activity, RecyclerView.HORIZONTAL, false));
+        tiles = new RecyclerView(activity){
+            @Override protected void onSizeChanged(int w,int h,int oldWidth,int oldHeight){
+                super.onSizeChanged(w,h,oldWidth,oldHeight);
+                if(w!=oldWidth&&focus!=null){
+                    invalidateItemDecorations();
+                    focus.center(selected);
+                }
+            }
+        };
+        tiles.setLayoutManager(new LinearLayoutManager(activity,RecyclerView.HORIZONTAL,false){
+            @Override protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state,@NonNull int[] space){
+                // Keep one neighbouring thumbnail ready even if the viewport is a single tile.
+                space[0]=space[1]=getPaddingLeft()+Ui.dp(activity,64);
+            }
+        });
         tiles.setHasFixedSize(true);
         tiles.setItemAnimator(null);
         tiles.setAdapter(versions);
+        focus=new CenteredStrip(tiles,Ui.dp(activity,56)+2*Ui.dp(activity,4),this::select);
+        previous=arrow("‹",R.string.compare_previous,-1);
+        next=arrow("›",R.string.compare_next,1);
+        shell.addView(previous,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
         shell.addView(tiles, new LinearLayout.LayoutParams(0, Ui.dp(activity, 64), 1));
-        shell.addView(StackUi.action(activity, "设主图", () -> {
-            if (current != null && selected >= 0)
-                StackUi.cover(activity, current.id(), current.images().get(selected).id, query, null);
-        }), new LinearLayout.LayoutParams(-2, -1));
+        shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
+        var cover=StackUi.action(activity,"设主图",()->{
+            if(current!=null&&selected>=0)
+                StackUi.cover(activity,current.id(),current.images().get(selected).id,query,null);
+        });
+        cover.setTextSize(13);
+        cover.setPadding(0,0,0,0);
+        cover.setMinWidth(0);
+        cover.setMinimumWidth(0);
+        int control=Math.max(Ui.dp(activity,48),(int)Math.ceil(cover.getPaint().measureText("设主图"))+Ui.dp(activity,4));
+        shell.addView(cover,new LinearLayout.LayoutParams(control,-1));
         var grid=ToolbarIcons.button(activity,"grid","打开版本组网格",()->{
             if(current!=null)StackUi.openStackGrid(activity,current.id(),query);
         });
-        shell.addView(grid,new LinearLayout.LayoutParams(Ui.dp(activity,48),-1));
-        bottom.addView(shell, Math.max(0, bottom.getChildCount() - 1));
+        shell.addView(grid,0,new LinearLayout.LayoutParams(control,-1));
+        bottom.addView(shell,Math.max(0,bottom.getChildCount()-1),
+                new LinearLayout.LayoutParams(-1,Ui.dp(activity,64)));
         shell.setVisibility(View.GONE);
     }
+
+    private android.widget.Button arrow(String text,int description,int delta){
+        var button=Ui.dialogActionButton(activity,text);
+        button.setTextColor(android.graphics.Color.WHITE);
+        button.setTextSize(24);
+        button.setContentDescription(activity.getString(description));
+        button.setOnClickListener(v->select(requested+delta));
+        return button;
+    }
+    private void select(int position){
+        if(current==null||position<0||position>=current.images().size())return;
+        requested=position;
+        arrows();
+        switchVersion.open(current.images().get(position).id,position);
+    }
+    private void arrows(){
+        previous.setEnabled(requested>0);
+        next.setEnabled(current!=null&&requested+1<current.images().size());
+    }
+    void recenter(){requested=selected;focus.center(selected);arrows();}
 
     void load(Models.MediaItem image, int clickedPosition) {
         int token = generation.incrementAndGet();
@@ -112,11 +160,12 @@ final class ViewerStackStrip {
             current = group;
             if (oldCount > 0) versions.notifyItemRangeRemoved(0, oldCount);
             if (current != null) versions.notifyItemRangeInserted(0, versions.getItemCount());
-            if (position >= 0) tiles.scrollToPosition(position);
+
         } else if (position != previous) {
             versions.notifyItemChanged(previous, Boolean.TRUE);
             versions.notifyItemChanged(position, Boolean.TRUE);
         }
+        recenter();
         updateVisibility();
     }
 
@@ -127,7 +176,7 @@ final class ViewerStackStrip {
             Tile tile = new Tile(new FrameLayout(activity));
             tile.itemView.setOnClickListener(v -> {
                 int position = tile.getBindingAdapterPosition();
-                if (position >= 0 && current != null) switchVersion.open(current.images().get(position).id, position);
+                select(position);
             });
             return tile;
         }
@@ -149,6 +198,8 @@ final class ViewerStackStrip {
             boolean cover = image.id == current.cover();
             tile.itemView.setForeground(active ? tile.border : null);
             tile.itemView.setSelected(active);
+            androidx.core.view.ViewCompat.setStateDescription(tile.itemView,activity.getString(
+                    R.string.compare_jump,position+1,current.images().size(),image.name));
             tile.star.setVisibility(cover ? View.VISIBLE : View.GONE);
             tile.itemView.setContentDescription(image.name + (active ? "，当前版本" : "") + (cover ? "，主图" : ""));
         }
@@ -168,7 +219,7 @@ final class ViewerStackStrip {
             int edge = Ui.dp(activity, 56);
             int margin = Ui.dp(activity, 4);
             RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(edge, edge);
-            params.setMargins(margin, margin, 0, 0);
+            params.setMargins(margin, margin, margin, margin);
             tile.setLayoutParams(params);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             tile.addView(thumb, new FrameLayout.LayoutParams(-1, -1));

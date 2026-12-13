@@ -9,11 +9,10 @@ import org.json.*;
 final class OriginRules {
     static final String UNKNOWN="unknown";
     static final List<String> KEYS=List.of("pixiv","x","danbooru","gelbooru","fanbox","fantia",
-            "weibo","bilibili","lofter","other",UNKNOWN);
+            "weibo","bilibili","lofter","yandere","konachan","other",UNKNOWN);
     static final int MANUAL=1,AUTO=2,HINT=3,CONFLICT=4;
     private static final Pattern KEY=Pattern.compile("(?:[a-z]+|custom_[0-9a-f]{32})");
-    private static final Pattern PIXIV=Pattern.compile("pixiv[_-][1-9][0-9]{4,11}_p[0-9]{1,5}");
-    private static final Pattern PAGE=Pattern.compile("[1-9][0-9]{4,11}_p[0-9]{1,5}");
+
     private static final Pattern NUMBER=Pattern.compile("\\([0-9]{1,8}\\)");
     private static final Map<String,String> DOMAINS=Map.ofEntries(
             Map.entry("pixiv.net","pixiv"),Map.entry("x.com","x"),Map.entry("twitter.com","x"),
@@ -167,17 +166,23 @@ final class OriginRules {
 
     /** Folder decisions live for one batch only. Evidence holds keys, never paths or URLs. */
     final class Batch {
+        private final Context context;
+        private SourceFilenameRules builtins;
+        Batch(Context context){this.context=context.getApplicationContext();}
         private final Map<String,Folder> cache=new HashMap<>();
         Result match(String volume,String path,String filename,Set<String> metadata){
             Folder folder=cache.computeIfAbsent(volume+"|"+path,k->lookup(volume,path));
-            String name=stem(filename);
+            if(builtins==null)builtins=SourceFilenameRules.get(context);
+            SourceFilenameRules.Hit hit=builtins.match(filename);
+            if(hit==null&&names.isEmpty()&&metadata.isEmpty()&&folder.rule==null&&folder.hints.isEmpty())return null;
+            String name=names.isEmpty()?"":stem(filename);
             Set<String> strong=new LinkedHashSet<>(),weak=new LinkedHashSet<>();
             Rule dir=folder.rule;
             if(dir!=null)(dir.automatic?strong:weak).add("folder:"+dir.key);
             for(Rule r:names)if(r.matches(name))(r.automatic?strong:weak).add("rule:"+r.key);
             for(String key:metadata)strong.add("host:"+key);
-            if(PIXIV.matcher(name).matches())(prefixAuto?strong:weak).add("name:pixiv");
-            else if(PAGE.matcher(name).matches())weak.add("name:pixiv");
+
+            if(hit!=null)(hit.automatic(prefixAuto)?strong:weak).add(hit.evidence());
             for(String key:folder.hints)weak.add("path:"+key);
             if(strong.isEmpty()&&weak.isEmpty())return null;
             Set<String> chosen=strong.isEmpty()?weak:strong;

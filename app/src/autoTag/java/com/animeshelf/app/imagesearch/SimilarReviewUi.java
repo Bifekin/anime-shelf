@@ -174,7 +174,9 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
     }
 
     int pendingCount(){
-        return pending!=null&&pending.valid(activity)?pending.remaining():0;
+        if(pending==null||!pending.valid(activity))return 0;
+        pending.filter(activity.currentQuery().groupFilters());
+        return pending.remaining();
     }
 
     void openPending(){

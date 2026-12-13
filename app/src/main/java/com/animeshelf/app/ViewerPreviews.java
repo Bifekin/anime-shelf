@@ -46,6 +46,7 @@ public final class ViewerPreviews implements AutoCloseable {
     volatile boolean closed;
     Runnable changed;
     interface Reader{Bitmap read(Models.MediaItem item)throws Exception;}
+    java.util.function.Consumer<String> failure=key->{};
     final Reader reader;
     public ViewerPreviews(Context c,Runnable callback){this(c,callback,null);}
     ViewerPreviews(Context c,Runnable callback,Reader source){
@@ -125,7 +126,7 @@ public final class ViewerPreviews implements AutoCloseable {
                     if(result!=null&&wanted.contains(key)&&fitInCache(key,bitmapBytes(result))){
                         cache.put(key,result);
                         changed.run();
-                    }
+                    }else if(wanted.contains(key))failure.accept(key);
                 });
                 return null;
             },itemPriority,taskSequence.incrementAndGet());
@@ -173,6 +174,7 @@ public final class ViewerPreviews implements AutoCloseable {
         closed=true;
         wanted=Collections.emptySet();
         changed=()->{};
+        failure=key->{};
         for(Request request:requests.values())cancel(request);
         requests.clear();
         cache.clear();

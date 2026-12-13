@@ -222,6 +222,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         resultSelectionCount.setTextSize(14);
         resultSelectionCount.setGravity(Gravity.CENTER);
         resultSelectionCount.setMinWidth(dp(64));
+        resultSelectionCount.setSingleLine(true);
+        resultSelectionCount.setAutoSizeTextTypeUniformWithConfiguration(12,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         resultSelectionCount.setOnClickListener(v->endResultSelection());
         bar.addView(resultSelectionCount,bar.indexOfChild(moreButton),new LinearLayout.LayoutParams(-2,-1));
         root.addView(resultsFrame,new LinearLayout.LayoutParams(-1,0,1));
@@ -747,7 +749,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     else if (count.ready()==0) detail+=" · 图库尚未扫描";
                     indexStatus.setText(getString(R.string.image_search_index_count,count.ready(),count.total()));
                     indexStatus.setContentDescription("filter".equals(requested.mode)?detail:label+" · "+detail);
-                    indexStatus.setVisibility(running?View.GONE:View.VISIBLE);
+                    indexStatus.setVisibility(running||grid.images.isSelectionMode()?View.GONE:View.VISIBLE);
                     showScopeStatus(running?detail:"");
                     updateSearchStatus();
                     if (finished && preview!=null) search(true);
@@ -758,7 +760,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if (isDestroyed() || !active || requested!=scope) return;
                     canScan=false;
                     showScopeStatus("");
-                    indexStatus.setVisibility(View.VISIBLE);
+                    indexStatus.setVisibility(grid.images.isSelectionMode()?View.GONE:View.VISIBLE);
                     indexStatus.setText(R.string.image_search_index);
                     indexStatus.setContentDescription(getString(R.string.image_search_index_error,SidecarManager.message(error)));
                 });
@@ -917,8 +919,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         resultSelection.setVisibility(visibility);
         resultSelectionCount.setVisibility(visibility);
         int selected=grid.images.getSelected().size();
-        resultSelectionCount.setText("已选 "+selected);
-        resultSelectionCount.setContentDescription("已选 "+selected+" 张，点击退出选择");
+        indexStatus.setVisibility(selecting||wasIndexing?View.GONE:View.VISIBLE);
+        resultSelectionCount.setText(selected+" / "+visible.size());
+        resultSelectionCount.setContentDescription(getString(R.string.image_selection_total,selected,visible.size()));
         SelectionUi.enabled(resultSelection,selected>0);
         grid.setPadding(grid.getPaddingLeft(),grid.getPaddingTop(),grid.getPaddingRight(),selecting?dp(60):0);
     }

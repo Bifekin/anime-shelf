@@ -31,21 +31,18 @@ public final class SimilarReview {
         db=AppDatabase.get(context);
     }
 
-    static String eligible(String filter){
-        return AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE
-                +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m",filter)
-                +com.animeshelf.app.hidden.HiddenSql.notPending("m");
-    }
+    // LibraryQuery already enforces visibility and pending state for its outer row.
+    static String indexedImage(){return AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE;}
 
     // Reuse the index digest only when it describes this media revision. A disagreement
     // between the two stored hashes is never sufficient evidence for deduplication.
     private static final String DIGEST="CASE WHEN NULLIF(m.hash,'') IS NULL THEN e.digest"
-            +" WHEN NULLIF(e.digest,'') IS NULL OR m.hash=e.digest THEN m.hash END";
+            +" WHEN NULLIF(e.digest,'') IS NULL OR m.hash=e.digest COLLATE NOCASE THEN m.hash END";
     private static final String INDEXED=" JOIN image_search_features e ON e.media_id=m.id AND "
             +ImageSearchIndex.MATCH+" AND e.summary IS NOT NULL";
     private static String visible(String filter){
         return AutoTagStore.LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m",filter)
-                +com.animeshelf.app.hidden.HiddenSql.notPending("m");
+                +com.animeshelf.app.hidden.HiddenSql.pendingExclusion("m");
     }
 
     // Match StackRepository.key for MediaStore folders, SAF parents and root-level files.
@@ -53,32 +50,39 @@ public final class SimilarReview {
             +" WHEN COALESCE(m.folder_key,'') NOT IN ('','未分类') THEN m.folder_key"
             +" WHEN COALESCE(m.document_parent,'')<>'' THEN 'document|'||m.document_parent"
             +" WHEN m.hidden=0 AND COALESCE(m.path,'')<>'' THEN 'path|'||substr(m.path,1,length(m.path)-length(m.name)-1)"
-            +" ELSE '未分类' END";
+            +" ELSE NULL END";
 
     static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly){
-        return clusterSql(filter,leaders,pendingOnly,false,false);
+        return clusterSql(filter,leaders,pendingOnly,0,false);
     }
 
-    static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly,boolean crossOnly,boolean badges){
+    static String clusterSql(String filter,Collection<Long> leaders,boolean pendingOnly,int mask,boolean badges){
         String restrict=leaders.isEmpty()?"":" AND p.leader IN("
                 +leaders.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))+")";
-        // Only page hydration needs name/hash hints. Keep the full scroll index narrow.
+        // Build only the columns required for this query. Default index loading does not classify groups.
         String source="SELECT p.leader,p.media_id,m.date_modified,m.stack_id"
-                +(crossOnly||badges?","+DIRECTORY+" AS directory":"")
-                +(badges?",lower(m.name) AS filename,"+DIGEST+" AS digest":"")
+                +(badges||(mask&3)!=0?","+DIRECTORY+" AS directory":"")
+                +(badges||(mask&4)!=0?",lower(m.name) AS filename":"")
+                +(badges||(mask&8)!=0?",CASE WHEN m.hidden=0 THEN lower("+DIGEST+") END AS digest":"")
                 +" FROM similar_image_members p JOIN media m ON m.id=p.media_id"+INDEXED
                 +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+visible(filter);
         String representative="CAST(substr(MAX(printf('%020d:%020d',"
                 +"CASE WHEN date_modified>0 THEN date_modified ELSE 0 END,media_id)),22) AS INTEGER) representative";
         String cross="MIN(directory)<>MAX(directory)";
-        String flags=badges?",CASE WHEN "+cross+" THEN 1 ELSE 0 END"
-                +" + CASE WHEN COUNT(digest)=COUNT(*) AND MIN(digest)=MAX(digest)"
+        String same="COUNT(directory)=COUNT(*) AND MIN(directory)=MAX(directory)";
+        String named="COUNT(*)>COUNT(DISTINCT filename)";
+        String exact="COUNT(digest)=COUNT(*) AND MIN(digest)=MAX(digest)"
                 +" AND length(MIN(digest))=64 AND MIN(digest) NOT GLOB '*[^0-9a-f]*'"
                 +" AND COUNT(*)=(SELECT COUNT(*) FROM similar_image_members raw WHERE raw.run="+ImageSearchIndex.SIMILAR_RUN
-                +" AND raw.leader=visible_rows.leader) THEN 2 ELSE 0 END"
-                +" + CASE WHEN COUNT(DISTINCT hex(directory)||':'||filename)>COUNT(DISTINCT filename)"
-                +" THEN 4 ELSE 0 END AS review_flags":"";
-        String having=" GROUP BY leader HAVING COUNT(*)>=2"+(crossOnly?" AND "+cross:"");
+                +" AND raw.leader=visible_rows.leader)";
+        String flags=badges?",CASE WHEN "+cross+" THEN 1 ELSE 0 END"
+                +" + CASE WHEN "+exact+" THEN 2 ELSE 0 END"
+                +" + CASE WHEN "+named+" THEN 4 ELSE 0 END AS review_flags":"";
+        String having=" GROUP BY leader HAVING COUNT(*)>=2";
+        if((mask&1)!=0)having+=" AND "+cross;
+        if((mask&2)!=0)having+=" AND "+same;
+        if((mask&4)!=0)having+=" AND "+named;
+        if((mask&8)!=0)having+=" AND "+exact;
         if(!pendingOnly)return "SELECT leader,"+representative+flags+" FROM ("+source+") visible_rows"+having;
         String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
         return "SELECT signatures.*, (NOT (low_stack>0 AND low_stack=high_stack) AND ig.signature IS NULL) pending"
@@ -128,10 +132,10 @@ public final class SimilarReview {
                 while(c.moveToNext()){
                     long id=c.getLong(1);
                     members.computeIfAbsent(c.getLong(0),k->new ArrayList<>()).add(id);
-                    if(selected!=null&&!selected.contains(id))continue;
-                    directories.put(id,StackRepository.key(c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getInt(6)!=0));
+                    String key=StackRepository.key(c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getInt(6)!=0);
+                    if(!key.endsWith("|未分类"))directories.put(id,key);
                     names.put(id,c.getString(7).toLowerCase(java.util.Locale.ROOT));
-                    if(c.getInt(6)==0)hashes.put(id,c.getString(8));
+                    if(c.getInt(6)==0&&!c.isNull(8))hashes.put(id,c.getString(8).toLowerCase(java.util.Locale.ROOT));
                 }
             }
             Map<Long,String> signatures=new LinkedHashMap<>();
@@ -156,17 +160,21 @@ public final class SimilarReview {
                 List<Long> picked=selected==null?all:all.stream().filter(selected::contains)
                         .collect(java.util.stream.Collectors.toList());
                 if(picked.isEmpty())continue;
-                String directory=directories.get(picked.get(0)),digest=hashes.get(picked.get(0));
-                boolean cross=false,sameName=false,exact=picked.size()==totals.getOrDefault(entry.getKey(),0)
-                        &&BackupMedia.validDigest(digest);
-                Map<String,String> locations=new LinkedHashMap<>();
-                for(long id:picked){
-                    String dir=directories.get(id);
-                    if(!directory.equals(dir))cross=true;
-                    String previous=locations.put(names.get(id),dir);
-                    if(previous!=null&&!previous.equals(dir))sameName=true;
+                String digest=hashes.get(all.get(0));
+                boolean exact=all.size()==totals.getOrDefault(entry.getKey(),0)&&BackupMedia.validDigest(digest);
+                Set<String> places=new HashSet<>(),filenames=new HashSet<>();
+                boolean unknown=false;
+                for(long id:all){
+                    if(directories.containsKey(id))places.add(directories.get(id));else unknown=true;
+                    filenames.add(names.get(id));
                     if(exact&&!digest.equals(hashes.get(id)))exact=false;
                 }
+                boolean cross=places.size()>1,sameName=filenames.size()<all.size();
+                int mask=scope.groupFilters();
+                if(((mask&LibraryQuery.CROSS)!=0&&!cross)||((mask&LibraryQuery.SAME)!=0&&(unknown||cross))
+                        ||((mask&LibraryQuery.NAMED)!=0&&!sameName)||((mask&LibraryQuery.EXACT)!=0&&!exact))continue;
+                // A partial selection never unlocks merging even when the whole group matched.
+                exact&=picked.size()==all.size();
                 groups.add(new Group(entry.getKey(),entry.getValue(),List.copyOf(all),
                         List.copyOf(picked),ignored.contains(entry.getValue()),cross,exact,sameName));
             }

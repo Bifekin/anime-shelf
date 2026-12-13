@@ -33,6 +33,11 @@ final class OriginUi {
         for(String clue:result.evidence().split(",")){
             int colon=clue.indexOf(':');
             if(colon<=0)continue;
+            if(clue.startsWith("file/")){
+                lines.add(a.getString(R.string.origin_filename_rule,config.label(a,clue.substring(colon+1)),
+                        clue.substring(5,colon)));
+                continue;
+            }
             int i=types.indexOf(clue.substring(0,colon));
             if(i>=0)lines.add(labels[i]+" · "+config.label(a,clue.substring(colon+1)));
         }

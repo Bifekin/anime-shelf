@@ -16,10 +16,26 @@ public final class LibraryQuery {
     boolean nestedFolderView;
     public boolean categoryCover=true;
     public boolean foldStacks, onlyPendingSimilar, onlyCrossDirectory;
+    public static final int CROSS=1,SAME=2,NAMED=4,EXACT=8;
+    private int groupConditions;
+    public int groupFilters(){return groupConditions|(onlyCrossDirectory?CROSS:0);}
+    public void groupFilters(int mask){
+        onlyCrossDirectory=(mask&CROSS)!=0;
+        groupConditions=mask&(NAMED|EXACT|(onlyCrossDirectory?0:SAME));
+    }
+
+    public int outsideSelection(AppDatabase db,Set<Long> selected){
+        Browse rows=indexBrowse(where(db),false);
+        int count=selected.size();
+        try(Cursor cursor=db.getReadableDatabase().rawQuery(rows.select("m.id"),rows.args.toArray(new String[0]))){
+            while(cursor.moveToNext())if(selected.contains(cursor.getLong(0)))count--;
+        }
+        return count;
+    }
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -28,6 +44,7 @@ public final class LibraryQuery {
         try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
             q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
+            q.groupFilters(o.optInt("groupConditions",0)|(q.onlyCrossDirectory?CROSS:0));
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
     public static LibraryQuery forMediaIds(AppDatabase db,Collection<Long> ids){
@@ -71,7 +88,7 @@ public final class LibraryQuery {
                 "m.id=cards.representative", scope.args, true);
     }
 
-    private static String foldedCards(SmartRule.Sql scope, boolean countOnly) {
+    private String foldedCards(SmartRule.Sql scope, boolean countOnly) {
         // Match the historical temporary-cover order, including nullable and pre-epoch dates.
         // Fixed-width decimal fields keep full 64-bit precision on SQLite without window functions.
         // SQLite MIN sorts an integer before any text. A visible cover can return
@@ -80,15 +97,18 @@ public final class LibraryQuery {
                 + " WHEN m.date_modified<0 THEN 3 ELSE 4 END,"
                 + "CASE WHEN m.date_modified<0 THEN (m.date_modified+9223372036854775807)+1"
                 + " ELSE m.date_modified END,m.id)";
-        // Integer media IDs and text stack IDs occupy disjoint SQLite groups. Offline,
-        // deleted and moving members keep their individual identity and a count of one.
+        // Stack IDs are positive by the join below. Their negatives cannot collide with
+        // positive singletons. Keep non-positive legacy media IDs in the text namespace.
+        // An album already supplies a set of rowids. Do not scan the much larger live
+        // media index first. Folder queries keep their volume/path indexes.
+        String table="album".equals(mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);
         String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL OR m.id=own.cover_media_id THEN m.id ELSE " + rank
                 + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
-        return "SELECT " + columns + " FROM " + GlobalSearch.mediaSource(scope) + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
+        return "SELECT " + columns + " FROM " + table + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
                 + " AND m.deleted=0 AND m.offline=0"
                 + " AND m.stack_id NOT IN(SELECT stack_id FROM stack_reconcile)"
                 + " WHERE (" + scope.where + ")"
-                + " GROUP BY CASE WHEN own.id IS NULL THEN m.id ELSE CAST(own.id AS TEXT) END";
+                + " GROUP BY CASE WHEN own.id IS NOT NULL THEN -own.id WHEN m.id>0 THEN m.id ELSE CAST(m.id AS TEXT) END";
     }
 
     Map<Long, Integer> stackCounts(AppDatabase db, Collection<Long> stacks) {
@@ -130,7 +150,8 @@ public final class LibraryQuery {
         if (!compilingSource) {
             // The dedicated hidden-media view always opens. Smart albums follow the global toggle.
             if (!"hidden".equals(filter) || "smart".equals(mode)) w+=HiddenSql.visibilityClause("m","all");
-            w+=foldStacks&&canFoldStacks()&&!byId?HiddenSql.pendingExclusion("m"):HiddenSql.notPending("m");
+            w+=!byId&&(foldStacks&&canFoldStacks()||similarClusters())
+                    ?HiddenSql.pendingExclusion("m"):HiddenSql.notPending("m");
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){
@@ -153,23 +174,30 @@ public final class LibraryQuery {
                 if(path.isEmpty()){
                     if(!descendants)w+=" AND COALESCE(m.relative_path,'')=''";
                 }else{
-                    w+=" AND (m.folder_key=?";a.add(path);
-                    if(descendants){w+=" OR (m.folder_key>=? AND m.folder_key<?)";a.add(path+"/");a.add(path+"0");}
-                    w+=")";
+                    if(descendants){
+                        // Expose a contiguous range to the volume/path index. Inside it,
+                        // exclude names between the parent and its slash (e.g. Art-1).
+                        w+=" AND m.folder_key>=? AND m.folder_key<? AND (m.folder_key=? OR m.folder_key>=?)";
+                        a.add(path);a.add(path+"0");a.add(path);a.add(path+"/");
+                    }else{
+                        w+=" AND m.folder_key=?";
+                        a.add(path);
+                    }
                     if("未分类".equals(path))w+=" AND COALESCE(m.relative_path,'')<>''";
                 }
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.match();if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "similarClusters":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
-                w+=" AND "+SimilarReview.eligible(filter);
+                w+=" AND "+SimilarReview.indexedImage();
                 if(onlyPendingSimilar)w+=" AND clusters.pending=1";
                 break;
             case "similarImages":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND m.id IN(SELECT media_id FROM similar_image_members WHERE run="+ImageSearchIndex.SIMILAR_RUN
-                        +" AND leader=?) AND "+AutoTagStore.LIVE+" AND "+ImageSearchIndex.INDEXED_IMAGE;
+                        +" AND leader=?"+(rule.isEmpty()?"":" AND run=?")+") AND "+SimilarReview.indexedImage();
                 a.add(Long.toString(id));
+                if(!rule.isEmpty())a.add(rule);
                 break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "modelRecommendations":
@@ -302,7 +330,13 @@ public final class LibraryQuery {
         return "stack".equals(mode) && ("stack".equals(sort) || "date".equals(sort));
     }
 
+    private String similarMemberOrder(){
+        // The default grid groups newest first and compares each group's versions oldest first.
+        return Boolean.TRUE.equals(ascending)?"(m.date_modified<=0) DESC,m.date_modified DESC,m.id DESC"
+                :"(m.date_modified<=0),m.date_modified,m.id";
+    }
     String order(){
+        if("similarImages".equals(mode))return similarMemberOrder();
         if(stackCoverOrder()){
             String d=Boolean.FALSE.equals(ascending)?" DESC":" ASC";
             return "(m.id=stack_group.cover_media_id) DESC,(m.date_modified<=0),m.date_modified"+d+",m.id"+d;
@@ -317,7 +351,7 @@ public final class LibraryQuery {
                 case "rating" -> "rep.rating";
                 default -> "rep.date_modified";
             };
-            return rep+dir+",g.leader DESC,(m.date_modified<=0),m.date_modified,m.id";
+            return rep+dir+",g.leader DESC,"+similarMemberOrder();
         }
         boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
         switch(sort){
@@ -340,7 +374,7 @@ public final class LibraryQuery {
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN
-                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar,onlyCrossDirectory,badges)+") clusters ON clusters.leader=g.leader"
+                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar,groupFilters(),badges)+") clusters ON clusters.leader=g.leader"
                 +" JOIN media rep ON rep.id=clusters.representative";
         else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
                 +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";

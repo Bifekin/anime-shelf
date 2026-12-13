@@ -10,6 +10,8 @@
         <item>Weibo</item>
         <item>Bilibili</item>
         <item>LOFTER</item>
+        <item>yande.re</item>
+        <item>Konachan</item>
         <item>Other</item>
         <item>Unknown</item>
     </string-array>

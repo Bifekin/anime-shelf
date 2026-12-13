@@ -97,9 +97,9 @@ public class MediaGroupHeader extends LinearLayout {
         title.setText(heading);
         count.setText(String.format(Locale.getDefault(),"%d",total));
         boolean cross=(flags&Models.MediaItem.CROSS_DIRECTORY)!=0;
-        boolean exact=cross&&(flags&Models.MediaItem.IDENTICAL)!=0;
-        boolean duplicateName=cross&&(flags&Models.MediaItem.SAME_NAME)!=0;
-        if(cross&&crossDirectory==null){
+        boolean exact=(flags&Models.MediaItem.IDENTICAL)!=0;
+        boolean duplicateName=(flags&Models.MediaItem.SAME_NAME)!=0;
+        if((cross||exact||duplicateName)&&crossDirectory==null){
             crossDirectory=statusBadge("跨目录",0xfffef3c7,0xff854d0e);
             identical=statusBadge("完全同图",0xffd1fae5,0xff065f46);
             sameName=statusBadge("同名",0xffe0e7ff,0xff3730a3);

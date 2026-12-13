@@ -20,6 +20,8 @@ import java.util.concurrent.Executors;
 public class ViewerActivity extends BaseGalleryActivity {
     private LibraryQuery versionScope;
     private ViewerStackStrip stackStrip;
+    private boolean compareGroup;
+    boolean comparingGroup(){return compareGroup;}
     private long stackVersion;
     static final String REVIEW_SELECTION="viewerReviewSelection", REVIEW_LABEL="viewerReviewLabel";
 
@@ -89,13 +91,22 @@ public class ViewerActivity extends BaseGalleryActivity {
         setContentView(R.layout.activity_viewer);
         ids = getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
+        compareGroup="similarImages".equals(stackScope.mode);
         if ((stackScope.canFoldStacks() || "stack".equals(stackScope.mode)) && getIntent().hasExtra("query")
                 && getIntent().getStringExtra(REVIEW_SELECTION)==null && !getIntent().getBooleanExtra("readOnlyReview",false)) {
             versionScope = stackScope;
         }
         index = savedInstanceState==null?getIntent().getIntExtra("index", 0):savedInstanceState.getInt("index",0);
         long requestedVersion=savedInstanceState==null?getIntent().getLongExtra("stackVersion",0):savedInstanceState.getLong("stackVersion",0);
-        pager=findViewById(R.id.photoPager);image=pager.image;previews=new ViewerPreviews(this,this::updatePreviews);pager.setOnPageSelected(delta->{index+=delta;load();});
+        pager=findViewById(R.id.photoPager);
+        image=pager.image;
+        previews=new ViewerPreviews(this,this::updatePreviews);
+        handlePreviewFailure();
+        if(compareGroup)setupComparison();
+        pager.setOnPageSelected(delta->{
+            if(compareGroup)compareAt((awaiting==null?index:awaiting.index)+delta);
+            else{index+=delta;load();}
+        });
         pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
         android.content.SharedPreferences viewer=getSharedPreferences("viewer",0);
         boolean savedControls=viewer.getBoolean("controlsVisible",true),savedInformation=viewer.getBoolean("informationVisible",true);
@@ -150,12 +161,20 @@ public class ViewerActivity extends BaseGalleryActivity {
                         selected=new long[found.size()];
                         for(int i=0;i<selected.length;i++)selected[i]=found.get(i);
                     }
-                    long focusId=savedInstanceState==null?getIntent().getLongExtra("selectedId",0):restoredVideoId;
+                    long focusId=savedInstanceState==null?getIntent().getLongExtra("selectedId",0)
+                            :savedInstanceState.getLong("currentId",restoredVideoId);
                     int matched=-1;
                     if(focusId>0){
                         for(int i=0;i<selected.length;i++){
                             if(selected[i]==focusId){matched=i;break;}
                         }
+                    }
+                    boolean missing=compareGroup&&focusId>0&&matched<0;
+                    if(missing){
+                        long[] neighbors=savedInstanceState==null?getIntent().getLongArrayExtra("neighbors")
+                                :savedInstanceState.getLongArray("neighbors");
+                        if(neighbors!=null)outer:for(long id:neighbors)for(int i=0;i<selected.length;i++)
+                            if(selected[i]==id){matched=i;break outer;}
                     }
                     int chosen=matched;
                     long allowedVersion=requestedVersion>0&&new StackRepository(db).selected(List.of(requestedVersion),stackScope).size()==1
@@ -173,6 +192,7 @@ public class ViewerActivity extends BaseGalleryActivity {
                         if(isFinishing()||isDestroyed())return;
                         reviewPicks=marks;
                         ids=loadedIds;
+                        if(missing)Ui.toast(this,getString(R.string.compare_unavailable));
                         if(chosen>=0)index=chosen;
                         if(ids.length==0){finish();return;}
                         index=Math.max(0,Math.min(index,ids.length-1));
@@ -216,6 +236,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             Ui.toast(this,"无法保存核对选择，请重试");
             return;
         }
+        if(compareGroup&&media!=null)setResult(RESULT_OK,new Intent().putExtra("lastViewed",media.id));
         super.finish();
     }
 
@@ -248,8 +269,98 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     boolean viewing(long id){return media!=null&&media.id==id;}
     boolean readOnly(){return media!=null&&(getIntent().getBooleanExtra("readOnlyReview",false)||db.mediaState(media.id)!=0);}
+    private record PendingPage(Models.MediaItem item,int index,int version){}
+    private PendingPage awaiting;
+    private boolean comparisonSwitch;
+
+    private void setupComparison(){
+        android.widget.LinearLayout bottom=findViewById(R.id.viewerBottom);
+        ViewerFilmstrip film=findViewById(R.id.viewerFilmstrip);
+        int at=bottom.indexOfChild(film);
+        android.widget.LinearLayout row=new android.widget.LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        View prev=findViewById(R.id.btnPrev),next=findViewById(R.id.btnNext);
+        for(View v:List.of(prev,film,next))((android.view.ViewGroup)v.getParent()).removeView(v);
+        row.addView(prev,new android.widget.LinearLayout.LayoutParams(Ui.dp(this,48),-1));
+        row.addView(film,new android.widget.LinearLayout.LayoutParams(0,-1,1));
+        row.addView(next,new android.widget.LinearLayout.LayoutParams(Ui.dp(this,48),-1));
+        bottom.addView(row,at,new android.widget.LinearLayout.LayoutParams(-1,Ui.dp(this,76)));
+        film.setVisibility(View.VISIBLE);
+        pager.comparison=true;
+    }
+    private void handlePreviewFailure(){
+        previews.failure=key->{
+            if(awaiting==null||!ViewerPreviews.key(awaiting.item).equals(key))return;
+            PendingPage retry=awaiting;
+            cancelComparison();
+            chrome.update(media,ids,index);
+            if(compareGroup)((ViewerFilmstrip)findViewById(R.id.viewerFilmstrip)).recenter();
+            if(stackStrip!=null)stackStrip.recenter();
+            counter.setText(R.string.compare_retry);
+            counter.setOnClickListener(v->{if(awaiting==null)stage(retry);});
+        };
+    }
+
+    private void cancelComparison(){
+        awaiting=null;
+        if(progress!=null)progress.setVisibility(View.GONE);
+        if(counter!=null)counter.setOnClickListener(null);
+    }
+    private void compareAt(int target){
+        if(ids==null||target<0||target>=ids.length)return;
+        if(target==index){
+            cancelComparison();
+            counter.setText((index+1)+" / "+ids.length);
+            chrome.update(media,ids,index);
+            ((ViewerFilmstrip)findViewById(R.id.viewerFilmstrip)).recenter();
+            return;
+        }
+        Models.MediaItem item=viewerItem(ids[target]);
+        if(item==null||item.offline||db.mediaState(item.id)!=0||item.hidden&&!com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()){
+            refreshFiles(true);
+            return;
+        }
+        stage(new PendingPage(item,target,-1));
+    }
+
+    private void stage(PendingPage page){
+        if(isDestroyed()||isFinishing()||media==null)return;
+        cancelComparison();
+        if(image.getDrawable()!=null&&previewOf(page.item)==null){
+            // The previous bitmap, its ID, counter and actions stay together until the preview arrives.
+            awaiting=page;
+            progress.setVisibility(View.VISIBLE);
+            progress.setContentDescription(getString(R.string.compare_loading,page.index+1));
+            if(compareGroup){
+                findViewById(R.id.btnPrev).setEnabled(page.index>0);
+                findViewById(R.id.btnNext).setEnabled(page.index+1<ids.length);
+            }
+            previews.retain(List.of(page.item,media));
+            return;
+        }
+        comparisonSwitch=true;
+        try{
+            if(page.version>=0){stackVersion=page.item.id;load(page.version);}
+            else{index=page.index;load();}
+        }finally{comparisonSwitch=false;}
+    }
+
+    private static boolean aligned(Models.MediaItem a,Models.MediaItem b){
+        if(a==null||b==null||a.width<=0||a.height<=0||b.width<=0||b.height<=0)return false;
+        double ratio=(double)a.width*b.height/((double)a.height*b.width);
+        return Math.abs(ratio-1)<.015&&(a.width>a.height)==(b.width>b.height);
+    }
+
     private void move(int delta) {
         if(ids==null||ids.length==0||delta==0)return;
+        if(compareGroup){
+            if(pager.animator!=null&&!pager.dismissing)pager.animator.end();
+            int target=(awaiting==null?index:awaiting.index)+delta;
+            if(awaiting==null&&Math.abs(delta)==1&&image.canPage()&&previewOf(delta<0?before:after)!=null)
+                pager.go(delta);
+            else compareAt(target);
+            return;
+        }
         int next=index+delta;
         if(next<0||next>=ids.length)return;
         if(media!=null&&media.video&&Math.abs(delta)==1)videoPlayer.stage.go(delta);
@@ -306,9 +417,10 @@ public class ViewerActivity extends BaseGalleryActivity {
                 ?alternate:representative;
         if(stackStrip==null&&versionScope!=null&&media!=null&&media.stackId>0&&!media.offline&&!media.video){
             stackStrip = new ViewerStackStrip(this,findViewById(R.id.viewerBottom),versionScope,(id,position) -> {
-                if(media==null||media.id==id)return;
-                stackVersion=id;
-                load(position);
+                if(media==null)return;
+                if(media.id==id){cancelComparison();stackStrip.recenter();return;}
+                Models.MediaItem target=viewerItem(id);
+                if(target!=null&&target.stackId==media.stackId)stage(new PendingPage(target,index,position));
             });
             stackStrip.controls(controlsVisible);
         }
@@ -322,8 +434,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         MarqueeTitleUi.reset(title);
         findViewById(R.id.btnDelete).setContentDescription(media.video?"删除视频":"删除图片");
         findViewById(R.id.btnInfo).setContentDescription(media.video?"视频详情":"图片详情");
-        findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":"上一张");
-        findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":"下一张");
+        findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":getString(R.string.compare_previous));
+        findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":getString(R.string.compare_next));
         counter.setText((index + 1) + " / " + ids.length);
         if(reviewCheck!=null&&reviewPicks!=null){
             reviewCheck.setChecked(reviewPicks.contains(media.id));
@@ -338,8 +450,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(clickedVersion<0){
             before=index>0?viewerItem(ids[index-1]):null;
             after=index+1<ids.length?viewerItem(ids[index+1]):null;
-            before2=index>1?viewerItem(ids[index-2]):null;
-            after2=index+2<ids.length?viewerItem(ids[index+2]):null;
+            before2=!compareGroup&&index>1?viewerItem(ids[index-2]):null;
+            after2=!compareGroup&&index+2<ids.length?viewerItem(ids[index+2]):null;
         }
         previews.retain(buildPreviewWindow(media,before,after,before2,after2));
         String version=ViewerPreviews.key(media);
@@ -381,8 +493,9 @@ public class ViewerActivity extends BaseGalleryActivity {
                 Ui.toast(this,"文件暂不可访问，请重新授权并扫描");
                 return;
             }
-            image.setMemoryKey(version);
-            if(initial!=null||previous==null||previous.id!=media.id)replaceImage(initial,false);
+            image.setMemoryKey(compareGroup?null:version);
+            if(initial!=null||previous==null||previous.id!=media.id)
+                replaceImage(initial,initial!=null&&comparisonSwitch&&aligned(previous,media));
             updatePreviews();
             image.postDelayed(()->{if(token==loadGeneration&&!isFinishing()&&image.getDrawable()==null)progress.setVisibility(View.VISIBLE);},150);
             decodeRequest=new Runnable(){public void run(){
@@ -418,6 +531,11 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     void updatePreviews(){
         if(media==null||pager==null||previews==null)return;
+        if(awaiting!=null){
+            PendingPage page=awaiting;
+            if(previews.get(page.item)!=null&&!stopped)stage(page);
+            return;
+        }
         android.graphics.drawable.Drawable left=previewOf(before),right=previewOf(after);
         if(media.video){
             videoPlayer.stage.neighbors(videoPage(before,left),videoPage(after,right));
@@ -536,7 +654,18 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void export(){MetadataQueue.changed(this);}
 
     void quickRating(int value){if(media==null||readOnly())return;int stars=Math.max(0,Math.min(5,value));media.rating=stars;db.setRating(media.id,media.rating);rating.setText(media.rating==0?"☆":"★"+media.rating);export();if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}if(!media.video&&getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);}
-    void jumpTo(int position){if(ids==null||position<0||position>=ids.length||position==index)return;move(position-index);}
+    void jumpTo(int position){
+        if(ids==null||position<0||position>=ids.length)return;
+        if(compareGroup){pager.interruptPage();compareAt(position);}
+        else if(position!=index)move(position-index);
+    }
+    @Override public boolean onKeyDown(int key,android.view.KeyEvent event){
+        if(compareGroup&&(key==android.view.KeyEvent.KEYCODE_DPAD_LEFT||key==android.view.KeyEvent.KEYCODE_DPAD_RIGHT)){
+            move(key==android.view.KeyEvent.KEYCODE_DPAD_LEFT?-1:1);
+            return true;
+        }
+        return super.onKeyDown(key,event);
+    }
     void toggleSlideshow(){if(media==null)return;slideshow=!slideshow;slideHandler.removeCallbacks(advance);if(slideshow)slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);Ui.toast(this,slideshow?"幻灯片已开始":"幻灯片已停止");}
     void fileAction(String action){if(media==null||readOnly())return;java.util.List<Long> ids=java.util.Collections.singletonList(media.id);if(action==null)FileActionUi.show(this,ids);else FileActionUi.perform(this,ids,action);}
     private void editModifiedTime(){
@@ -617,6 +746,15 @@ public class ViewerActivity extends BaseGalleryActivity {
         out.putBoolean("controlsVisible",controlsVisible);
         out.putBoolean("informationVisible",informationVisible);
         out.putInt("index",index);
+        if(ids!=null&&index>=0&&index<ids.length){
+            out.putLong("currentId",ids[index]);
+            if(compareGroup){
+                long[] around=new long[Math.min(16,ids.length-1)];
+                int n=0;
+                for(int step:new int[]{1,-1})for(int i=index+step;i>=0&&i<ids.length&&n<around.length;i+=step)around[n++]=ids[i];
+                out.putLongArray("neighbors",around);
+            }
+        }else out.putLong("currentId",getIntent().getLongExtra("selectedId",0));
         out.putLong("stackVersion",stackVersion);
         if(reviewSelection!=null)try{out.putString(REVIEW_SELECTION,saveReviewPicks());}
         catch(IllegalStateException error){out.putString(REVIEW_SELECTION,reviewSelection);}
@@ -639,6 +777,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void refreshFiles(boolean forcePrune){
+        if(awaiting!=null)cancelComparison();
         long[] snapshot=ids;
         if(snapshot==null||snapshot.length==0)return;
         long requestedId=stackVersion>0?stackVersion:snapshot[index];
@@ -654,6 +793,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             try{
                 LibraryQuery source=LibraryQuery.parse(query);
                 boolean scoped=tracksLibraryScope(source);
+                if(compareGroup){applyLiveSelection(token,snapshot,source);return;}
                 Models.MediaItem current=forcePrune?null:viewerItem(requestedId);
                 if(current!=null&&(scoped?source.contains(db,requestedId):db.mediaState(requestedId)==0
                         &&(!current.hidden||com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()))){
@@ -755,6 +895,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         long[] visible=java.util.Arrays.copyOf(kept,count);
         runOnUiThread(()->{
             if(!currentFileRefresh(token,snapshot))return;
+            if(compareGroup&&!live.contains(snapshot[index]))Ui.toast(this,getString(R.string.compare_unavailable));
             index=Math.min(positions[index],visible.length-1);
             if(installRefreshedIds(visible))load();
         });
@@ -766,6 +907,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         finishIfHiddenEmptiesViewer=false;
         if(visible.length>0)return true;
         if(finishEmpty)finish();else showEmptyViewer();
+        if(compareGroup){finish();return false;}
         return false;
     }
 
@@ -776,7 +918,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(reviewCheck!=null)reviewCheck.setVisibility(View.GONE);
         title.setText("");counter.setText("0 / 0");SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);progress.setVisibility(View.GONE);
     }
-    private boolean tracksLibraryScope(LibraryQuery query){return "smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
+    private boolean tracksLibraryScope(LibraryQuery query){return compareGroup||"smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
     @Override protected void onResume(){
         super.onResume();

@@ -45,13 +45,13 @@ public final class SelectionUi {
 
     static void count(TextView title, StackSelection selection, int total) {
         count(title,selection.size(),total);
-        if (selection.stacks()>0) title.setContentDescription("已选 "+selection.size()+" 项，含 "
-                +selection.stacks()+" 个堆叠，共 "+selection.expandedSize()+" 张；点击全选或取消全选");
+
     }
 
     public static void count(TextView title,int selected,int total){
         title.setText(selected+" / "+total+" ▾");
-        title.setContentDescription("已选 "+selected+" 张，共 "+total+" 张；点击全选或取消全选");
+        title.setContentDescription(title.getContext().getString(R.string.stack_scope_total,selected,total));
+        SelectionToolbar.bind(title,total);
     }
     // Stack selections are already detached snapshots and carry the whole-group target IDs.
     static List<Long> snapshot(List<Long> ids){
@@ -144,7 +144,11 @@ public final class SelectionUi {
             share.setId(R.id.btnShare);delete.setId(R.id.btnDelete);slideshow.setId(R.id.btnSlideshow);
             for(View b:new View[]{share,delete,slideshow})row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
-            delete.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->TrashUi.confirm(a,chosen)));
+            delete.setOnClickListener(v->{
+                List<Long> selected=ids.get();
+                Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
+                StackUi.withScope(a,selected,query.get(),chosen->TrashUi.confirm(a,chosen,whole));
+            });
             slideshow.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->{
                 if(chosen.isEmpty())return;
                 String spec=query.get().json();
@@ -167,15 +171,38 @@ public final class SelectionUi {
         private StackSelection selection;
         private Boolean boundWhole;
         private int boundCount=-1;
+        private int digits;
+        private final java.text.NumberFormat number=java.text.NumberFormat.getIntegerInstance();
+        private final android.graphics.Paint rear=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas){
+            if(Boolean.TRUE.equals(boundWhole)){
+                float offset=Ui.dp(getContext(),3),radius=Ui.dp(getContext(),7);
+                int save=canvas.save();
+                canvas.clipOutRect(label.getLeft(),label.getTop(),label.getRight(),label.getBottom());
+                canvas.drawRoundRect(label.getLeft()+offset,label.getTop()-offset,label.getRight()+offset,
+                        label.getBottom()-offset,radius,radius,rear);
+                canvas.restoreToCount(save);
+            }
+            super.dispatchDraw(canvas);
+        }
 
         StackScopePill(Activity activity){
             super(activity);
             label=new TextView(activity);
             label.setGravity(Gravity.CENTER);
             label.setTextSize(12);
+            number.setGroupingUsed(false);
             label.setSingleLine(true);
             label.setIncludeFontPadding(false);
-            label.setCompoundDrawablePadding(Ui.dp(activity,4));
+            rear.setStyle(android.graphics.Paint.Style.STROKE);
+            rear.setStrokeWidth(Ui.dp(activity,1.5f));
+            rear.setColor(0xffffffff);
+            setPadding(Ui.dp(activity,4),0,Ui.dp(activity,4),0);
+            setMinimumWidth(Ui.dp(activity,44));
+            android.util.TypedValue out=new android.util.TypedValue();
+            if(activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,out,true)&&out.resourceId!=0)
+                setForeground(activity.getDrawable(out.resourceId));
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(label,new FrameLayout.LayoutParams(-2,Ui.dp(activity,30),Gravity.CENTER));
             setVisibility(View.GONE);
@@ -199,24 +226,25 @@ public final class SelectionUi {
                 GradientDrawable shape=new GradientDrawable();
                 shape.setColor(whole?0xebffffff:0x38000000);
                 shape.setCornerRadius(Ui.dp(context,7));
-                if(!whole)shape.setStroke(Ui.dp(context,1),0x38ffffff);
+                if(!whole)shape.setStroke(Ui.dp(context,1),0xd9ffffff);
                 label.setBackground(shape);
                 int padding=Ui.dp(context,8);
                 label.setPaddingRelative(padding,0,padding,0);
                 label.setTextColor(color);
-                label.setTypeface(android.graphics.Typeface.create(whole?"sans-serif":"sans-serif-medium",
-                        whole?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL));
-                Drawable icon=new ToolbarIcons.Icon(whole?"copy":"singleImage",color);
-                int iconSize=Ui.dp(context,13);
-                icon.setBounds(0,0,iconSize,iconSize);
-                label.setCompoundDrawablesRelative(icon,null,null,null);
-            }else if(count==boundCount)return;
+                label.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+            }else if(count==boundCount&&digits==Integer.toString(selection.expandedSize()).length())return;
             boundWhole=whole;
             boundCount=count;
-            if(whole)label.setText("整组 "+count);
-            else if(!android.text.TextUtils.equals(label.getText(),"仅主图"))label.setText("仅主图");
-            setContentDescription(whole?"含整组，共 "+count+" 张；点击切换为仅主图"
-                    :"仅主图，共 "+count+" 张；点击切换为含整组");
+            int widthDigits=Integer.toString(selection.expandedSize()).length();
+            if(widthDigits!=digits){
+                digits=widthDigits;
+                float widest=0;
+                for(char c='0';c<='9';c++)widest=Math.max(widest,label.getPaint().measureText(String.valueOf(c)));
+                label.setMinWidth((int)Math.ceil(widest*digits)+label.getPaddingLeft()+label.getPaddingRight());
+            }
+            label.setText(number.format(count));
+            invalidate();
+            setContentDescription(context.getString(whole?R.string.stack_scope_whole:R.string.stack_scope_single,count));
         }
     }
 

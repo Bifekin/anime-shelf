@@ -48,23 +48,23 @@ public class StackUiTest {
             assertFalse(label.isClickable());
 
             SelectionUi.updateScope(bar,selection);
-            assertEquals("整组 7",label.getText().toString());
-            assertTrue(button.getContentDescription().toString().contains("共 7 张"));
+            assertEquals("7",label.getText().toString());
+            assertEquals(activity.getString(R.string.stack_scope_whole,7),button.getContentDescription());
             verifyLabel(activity,button,label,0xebffffff,activity.getColor(R.color.toolbar));
             Drawable wholeShape=label.getBackground();
             Drawable wholeIcon=label.getCompoundDrawablesRelative()[0];
             selection.add(2L);
             SelectionUi.updateScope(bar,selection);
-            assertEquals("整组 8",label.getText().toString());
+            assertEquals("8",label.getText().toString());
             assertSame(wholeShape,label.getBackground());
             assertSame(wholeIcon,label.getCompoundDrawablesRelative()[0]);
 
             assertTrue(button.performClick());
             assertFalse(StackUi.wholeGroupEnabled(activity));
-            assertEquals("仅主图",label.getText().toString());
-            assertTrue(button.getContentDescription().toString().contains("共 2 张"));
+            assertEquals("2",label.getText().toString());
+            assertEquals(activity.getString(R.string.stack_scope_single,2),button.getContentDescription());
             verifyLabel(activity,button,label,0x38000000,0xe0ffffff);
-            assertNotSame(wholeIcon,label.getCompoundDrawablesRelative()[0]);
+            assertNotSame(wholeShape,label.getBackground());
 
             selection.remove(1L);
             SelectionUi.updateScope(bar,selection);
@@ -76,14 +76,13 @@ public class StackUiTest {
         assertEquals(Ui.dp(activity,30),label.getLayoutParams().height);
         assertEquals(Ui.dp(activity,8),label.getPaddingStart());
         assertEquals(Ui.dp(activity,8),label.getPaddingEnd());
-        assertEquals(Ui.dp(activity,4),label.getCompoundDrawablePadding());
+        assertNull(label.getCompoundDrawablesRelative()[0]);
         assertFalse(label.getIncludeFontPadding());
         var fill=((GradientDrawable)label.getBackground()).getColor();
         assertNotNull(fill);
         assertEquals(background,fill.getDefaultColor());
         assertEquals(color,label.getCurrentTextColor());
-        int iconWidth=label.getCompoundDrawablesRelative()[0].getBounds().width();
-        assertEquals(Ui.dp(activity,13),iconWidth);
+        assertTrue(button.getMinimumWidth()>=Ui.dp(activity,44));
         button.forceLayout();
         label.forceLayout();
         button.measure(View.MeasureSpec.UNSPECIFIED,

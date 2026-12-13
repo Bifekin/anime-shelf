@@ -13,6 +13,10 @@ import java.util.function.IntConsumer;
 public final class PhotoPager extends FrameLayout {
     final ZoomImageView image;final ImageView previous,next;final int slop;float downX,downY,offset,dismissOffset;boolean dragging,dismissing,multiTouch,canPrevious,canNext;
     ValueAnimator animator;int settling;boolean fingerDown;VelocityTracker velocity;long eventTime=-1;IntConsumer selected;Runnable dismissListener;private Drawable arriving;
+    boolean comparison;
+    void interruptPage(){
+        if(animator!=null&&!dismissing){animator.cancel();position(0);}
+    }
     public PhotoPager(Context c){this(c,null);}public PhotoPager(Context c,AttributeSet attrs){
         super(c,attrs);setClipChildren(true);slop=ViewConfiguration.get(c).getScaledTouchSlop();
         previous=new ImageView(c);next=new ImageView(c);previous.setScaleType(ImageView.ScaleType.FIT_CENTER);next.setScaleType(ImageView.ScaleType.FIT_CENTER);image=new ZoomImageView(c);image.setId(R.id.image);image.setContentDescription("图片，轻点切换上下工具栏，长按切换全部信息");
@@ -131,7 +135,7 @@ public final class PhotoPager extends FrameLayout {
     }
     public void go(int delta){if(animator!=null||dragging||dismissing||delta==0||delta<0&&!canPrevious||delta>0&&!canNext)return;settle(delta<0?-1:1);}
     void settle(int delta){
-        settling=delta;float target=-delta*getWidth();ValueAnimator animation=ValueAnimator.ofFloat(offset,target);animator=animation;animation.setDuration(Math.max(130,Math.round(220*Math.abs(target-offset)/Math.max(1,getWidth()))));animation.setInterpolator(new PathInterpolator(.2f,0,0,1));animation.addUpdateListener(v->position((float)v.getAnimatedValue()));
+        settling=delta;float target=-delta*getWidth();ValueAnimator animation=ValueAnimator.ofFloat(offset,target);animator=animation;animation.setDuration(!ValueAnimator.areAnimatorsEnabled()?0:Math.max(130,Math.round((comparison?160:220)*Math.abs(target-offset)/Math.max(1,getWidth()))));animation.setInterpolator(new PathInterpolator(.2f,0,0,1));animation.addUpdateListener(v->position((float)v.getAnimatedValue()));
         animation.addListener(new AnimatorListenerAdapter(){boolean cancelled;@Override public void onAnimationCancel(Animator a){cancelled=true;}@Override public void onAnimationEnd(Animator a){animator=null;settling=0;
             if(!cancelled&&delta!=0&&selected!=null){arriving=(delta<0?previous:next).getDrawable();try{selected.accept(delta);}finally{arriving=null;position(0);}}else position(0);
         }});animation.start();

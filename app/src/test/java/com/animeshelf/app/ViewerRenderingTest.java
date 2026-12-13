@@ -54,7 +54,10 @@ public class ViewerRenderingTest {
             var adapter=tiles.getAdapter();
             assertNotNull(adapter);
             assertEquals(2048,adapter.getItemCount());
-            assertTrue(tiles.getChildCount()>=2&&tiles.getChildCount()<=10);
+            assertTrue("strip px="+tiles.getWidth()+" children="+tiles.getChildCount()
+                    +" parent="+bottom.getWidth()+" density="+activity.getResources().getDisplayMetrics().density
+                    +" first="+(tiles.getChildCount()==0?"-":tiles.getChildAt(0).getLeft()+".."+tiles.getChildAt(0).getRight()),
+                    tiles.getChildCount()>=2&&tiles.getChildCount()<=10);
             var firstTile=tiles.findViewHolderForAdapterPosition(0);
             var secondTile=tiles.findViewHolderForAdapterPosition(1);
             assertNotNull(firstTile);
