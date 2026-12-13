@@ -29,6 +29,34 @@ public final class TagCatalog {
                 + (showHidden ? "" : " AND " + alias + ".hidden=0") + HiddenSql.notPending(alias);
     }
 
+    // Both ends of this ordered index have the same all-zero prefix iff every media
+    // row has that prefix. NULLs and non-standard flag values must also force validation.
+    // Keep these uncorrelated checks in the same statement as the count: a hide can
+    // begin between two queries even before media.hidden changes.
+    static final String ALL_VISIBLE =
+            "NOT EXISTS(SELECT 1 FROM hidden_records)"
+            // onConfigure enables enforcement, but pre-migration tables may not declare
+            // this constraint. Recognize only our known DDL and fail closed otherwise.
+            + " AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_tags'"
+            + " AND instr(sql,'FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE')>0)"
+            + " AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_media_hidden_state')"
+            + " AND (SELECT deleted=0 AND excluded=0 AND hidden=0 AND offline=0"
+            + " FROM media ORDER BY deleted,excluded,hidden,offline LIMIT 1)"
+            + " AND (SELECT deleted=0 AND excluded=0 AND hidden=0 AND offline=0"
+            + " FROM media ORDER BY deleted DESC,excluded DESC,hidden DESC,offline DESC LIMIT 1)";
+
+    static String groupStatsSql(boolean showHidden) {
+        // Older databases can lack the media foreign key or an index. Only count
+        // links directly with enforced membership and an all-visible library. Avoid
+        // INDEXED BY here: a missing index must not make the statement fail to parse.
+        return "SELECT gi.tag_id,COUNT(mt.media_id) AS cnt,MAX(mt.media_id) AS latest_id"
+                + " FROM tag_group_items gi"
+                + " LEFT JOIN media_tags mt ON mt.tag_id=gi.tag_id"
+                + " AND ((" + ALL_VISIBLE + ") OR EXISTS(SELECT 1 FROM media m"
+                + " WHERE m.id=mt.media_id AND " + visible("m", showHidden) + "))"
+                + " WHERE gi.group_id=? GROUP BY gi.tag_id";
+    }
+
     private static boolean canShowStale(SQLiteDatabase sql) {
         // A previous URI can point to a now-hidden file, including one in transit.
         try (Cursor c = sql.rawQuery("SELECT 1 FROM media WHERE deleted=0 AND excluded=0"
@@ -255,11 +283,7 @@ public final class TagCatalog {
         if (group > 0) {
             // Group by the ordered (group_id,tag_id) key. The left joins retain empty tags
             // for the stats cache without a second walk of the group or a temporary sort.
-            cteSql = "WITH stats AS (SELECT gi.tag_id,COUNT(m.id) AS cnt,MAX(m.id) AS latest_id"
-                    + " FROM tag_group_items gi"
-                    + " LEFT JOIN media_tags mt ON mt.tag_id=gi.tag_id"
-                    + " LEFT JOIN media m ON m.id=mt.media_id AND " + visible
-                    + " WHERE gi.group_id=? GROUP BY gi.tag_id)"
+            cteSql = "WITH stats AS (" + groupStatsSql(showHidden) + ")"
                     + " SELECT t.id,t.name,t.color,t.created_at,s.cnt," + resolvedCoverCols
                     + " FROM stats s CROSS JOIN tags t ON t.id=s.tag_id" + coverJoins;
             cteArgs = new String[]{Long.toString(group)};

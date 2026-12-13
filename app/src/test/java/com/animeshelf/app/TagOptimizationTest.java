@@ -311,6 +311,73 @@ public class TagOptimizationTest {
         }
     }
 
+    @Test public void fixedGroupVisibilityUsesIndexBoundsAndPreservesEmptyRows(){
+        db=AppDatabase.get(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        TagGroups groups=new TagGroups(db);
+        long group=groups.create("Visibility"),tag=db.createTag("Linked"),empty=db.createTag("Empty");
+        groups.setMembers(group,List.of(tag,empty));
+        long a=seedMedia("a.jpg",1),b=seedMedia("b.jpg",2);
+        for(long id:new long[]{a,b})db.addTagToMedia(id,tag,"MANUAL",1);
+        String[] args={Long.toString(group)};
+        StringBuilder plan=new StringBuilder();
+        try(Cursor c=sql.rawQuery("EXPLAIN QUERY PLAN "+TagCatalog.groupStatsSql(false),args)){
+            while(c.moveToNext())plan.append(c.getString(3)).append(' ');
+        }
+        System.out.println("TAG102 "+plan);
+        assertTrue(plan.toString(),plan.toString().contains("COVERING INDEX idx_media_tags_tag_media"));
+        assertTrue(plan.toString(),plan.toString().contains("COVERING INDEX idx_media_hidden_state"));
+        assertFalse(plan.toString(),plan.toString().contains("TEMP B-TREE"));
+        try(var fast=sql.compileStatement("SELECT "+TagCatalog.ALL_VISIBLE)){
+            assertEquals(1,fast.simpleQueryForLong());
+        }
+        assertGroupStats(sql,args,tag,empty,false,2,b);
+        for(String flag:List.of("deleted","excluded","offline","hidden")){
+            sql.execSQL("UPDATE media SET "+flag+"=1 WHERE id="+b);
+            assertGroupStats(sql,args,tag,empty,false,1,a);
+            assertGroupStats(sql,args,tag,empty,true,flag.equals("hidden")?2:1,flag.equals("hidden")?b:a);
+            sql.execSQL("UPDATE media SET "+flag+"=0 WHERE id="+b);
+        }
+        sql.execSQL("UPDATE media SET offline=NULL WHERE id="+b);
+        assertGroupStats(sql,args,tag,empty,false,1,a);
+        sql.execSQL("UPDATE media SET offline=0 WHERE id="+b);
+        TagCatalog.cover(db,tag,b);
+        assertEquals("content://tag-opt/b.jpg",TagCatalog.readCatalog(db,group,false).get(0).coverUri);
+        TagCatalog.flushPendingCacheWrites();
+        sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                +"hidden_path,hidden_sidecar_path,volume_key,hidden_at,state,image_key)"
+                +" VALUES(?,'uri','path','dir','name','hidden','sidecar','primary',0,0,'key')",new Object[]{b});
+        for(int state:new int[]{0,2}){
+            sql.execSQL("UPDATE hidden_records SET state=? WHERE media_id=?",new Object[]{state,b});
+            assertGroupStats(sql,args,tag,empty,false,1,a);
+            assertGroupStats(sql,args,tag,empty,true,1,a);
+            var rows=TagCatalog.readCatalogFast(db,group,false,TagCatalogCache.snapshot(db),true).rows;
+            assertEquals(1,rows.size());assertEquals(1,rows.get(0).count);
+            assertEquals("content://tag-opt/a.jpg",rows.get(0).coverUri);
+            TagCatalog.flushPendingCacheWrites();
+        }
+        sql.execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{b});
+        var restored=TagCatalog.readCatalog(db,group,false);
+        assertEquals(2,restored.get(0).count);
+        assertEquals("content://tag-opt/b.jpg",restored.get(0).coverUri);
+        TagCatalog.flushPendingCacheWrites();
+        assertEquals(0,sql.compileStatement("SELECT media_count FROM tag_stats_cache WHERE tag_id="+empty).simpleQueryForLong());
+        sql.execSQL("DROP INDEX idx_media_hidden_state");
+        sql.execSQL("DROP INDEX idx_media_tags_tag_media");
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id="+b);
+        assertGroupStats(sql,args,tag,empty,false,1,a);
+        assertGroupStats(sql,args,tag,empty,true,2,b);
+    }
+
+    private void assertGroupStats(SQLiteDatabase sql,String[] args,long tag,long empty,boolean showHidden,int count,long latest){
+        try(Cursor c=sql.rawQuery(TagCatalog.groupStatsSql(showHidden),args)){
+            assertTrue(c.moveToFirst());assertEquals(tag,c.getLong(0));
+            assertEquals(count,c.getInt(1));assertEquals(latest,c.getLong(2));
+            assertTrue(c.moveToNext());assertEquals(empty,c.getLong(0));
+            assertEquals(0,c.getInt(1));assertTrue(c.isNull(2));assertFalse(c.moveToNext());
+        }
+    }
+
     @Test
     public void ctePushdownMatchesAllGroupAndUngroupedScopesAndCategoryOrderUsesCache() {
         db = AppDatabase.get(ctx);

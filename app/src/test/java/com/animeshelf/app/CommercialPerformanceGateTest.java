@@ -1078,6 +1078,7 @@ public class CommercialPerformanceGateTest {
             long tGroup0 = System.nanoTime();
             List<Models.Tag> groupTags = TagCatalog.readCatalog(db, targetGroupId, false);
             long groupMs = (System.nanoTime() - tGroup0) / 1_000_000L;
+            System.out.println("TAG102 group="+groupMs+" ms");
             assertEquals(50, groupTags.size());
             assertTrue("Cold 50-tag group CTE pushdown exceeded 20ms: " + groupMs + "ms", groupMs < 20L);
 

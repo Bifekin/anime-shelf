@@ -104,6 +104,18 @@ public class AlbumOptimizationTest {
         db.removeTagFromMedia(1L, 11L);
         assertEquals(0L, queryLong(sql, "SELECT tag_count FROM media WHERE id=1"));
 
+        // This upgraded table has a primary key but no media foreign key. An orphan
+        // cannot count towards a group or displace its valid latest cover.
+        sql.execSQL("INSERT INTO tag_groups(id,name) VALUES(1,'Legacy')");
+        sql.execSQL("INSERT INTO tag_group_items(group_id,tag_id) VALUES(1,10)");
+        sql.execSQL("INSERT INTO media_tags(media_id,tag_id) VALUES(999,10)");
+        assertEquals(0L,queryLong(sql,"SELECT "+TagCatalog.ALL_VISIBLE));
+        try(Cursor c=sql.rawQuery(TagCatalog.groupStatsSql(false),new String[]{"1"})){
+            assertTrue(c.moveToFirst());
+            assertEquals(1,c.getInt(1));
+            assertEquals(2L,c.getLong(2)); // media 1 was detached above
+        }
+
         // Verify album_stats_cache and revisions exist
         assertTrue(LibrarySchema.readLibraryRevision(sql) >= 1L);
         assertTrue(LibrarySchema.readAlbumDefRevision(sql) >= 1L);
