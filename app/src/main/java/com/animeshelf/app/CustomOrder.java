@@ -87,7 +87,7 @@ final class CustomOrder {
                     }
                 }
             }
-            if (!"stack".equals(q.mode)) LibrarySchema.bumpLibraryRevision(sql);
+            if (!"stack".equals(q.mode)&&!"globalSearch".equals(q.mode)) LibrarySchema.bumpLibraryRevision(sql);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }

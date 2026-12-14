@@ -204,11 +204,22 @@ public class QueryDefinitionTest {
                 new Object[]{hash.substring(0,hash.indexOf("|window="))+"|window="+parts[0]+",1,2",album});
         assertTrue(db.getAlbumDefinitions(true).get(0).statsStale);
     }
-    @Test public void threeThousandTagsFilterAliasesAndKeepHiddenSelections()throws Exception{
+    static void awaitRows(android.widget.ListView list)throws Exception{
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        main.idleFor(java.time.Duration.ofMillis(200));
+        for(int i=0;i<300&&!list.isEnabled();i++){
+            TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            main.idle();
+        }
+        assertTrue(list.isEnabled());
+    }
+    @Test public void threeThousandTagsFilterAliasesAndKeepHiddenSelections()throws Exception{checkTags(3000);}
+    @Test public void tenThousandTagsFilterAliasesAndKeepHiddenSelections()throws Exception{checkTags(10000);}
+    private void checkTags(int count)throws Exception{
         long a=db.createTag("角色甲"),b=db.createTag("角色乙");
         db.renameTag(a,"新名字");
         var sql=db.getWritableDatabase();
-        sql.execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2998)"
+        sql.execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<"+(count-2)+")"
                 +" INSERT INTO tags(name) SELECT '绘画-'||x FROM n");
         new TagGroups(db).saveDefinition(0,"仅甲",List.of(a),5,5);
         try(var host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
@@ -224,11 +235,12 @@ public class QueryDefinitionTest {
             RulePage page=ref.get();assertNotNull(page);
             var list=(android.widget.ListView)page.root.getChildAt(2);
             var header=(android.widget.LinearLayout)page.root.getChildAt(1);
-            assertEquals(3000,list.getCount());assertTrue(list.getChildCount()<100);
-            ((android.widget.EditText)header.getChildAt(0)).setText("角色甲");
+            awaitRows(list);assertEquals(count,list.getCount());assertTrue(list.getChildCount()<100);
+            var search=(android.widget.EditText)header.getChildAt(0);
+            search.setText("绘画");search.setText("角色甲");awaitRows(list);
             assertEquals(1,list.getCount());list.performItemClick(null,0,0);
             ((android.widget.Spinner)((android.widget.LinearLayout)header.getChildAt(2)).getChildAt(0)).setSelection(3);
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            awaitRows(list);
             assertEquals(1,list.getCount());assertTrue(list.isItemChecked(0));
             page.confirm.performClick();assertEquals(Set.of(a,b),result);
         }

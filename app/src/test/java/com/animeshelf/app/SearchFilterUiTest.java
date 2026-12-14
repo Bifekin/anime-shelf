@@ -25,7 +25,7 @@ public class SearchFilterUiTest {
         SearchSpec saved=sample();
         saved.filters.put("rating","5");saved.filters.put("untagged","1");saved.filters.put("maxTags","3");
         SearchDraft d=new SearchDraft(saved);
-        assertTrue(d.same(saved));assertEquals(6,SearchDraft.items(d.spec).size());
+        assertTrue(d.same(saved));assertEquals(5,SearchDraft.items(d.spec).size());
         d.edit("minRating","0");assertFalse(d.spec.filters.containsKey("rating"));
         d.edit("rating","0");assertFalse(d.spec.filters.containsKey("maxRating"));
         d.edit("minTags","0");assertFalse(d.spec.filters.containsKey("untagged"));
@@ -81,7 +81,7 @@ public class SearchFilterUiTest {
             find(p,"row:Extension").performClick();
             ((EditText)find(p,"extension")).setText(".JPG");
             find(p,"row:Date").performClick();find(p,"year").performClick();
-            assertEquals(6,p.draft.advanced());
+            assertEquals(5,p.draft.advanced());
             for(String key:SearchDraft.ADVANCED){
                 if(!key.equals(ReflectionHelpers.getField(p,"expanded")))find(p,"row:"+key).performClick();
                 assertTrue(p.draft.valid());
@@ -95,7 +95,8 @@ public class SearchFilterUiTest {
             SearchWrap fields=(SearchWrap)find(p,"fieldChoices");
             for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c)c.performClick();
             assertFalse(find(p,"apply").isEnabled());
-            find(p,"allFields").performClick();
+            assertNull(p.sheet.findViewById(android.R.id.content).findViewWithTag("allFields"));
+            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c)c.performClick();
             assertTrue(find(p,"apply").isEnabled());
             assertEquals(new SearchSpec().fields,p.draft.spec.fields);
             for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c){
@@ -169,16 +170,16 @@ public class SearchFilterUiTest {
             int w=Ui.dp(a,390),h=Ui.dp(a,785);
             layout(frame,w,h);
             int top=card.getTop(),base=card.getHeight();
-            assertEquals(h/13,top);
-            assertTrue(base>=h*.70&&base<=h*.91);
+            assertEquals((h-base)/2,top,1);
+            assertEquals(Math.round(h*.78f),base);
             assertEquals(SearchDraft.COMMON,ReflectionHelpers.getField(p,"expanded"));
             assertFlow((SearchWrap)find(p,"flag:favorite").getParent());
             find(p,"row:scope").performClick();layout(frame,w,h);
-            assertEquals(top,card.getTop());assertTrue(card.getHeight()<base);
+            assertEquals(top,card.getTop());assertEquals(base,card.getHeight());
             assertFlow((SearchWrap)find(p,"lookup:2").getParent());
             assertFlow((SearchWrap)find(p,"scopeFlags"));
             find(p,"row:fields").performClick();layout(frame,w,h);
-            assertEquals(top,card.getTop());assertFlow((SearchWrap)find(p,"fieldChoices"));
+            assertEquals(top,card.getTop());assertEquals(base,card.getHeight());assertFlow((SearchWrap)find(p,"fieldChoices"));
             layout(frame,w,Ui.dp(a,320));assertTrue(card.getBottom()<frame.getHeight());
             layout(frame,w,h);assertEquals(top,card.getTop());
             layout(frame,Ui.dp(a,840),h);assertEquals(Ui.dp(a,640),card.getWidth());
@@ -190,18 +191,22 @@ public class SearchFilterUiTest {
     @Test public void commonDefaultsCanBeCollapsedAndRestored(){
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             var p=show(host.get(),null);
-            for(String key:List.of("type","orientation","rating","stack"))assertTrue(checked(p,key+":"));
+            for(String key:SearchSets.KEYS){
+                assertNull(p.sheet.findViewById(android.R.id.content).findViewWithTag(key+":"));
+                for(String option:SearchSets.options(key))assertTrue(checked(p,key+":"+option));
+            }
+            assertTrue(checked(p,"stack:"));
             for(String key:List.of("favorite","untagged","pending")){
                 find(p,"flag:"+key).performClick();assertTrue(checked(p,"flag:"+key));
             }
             find(p,"rating:0").performClick();find(p,"rating:5").performClick();
-            assertFalse(checked(p,"rating:0"));assertTrue(checked(p,"rating:5"));
+            assertFalse(checked(p,"rating:0"));assertFalse(checked(p,"rating:5"));assertTrue(checked(p,"rating:2"));
             find(p,"row:common").performClick();
             host.recreate();
             p=host.get().panel;
             assertNull(ReflectionHelpers.getField(p,"expanded"));
             find(p,"row:common").performClick();
-            assertTrue(checked(p,"rating:5"));assertTrue(checked(p,"flag:pending"));
+            assertFalse(checked(p,"rating:5"));assertTrue(checked(p,"rating:2"));assertTrue(checked(p,"flag:pending"));
             find(p,"cancel").performClick();
             assertEquals("0",host.get().badge.getText().toString());
         }
@@ -291,7 +296,7 @@ public class SearchFilterUiTest {
             a=host.get();assertNotNull(a.panel);
             assertEquals("3",a.badge.getText().toString());
             assertEquals(".PnG",((EditText)find(a.panel,"extension")).getText().toString());
-            assertEquals(4,a.panel.draft.advanced());
+            assertEquals(3,a.panel.draft.advanced());
         }
     }
     @Test public void activeLookupIsCancelledOnChangeAndDismiss(){
@@ -353,14 +358,14 @@ public class SearchFilterUiTest {
             pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
             long jobs=pager.worker.getTaskCount();
             SearchFilters p=show(a,"Size");
-            assertEquals(3,p.draft.advanced());assertEquals("3",a.badge.getText().toString());
+            assertEquals(2,p.draft.advanced());assertEquals("3",a.badge.getText().toString());
             assertEquals("2",((EditText)find(p,"minSize")).getText().toString());
             ((SeekBar)find(p,"slider:minSize")).setProgress(10);
             find(p,"row:Date").performClick();
             assertEquals("5–12 MB",p.draft.summary("Size","",""," MB"));
             find(p,"week").performClick();
             assertEquals(LocalDate.now().minusDays(6).toString(),p.draft.spec.filters.get("minDate"));
-            assertEquals(4,p.draft.advanced());assertEquals("3",a.badge.getText().toString());
+            assertEquals(3,p.draft.advanced());assertEquals("3",a.badge.getText().toString());
             find(p,"cancel").performClick();
             p=show(a,"Size");assertEquals("2",p.draft.input("minSize"));
             ((EditText)find(p,"minSize")).setText("13");assertFalse(find(p,"apply").isEnabled());

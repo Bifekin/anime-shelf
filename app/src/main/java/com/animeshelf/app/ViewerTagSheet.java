@@ -546,14 +546,14 @@ final class ViewerTagSheet {
         fullEditorBtn = new TextView(activity);
         fullEditorBtn.setId(R.id.tagSheetFullEditor);
         fullEditorBtn.setText(R.string.viewer_tag_full_editor);
-        fullEditorBtn.setTextColor(activity.getColor(R.color.accent));
+        fullEditorBtn.setTextColor(GalleryPalette.accent(activity));
         fullEditorBtn.setTextSize(12);
         fullEditorBtn.setTypeface(null, Typeface.BOLD);
         fullEditorBtn.setGravity(Gravity.CENTER);
         fullEditorBtn.setMinHeight(Ui.dp(activity, 34));
         fullEditorBtn.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 4), Ui.dp(activity, 10), Ui.dp(activity, 4));
-        fullEditorBtn.setBackground(pillDrawable(withAlpha(activity.getColor(R.color.accent), 28),
-                withAlpha(activity.getColor(R.color.accent), 90), Ui.dp(activity, 17)));
+        fullEditorBtn.setBackground(pillDrawable(withAlpha(GalleryPalette.accent(activity), 28),
+                withAlpha(GalleryPalette.accent(activity), 90), Ui.dp(activity, 17)));
         fullEditorBtn.setClickable(true);
         fullEditorBtn.setFocusable(true);
         fullEditorBtn.setOnClickListener(v -> {

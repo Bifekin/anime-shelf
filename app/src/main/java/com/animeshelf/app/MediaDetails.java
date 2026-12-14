@@ -555,7 +555,7 @@ final class MediaDetails {
                 folderChip.setTextColor(activity.getColor(R.color.text));
                 folderChip.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
                 GradientDrawable folderBg=new GradientDrawable();
-                int accent=activity.getColor(R.color.accent);
+                int accent=GalleryPalette.accent(activity);
                 folderBg.setColor((accent&0x00FFFFFF)|0x24000000);
                 folderBg.setStroke(Ui.dp(activity,1),(accent&0x00FFFFFF)|0x99000000);
                 folderBg.setCornerRadius(Ui.dp(activity,14));
@@ -652,7 +652,7 @@ final class MediaDetails {
             actions.setPadding(0,Ui.dp(activity,8),0,0);
             if(!aiParams.positivePrompt.isEmpty()){
                 Button copyPrompt=Ui.button(activity,activity.getString(R.string.details_ai_copy_prompt));
-                copyPrompt.setTextColor(activity.getColor(R.color.accent));
+                copyPrompt.setTextColor(GalleryPalette.accent(activity));
                 copyPrompt.setOnClickListener(v->{
                     copyText(activity,"Prompt",aiParams.positivePrompt);
                     Ui.toast(activity,activity.getString(R.string.details_ai_copied,"Prompt"));
@@ -662,7 +662,7 @@ final class MediaDetails {
             }
             if(!aiParams.seed.isEmpty()){
                 Button copySeed=Ui.button(activity,activity.getString(R.string.details_ai_copy_seed));
-                copySeed.setTextColor(activity.getColor(R.color.accent));
+                copySeed.setTextColor(GalleryPalette.accent(activity));
                 copySeed.setOnClickListener(v->{
                     copyText(activity,"Seed",aiParams.seed);
                     Ui.toast(activity,activity.getString(R.string.details_ai_copied,"Seed "+aiParams.seed));
@@ -690,7 +690,7 @@ final class MediaDetails {
             for(String url:sourceUrls){
                 TextView link=new TextView(activity);
                 link.setText(url);
-                link.setTextColor(activity.getColor(R.color.accent));
+                link.setTextColor(GalleryPalette.accent(activity));
                 link.setTextSize(13);
                 link.setPadding(0,Ui.dp(activity,6),0,Ui.dp(activity,2));
                 link.setOnClickListener(v->{

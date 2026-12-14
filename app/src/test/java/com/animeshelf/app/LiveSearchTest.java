@@ -148,7 +148,7 @@ public class LiveSearchTest {
             assertTrue(preview.getSelected().isEmpty());assertFalse(preview.isSelectionMode());
         }
     }
-    @Test public void managementLocksOrderAndAllMatchesBeyondPreview()throws Exception{
+    @Test public void managementSnapshotsAllMatchesWithoutEnteringSelection()throws Exception{
         for(int i=0;i<120;i++)add("frozen"+i+".jpg");
         var main=Shadows.shadowOf(Looper.getMainLooper());
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
@@ -159,8 +159,7 @@ public class LiveSearchTest {
             pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
             assertEquals(120,pager.rawSearchCount());
             assertNull(pager.selectionToken);
-            ReflectionHelpers.callInstanceMethod(screen,"manage",ReflectionHelpers.ClassParameter.from(long.class,0L),
-                    ReflectionHelpers.ClassParameter.from(boolean.class,true));
+            ReflectionHelpers.callInstanceMethod(screen,"manage",ReflectionHelpers.ClassParameter.from(long.class,0L));
             pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
             var intent=Shadows.shadowOf(screen).getNextStartedActivity();
             assertNotNull(intent);
@@ -172,6 +171,9 @@ public class LiveSearchTest {
                 selection.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();
                 MediaAdapter adapter=ReflectionHelpers.getField(gallery.get(),"adapter");
                 assertFalse(gallery.get().isFinishing());
+                assertFalse(adapter.isSelectionMode());
+                assertEquals(120,selection.total);
+                selection.toggleAll();
                 assertEquals(120,adapter.getSelected().size());
             }
             add("frozen-new.jpg");

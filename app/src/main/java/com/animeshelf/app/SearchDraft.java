@@ -8,7 +8,7 @@ import java.util.*;
 /** Local, uncommitted state. Only validated SearchSpec values leave the sheet. */
 final class SearchDraft {
     static final String COMMON="common", SCOPE="scope", FIELDS="fields", DISPLAY="display";
-    static final List<String> ADVANCED=List.of("Rating","Date","Size","Dimensions","Extension","Tags");
+    static final List<String> ADVANCED=List.of("Date","Size","Dimensions","Extension","Tags");
     static final BigDecimal MB=BigDecimal.valueOf(1048576);
     final SearchSpec spec;
     final Map<String,String> pending=new HashMap<>();
@@ -41,6 +41,11 @@ final class SearchDraft {
         for(String key:s.filters.keySet()){
             if(key.equals("any")&&s.filters.keySet().stream().noneMatch(k->k.startsWith("tag:")))continue;
             if(key.equals("children")&&s.filters.keySet().stream().noneMatch(k->k.startsWith("folder:")))continue;
+            if(key.equals("knownOrientation")){result.add("orientation");continue;}
+            if(key.equals("minRating")||key.equals("maxRating")){result.add("rating");continue;}
+            if(key.endsWith("Set")&&SearchSets.KEYS.contains(key.substring(0,key.length()-3))){
+                result.add(key.substring(0,key.length()-3));continue;
+            }
             String row=group(key);
             result.add(ADVANCED.contains(row)?row:key);
         }
@@ -50,7 +55,8 @@ final class SearchDraft {
     int advanced(){Set<String> active=items(spec);return (int)ADVANCED.stream().filter(active::contains).count();}
     static void remove(SearchSpec s,String item){
         if(FIELDS.equals(item)){s.fields.clear();s.fields.addAll(new SearchSpec().fields);}
-        else if(ADVANCED.contains(item))keys(item).forEach(s.filters::remove);
+        else if(SearchSets.KEYS.contains(item))SearchSets.clear(s,item);
+        else if("Rating".equals(item)||ADVANCED.contains(item))keys(item).forEach(s.filters::remove);
         else s.filters.remove(item);
         normalize(s);
     }
@@ -95,6 +101,7 @@ final class SearchDraft {
         edit(keys.get(0),low);edit(keys.get(1),high);
     }
     boolean valid(String row){
+        if(COMMON.equals(row))return SearchSets.KEYS.stream().noneMatch(k->SearchSets.selected(spec,k).isEmpty());
         if(FIELDS.equals(row))return !spec.fields.isEmpty();
         if(SCOPE.equals(row)){
             for(String k:spec.filters.keySet())if(k.startsWith("tag:")&&
@@ -118,7 +125,7 @@ final class SearchDraft {
             return row.equals("Date")?low.compareTo(high)<=0:Long.parseLong(low)<=Long.parseLong(high);
         }catch(java.time.DateTimeException|NumberFormatException invalid){return false;}
     }
-    boolean valid(){return valid(FIELDS)&&valid(SCOPE)&&ADVANCED.stream().allMatch(this::valid);}
+    boolean valid(){return valid(COMMON)&&valid(FIELDS)&&valid(SCOPE)&&ADVANCED.stream().allMatch(this::valid);}
     boolean same(SearchSpec other){
         return spec.filters.equals(other.filters)&&spec.fields.equals(other.fields)&&spec.sort.equals(other.sort)
                 &&spec.grouping.equals(other.grouping)&&spec.ascending==other.ascending&&spec.fold==other.fold;

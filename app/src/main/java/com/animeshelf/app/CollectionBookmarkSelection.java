@@ -137,7 +137,7 @@ final class CollectionBookmarkSelection {
     private void show() {
         bar = new LinearLayout(activity);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(activity.getColor(R.color.toolbar));
+        bar.setBackgroundColor(GalleryPalette.toolbar(activity));
         bar.addView(SelectionUi.closeButton(activity, "取消选择", this::cancel));
         count = Ui.title(activity, "", 18);
         count.setTextColor(Color.WHITE);

@@ -696,6 +696,10 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 AppDatabase db=AppDatabase.get(this);
                 if(category.isEmpty())CustomOrder.save(db,query,ids);
                 else CategoryOrderEditor.save(db,category,tagGroup,ids,categoryKeys);
+                if(category.isEmpty()&&"globalSearch".equals(query.mode)){
+                    runOnUiThread(()->{setResult(RESULT_OK);finish();});
+                    return;
+                }
                 MediaSort order=new MediaSort(this,query);
                 String key=category.isEmpty()?order.key("sort"):category+"Sort";
                 String direction=category.isEmpty()?order.key("sortAscending"):category+"Ascending";

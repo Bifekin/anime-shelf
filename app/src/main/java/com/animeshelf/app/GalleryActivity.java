@@ -106,6 +106,25 @@ public class GalleryActivity extends BaseGalleryActivity {
                 ||(folderSelection!=null&&folderSelection.active())||(albumSelection!=null&&albumSelection.active()));
 
         LibraryQuery original=LibraryQuery.parse(getIntent().getStringExtra("query"));
+        if(managing()){
+            sessionView=LibraryQuery.parse(original.json());
+            restoreInline=getIntent().getBooleanExtra("searchInline",false);
+        }
+        if(savedInstanceState!=null){
+            if(savedInstanceState.containsKey("sessionView")){
+                sessionView=LibraryQuery.parse(savedInstanceState.getString("sessionView"));
+                overrideView=!managing();
+            }
+            if(managing()){
+                restoreInline=savedInstanceState.getBoolean("sessionInline");
+                restoredSelection=savedInstanceState.getLongArray("sessionSelection");
+                restoredToken=savedInstanceState.getString("sessionToken");
+                long[] ids=savedInstanceState.getLongArray("sessionAnchor");
+                if(ids!=null)restoredAnchor=new PagedGrid.Position(ids,savedInstanceState.getInt("sessionIndex"),-1,
+                        savedInstanceState.getInt("sessionOffset"),savedInstanceState.getLong("sessionStack"));
+                if(savedInstanceState.getBoolean("entered"))getIntent().removeExtra("searchPick");
+            }
+        }
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
         if("hidden".equals(filter))com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(()->{
             if(!isFinishing()&&!isDestroyed()&&pager!=null)load();
@@ -120,9 +139,17 @@ public class GalleryActivity extends BaseGalleryActivity {
         });
         selectBtn.setOnClickListener(v->viewMenu());
         android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->{
-            if(getIntent().getBooleanExtra("searchManage",false))Ui.toast(this,"已锁定搜索顺序，返回搜索页可修改排序");
-            else DisplayOptions.show(this,v,browseQuery(),()->{overrideView=true;load();});
-        });getWindow().setStatusBarColor(getColor(R.color.toolbar));
+            if(managing()){
+                if(pager==null||!pager.ready()){Ui.toast(this,"正在准备管理结果");return;}
+                new SessionSort(this,pager.activeQuery(),this::sortSession,this::editCustomOrder);
+            }else DisplayOptions.show(this,v,browseQuery(),()->{
+                if("smart".equals(mode)){
+                    sessionView=browseQuery();DisplayOptions.applyMedia(this,sessionView);
+                    sessionView.foldStacks=true;overrideView=true;
+                }
+                load();
+            });
+        });getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
         findViewById(R.id.btnTag).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::tagMedia));
@@ -195,11 +222,13 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(hideNow)grid.setPrefix(null);
         showChildren();
         if(pager!=null){
-            if(hideNow){
-                LibraryQuery visible = browseQuery();
-                DisplayOptions.applyMedia(this,visible);
-                pager.load(visible,anchor);
-            }else pager.refreshAt(anchor);
+            if(managing())pager.reorder(effectiveQuery());
+            else if("smart".equals(mode)){
+                LibraryQuery visible=effectiveQuery();
+                if(hideNow)pager.load(visible,anchor);
+                else pager.reorder(visible);
+            }else if(hideNow)pager.load(effectiveQuery(),anchor);
+            else pager.refreshAt(anchor);
         }else load();
     }
     @Override String pullScanFolder(){return "folder".equals(mode)?folderPath:null;}
@@ -225,7 +254,26 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(browseUi!=null&&browseUi.input.length()>0)browseUi.input.setText("");
         else load();
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK)return;if(request==93){adapter.setSelectionMode(false);load();}else if(request==BatchRenameActivity.REQUEST)completeFileSelection();}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK)return;
+        if(request==93){
+            if(managing()){
+                LibraryQuery view=LibraryQuery.parse(pager.activeQuery().json());
+                view.sort="custom";view.ascending=true;view.grouping="none";sortSession(view);
+            }else{adapter.setSelectionMode(false);load();}
+        }else if(request==BatchRenameActivity.REQUEST)completeFileSelection();
+    }
+    private void editCustomOrder(){
+        LibraryQuery scope=LibraryQuery.parse(pager.activeQuery().json());
+        if(managing())scope.foldStacks=false;
+        CustomOrder.show(this,scope,java.util.Collections.emptyList(),this::load);
+    }
+    void sortSession(LibraryQuery view){
+        if(!managing())return;
+        SessionSort.copyView(view,sessionView);
+        pager.reorder(effectiveQuery());
+    }
     private void showChildren() {
         int token=++childrenGeneration;findViewById(R.id.childScroll).setVisibility(View.GONE);
         ((LinearLayout)findViewById(R.id.childRow)).removeAllViews();
@@ -376,9 +424,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             return;
         }
         if(pager==null||pager.query==null)return;
-        MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,()->{
-            CustomOrder.show(this,pager.query,java.util.Collections.emptyList(),this::load);
-        },pager,menu->{
+        MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,this::editCustomOrder,pager,menu->{
             if("stack".equals(mode)){
                 menu.getMenu().add(3,92,25,"解散此版本组").setOnMenuItemClickListener(item->{
                     Ui.confirm(this,"解散此版本组","将解除整组的版本关联，保留所有图片。",()->
@@ -518,15 +564,14 @@ public class GalleryActivity extends BaseGalleryActivity {
                         finish();
                         return;
                     }
-                    if(count>0){
-                        adapter.setSelectionMode(true);
-                        if(pick>0&&pager.hasSearchId(pick))adapter.toggleFromTap(pick);
-                        else if(pick>0)Ui.toast(this,"结果已变化，请重新选择");
-                        else if(getIntent().getBooleanExtra("searchAll",false))pager.toggleAll();
+                    if(count>0&&pick>0){
+                        if(pager.hasSearchId(pick)){adapter.setSelectionMode(true);adapter.toggleFromTap(pick);}
+                        else Ui.toast(this,"结果已变化，请重新选择");
                     }
                 }
-                ((TextView)findViewById(R.id.subtitle)).setText("smart".equals(mode)&&pager.ready()
-                        ?new SearchStyle(this).count(pager.rawSearchCount(),count):count+" 个媒体");
+                if(managing()&&pager.ready()){restoredSelection=null;restoredToken=null;}
+                ((TextView)findViewById(R.id.subtitle)).setText(("smart".equals(mode)||managing())&&pager.ready()
+                        ?new SearchStyle(this).count(pager.rawSearchCount(),pager.displayedTotal()):count+" 个媒体");
                 if("stack".equals(mode)&&count<2&&pager.ready())checkStackExists();
                 if(duplicateResults()){
                     if(count==0){
@@ -545,21 +590,17 @@ public class GalleryActivity extends BaseGalleryActivity {
             if(duplicateResults())pager.onLoadError(error->duplicateStatus("无法读取查找结果",SidecarManager.message(error)));
             pager.scrollSettled=this::saveFolderPosition;
         }
-        LibraryQuery q=browseQuery();
-        if(getIntent().getBooleanExtra("searchManage",false)&&!q.foldStacks)pager.forceExpanded();
-        if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";}
-        else if(getIntent().hasExtra("searchPick")){
-            long anchor=getIntent().getLongExtra("searchAnchor",0);
-            pager.load(q,anchor==0?null:new PagedGrid.Position(new long[]{anchor},0,-1,0));
+        LibraryQuery q=effectiveQuery();
+        if(managing()){
+            if(!sessionStarted){
+                sessionStarted=true;
+                long anchor=getIntent().getLongExtra("searchAnchor",0);
+                if(restoredAnchor==null&&anchor>0)restoredAnchor=new PagedGrid.Position(new long[]{anchor},0,-1,0);
+                pager.restoreSelection(restoredSelection,restoredToken);
+                pager.load(q,restoredAnchor,restoreInline);
+            }else pager.reorder(q);
             return;
-        }else if(!getIntent().getBooleanExtra("searchManage",false)&&q.matchedStack==0)DisplayOptions.applyMedia(this,q);
-        if("smart".equals(q.mode)&&!overrideView){
-            Models.Album current=q.id>0?AlbumRules.definition(db,q.id):null;
-            SmartRule tree=SmartRule.fromJson(current==null?q.rule:current.ruleJson);
-            if(tree.view!=null)tree.view.apply(q);
-            pager.albumView(tree.view!=null&&!tree.view.fold());
-            pager.onLoadError(error->Ui.toast(this,"条件失效或查询失败 · "+SidecarManager.message(error)));
-        }else pager.albumView(false);
+        }
         if(duplicateResults()){
             if(adapter.getCount()==0||grid.getVisibility()!=View.VISIBLE){
                 duplicateStatus("正在载入查找结果","");
@@ -593,7 +634,30 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     @Override protected void onPause(){saveFolderPosition();super.onPause();}
 
-    private boolean overrideView;
+    private boolean overrideView,restoreInline,sessionStarted;
+    private LibraryQuery sessionView;
+    private long[] restoredSelection;
+    private String restoredToken;
+    private PagedGrid.Position restoredAnchor;
+
+    private boolean managing(){return getIntent().getBooleanExtra("searchManage",false);}
+    private LibraryQuery effectiveQuery(){
+        LibraryQuery q=browseQuery();
+        if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";return q;}
+        if(managing()){SessionSort.copyView(sessionView,q);return q;}
+        if(q.matchedStack==0)DisplayOptions.applyMedia(this,q);
+        boolean flat=false;
+        if("smart".equals(q.mode)){
+            Models.Album album=q.id>0?AlbumRules.definition(db,q.id):null;
+            if(album!=null)q.rule=album.ruleJson;
+            SmartRule tree=SmartRule.fromJson(q.rule);
+            if(overrideView)SessionSort.copyView(sessionView,q);
+            else if(tree.view!=null){tree.view.apply(q);flat=!tree.view.fold();}
+            pager.onLoadError(error->Ui.toast(this,"条件失效或查询失败 · "+SidecarManager.message(error)));
+        }
+        pager.albumView(flat);
+        return q;
+    }
     private LibraryQuery browseQuery(){
         LibraryQuery q=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(!getIntent().hasExtra("query")){
@@ -630,13 +694,13 @@ public class GalleryActivity extends BaseGalleryActivity {
             else MarqueeTitleUi.enable(heading);
             heading.setContentDescription(null);
             if(titleCount!=null){
-                titleCount.setText(" ("+(pager==null?0:pager.total)+")");
+                titleCount.setText(" ("+(pager==null?0:pager.displayedTotal())+")");
                 titleCount.setVisibility(View.VISIBLE);
             }
         }
         SelectionUi.updateScope(selectionTop,adapter.selected);
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.buttonsEnabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
-        findViewById(R.id.btnSort).setVisibility(mode||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
+        findViewById(R.id.btnSort).setVisibility((mode&&!managing())||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
         back.setContentDescription(mode?"取消选择":"返回");
     }
@@ -673,7 +737,38 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 
-    @Override protected void onSaveInstanceState(Bundle out){if(folderSelection!=null)out.putStringArray("folderSelection",folderSelection.selected.toArray(new String[0]));if(albumSelection!=null)out.putLongArray("albumSelection",albumSelection.ids());if(breadcrumb!=null)out.putStringArrayList("folderTrail",breadcrumb.trail);out.putString("filename",filename);out.putBoolean("filterExpanded",browseUi!=null&&browseUi.expanded());super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        if(sessionView!=null){
+            LibraryQuery view=LibraryQuery.parse(sessionView.json());
+            if(managing()&&pager!=null){
+                view.foldStacks=pager.activeQuery().foldStacks;
+                out.putBoolean("sessionInline",pager.isInlineExpandAll());
+                out.putBoolean("entered",!getIntent().hasExtra("searchPick"));
+                PagedGrid.Position pos=pager.ready()?pager.position():restoredAnchor;
+                if(pos!=null){
+                    out.putLongArray("sessionAnchor",pos.ids());out.putInt("sessionIndex",pos.index());
+                    out.putInt("sessionOffset",pos.offset());out.putLong("sessionStack",pos.stack());
+                }
+                if(restoredToken!=null)out.putString("sessionToken",restoredToken);
+                else if(restoredSelection!=null)out.putLongArray("sessionSelection",restoredSelection);
+                else if(adapter.isSelectionMode()){
+                    var selected=adapter.getSelected();
+                    if(selected.size()>1024){
+                        try{out.putString("sessionToken",SelectionStore.save(this,new ArrayList<>(selected)));}
+                        catch(IllegalStateException error){Ui.toast(this,"无法暂存选择，重建页面后请重新选择");}
+                    }
+                    else out.putLongArray("sessionSelection",selected.stream().mapToLong(Long::longValue).toArray());
+                }
+            }
+            out.putString("sessionView",view.json());
+        }
+        if(folderSelection!=null)out.putStringArray("folderSelection",folderSelection.selected.toArray(new String[0]));if(albumSelection!=null)out.putLongArray("albumSelection",albumSelection.ids());if(breadcrumb!=null)out.putStringArrayList("folderTrail",breadcrumb.trail);out.putString("filename",filename);out.putBoolean("filterExpanded",browseUi!=null&&browseUi.expanded());super.onSaveInstanceState(out);}
 
-    @Override protected void onDestroy(){childrenGeneration++;if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){
+        if(isFinishing()&&managing()&&sessionView!=null){
+            String key=CustomOrder.scope(sessionView);
+            TaskUi.worker.execute(()->db.getWritableDatabase().delete("custom_media_order","scope=?",new String[]{key}));
+        }
+        childrenGeneration++;if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();
+    }
 }

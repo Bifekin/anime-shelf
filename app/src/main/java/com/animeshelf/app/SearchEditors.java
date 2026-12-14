@@ -21,16 +21,13 @@ final class SearchEditors {
     private final String[] sorts={"modified","taken","takenModified","name","rating","size","path"};
     private final String[] groups={"none","day","week","month","year"};
     private String lastUnit;
-    private Runnable refreshLookup;
-    private LinearLayout matches;
     private Button originButton;
     void originsChanged(){
         if(originButton!=null)originButton.setVisibility(host.originsEnabled?View.VISIBLE:View.GONE);
         if(!host.originsEnabled&&scopeType.equals("origin")){stopLookup();scopeType="";}
     }
-    private final Handler handler=new Handler(Looper.getMainLooper());
     private CancellationSignal request;
-    private String scopeType="",keyword="",dateKey="minDate";
+    private String scopeType="",dateKey="minDate";
     private YearMonth month;
     private boolean updating;
 
@@ -39,26 +36,25 @@ final class SearchEditors {
         lastUnit="none".equals(spec.grouping)?"day":spec.grouping;
         if(state!=null){
             lastUnit=state.getString("lastUnit",lastUnit);
-            scopeType=state.getString("scope","");keyword=state.getString("keyword","");
+            scopeType=state.getString("scope","");
             dateKey=state.getString("endpoint","minDate");
             if(state.containsKey("month"))month=YearMonth.parse(state.getString("month"));
         }
     }
     void save(Bundle state){
         state.putString("lastUnit",lastUnit);
-        state.putString("scope",scopeType);state.putString("keyword",keyword);
+        state.putString("scope",scopeType);
         state.putString("endpoint",dateKey);if(month!=null)state.putString("month",month.toString());
     }
     void stopLookup(){
-        handler.removeCallbacksAndMessages(null);
         if(request!=null)request.cancel();
-        if(matches!=null)matches.removeAllViews();
+        if(picker!=null){picker.dismiss();picker=null;}
         request=null;
     }
     void cancel(){
-        stopLookup();matches=null;originButton=null;refreshLookup=null;bindings.clear();
+        stopLookup();originButton=null;bindings.clear();
     }
-    void reset(){scopeType=keyword="";month=null;dateKey="minDate";}
+    void reset(){scopeType="";month=null;dateKey="minDate";}
     private void refresh(){
         if(updating)return;
         updating=true;
@@ -82,7 +78,7 @@ final class SearchEditors {
     }
     private SearchWrap section(LinearLayout box,String title){
         if(title!=null)caption(box,title);
-        SearchWrap wrap=new SearchWrap(host,true);box.addView(wrap);
+        SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
         return wrap;
     }
     private CompoundButton option(SearchWrap row,String tag,String label,boolean multiple,
@@ -93,30 +89,19 @@ final class SearchEditors {
         b.setMinimumWidth(ui.dp(48));b.setMinimumHeight(ui.dp(48));
         b.setOnClickListener(v->{change.run();refresh();});
         row.addView(b,new LinearLayout.LayoutParams(-2,-2));
-        var check=ui.drawable("check",ui.accent);
-        check.setBounds(0,0,ui.dp(14),ui.dp(14));
-        b.setCompoundDrawablePadding(ui.dp(2));
-        bindings.add(()->{
-            boolean active=selected.getAsBoolean();
-            b.setChecked(active);
-            ui.surface(b,active?ui.tint:ui.tone,12,active?ui.accent:0,4);
-            b.setTextColor(active?ui.accent:ui.ink);
-            b.setCompoundDrawablesRelative(active?check:null,null,null,null);
-            // Reserve the check width in both states so a choice never moves under the finger.
-            int gap=active?0:ui.dp(14)+ui.dp(2);
-            b.setPadding(ui.dp(7)+gap/2,ui.dp(7),ui.dp(7)+gap-gap/2,ui.dp(7));
-        });
+        bindings.add(()->ui.choice(b,selected.getAsBoolean()));
         return b;
     }
     private void flag(LinearLayout box,String key){
         CheckBox check=new CheckBox(host);check.setText(ui.title(key));check.setMinHeight(ui.dp(48));
-        check.setOnClickListener(v->{d.edit(key,check.isChecked()?"1":"");refresh();if(refreshLookup!=null)refreshLookup.run();});
+        check.setOnClickListener(v->{d.edit(key,check.isChecked()?"1":"");refresh();});
         bindings.add(()->{
-            check.setChecked(spec.filters.containsKey(key));
+            boolean active=spec.filters.containsKey(key);
             if(key.equals("any")||key.equals("children")){
                 String prefix=key.equals("any")?"tag:":"folder:";
                 check.setEnabled(spec.filters.keySet().stream().anyMatch(k->k.startsWith(prefix)));
             }
+            ui.choice(check,active);
         });
         box.addView(check);
     }
@@ -127,7 +112,7 @@ final class SearchEditors {
             case SCOPE -> scope(box);
             case FIELDS -> fields(box);
             case DISPLAY -> display(box);
-            case "Rating" -> rating(box);
+
             case "Date" -> dates(box);
             case "Size","Tags" -> numeric(box,key);
             case "Dimensions" -> {
@@ -157,22 +142,20 @@ final class SearchEditors {
             option(flags,"flag:"+key,ui.title(key),true,()->spec.filters.containsKey(key),
                     ()->d.edit(key,spec.filters.containsKey(key)?"":"1"));
         }
-        for(String key:List.of("type","orientation","rating","stack")){
-            String[] values=switch(key){
-                case "type"->new String[]{"","image","video","gif"};
-                case "orientation"->new String[]{"","landscape","portrait","square"};
-                case "rating"->new String[]{"","0","1","2","3","4","5"};
-                default->new String[]{"","stacked","none","cover"};
-            };
+        for(String key:SearchSets.KEYS){
             SearchWrap row=section(box,key.equals("type")?str(R.string.sv_media):ui.title(key));
-            for(String value:values){
-                boolean rating=key.equals("rating")&&!value.isEmpty();
-                if(rating&&value.equals("1")&&host.getResources().getConfiguration().screenWidthDp<560)
-                    row=section(box,null);
-                String label=rating?ui.rating(value):ui.title(value);
-                option(row,key+":"+value,label,false,()->value.equals(d.input(key)),()->d.edit(key,value));
+            for(String value:SearchSets.options(key)){
+                String label=key.equals("rating")?ui.rating(value):value.equals("image")?"普通图片":value.equals("gif")?"GIF":ui.title(value);
+                option(row,key+":"+value,label,true,()->SearchSets.selected(spec,key).contains(value),
+                        ()->SearchSets.toggle(spec,key,value));
             }
+            TextView invalid=ui.text("至少选择一项",13,0xffd9473b,false);
+            box.addView(invalid);
+            bindings.add(()->invalid.setVisibility(SearchSets.selected(spec,key).isEmpty()?View.VISIBLE:View.GONE));
         }
+        SearchWrap stacks=section(box,ui.title("stack"));
+        for(String state:List.of("","stacked","none","cover"))
+            option(stacks,"stack:"+state,ui.title(state),false,()->state.equals(d.input("stack")),()->d.edit("stack",state));
     }
     private String field(GlobalSearch.Category field){return str(R.string.sf_fields).split(",")[field.ordinal()];}
     String fieldSummary(){
@@ -183,22 +166,14 @@ final class SearchEditors {
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
         return wrap;
     }
-    private void styleChip(TextView chip,boolean checked,int padding){
-        ui.surface(chip,checked?ui.tint:ui.tone,24,checked?ui.accent:ui.rule,5);
-        chip.setTextColor(checked?ui.accent:ui.ink);
-        chip.setPadding(ui.dp(padding),ui.dp(7),ui.dp(padding),ui.dp(7));
-        chip.setMinimumWidth(ui.dp(48));chip.setMinimumHeight(ui.dp(48));
-    }
+
     private void fields(LinearLayout box){
         SearchWrap wrap=choices(box);wrap.setTag("fieldChoices");
         for(var value:new SearchSpec().fields){
             CheckBox chip=new CheckBox(host);
             chip.setButtonDrawable(null);chip.setStateListAnimator(null);
             chip.setText(field(value));chip.setTextSize(13);chip.setGravity(Gravity.CENTER);
-            chip.setCompoundDrawablePadding(ui.dp(4));
-            var mark=ui.drawable("check",ui.accent);
-            mark.setBounds(0,0,ui.dp(15),ui.dp(15));
-            chip.setCompoundDrawablesRelative(mark,null,null,null);
+
             chip.setOnClickListener(v->{
                 if(chip.isChecked())spec.fields.add(value);else spec.fields.remove(value);
                 refresh();
@@ -206,14 +181,11 @@ final class SearchEditors {
             bindings.add(()->{
                 boolean checked=spec.fields.contains(value);
                 chip.setChecked(checked);
-                mark.setAlpha(checked?255:0);
-                styleChip(chip,checked,12);
+                ui.choice(chip,checked);
             });
             wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
-        Button all=ui.action(wrap,str(R.string.sf_select_all),()->{d.clear(FIELDS);refresh();});
-        all.setTag("allFields");all.setTextColor(ui.accent);all.setMinimumHeight(ui.dp(48));
-        all.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+
     }
     void resetDisplay(){lastUnit="day";refresh();}
     private void display(LinearLayout box){
@@ -268,29 +240,10 @@ final class SearchEditors {
         bindings.add(()->{
             boolean match=group.equals("Extension")?min.equals(spec.filters.get("extension")):
                     min.equals(d.input(keys.get(0)))&&max.equals(d.input(keys.get(1)));
-            ui.mark(b,match,ui.bg,9,5);
+            ui.mark(b,match,ui.bg,3,6);
         });
     }
-    private void rating(LinearLayout box){
-        for(String key:keys("Rating")){
-            TextView label=ui.text(str(key.startsWith("min")?R.string.sv_low:R.string.sv_high),12,ui.muted,false);
-            label.setPadding(0,key.startsWith("max")?ui.dp(5):0,0,0);box.addView(label);
-            LinearLayout row=line(box);
-            for(String v:List.of("","0","1","2","3","4","5")){
-                Button b=ui.action(row,v.isEmpty()?str(R.string.sf_any):v,()->{d.edit(key,v);refresh();});
-                compact(b,ui.narrow?12:13);equal(b,v.isEmpty()?0:4);
-                b.setContentDescription(label.getText()+" "+(v.isEmpty()?str(R.string.sf_any):ui.rating(v)));
-                bindings.add(()->{
-                    boolean selected=d.input(key).equals(v);b.setSelected(selected);
-                    b.setTextColor(selected?android.graphics.Color.WHITE:ui.ink);
-                    ui.surface(b,selected?SearchStyle.BLUE:ui.bg,8,0,4);
-                });
-            }
-        }
-        preset(box,str(R.string.sf_unrated),"Rating","0","0");
-        preset(box,str(R.string.sf_four),"Rating","4","5");
-        preset(box,str(R.string.sf_five),"Rating","5","5");
-    }
+
     private TextWatcher watch(Consumer<String> change){
         return new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -434,8 +387,8 @@ final class SearchEditors {
                 b.setText(ui.number(day));b.setContentDescription(value.toString());
                 boolean edge=value.equals(start)||value.equals(end);
                 boolean between=start!=null&&end!=null&&value.isAfter(start)&&value.isBefore(end);
-                b.setSelected(edge);b.setTextColor(edge?android.graphics.Color.WHITE:between?ui.accent:ui.ink);
-                ui.surface(b,edge?SearchStyle.BLUE:between?ui.tint:ui.bg,8,0,2);
+                b.setSelected(edge);b.setTextColor(edge?ui.onFill:between?ui.accent:ui.ink);
+                ui.surface(b,edge?ui.fill:between?ui.tint:ui.bg,3,0,3);
                 b.setOnClickListener(v->{
                     d.edit(dateKey,value.toString());
                     if(dateKey.equals("minDate"))dateKey="maxDate";
@@ -451,72 +404,68 @@ final class SearchEditors {
         }
     }
     private void scope(LinearLayout box){
-        LinearLayout selected=ui.strip(box);
-        LinearLayout types=choices(box),finder=TagUi.column(host);
+        LinearLayout types=choices(box);
         SearchWrap flags=choices(box);flags.setTag("scopeFlags");
         flag(flags,"children");flag(flags,"any");
-        box.addView(finder);
+        TextView selected=ui.text("",13,ui.muted,false);selected.setMaxLines(4);
+        selected.setEllipsize(TextUtils.TruncateAt.END);box.addView(selected);
         Runnable render=()->{
-            selected.removeAllViews();
-            for(var pair:spec.filters.entrySet())if(pair.getKey().contains(":")){
-                String key=pair.getKey();LinearLayout chip=ui.pill(selected);
-                String title=ui.label(d,key);
-                caption(chip,title);
-                ui.icon(chip,"close",str(R.string.live_search_remove)+title,ui.accent,()->{
-                    d.clear(key);stopLookup();finder.removeAllViews();refreshLookup=null;scopeType="";refresh();
-                });
-            }
+            StringJoiner summary=new StringJoiner(" · ");
+            spec.filters.forEach((k,v)->{if(k.contains(":"))summary.add(ui.label(d,k));});
+            selected.setText(summary.toString());
         };
         bindings.add(render);
         for(String type:List.of("tag","exclude","album","folder","origin")){
             int kind=switch(type){case "album"->3;case "folder"->4;case "origin"->5;default->2;};
             Button b=ui.action(types,ui.title(type),()->{
-                keyword="";scopeType=type;finder(finder,type,kind,true);refresh();
+                scopeType=type;browse(type);refresh();
             });
             b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
             bindings.add(()->{
                 b.setSelected(type.equals(scopeType));
-                styleChip(b,b.isSelected(),8);
+                ui.choice(b,b.isSelected());
             });
             b.setTag("lookup:"+(type.equals("exclude")?"exclude":kind));
             if(type.equals("origin")){
                 originButton=b;b.setVisibility(host.originsEnabled?View.VISIBLE:View.GONE);
             }
-            if(type.equals(scopeType))finder(finder,type,kind,false);
+
         }
     }
-    private void finder(LinearLayout box,String type,int kind,boolean active){
-        stopLookup();box.removeAllViews();
-        EditText input=new EditText(host);input.setSingleLine();input.setMinHeight(ui.dp(48));
-        input.setHint(str(R.string.sf_lookup)+" · "+ui.title(type));input.setText(keyword);box.addView(input);
-        LinearLayout results=TagUi.column(host);matches=results;box.addView(results);
-        Runnable lookup=new Runnable(){
-            @Override public void run(){
-                if(!panel.sheet.isShowing()||!scopeType.equals(type)||kind==5&&!host.originsEnabled)return;
-                if(android.view.inputmethod.BaseInputConnection.getComposingSpanStart(input.getText())>=0){
-                    handler.postDelayed(this,100);return;
-                }
-                if(!d.valid()){caption(results,str(R.string.sf_error));return;}
-                CancellationSignal token=request=new CancellationSignal();
-                host.choose(spec,keyword,kind,token,found->{
-                    if(token.isCanceled()||!panel.sheet.isShowing())return;
-                    if(found.isEmpty())caption(results,str(R.string.sf_nothing));
-                    for(var hit:found){
-                        String key=type.equals("exclude")?hit.key().replace("tag:","exclude:"):hit.key();
-                        Button button=ui.action(results,hit.label(),()->{
-                            if(token.isCanceled())return;
-                            spec.filters.put(key,hit.label());refresh();
-                            stopLookup();results.removeAllViews();handler.postDelayed(this,180);
-                        });
-                        button.setEnabled(!spec.filters.containsKey(key));
-                    }
-                },message->{if(!token.isCanceled()&&panel.sheet.isShowing())caption(results,message);});
-            }
-        };
-        refreshLookup=()->{stopLookup();results.removeAllViews();handler.postDelayed(lookup,180);};
-        input.addTextChangedListener(watch(v->{
-            keyword=v;stopLookup();results.removeAllViews();handler.postDelayed(lookup,180);
-        }));
-        if(active)handler.postDelayed(lookup,180);
+    private android.app.Dialog picker;
+    private void browse(String type){
+        stopLookup();
+        CancellationSignal token=request=new CancellationSignal();
+        BooleanSupplier active=()->!token.isCanceled()&&panel.sheet.isShowing()&&!host.isDestroyed();
+        String prefix=type+":";
+        Map<String,String> initial=new LinkedHashMap<>();
+        spec.filters.forEach((key,value)->{if(key.startsWith(prefix))initial.put(key.substring(prefix.length()),value);});
+        if(type.equals("tag")||type.equals("exclude")){
+            List<Long> ids=initial.keySet().stream().map(Long::parseLong).collect(java.util.stream.Collectors.toList());
+            String mode=type.equals("exclude")?"noTags":spec.filters.containsKey("any")?"anyTags":"allTags";
+            QueryTagPicker.show(host,AppDatabase.get(host),ids.isEmpty()?"":SmartTagRules.value(ids),mode,active,(op,names)->{
+                if(!active.getAsBoolean())return;
+                boolean exclude=op.equals("noTags");
+                String target=exclude?"exclude:":"tag:";
+                spec.filters.keySet().removeIf(k->k.startsWith(prefix));
+                if(!exclude)d.edit("any",op.equals("anyTags")?"1":"");
+                names.forEach((id,label)->{
+                    spec.filters.remove((exclude?"tag:":"exclude:")+id);
+                    spec.filters.put(target+id,label);
+                });
+                if(!exclude&&op.equals("anyTags"))spec.filters.put("any","1");
+                normalize(spec);refresh();
+            },dialog->picker=dialog,true);
+            return;
+        }
+        TaskUi.loadRead(host,"读取目录",()->ScopeCatalog.load(AppDatabase.get(host),type),roots->{
+            if(!active.getAsBoolean())return;
+            new ScopeCatalog(host,ui.title(type),roots,initial,false,active,chosen->{
+                if(!active.getAsBoolean())return;
+                spec.filters.keySet().removeIf(k->k.startsWith(prefix));
+                chosen.forEach((key,name)->spec.filters.put(prefix+key,name));
+                normalize(spec);refresh();
+            },dialog->picker=dialog);
+        });
     }
 }

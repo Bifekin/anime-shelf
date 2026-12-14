@@ -167,6 +167,7 @@ public final class PagedGrid implements AutoCloseable {
         Map<Long, StackSelection.Card> stacks = Map.of();
         Map<Long,Integer> stackSizes=Map.of();
         int stackExtras;
+        boolean flatMatches;
         Map<Long,Long> similarLeaders=Map.of();
         String browseRevision;
         Map<String,Integer> sectionCounts;
@@ -211,6 +212,7 @@ public final class PagedGrid implements AutoCloseable {
             view.stacks=stacks;
             view.stackSizes=stackSizes;
             view.stackExtras=stackExtras;
+            view.flatMatches=flatMatches;
             view.browseRevision=browseRevision;
             view.sectionCounts=sectionCounts;
             return view;
@@ -521,11 +523,12 @@ public final class PagedGrid implements AutoCloseable {
 
     public void load(LibraryQuery source){load(source,null);}
 
-    void load(LibraryQuery source,Position position){
+    void load(LibraryQuery source,Position position){load(source,position,false);}
+    void load(LibraryQuery source,Position position,boolean inline){
         if(closed)return;
         initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
-        sessionExpandAll=false;
-        inlineExpandAll=false;
+        sessionExpandAll="globalSearch".equals(source.mode)&&!source.foldStacks;
+        inlineExpandAll=inline&&!sessionExpandAll;
         clearInline();
         baseWindow=List.of();
         grid.setInlineStacks(null,Map.of());
@@ -538,6 +541,14 @@ public final class PagedGrid implements AutoCloseable {
         reload(query,position);
     }
 
+    private long[] pendingSelection;
+    private String pendingSelectionToken;
+    void restoreSelection(long[] small,String token){
+        pendingSelection=small;pendingSelectionToken=token;
+    }
+    void reorder(LibraryQuery source){
+        if(!closed)reload(source,pendingQuery!=null?pendingPosition:position());
+    }
     public void filter(LibraryQuery source){
         if(closed)return;
         if(!hasLoadedOrPending()&&adapter.getCount()==0){load(source);return;}
@@ -610,13 +621,23 @@ public final class PagedGrid implements AutoCloseable {
     boolean isInlineExpandAll(){return inlineExpandAll;}
 
     boolean hasExpandedStacks(){return sessionExpandAll||inlineExpandAll||!expandedStacks.isEmpty();}
-    boolean hasStackActions(){return hasExpandedStacks()||!index.stacks.isEmpty();}
+    boolean hasStackActions(){
+        if("globalSearch".equals(query.mode)&&!query.foldStacks)return index.flatMatches;
+        return hasExpandedStacks()||!index.stacks.isEmpty();
+    }
+    boolean stackActionsReady(){return initialized&&!busy&&!forceExpanded&&query.canFoldStacks()&&hasStackActions();}
+    int stackMode(){return !query.foldStacks?2:inlineExpandAll?1:expandedStacks.isEmpty()?0:-1;}
+    String stackLabel(){return switch(stackMode()){case 0->"折叠";case 1->"原地展开";case 2->"平铺";default->"部分展开";};}
+    private void oversizedFallback(){
+        Ui.toast(activity,"命中成员超过 "+INLINE_GROUP_LIMIT+" 张，已改为平铺");
+        inlineExpandAll=false;expandAllFlatStacks();
+    }
 
     void expandAllInlineStacks(){
         LibraryQuery scope=pendingQuery!=null?pendingQuery:query;
         if(closed||forceExpanded||!scope.canFoldStacks()||inlineExpandAll)return;
         Position anchor=pendingQuery!=null?pendingPosition:position();
-        if(oversized(index)){expandAllFlatStacks();return;}
+        if(oversized(index)){oversizedFallback();return;}
         boolean needsReload=!query.foldStacks||!initialized||busy;
         inlineExpandAll=true;
         sessionExpandAll=false;
@@ -910,6 +931,10 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private void reload(LibraryQuery source,Position position){
+        reload(source,position,true);
+    }
+
+    private void reload(LibraryQuery source,Position position,boolean retryInterrupt){
         int token=++generation;
         boolean hadInline=!expandedStacks.isEmpty();
         LibraryQuery spec=LibraryQuery.parse(source.json());
@@ -918,12 +943,15 @@ public final class PagedGrid implements AutoCloseable {
         if(live||"smart".equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
         }
-        if(!live)spec.foldStacks=!forceExpanded&&!albumFlat&&spec.canFoldStacks()&&!sessionExpandAll;
-        boolean sameQuery=spec.json().equals(query.json());
+        spec.foldStacks=!forceExpanded&&(!albumFlat||inlineExpandAll)&&spec.canFoldStacks()&&!sessionExpandAll;
+        boolean sameQuery=spec.json().equals(query.json())||("globalSearch".equals(spec.mode)
+                &&spec.rule.equals(query.rule)&&spec.filename.equals(query.filename)&&!live);
         boolean allInline=inlineExpandAll&&spec.foldStacks;
         Set<Long> collapsed=allInline?Set.copyOf(inlineCollapsed):Set.of();
         Set<Long> restore=!allInline&&spec.foldStacks&&sameQuery?Set.copyOf(expandedStacks):Set.of();
         Set<Long> picked=allInline&&sameQuery?Set.copyOf(adapter.getSelected()):Set.of();
+        long[] small=pendingSelection;
+        String savedSelection=pendingSelectionToken;
         if(!allInline&&restore.isEmpty()){
             clearInline();
             if(hadInline)installWindow(baseWindow);
@@ -945,6 +973,14 @@ public final class PagedGrid implements AutoCloseable {
         int prevCount=selectionCount;
         worker.execute(()->{
             try{
+                Set<Long> reselect=new LinkedHashSet<>();
+                if(small!=null)for(long id:small)reselect.add(id);
+                if(savedSelection!=null){
+                    try{for(long id:SelectionStore.readArray(activity,savedSelection))reselect.add(id);}
+                    catch(java.io.IOException error){
+                        activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,"选择记录已失效，请重新选择");});
+                    }
+                }
                 for(int attempt=0;attempt<2;attempt++){
                     if(!"globalSearch".equals(spec.mode)&&spec.foldStacks)new StackRepository(db).reconcile();
                     String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
@@ -952,7 +988,7 @@ public final class PagedGrid implements AutoCloseable {
                     ScrollIndex loaded=readIndex(spec,token,live&&position==null&&firstSearchPage!=null?previewSize:0);
                     if(loaded==null||token!=generation)return;
                     if(allInline&&oversized(loaded)){
-                        activity.runOnUiThread(()->{if(current(token)){inlineExpandAll=false;expandAllFlatStacks();}});
+                        activity.runOnUiThread(()->{if(current(token))oversizedFallback();});
                         return;
                     }
                     int count=loaded.size();
@@ -976,6 +1012,7 @@ public final class PagedGrid implements AutoCloseable {
                             :stacks.expandedGroups(covers.keySet(),spec);
                     List<Long> missingPicks=new ArrayList<>();
                     for(long id:picked)if(loaded.position(id)<0)missingPicks.add(id);
+                    if(allInline)for(long id:reselect)if(loaded.position(id)<0)missingPicks.add(id);
                     Set<Long> retainedPicks=new HashSet<>();
                     if(!missingPicks.isEmpty())for(Models.MediaItem item:stacks.selected(missingPicks,spec))
                         if(item.stackId>0)retainedPicks.add(item.id);
@@ -998,7 +1035,9 @@ public final class PagedGrid implements AutoCloseable {
                         windowStart=start;windowEnd=limit;
                         dateLabel=dateFormat(spec);
                         grid.prepareWindow(spec,sectionTotals,start==0);
+                        pendingSelection=null;pendingSelectionToken=null;
                         adapter.selected.use(loaded.stacks);
+                        if(!reselect.isEmpty())adapter.getSelected().addAll(reselect);
                         if(allInline)applyInlineWindow(page,members,true);
                         else{
                             expandedCovers.clear();
@@ -1014,6 +1053,7 @@ public final class PagedGrid implements AutoCloseable {
                         }
                         adapter.getSelected().removeIf(id->displayOrder().position(id)<0&&!retainedPicks.contains(id));
                         if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
+                        else if(!reselect.isEmpty())adapter.setSelectionMode(true);
                         installWindow(page);
                         if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});
@@ -1030,7 +1070,18 @@ public final class PagedGrid implements AutoCloseable {
                     return;
                 }
                 throw new IllegalStateException("图库正在更新，请稍后刷新");
-            }catch(Exception error){failed(token,error);}
+            }catch(Exception error){
+                // During recreation SQLite can interrupt a new read while the previous
+                // window is closing. Never revive a cancelled or superseded request.
+                boolean interrupted=error instanceof android.os.OperationCanceledException
+                        ||error instanceof android.database.sqlite.SQLiteException
+                        &&String.valueOf(error.getMessage()).contains("SQLITE_INTERRUPT");
+                if(retryInterrupt&&interrupted&&spec.searchSignal!=null&&!spec.searchSignal.isCanceled()){
+                    activity.runOnUiThread(()->{
+                        if(current(token)&&!spec.searchSignal.isCanceled())reload(spec,position,false);
+                    });
+                }else failed(token,error);
+            }
         });
     }
 
@@ -1071,7 +1122,11 @@ public final class PagedGrid implements AutoCloseable {
                 ?new MediaSections.DateCounts(spec.grouping,java.time.ZoneId.systemDefault()):null;
         boolean collectSections=(indexedStacks||spec.searchSignal!=null)&&grouped&&dates==null;
         Map<String,Integer> sectionCounts=collectSections?new HashMap<>():Map.of();
+        boolean checkFlat=!spec.foldStacks&&"globalSearch".equals(spec.mode);
+        Set<Long> seenStacks=checkFlat?new HashSet<>():null;
+        boolean flatMatches=false;
         if(indexedStacks)selectCols+=",m.stack_id,cards.visible_count";
+        else if(checkFlat)selectCols+=",m.stack_id";
         if(collectSections)selectCols+=","+MediaSections.groupKeySql(spec);
         boolean similar=spec.similarClusters();
         Map<Long,Long> leaders=similar?new HashMap<>():Map.of();
@@ -1103,6 +1158,10 @@ public final class PagedGrid implements AutoCloseable {
             while(rows.moveToNext()){
                 if((n&127)==0&&token!=generation)return null;
                 long id=rows.getLong(0);
+                if(checkFlat&&!flatMatches){
+                    long stack=rows.getLong(countColumn);
+                    flatMatches=stack>0&&!seenStacks.add(stack);
+                }
                 if(indexedStacks){
                     int size=rows.getInt(countColumn);
                     if(size>1){
@@ -1198,6 +1257,7 @@ public final class PagedGrid implements AutoCloseable {
         else if(indexedStacks||similar||spec.searchSignal!=null)result.sectionCounts=sectionCounts;
         result.stacks=stackCards;
         result.stackSizes=stackSizes;
+        result.flatMatches=flatMatches;
         for(int size:stackSizes.values())result.stackExtras+=size-1;
         result.similarLeaders=leaders;
         if(similar&&!"none".equals(spec.grouping)){

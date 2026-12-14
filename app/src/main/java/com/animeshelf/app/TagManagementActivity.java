@@ -120,7 +120,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(getColor(R.color.toolbar));
+        top.setBackgroundColor(GalleryPalette.toolbar(this));
         root.addView(top, new LinearLayout.LayoutParams(-1, Ui.dp(this, 56)));
 
         backBtn = new TextView(this);
@@ -1067,7 +1067,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
             h.name.setText(row.name);
             h.count.setText(groups ? "组内标签：" + row.count : "带标签：" + row.count);
-            h.count.setTextColor(getColor(R.color.accent));
+            h.count.setTextColor(GalleryPalette.accent(TagManagementActivity.this));
             bindSelectionVisual(h, row);
 
             h.edit.setContentDescription((groups ? "编辑标签组：" : "重命名：") + row.name);
@@ -1126,7 +1126,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     private void bindSelectionVisual(Holder h, Row row) {
         boolean isSelected = selectionMode && selected.contains(row.id);
         if (isSelected) {
-            int accent = getColor(R.color.accent);
+            int accent = GalleryPalette.accent(this);
             if (!(h.row.getBackground() instanceof SelectedRowDrawable)) {
                 h.row.setBackground(new SelectedRowDrawable(accent, Ui.dp(this, 4)));
             }

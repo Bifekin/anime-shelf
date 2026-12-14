@@ -59,13 +59,13 @@ final class SearchFilters {
             target=state.getString("expanded");
         }
         display=DISPLAY.equals(target)||state!=null&&state.getBoolean("displayOnly");
-        if(state==null&&target==null)target=COMMON;
+        if("Rating".equals(target)||state==null&&target==null)target=COMMON;
         editors=new SearchEditors(this,state);
         sheet=new Dialog(host);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root=TagUi.column(host);
         root.setTag("filterCard");
-        root.setBackground(ui.shape(ui.bg,24,0));
+        root.setBackground(ui.shape(ui.bg,12,0));
         root.setPadding(0,ui.dp(8),0,ui.dp(14));
         root.setClickable(true);
         // Anchor to the available viewport, independently of the expanded section.
@@ -88,10 +88,10 @@ final class SearchFilters {
                 int h=full>occluded?full-occluded:full;
                 int margin=ui.dp(ui.narrow?12:16);
                 int cardWidth=Math.min(ui.dp(640),Math.max(0,w-2*margin));
-                cardTop=h/13;
-                int limit=h-cardTop-Math.min(ui.dp(18),h/28);
+                int limit=Math.round(h*(h<ui.dp(400)?.94f:.78f));
+                cardTop=(h-limit)/2;
                 root.measure(MeasureSpec.makeMeasureSpec(cardWidth,MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+                        MeasureSpec.makeMeasureSpec(limit,MeasureSpec.EXACTLY));
                 setMeasuredDimension(w,full);
             }
             @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
@@ -118,20 +118,20 @@ final class SearchFilters {
             });
         });
         body=TagUi.column(host);scroll.addView(body);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(display)body.setPadding(ui.side,0,ui.side,ui.dp(12));
         else{
             new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"fields");
             new Header(body,"advanced","settings");
         }
         advanced=TagUi.column(host);body.addView(advanced);
-        String[] icons={"starOutline","calendar","disk","dimensions","file","tag"};
+        String[] icons={"calendar","disk","dimensions","file","tag"};
         if(!display)for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
         ui.line(root,0);
         LinearLayout bottom=ui.row();bottom.setPadding(ui.side,ui.dp(12),ui.side,0);root.addView(bottom);
         Button cancel=ui.action(bottom,ui.str(R.string.live_search_cancel),sheet::dismiss);
         cancel.setTag("cancel");cancel.setTextSize(15);cancel.setMinimumHeight(ui.dp(48));
-        cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);ui.surface(cancel,ui.tone,14,0,1);
+        cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);ui.surface(cancel,ui.tone,4,ui.outline,4);
         var lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=ui.dp(10);cancel.setLayoutParams(lp);
         apply=ui.action(bottom,"",()->{
             if(!draft.valid())return;
@@ -140,9 +140,9 @@ final class SearchFilters {
             sheet.dismiss();
             if(changed)host.apply(draft.spec);
         });
-        apply.setTag("apply");apply.setTextColor(Color.WHITE);
+        apply.setTag("apply");apply.setTextColor(ui.onFill);
         apply.setTextSize(15);apply.setMinimumHeight(ui.dp(48));apply.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        ui.surface(apply,SearchStyle.BLUE,14,0,1);
+        ui.surface(apply,ui.fill,4,0,4);
         apply.setLayoutParams(new LinearLayout.LayoutParams(0,-2,2));
         sheet.setContentView(viewport);sheet.setCanceledOnTouchOutside(true);
         Window w=sheet.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -198,7 +198,7 @@ final class SearchFilters {
             LinearLayout box=TagUi.column(host);
             boolean detail=ADVANCED.contains(key);
             int x=ui.dp(ui.narrow?7:12);
-            if(detail){box.setBackground(ui.shape(ui.tone,14,0));box.setPadding(x,ui.dp(9),x,ui.dp(6));}
+            if(detail){box.setBackground(ui.shape(ui.tone,6,0));box.setPadding(x,ui.dp(9),x,ui.dp(6));}
             var lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(ui.side,0,ui.side,ui.dp(10));
             header.root.addView(box,lp);editors.open(box,key);
         }
@@ -221,10 +221,8 @@ final class SearchFilters {
                         int rowTop=top(row.bar);
                         if(rowTop>=minimum&&rowTop<desired)desired=rowTop;
                     }
-                    if(limit>0&&key.equals("Rating")&&height-visible>=ui.dp(41))
-                        desired=top(rows.get("advanced").bar);
                     if(limit>0&&key.equals("Date")&&height-visible>=ui.dp(47))
-                        desired=top(rows.get("Rating").bar);
+                        desired=top(rows.get("advanced").bar);
                     if(desired>limit){
                         int target=desired;
                         body.setPadding(0,0,0,target-limit);
@@ -270,7 +268,7 @@ final class SearchFilters {
                         :join.toString();
             }
             boolean bad=!draft.valid(key);
-            if(bad)label=ui.str(key.equals(FIELDS)?R.string.sf_required:key.equals(SCOPE)?R.string.sf_conflict:R.string.sf_error);
+            if(bad)label=COMMON.equals(key)?"至少选择一项":ui.str(key.equals(FIELDS)?R.string.sf_required:key.equals(SCOPE)?R.string.sf_conflict:R.string.sf_error);
             boolean band=key.equals("advanced");
             boolean chosen=key.equals(FIELDS)?items.contains(FIELDS):!label.isEmpty()&&!band;
             if(key.equals(SCOPE)&&label.isEmpty())label=ui.str(R.string.sv_library);

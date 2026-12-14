@@ -10,7 +10,7 @@ final class SearchWrap extends LinearLayout {
     private boolean[] starts=new boolean[0];
     SearchWrap(Context c){this(c,false);}
     SearchWrap(Context c,boolean balance){
-        super(c);gap=Ui.dp(c,7);extraLimit=balance?Ui.dp(c,32):0;
+        super(c);gap=Ui.dp(c,4);extraLimit=balance?Ui.dp(c,32):0;
     }
     private void balance(int first,int end,int space,int count,int line){
         if(extraLimit==0||count==0)return;
@@ -51,7 +51,7 @@ final class SearchWrap extends LinearLayout {
             View child=getChildAt(i);if(child.getVisibility()==GONE)continue;
             // Move a penultimate item down if the last chip would otherwise sit alone.
             int pair=child.getMeasuredWidth()+gap+getChildAt(last).getMeasuredWidth();
-            boolean keepPair=extraLimit>0&&i==previous&&count>=2&&pair<=available&&x+pair>available;
+            boolean keepPair=i==previous&&count>=2&&pair<=available&&x+pair>available;
             starts[i]=x>0&&(x+child.getMeasuredWidth()>available||keepPair);
             if(starts[i]){
                 balance(first,i,available-x+gap,count,line);

@@ -85,7 +85,7 @@ public final class Ui {
         Button button=new Button(context,null,android.R.attr.buttonBarButtonStyle);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextColor(context.getColor(R.color.dialog_action));
+        button.setTextColor(GalleryPalette.action(context));
         button.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
         button.setSingleLine(true);
         button.setMinWidth(0);
@@ -100,7 +100,7 @@ public final class Ui {
     }
 
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
-        LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(a.getColor(R.color.toolbar));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
+        LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(GalleryPalette.toolbar(a));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
         Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));back.setLayoutParams(new LinearLayout.LayoutParams(dp(a,48),dp(a,48)));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back);
         TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
@@ -197,13 +197,15 @@ public final class Ui {
     }
     static void blueChrome(Activity a,android.view.Window window,View root,int background){
         int base=a.getColor(background);
-        window.setStatusBarColor(a.getColor(R.color.toolbar));window.setNavigationBarColor(base);
+        if(root instanceof ViewGroup group&&group.getChildAt(0) instanceof SelectionToolbar bar)
+            bar.setBackgroundColor(GalleryPalette.toolbar(a));
+        window.setStatusBarColor(GalleryPalette.toolbar(a));window.setNavigationBarColor(base);
         applySystemBarContrast(window,false,Color.luminance(base)>0.5f);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
-            window.setBackgroundDrawable(new SystemBarBackground(base,a.getColor(R.color.toolbar),top));
-            root.setBackground(new SystemBarBackground(base,a.getColor(R.color.toolbar),top));
+            window.setBackgroundDrawable(new SystemBarBackground(base,GalleryPalette.toolbar(a),top));
+            root.setBackground(new SystemBarBackground(base,GalleryPalette.toolbar(a),top));
         };
         paint.accept(height[0]);
         root.setOnApplyWindowInsetsListener((v,insets)->{

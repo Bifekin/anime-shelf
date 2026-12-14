@@ -118,7 +118,7 @@ public class MainActivity extends BaseGalleryActivity {
         moreBtn.setOnClickListener(v->moreCurrent());
         toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
         bindBottomNav();
-        getWindow().setStatusBarColor(getColor(R.color.toolbar));
+        getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
         getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
         tagGroup=StartupView.lastTagGroup(this);
@@ -389,7 +389,9 @@ public class MainActivity extends BaseGalleryActivity {
         metadata.setOnClickListener(v->navigate(NavigationMenu.PENDING));
         metadata.setContentDescription(getString(R.string.home_update_metadata));
         TextView badge=findViewById(R.id.metadataShortcutCount);
-        badge.setBackground(Ui.roundRect(getColor(R.color.accent),Ui.dp(this,12)));
+        var colors=GalleryPalette.of(this);
+        badge.setBackground(Ui.roundRect(colors.accent,Ui.dp(this,12)));
+        badge.setTextColor(GalleryPalette.foreground(colors.accent));
         TextView label=findViewById(R.id.metadataShortcutLabel);
         ToolbarIcons.Icon icon=new ToolbarIcons.Icon("metadataUpdate",getColor(R.color.muted));
         int side=Ui.dp(this,20);
@@ -432,7 +434,7 @@ public class MainActivity extends BaseGalleryActivity {
         View metadata=findViewById(R.id.navTabMetadata);
         metadata.setSelected(pending);
         metadata.setBackgroundResource(pending?R.drawable.bg_nav_pill:0);
-        int activeColor=getColor(R.color.accent);
+        int activeColor=GalleryPalette.accent(this);
         int mutedColor=getColor(R.color.muted);
         int iconSize=Ui.dp(this,20);
         for(int i=0;i<ids.length;i++){
@@ -442,7 +444,8 @@ public class MainActivity extends BaseGalleryActivity {
             int tint=active?activeColor:mutedColor;
             tv.setTextColor(tint);
             tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
-            tv.setBackgroundResource(active?R.drawable.bg_nav_pill:0);
+            if(active&&!GalleryPalette.of(this).classic)tv.setBackground(Ui.roundRect(GalleryPalette.of(this).soft,Ui.dp(this,4)));
+            else tv.setBackgroundResource(active?R.drawable.bg_nav_pill:0);
             tv.setSelected(active);
             android.graphics.drawable.Drawable d=getDrawable(icons[i]);
             if(d!=null){

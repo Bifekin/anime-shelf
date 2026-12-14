@@ -541,7 +541,7 @@ final class TagBatchRenameDialog {
             summary.setTextColor(activity.getColor(R.color.muted));
         } else {
             summary.setText("将修改 " + plan.changedCount + " / " + total + " 个标签");
-            summary.setTextColor(activity.getColor(R.color.accent));
+            summary.setTextColor(GalleryPalette.accent(activity));
         }
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         if (apply != null) apply.setEnabled(plan.canApply());

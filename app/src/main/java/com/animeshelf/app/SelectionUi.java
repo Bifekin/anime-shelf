@@ -67,7 +67,7 @@ public final class SelectionUi {
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
         LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         GradientDrawable capsule=new GradientDrawable();
-        capsule.setColor(a.getColor(R.color.toolbar));
+        capsule.setColor(GalleryPalette.toolbar(a));
         capsule.setCornerRadius(Ui.dp(a,26));
         capsule.setStroke(Ui.dp(a,1),0x33ffffff);
         row.setBackground(capsule);
@@ -222,7 +222,7 @@ public final class SelectionUi {
             boolean whole=StackUi.wholeGroupEnabled((Activity)context);
             int count=whole?selection.expandedSize():selection.size();
             if(boundWhole==null||boundWhole!=whole){
-                int color=whole?context.getColor(R.color.toolbar):0xe0ffffff;
+                int color=whole?GalleryPalette.toolbar(context):0xe0ffffff;
                 GradientDrawable shape=new GradientDrawable();
                 shape.setColor(whole?0xebffffff:0x38000000);
                 shape.setCornerRadius(Ui.dp(context,7));

@@ -54,10 +54,13 @@ final class FolderRulePicker {
         for(String key:patterns)extra.add(new Row(key,0,true,true,List.of()));
 
         LinearLayout body=TagUi.column(activity);
-        body.setPadding(Ui.dp(activity,8),0,Ui.dp(activity,8),0);
+        SearchStyle ui=new SearchStyle(activity);
+        body.setPadding(ui.side,ui.dp(10),ui.side,0);
+        body.setBackgroundColor(ui.bg);
         LinearLayout entry=new LinearLayout(activity);
         path=TagUi.field(activity,nested?"完整目录路径或通配路径":"完整目录路径");
-        path.setTextSize(14);
+        ui.searchField(path);
+        path.setPadding(ui.dp(10),0,ui.dp(10),0);entry.setGravity(android.view.Gravity.CENTER_VERTICAL);
         entry.addView(path,new LinearLayout.LayoutParams(0,Ui.dp(activity,48),1));
         entry.addView(ToolbarIcons.button(activity,"add","添加文件夹路径",this::addPath));
         body.addView(entry);
@@ -181,9 +184,11 @@ final class FolderRulePicker {
         else{
             arrow=ToolbarIcons.button(activity,"down","",()->{});
             arrow.setFocusable(false);
-            view.addView(arrow,0,new LinearLayout.LayoutParams(Ui.dp(activity,40),Ui.dp(activity,44)));
+            view.addView(arrow,0,new LinearLayout.LayoutParams(Ui.dp(activity,48),Ui.dp(activity,48)));
         }
-        view.setPaddingRelative(Ui.dp(activity,4+Math.min(depth,6)*14),0,Ui.dp(activity,8),0);
+        view.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        view.setMinimumHeight(Ui.dp(activity,52));
+        view.setPaddingRelative(Ui.dp(activity,Math.min(depth,6)*12),Ui.dp(activity,6),Ui.dp(activity,6),Ui.dp(activity,6));
         arrow.setVisibility(branch?View.VISIBLE:View.INVISIBLE);
         arrow.setRotation(folded?-90:0);
         String action=activity.getString(folded?R.string.scope_tree_expand:R.string.scope_tree_collapse,title);

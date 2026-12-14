@@ -168,9 +168,11 @@ public final class NavigationMenu {
     private static LinearLayout button(Activity activity,int index,int selected,boolean tile,
                                        Map<Integer,TextView> badges,IntConsumer open){
         boolean active=index==selected;
-        int textColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_text);
-        int iconColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_icon);
-        int countColor=activity.getColor(active?R.color.drawer_text_active:R.color.drawer_muted);
+        var palette=GalleryPalette.of(activity);
+        boolean themed=active&&!palette.classic;
+        int textColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_text);
+        int iconColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_icon);
+        int countColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_muted);
         LinearLayout button=new LinearLayout(activity);
         button.setId(IDS[index]);
         button.setOrientation(tile?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
@@ -188,9 +190,9 @@ public final class NavigationMenu {
         });
 
         GradientDrawable fill=new GradientDrawable();
-        fill.setColor(activity.getColor(active?R.color.drawer_tile_active:R.color.drawer_tile));
+        fill.setColor(themed?palette.soft:activity.getColor(active?R.color.drawer_tile_active:R.color.drawer_tile));
         fill.setCornerRadius(Ui.dp(activity,8));
-        fill.setStroke(Ui.dp(activity,1),activity.getColor(active?R.color.drawer_tile_active_border:R.color.drawer_tile_border));
+        fill.setStroke(Ui.dp(activity,1),themed?palette.outline:activity.getColor(active?R.color.drawer_tile_active_border:R.color.drawer_tile_border));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(activity.getColor(R.color.drawer_ripple)),fill,null));
 
         LinearLayout iconRow=new LinearLayout(activity);

@@ -52,7 +52,7 @@ public final class SettingsUi {
         new AlertDialog.Builder(a).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show();
     }
 
-    public static TextView section(Context c,String text){TextView title=Ui.muted(c,text);title.setTextSize(13);title.setTextColor(c.getColor(R.color.dialog_action));title.setPadding(Ui.dp(c,16),Ui.dp(c,14),Ui.dp(c,16),Ui.dp(c,6));return title;}
+    public static TextView section(Context c,String text){TextView title=Ui.muted(c,text);title.setTextSize(13);title.setTextColor(GalleryPalette.action(c));title.setPadding(Ui.dp(c,16),Ui.dp(c,14),Ui.dp(c,16),Ui.dp(c,6));return title;}
 
     public static LinearLayout row(Context c,String title,String hint,Runnable action){
         LinearLayout row=new LinearLayout(c);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(Ui.dp(c,52));row.setPadding(Ui.dp(c,16),Ui.dp(c,10),Ui.dp(c,16),Ui.dp(c,10));
@@ -107,9 +107,9 @@ public final class SettingsUi {
         chip.setTextSize(13);
         chip.setSingleLine(true);
         chip.setTypeface(null,active||emphasize?Typeface.BOLD:Typeface.NORMAL);
-        int accent=accentColor!=0?accentColor:c.getColor(R.color.dialog_action);
+        int accent=accentColor!=0?accentColor:GalleryPalette.action(c);
         int textColor=active
-                ?(emphasize?Color.WHITE:accent)
+                ?(emphasize?GalleryPalette.foreground(accent):accent)
                 :(emphasize?accent:c.getColor(R.color.text));
         chip.setTextColor(textColor);
         chip.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));
@@ -139,8 +139,8 @@ public final class SettingsUi {
         pill.setTextSize(13);
         pill.setSingleLine(true);
         pill.setTypeface(null,Typeface.BOLD);
-        int accent=accentColor!=0?accentColor:c.getColor(R.color.dialog_action);
-        pill.setTextColor(filled?Color.WHITE:accent);
+        int accent=accentColor!=0?accentColor:GalleryPalette.action(c);
+        pill.setTextColor(filled?GalleryPalette.foreground(accent):accent);
         pill.setPadding(Ui.dp(c,14),Ui.dp(c,7),Ui.dp(c,14),Ui.dp(c,7));
 
         GradientDrawable bg=new GradientDrawable();

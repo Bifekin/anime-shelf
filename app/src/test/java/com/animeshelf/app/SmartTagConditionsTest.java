@@ -35,6 +35,7 @@ public class SmartTagConditionsTest {
   assertTrue(form.dialogs.get(0) instanceof RulePage);
   RulePage page=(RulePage)form.dialogs.get(0);
   assertTrue(page.isShowing());
+  QueryDefinitionTest.awaitRows(list(page));
   assertSame(page,org.robolectric.shadows.ShadowDialog.getLatestDialog());
   return page;
  }

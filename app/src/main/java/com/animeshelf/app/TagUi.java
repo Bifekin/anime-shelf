@@ -22,7 +22,7 @@ public final class TagUi {
         text.setHintTextColor(a.getColor(R.color.muted));
         text.setHint(hint);
         text.setSingleLine(true);
-        text.setBackgroundTintList(ColorStateList.valueOf(a.getColor(R.color.dialog_action)));
+        text.setBackgroundTintList(ColorStateList.valueOf(GalleryPalette.action(a)));
         text.setMinimumHeight(Ui.dp(a,46));
         return text;
     }
@@ -66,7 +66,7 @@ public final class TagUi {
             h.check=multi?new CheckBox(a):new RadioButton(a);h.check.setClickable(false);h.check.setFocusable(false);h.check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);h.row.addView(h.check,new LinearLayout.LayoutParams(Ui.dp(a,40),Ui.dp(a,40)));
         }
         h.row.setPaddingRelative(Ui.dp(a,12+Math.min(choice.depth,8)*14),Ui.dp(a,8),Ui.dp(a,8),Ui.dp(a,8));
-        h.name.setText(choice.depth>0?"↳ "+choice.name:choice.name);h.hint.setText(choice.hint);h.hint.setVisibility(choice.hint==null||choice.hint.isEmpty()?View.GONE:View.VISIBLE);h.check.setChecked(selected);h.check.setButtonTintList(ColorStateList.valueOf(a.getColor(selected?R.color.dialog_action:R.color.muted)));h.row.setContentDescription(choice.name+(choice.hint==null||choice.hint.isEmpty()?"":"，"+choice.hint)+(selected?"，已选":"，未选"));h.row.setActivated(selected);return h.row;
+        h.name.setText(choice.depth>0?"↳ "+choice.name:choice.name);h.hint.setText(choice.hint);h.hint.setVisibility(choice.hint==null||choice.hint.isEmpty()?View.GONE:View.VISIBLE);h.check.setChecked(selected);h.check.setButtonTintList(ColorStateList.valueOf(selected?GalleryPalette.action(a):a.getColor(R.color.muted)));h.row.setContentDescription(choice.name+(choice.hint==null||choice.hint.isEmpty()?"":"，"+choice.hint)+(selected?"，已选":"，未选"));h.row.setActivated(selected);return h.row;
     }
     static final class Chooser {
         final Activity activity;final List<Choice> all,visible=new ArrayList<>();final Set<Long> selected;final boolean multi;

@@ -9,19 +9,21 @@ import java.util.*;
 
 final class SearchStyle {
     final Activity a;
-    final int accent,ink,muted,tint,tone,rule,bg,head,field,side;
+    final int accent,ink,muted,tint,tone,rule,bg,head,field,side,fill,onFill,outline;
     final boolean narrow,large;
-    static final int BLUE=0xff2769c7;
     SearchStyle(Activity a){
         this.a=a;
         boolean dark=Color.red(a.getColor(R.color.text))>150;
         ink=dark?0xffeff4ff:0xff172338;
         muted=dark?0xffa6b3c7:0xff616d80;
-        accent=dark?0xff95bdf0:BLUE;
-        tint=dark?0xff202938:0xffe7effa;
+        GalleryPalette colors=GalleryPalette.of(a);
+        accent=colors.classic?(dark?0xff95bdf0:0xff2769c7):colors.accent;
+        fill=colors.fill;onFill=colors.onFill;
+        outline=dark?0xff536174:0xffabb8ca;
+        tint=colors.classic?(dark?0xff202938:0xffe7effa):colors.soft;
         tone=dark?0xff202731:0xfff2f5f9;
         rule=dark?0xff303946:0xffe6ebf2;
-        head=dark?0xff164b97:BLUE;
+        head=colors.classic?(dark?0xff164b97:0xff2769c7):colors.bar;
         bg=dark?0xff11151c:Color.WHITE;
         field=dark?0xff192738:Color.WHITE;
         var cfg=a.getResources().getConfiguration();
@@ -40,6 +42,38 @@ final class SearchStyle {
         Drawable base=shape(color,radius,border);
         if(inset>0)base=new InsetDrawable(base,0,dp(inset),0,dp(inset));
         v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(Ui.alpha(accent,40)),base,shape(Color.WHITE,radius,0)));
+    }
+    void searchField(EditText input){
+        input.setBackgroundTintList(null);
+        input.setSingleLine(true);input.setTextSize(15);
+        input.setTextColor(ink);input.setHintTextColor(muted);
+        input.setBackground(shape(tone,6,0));
+        input.setPadding(dp(12),0,dp(12),0);input.setMinimumHeight(dp(48));
+    }
+    // Keep a 48 dp touch target around the compact 32 dp tag face.
+    void choice(TextView b,boolean active){
+        if(b instanceof CompoundButton box){box.setButtonDrawable(null);box.setChecked(active);}
+        b.setSelected(active);b.setMinimumWidth(dp(48));b.setMinimumHeight(dp(48));
+        b.setTextSize(13);b.setGravity(Gravity.CENTER);b.setIncludeFontPadding(false);
+        b.setBackgroundTintList(null);
+        surface(b,active?fill:bg,2,active?fill:outline,8);
+        b.setTextColor(active?onFill:ink);
+        b.setTypeface(TagChipStyle.TYPEFACE);b.setAlpha(b.isEnabled()?1f:.5f);
+        b.setPadding(dp(9),dp(9),dp(9),dp(9));
+    }
+    void dialog(android.app.AlertDialog dialog){
+        dialog.getWindow().setBackgroundDrawable(new InsetDrawable(shape(bg,12,0),dp(16)));
+        for(int which:new int[]{-2,-1}){
+            Button b=dialog.getButton(which);if(b==null)continue;
+            boolean primary=which==-1;
+            b.setAllCaps(false);b.setStateListAnimator(null);b.setLetterSpacing(0);
+            b.setTextSize(14);b.setMinimumHeight(dp(48));b.setMinHeight(dp(48));
+            surface(b,primary?fill:tone,4,0,6);
+            b.setTextColor(primary?onFill:ink);b.setPadding(dp(16),0,dp(16),0);
+            if(!primary&&b.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp){
+                lp.setMarginEnd(dp(8));b.setLayoutParams(lp);
+            }
+        }
     }
     LinearLayout row(){
         LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -64,9 +98,9 @@ final class SearchStyle {
     }
     LinearLayout pill(LinearLayout parent){return pill(parent,false,false);}
     LinearLayout pill(LinearLayout parent,boolean applied,boolean recent){
-        LinearLayout row=row();row.setMinimumHeight(dp(44));
-        row.setBackground(new InsetDrawable(shape(applied?tint:tone,recent?20:11,0),0,dp(5),0,dp(5)));
-        // InsetDrawable reports its optical inset as padding. Keep the hit target at 44 dp.
+        LinearLayout row=row();row.setMinimumHeight(dp(recent?48:44));
+        row.setBackground(new InsetDrawable(shape(applied?tint:bg,2,applied?accent:outline),0,dp(7),0,dp(7)));
+        // The visual inset must not reduce the touch target.
         row.setPadding(0,0,0,0);
         var lp=new LinearLayout.LayoutParams(-2,-2);
         if(!recent)lp.rightMargin=dp(7);
@@ -80,7 +114,10 @@ final class SearchStyle {
         b.setMaxWidth(dp(190));b.setTextColor(applied?accent:ink);
         b.setPadding(dp(symbol!=null?0:10),0,dp(8),0);
         if(symbol!=null)row.getChildAt(0).setOnClickListener(v->click.run());
-        if(!recent){
+        if(recent){
+            b.setMinimumHeight(dp(48));b.setMinHeight(dp(48));b.setTextSize(14);
+            surface(b,Color.TRANSPARENT,2,0,7);b.setPadding(dp(10),0,dp(4),0);
+        }else{
             View separator=new View(a);separator.setBackgroundColor(Ui.alpha(accent,60));
             row.addView(separator,new LinearLayout.LayoutParams(dp(1),dp(15)));
         }
@@ -153,11 +190,11 @@ final class SearchStyle {
         b.setOnClickListener(v->click.run());parent.addView(b);return b;
     }
     void tool(Button b,String icon,boolean selected){
-        mark(b,selected,tone,18,5);
-        b.setTextSize(13);b.setSingleLine();b.setMinHeight(dp(46));
-        b.setPadding(dp(12),0,dp(12),0);
+        choice(b,selected);
+        b.setTextSize(13);b.setSingleLine();b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
+        b.setPadding(dp(9),dp(9),dp(9),dp(9));
         if(icon!=null){
-            Drawable mark=drawable(icon,accent);mark.setBounds(0,0,dp(16),dp(16));
+            Drawable mark=drawable(icon,selected?onFill:accent);mark.setBounds(0,0,dp(14),dp(14));
             b.setCompoundDrawables(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
         }
         var lp=new LinearLayout.LayoutParams(-2,-2);
@@ -167,10 +204,10 @@ final class SearchStyle {
         var lp=new LinearLayout.LayoutParams(0,-2,1);
         lp.setMargins(dp(3),0,dp(3),0);return lp;
     }
-    void mark(Button b,boolean selected){mark(b,selected,tone,11,3);}
+    void mark(Button b,boolean selected){choice(b,selected);}
     void mark(Button b,boolean selected,int normal,int radius,int inset){
-        b.setSelected(selected);surface(b,selected?tint:normal,radius,selected?accent:0,inset);
-        b.setTextColor(selected?accent:ink);b.setTypeface(selected?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
+        b.setSelected(selected);surface(b,selected?fill:normal,Math.min(radius,4),selected?fill:outline,inset);
+        b.setTextColor(selected?onFill:ink);b.setTypeface(TagChipStyle.TYPEFACE);
     }
     String title(String key){
         return str(switch(key){
@@ -197,6 +234,16 @@ final class SearchStyle {
                 case "Tags"->" "+str(R.string.sf_pieces);default->"";
             };
             return d.summary(item,str(R.string.sf_width),str(R.string.sf_height),unit);
+        }
+        if(SearchSets.KEYS.contains(item)){
+            Set<String> selected=SearchSets.selected(d.spec,item);
+            if(selected.isEmpty())return "至少选择一项";
+            if(item.equals("orientation")&&d.spec.filters.containsKey("knownOrientation"))return "已知方向（不含尺寸未知）";
+            if("image".equals(d.spec.filters.get(item)))return "图片（含 GIF）";
+            if("gif".equals(d.spec.filters.get(item)))return "GIF（旧扩展名条件）";
+            StringJoiner summary=new StringJoiner("、");
+            for(String v:selected)summary.add(item.equals("rating")?rating(v):v.equals("image")?"普通图片":v.equals("gif")?"GIF":title(v));
+            return summary.toString();
         }
         String value=d.spec.filters.get(item);
         if(item.contains(":"))return (item.startsWith("exclude:")?title("exclude")+" · ":"")+value;

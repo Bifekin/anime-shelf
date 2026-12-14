@@ -22,7 +22,7 @@ public class MediaGroupHeader extends LinearLayout {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
         setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
-        setBackgroundColor(context.getColor(R.color.toolbar));
+        setBackgroundColor(GalleryPalette.toolbar(context));
         setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,HEIGHT_DP)));
         setAccessibilityHeading(true);
         leftArea=new LinearLayout(context);

@@ -236,7 +236,7 @@ public final class FileTaskBanner {
             banner.setTag(BANNER_TAG);
             banner.setOrientation(LinearLayout.HORIZONTAL);
             banner.setGravity(Gravity.CENTER_VERTICAL);
-            banner.setBackgroundColor(activity.getColor(R.color.toolbar));
+            banner.setBackgroundColor(GalleryPalette.toolbar(activity));
             banner.setAlpha(0.95f);
             banner.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 6), Ui.dp(activity, 14), Ui.dp(activity, 6));
 

@@ -14,8 +14,8 @@ final class TagChipStyle {
         int fill=Color.TRANSPARENT;
         int text=context.getColor(R.color.tag_state_text);
         if(state==TagDraft.ALL){
-            fill=context.getColor(R.color.tag_selected_fill);
-            text=Color.WHITE;
+            GalleryPalette palette=GalleryPalette.of(context);
+            fill=palette.fill;text=palette.onFill;
         }else if(state==TagDraft.SOME){
             fill=context.getColor(R.color.tag_partial_fill);
         }

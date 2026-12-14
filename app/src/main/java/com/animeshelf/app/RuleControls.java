@@ -13,10 +13,12 @@ final class RuleControls {
         int foreground=activity.getColor(R.color.text);
         GradientDrawable fill=new GradientDrawable();
         fill.setColor(activity.getColor(R.color.surface2));
-        fill.setCornerRadius(Ui.dp(activity,6));
+        fill.setCornerRadius(Ui.dp(activity,3));
+        fill.setStroke(Ui.dp(activity,1),GalleryPalette.of(activity).outline);
+        button.setBackgroundTintList(null);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf((foreground&0x00ffffff)|0x26000000),fill,null));
         button.setTextColor(foreground);
-        button.setTextSize(15);
+        button.setTextSize(14);
         button.setAllCaps(false);
         button.setMinWidth(0);
         button.setMinimumWidth(0);

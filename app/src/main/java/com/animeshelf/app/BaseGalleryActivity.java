@@ -12,7 +12,8 @@ import com.animeshelf.app.security.AppLockManager;
 
 /** Apply resource configuration before Activity creation can touch theme resources. */
 public abstract class BaseGalleryActivity extends Activity {
-    private String appliedTheme;
+    private String appliedTheme,appliedAccent;
+    GalleryPalette palette;
     private String appliedLanguage;
     private static final long MODEL_REFRESH_INTERVAL_MS = 800;
     private boolean filesRegistered;
@@ -97,7 +98,7 @@ public abstract class BaseGalleryActivity extends Activity {
     @Override protected void attachBaseContext(Context base){
         Configuration configuration=new Configuration(base.getResources().getConfiguration());
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
-        appliedTheme=mode;
+        appliedTheme=mode;appliedAccent=GalleryPalette.stored(base);
         appliedLanguage=LocaleFormat.selectedLanguage(base);
         int night=configuration.uiMode&Configuration.UI_MODE_NIGHT_MASK;
         if(this instanceof ViewerActivity||"dark".equals(mode))night=Configuration.UI_MODE_NIGHT_YES;
@@ -105,6 +106,7 @@ public abstract class BaseGalleryActivity extends Activity {
         configuration.uiMode=(configuration.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|night;
         LocaleFormat.applyLanguage(base,configuration);
         super.attachBaseContext(base.createConfigurationContext(configuration));
+        palette=new GalleryPalette(this,appliedAccent);
     }
     @Override protected void onResume(){
         super.onResume();
@@ -114,7 +116,9 @@ public abstract class BaseGalleryActivity extends Activity {
         String lang=LocaleFormat.selectedLanguage(this);
         boolean themeChanged=!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode);
         boolean languageChanged=!java.util.Objects.equals(appliedLanguage,lang);
-        if((themeChanged||languageChanged)&&!isFinishing()){
+        boolean accentChanged=!java.util.Objects.equals(appliedAccent,GalleryPalette.stored(this));
+        if((themeChanged||languageChanged||accentChanged)&&!isFinishing()){
+            appliedAccent=GalleryPalette.stored(this);
             appliedTheme=mode;
             appliedLanguage=lang;
             recreate();

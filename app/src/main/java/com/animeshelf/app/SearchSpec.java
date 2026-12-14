@@ -17,6 +17,7 @@ final class SearchSpec {
     void replaceTree(SmartRule tree){
         term="";filters.clear();legacy=false;fields.clear();fields.addAll(new SearchSpec().fields);
         advanced=tree.toJson();
+        SearchSets.project(this,tree);
         if(tree.view!=null)tree.view.apply(this);
     }
     final TreeMap<String,String> filters=new TreeMap<>();
@@ -217,14 +218,26 @@ final class SearchSpec {
                     origins.add(id);break;
                 case "favorite":rule.conditions.add(new SmartRule.Condition("favorite","eq","1"));break;
                 case "untagged":rule.conditions.add(new SmartRule.Condition("tagCount","eq","0"));break;
+                case "knownOrientation":
+                    if(!"1".equals(value))throw new IllegalArgumentException("方向条件无效");
+                    rule.conditions.add(new SmartRule.Condition("orientation","in",new JSONArray(SearchSets.options("orientation")).toString()));
+                    break;
+                case "ratingSet":case "typeSet":case "orientationSet":
+                    if(!id.isEmpty()||filters.containsKey(key.substring(0,key.length()-3))
+                            ||key.equals("ratingSet")&&(filters.containsKey("minRating")||filters.containsKey("maxRating"))
+                            ||key.equals("orientationSet")&&filters.containsKey("knownOrientation"))
+                        throw new IllegalArgumentException("重复或冲突的筛选条件");
+                    SearchSets.append(rule,key,value);break;
                 case "type":
                     if(!Set.of("gif","video","image").contains(value))throw new IllegalArgumentException("媒体类型无效");
                     rule.conditions.add("gif".equals(value)?new SmartRule.Condition("extension","eq","gif")
                             :new SmartRule.Condition("video","eq","video".equals(value)?"1":"0"));break;
                 case "orientation":case "rating":case "extension":
+                    if(key.equals("rating")&&!value.matches("[0-5]"))throw new IllegalArgumentException("评分应为 0–5");
                     rule.conditions.add(new SmartRule.Condition(key,"eq",value));break;
                 case "minRating":case "maxRating":case "minDate":case "maxDate":case "minSize":case "maxSize":
                 case "minWidth":case "minHeight":case "minTags":case "maxTags":
+                    if(key.endsWith("Rating")&&!value.matches("[0-5]"))throw new IllegalArgumentException("评分应为 0–5");
                     String field=switch(key.substring(3)){
                         case "Date" -> "dateModified";case "Tags" -> "tagCount";
                         default -> key.substring(3).toLowerCase(Locale.ROOT);

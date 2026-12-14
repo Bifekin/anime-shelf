@@ -161,7 +161,7 @@ public final class PullScanLayout extends FrameLayout {
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(Ui.dp(getContext(),2));
-        paint.setColor(getContext().getColor(R.color.accent));
+        paint.setColor(GalleryPalette.accent(getContext()));
         float fraction=Math.min(1,offset/threshold);
         float start=spinning?(SystemClock.uptimeMillis()%850)*360f/850f:-90+120*fraction;
         canvas.drawArc(x-radius,y-radius,x+radius,y+radius,start,spinning?260:45+245*fraction,false,paint);

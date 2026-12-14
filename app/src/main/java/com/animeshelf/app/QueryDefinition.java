@@ -139,22 +139,29 @@ final class QueryDefinition {
         for(var g:gs)collect(db,g.conditions,g.groups,refs);
     }
     static long save(AppDatabase db,SmartRule rule,String name,Long parent,long id,String baseline,CancellationSignal signal){
+        return save(db,rule,name,parent,id,baseline,name,null,signal);
+    }
+    static long save(AppDatabase db,SmartRule rule,String name,Long parent,long id,String baseline,
+                     String expectedName,String expectedPath,CancellationSignal signal){
         SQLiteDatabase sql=db.getWritableDatabase();
         sql.beginTransaction();
         try{
             if(id>0){
                 Models.Album old=AlbumRules.definition(db,id);
-                if(old==null||!old.smart||!Objects.equals(old.parentId,parent)||!Objects.equals(old.ruleJson,baseline)||!old.name.equals(name))
+                if(old==null||!old.smart||!Objects.equals(old.parentId,parent)||!Objects.equals(old.ruleJson,baseline)||!old.name.equals(expectedName))
                     throw new IllegalArgumentException("原相册已移动、改名或修改，请重新打开或另存");
             }
+            if(expectedPath!=null&&!expectedPath.equals(ScopeCatalog.albumPath(db,parent)))
+                throw new IllegalArgumentException("保存位置已移动或改名，请重新选择");
+            String checkedName=AlbumOps.name(db,name,parent,id);
             rule.unified=true;
             // Reject unsupported display preferences before they reach permanent storage.
             SmartRule.fromJson(rule.toJson()).validate();
             SmartRule resolved=AlbumRules.draft(db,rule,parent,id,signal);
             compile(resolved,now());
             signal.throwIfCanceled();
-            if(id>0)db.updateSmartAlbum(id,name,rule.toJson());
-            else id=db.createAlbum(name,parent,true,rule.toJson());
+            if(id>0)db.updateSmartAlbum(id,checkedName,rule.toJson());
+            else id=db.createAlbum(checkedName,parent,true,rule.toJson());
             if(id<=0)throw new IllegalArgumentException("无法创建智能相册");
             sql.setTransactionSuccessful();
             return id;

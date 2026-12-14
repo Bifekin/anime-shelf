@@ -134,7 +134,7 @@ public final class FolderBrowser extends LinearLayout {
         if (nested) {
             TextView location = SettingsUi.note(a, "存储");
             location.setTextColor(android.graphics.Color.WHITE);
-            location.setBackgroundColor(a.getColor(R.color.toolbar));
+            location.setBackgroundColor(GalleryPalette.toolbar(a));
             location.setOnClickListener(v -> reload());
             addView(location);
         }
