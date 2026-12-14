@@ -91,7 +91,7 @@ public class FileOperations {
     OutputStream output(StorageAccess.Ref r)throws Exception{r=storage.resolved(r);return r.file==null?context.getContentResolver().openOutputStream(r.uri,"rwt"):new FileOutputStream(r.file);}
     String digest(StorageAccess.Ref r)throws Exception{
         MessageDigest sha=MessageDigest.getInstance("SHA-256");
-        try(InputStream in=input(r)){if(in==null)throw new IOException("无法读取文件");byte[] b=buffer();int n;while((n=in.read(b))!=-1)sha.update(b,0,n);}
+        try(InputStream in=input(r)){if(in==null)throw new IOException("无法读取文件");byte[] b=buffer();int n;while((n=in.read(b))!=-1){if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("已取消");sha.update(b,0,n);}}
         return hex(sha.digest());
     }
     static String hex(byte[] h){return StorageAccess.hex(h);}

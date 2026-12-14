@@ -138,6 +138,7 @@ final class StackRepository {
     }
 
     void verifySimilarBoundary(SQLiteDatabase sql,List<Models.MediaItem> picked,long leader)throws IOException{
+        BatchStore.requireClosure(sql,picked,0);
         Set<Long> pickedIds=new LinkedHashSet<>();
         Set<Long> stacks=new LinkedHashSet<>();
         for(Models.MediaItem image:picked){

@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 32;
+    static final int DB_VERSION = 33;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -290,6 +290,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         StackSchema.installReview(db);
         LibrarySchema.installVisibilityRevisions(db);
         OriginStore.install(db);
+        BatchStore.install(db);
     }
 
     @Override
@@ -361,6 +362,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         if(oldVersion<31)OriginStore.install(db);
         if(oldVersion<32)ensureVideoCoverFrame(db);
+        if(oldVersion<33)BatchStore.install(db);
     }
 
     static void ensureVideoCoverFrame(SQLiteDatabase db){

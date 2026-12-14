@@ -1,0 +1,50 @@
+package com.animeshelf.app;
+
+import android.database.DatabaseUtils;
+import android.database.sqlite.SQLiteDatabase;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import com.animeshelf.app.imagesearch.SimilarImageClusters;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34)
+public class BatchScaleTest {
+    @Test public void frozenScopesArePagedWithoutMaterializingImages()throws Exception{
+        Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+        new ActivitySmokeTest().setup();
+        var store=new BatchStore(RuntimeEnvironment.getApplication());
+        SQLiteDatabase sql=store.sql;
+        sql.execSQL("INSERT INTO similar_image_state VALUES(1,'scale',100000)");
+        int previous=0;
+        for(int n:new int[]{10500,50000,100000}){
+            sql.beginTransaction();
+            try{
+                sql.execSQL("WITH RECURSIVE data(i) AS (SELECT "+(previous+1)+" UNION ALL SELECT i+1 FROM data WHERE i<"+n+") "
+                        +"INSERT INTO media(id,uri,name,folder_key,relative_path,date_modified) SELECT i,'content://mock/'||i,i||'.jpg','A','A/',i FROM data");
+                sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,sscd) "
+                        +"SELECT id,?,uri,size,date_modified,width,height,NULL,X'00',zeroblob(?) FROM media WHERE id>?",
+                        new Object[]{ImageSearchIndex.VERSION,ImageSearchIndex.SSCD_DIMS,previous});
+                sql.execSQL("INSERT INTO similar_image_members SELECT 'scale',id,id-((id-1)%10) FROM media WHERE id>"+previous);
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+            previous=n;
+            long start=System.nanoTime();
+            String batch=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale",false);
+            long elapsed=(System.nanoTime()-start)/1000000;
+            long groups=DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_group WHERE batch=?",new String[]{batch});
+            assertEquals(n/10,groups);
+            assertEquals(32,BatchWorkbench.read(store,batch,0,0).rows().size());
+            assertEquals(10,store.members(store.group(batch,1)).size());
+            System.out.println("PLAN57 scope rows="+n+" groups="+groups+" ms="+elapsed);
+        }
+        sql.execSQL("UPDATE similar_image_members SET leader=1 WHERE run='scale'");
+        String big=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale",true);
+        var runner=new BatchRunner(store,big,t->{});
+        runner.scan(false);
+        assertEquals("BLOCKED",store.group(big,1).state());
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_action",null));
+    }
+}

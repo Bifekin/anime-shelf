@@ -59,7 +59,8 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
             if(groups.isEmpty()||!anchor.isAttachedToWindow())return;
             SimilarReview.Group group=groups.get(0);
             PopupMenu menu=new PopupMenu(activity,anchor);
-            menu.getMenu().add("选中整组").setOnMenuItemClickListener(item->{select(key);return true;});
+            menu.getMenu().add("批次整理本组命中项").setOnMenuItemClickListener(item->{activity.batch(leader);return true;});
+            menu.getMenu().add("选中本组命中项").setOnMenuItemClickListener(item->{select(key);return true;});
             menu.getMenu().add(group.ignored()?"取消忽略":"忽略此相似组（非差分）").setOnMenuItemClickListener(item->{
                 if(group.ignored())run(()->{store.unignore(group);return true;},ignored->activity.refreshReview(false));
                 else groupAction(leader,false);
@@ -80,6 +81,8 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
     int ignoredCount(){return store.ignoredCount();}
 
     private void groupAction(long leader,boolean stack){
+        if(!stack&&!activity.currentQuery().filename.isEmpty()){Ui.toast(activity,"忽略整组前请先清除文件名筛选");return;}
+        if(stack&&(!activity.currentQuery().filename.isEmpty()||pendingCount()>0)){activity.batch(leader,true);return;}
         List<Long> reserved=reserve(List.of(leader));
         if(reserved.isEmpty())return;
         LibraryQuery scope=activity.currentQuery();
@@ -87,6 +90,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
     }
 
     void selectionAction(Map<Long,Integer> counts,List<Long> ids,boolean stack){
+        if(stack&&(pendingCount()>0||!activity.currentQuery().filename.isEmpty()||counts.size()>32||ids.size()>128)){activity.batch(null,true);return;}
         List<Long> leaders=new ArrayList<>();
         for(var group:counts.entrySet())if(!stack||group.getValue()>=2)leaders.add(group.getKey());
         List<Long> reserved=reserve(leaders);
@@ -96,6 +100,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
     }
 
     void mergeSelected(Map<Long,Integer> counts,List<Long> ids){
+        if(!activity.currentQuery().filename.isEmpty()||counts.size()>32||ids.size()>128){activity.batch(null);return;}
         if(!isActive()||counts.isEmpty()||!inFlightClusters.isEmpty()
                 ||merging!=null&&(merging.showing()||merging.submitting()))return;
         List<Long> leaders=reserve(counts.keySet());
@@ -115,9 +120,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
                 return;
             }
             if(queue.remaining()==0){
-                new AlertDialog.Builder(activity).setTitle("没有可合并的同图")
-                        .setMessage("请完整选中内容完全相同的相似组。文件名可以不同。\n"+queue.exclusions())
-                        .setPositiveButton("知道了",null).show();
+                activity.batch(null);
                 return;
             }
             merging=queue;
@@ -150,13 +153,17 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
             List<SimilarReview.Group> groups=new ArrayList<>(load.run());
             Set<Long> requested=Set.copyOf(leaders);
             groups.removeIf(g->!requested.contains(g.leader()));
-            if(!stack)return new Outcome(List.of(),List.of(),store.ignore(groups),List.of());
+            if(!stack){
+                groups.removeIf(g->g.selected().size()!=g.members().size());
+                if(groups.isEmpty())throw new java.io.IOException("忽略前请选择完整相似组");
+                return new Outcome(List.of(),List.of(),store.ignore(groups),List.of());
+            }
             List<SimilarReview.StackResult> stacked=new ArrayList<>();
             List<SimilarReview.Group> cross=new ArrayList<>();
             List<String> errors=new ArrayList<>();
             for(SimilarReview.Group group:groups){
                 if(group.selected().size()<2)continue;
-                if(group.crossDirectory()){cross.add(group);continue;}
+
                 try{
                     var result=store.stack(group,scope);
                     if(result.crossDirectory())cross.add(group);
@@ -182,6 +189,9 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview, StackCo
             }
             activity.refreshReview(selection);
             if(epoch!=FileJobs.epoch(activity)||!activity.reviewing())return;
+            if(pending!=null&&pending.valid(activity)&&pending.remaining()>0){
+                Ui.toast(activity,"请先继续已有跨目录任务，或使用批次整理");return;
+            }
             pending=new StackConflictWorkbenchDialog.Queue(out.crossDirectory(),scope,epoch);
             if(out.stacked().isEmpty()){
                 openPending();

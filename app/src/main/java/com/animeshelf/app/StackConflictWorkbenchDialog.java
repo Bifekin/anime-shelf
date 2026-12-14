@@ -143,7 +143,7 @@ public final class StackConflictWorkbenchDialog {
         final List<Group> groups;
         final LibraryQuery scope;
         final long epoch,visibility;
-        final Set<Long> completed=new HashSet<>();
+        final Set<Long> handled=new HashSet<>();
         final Set<Long> skipped=new HashSet<>();
         SameFolderCopies.Plan local;
         final String exclusions;
@@ -229,7 +229,7 @@ public final class StackConflictWorkbenchDialog {
                 Group group=groups.get(i);
                 if(!matches(group))continue;
                 ordinals.put(i,++filteredTotal);
-                if(!completed.contains(group.leader()))available.add(i);
+                if(!handled.contains(group.leader()))available.add(i);
             }
         }
         private List<Group> duplicates(){
@@ -697,12 +697,14 @@ public final class StackConflictWorkbenchDialog {
         }
     }
     private void accepted(List<Group> groups){
+        // Removing an entry from this transient picker records handoff only.
+        // FileJobs owns completion and retry, including a pending stack post-action.
         for(Group group:groups){
-            queue.completed.add(group.leader());
+            queue.handled.add(group.leader());
             queue.mergeable.remove(group.leader());
         }
         if(groups.size()==1)queue.available.remove(queue.position);
-        else queue.available.removeIf(i->queue.completed.contains(queue.groups.get(i).leader()));
+        else queue.available.removeIf(i->queue.handled.contains(queue.groups.get(i).leader()));
         queue.submitting=false;
         changed=true;
         if(!live()){
@@ -710,7 +712,7 @@ public final class StackConflictWorkbenchDialog {
             return;
         }
         if(queue.mergeOnly)dialog.dismiss();
-        else if(queue.completed.contains(current().leader()))navigate(1);
+        else if(queue.handled.contains(current().leader()))navigate(1);
         else load();
     }
 

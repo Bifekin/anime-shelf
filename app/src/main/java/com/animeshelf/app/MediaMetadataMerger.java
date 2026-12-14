@@ -97,7 +97,7 @@ public final class MediaMetadataMerger {
 
     // Ordinary selections have no cluster or feature rows, even in the image-search build.
     // A stored media.hash may describe a previous file. Only verifyImage can establish equality.
-    private static List<Models.MediaItem> ordinaryRows(AppDatabase db, List<Long> ids) {
+    static List<Models.MediaItem> ordinaryRows(AppDatabase db, List<Long> ids) {
         List<Models.MediaItem> result = new ArrayList<>(ids.size());
         for (int start = 0; start < ids.size(); start += 400) {
             List<Long> page = ids.subList(start, Math.min(start + 400, ids.size()));
@@ -244,13 +244,19 @@ public final class MediaMetadataMerger {
     }
 
     private static void applyUnion(SQLiteDatabase sql, long keep) {
+        applyUnion(sql,keep,Set.of());
+    }
+
+    static void applyUnion(SQLiteDatabase sql,long keep,Set<Long> excluded) {
+        String filter=excluded.isEmpty()?"":" WHERE (t.media_id="+keep+" OR t.tag_id NOT IN ("
+                +excluded.stream().map(String::valueOf).collect(Collectors.joining(","))+"))";
         // Read each complete group before replacing existing pairs. With sync_import enabled
         // the sidecar revision is advanced exactly once, including album-only unions.
         sql.execSQL("INSERT OR REPLACE INTO media_tags(media_id,tag_id,source,confidence,confirmed)"
                 + " SELECT ?,t.tag_id,CASE WHEN MAX(t.source='MANUAL') THEN 'MANUAL'"
                 + " ELSE COALESCE(MAX(CASE WHEN t.media_id=? THEN t.source END),MAX(t.source)) END,"
                 + "MAX(t.confidence),MAX(t.confirmed) FROM merge_members g"
-                + " CROSS JOIN media_tags t ON t.media_id=g.id GROUP BY t.tag_id", new Object[]{keep, keep});
+                + " CROSS JOIN media_tags t ON t.media_id=g.id"+filter+" GROUP BY t.tag_id", new Object[]{keep, keep});
         sql.execSQL("INSERT INTO album_items(album_id,media_id,position,added_at)"
                 + " SELECT ai.album_id,?,(SELECT COALESCE(MAX(x.position),0)+1 FROM album_items x"
                 + " WHERE x.album_id=ai.album_id),? FROM merge_members g"
@@ -267,7 +273,7 @@ public final class MediaMetadataMerger {
                 new Object[]{keep});
     }
 
-    private static JSONObject verifyImage(FileOperations files, Models.MediaItem item, Set<String> owners,
+    static JSONObject verifyImage(FileOperations files, Models.MediaItem item, Set<String> owners,
                                           String expectedHash, SameFolderCopies.Plan local) throws Exception {
         StorageAccess access = files.storage;
         StorageAccess.Ref dir = access.requireOrdinaryLocation(access.directory(item), "无法处理隐藏目录中的图片");
@@ -292,7 +298,7 @@ public final class MediaMetadataMerger {
         return snapshot;
     }
 
-    private static void checkXmp(FileOperations files, Models.MediaItem item) throws Exception {
+    static StorageAccess.Ref checkXmp(FileOperations files, Models.MediaItem item) throws Exception {
         StorageAccess access = files.storage;
         StorageAccess.Ref dir = access.resolved(access.directory(item));
         String canonical = SidecarManager.canonicalName(item), legacy = SidecarManager.legacyName(item);
@@ -310,11 +316,17 @@ public final class MediaMetadataMerger {
         String actual = xmp == null ? null : files.proof(xmp).getString("sha256");
         SidecarManager.Job job = new SidecarManager(files.context, files.db).job(item.id);
         if (!Objects.equals(actual, job.baseline)) throw new IOException("外部 XMP 已变化，请先核对元数据");
+        return xmp;
     }
 
     /** A queued task may run much later. Recheck the pair independently of already trashed siblings. */
     static void verifyTaskItem(FileOperations files, Models.MediaItem media, String sourceProof) throws Exception {
         JSONObject proof = new JSONObject(sourceProof);
+        if (proof.has("batchUnit")) {
+            BatchMerge.verifyTask(files,media,proof);
+            return;
+        }
+        if (proof.has("dedupMode") && !"EXACT_BYTES".equals(proof.getString("dedupMode"))) throw stale();
         long keep = proof.getLong("dedupKeepId");
         String hash = proof.getString("dedupHash");
         // Jobs created before ordinary-selection support always require the search index.
@@ -339,15 +351,20 @@ public final class MediaMetadataMerger {
         for (Models.MediaItem item : rows) checkXmp(files, item);
         // New edits to the redundant row, or removal of annotations on the keeper, must not
         // silently invalidate the merge after confirmation.
+        requireCoverage(files,media.id,keep,Set.of());
+    }
+
+    static void requireCoverage(FileOperations files,long donor,long keeper,Set<Long> excluded)throws Exception{
+        String skip=excluded.isEmpty()?"":" AND t.tag_id NOT IN ("+excluded.stream().map(String::valueOf).collect(Collectors.joining(","))+")";
         String changed = "SELECT 1 FROM media k JOIN media d ON d.id=? WHERE k.id=?"
                 + " AND (k.rating<d.rating OR k.favorite<d.favorite"
                 + " OR EXISTS(SELECT 1 FROM media_tags t LEFT JOIN media_tags v ON v.media_id=k.id AND v.tag_id=t.tag_id"
-                + " WHERE t.media_id=d.id AND (v.tag_id IS NULL OR v.confirmed<t.confirmed"
+                + " WHERE t.media_id=d.id"+skip+" AND (v.tag_id IS NULL OR v.confirmed<t.confirmed"
                 + " OR v.confidence<t.confidence OR (t.source='MANUAL' AND v.source IS NOT 'MANUAL')))"
                 + " OR EXISTS(SELECT 1 FROM album_items a JOIN albums b ON b.id=a.album_id AND b.is_smart=0"
                 + " WHERE a.media_id=d.id AND NOT EXISTS(SELECT 1 FROM album_items x"
                 + " WHERE x.album_id=a.album_id AND x.media_id=k.id)))";
-        try (Cursor conflict = files.db.getReadableDatabase().rawQuery(changed, new String[]{args[1], args[0]})) {
+        try (Cursor conflict = files.db.getReadableDatabase().rawQuery(changed, new String[]{Long.toString(donor),Long.toString(keeper)})) {
             if (conflict.moveToFirst()) throw new IOException("合并后标注已更改，请重新核对，原图已保留");
         }
     }

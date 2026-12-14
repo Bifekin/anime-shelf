@@ -162,6 +162,7 @@ final class StackConvergeCoordinator {
                 var repo=new StackRepository(files.db);
                 var rows=repo.selected(ids,new LibraryQuery());
                 if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新核对");
+                if(action.has("batchUnit"))BatchStore.requireClosure(files.db.getReadableDatabase(),rows,0);
                 if(leader==0){
                     if(!selectionSignature(ids).equals(action.getString("signature")))
                         throw new IOException("所选图片已变化，请重新核对");
@@ -217,6 +218,10 @@ final class StackConvergeCoordinator {
         }
         List<Long> readyIds=ready.stream().map(m->m.id).collect(java.util.stream.Collectors.toList());
         if(primary>0&&!readyIds.contains(primary))throw new IOException("目标目录中的主图不可用，请核对后重试");
+        if(action.has("batchUnit")){
+            if(ready.size()!=ids.size())throw new IOException("批次尚有未移动的成员，暂不堆叠");
+            BatchStore.requireClosure(AppDatabase.get(context).getReadableDatabase(),ready,0);
+        }
         if(ready.size()<2)return 0;
         long leader=action.optLong("similarLeader");
         long stack;

@@ -67,7 +67,7 @@ public final class SimilarReview {
                 +" FROM similar_image_members p JOIN media m ON m.id=p.media_id"+INDEXED
                 +" WHERE p.run="+ImageSearchIndex.SIMILAR_RUN+restrict+" AND "+visible(filter);
         String representative="CAST(substr(MAX(printf('%020d:%020d',"
-                +"CASE WHEN date_modified>0 THEN date_modified ELSE 0 END,media_id)),22) AS INTEGER) representative";
+                +"CASE WHEN date_modified>0 THEN date_modified ELSE 0 END,media_id)),22) AS INTEGER) representative,COUNT(*) visible_count";
         String cross="MIN(directory)<>MAX(directory)";
         String same="COUNT(directory)=COUNT(*) AND MIN(directory)=MAX(directory)";
         String named="COUNT(*)>COUNT(DISTINCT filename)";
@@ -85,7 +85,7 @@ public final class SimilarReview {
         if((mask&8)!=0)having+=" AND "+exact;
         if(!pendingOnly)return "SELECT leader,"+representative+flags+" FROM ("+source+") visible_rows"+having;
         String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
-        return "SELECT signatures.*, (NOT (low_stack>0 AND low_stack=high_stack) AND ig.signature IS NULL) pending"
+        return "SELECT signatures.*, (ig.signature IS NOT NULL) ignored, (NOT (low_stack>0 AND low_stack=high_stack) AND ig.signature IS NULL) pending"
                 +" FROM (SELECT leader,"+representative+flags+",group_concat(media_id) signature,"
                 +" MIN(stack_id) low_stack,MAX(stack_id) high_stack FROM ("+ordered+") visible_rows"+having+") signatures"
                 +" LEFT JOIN similar_ignored_groups ig ON ig.signature=signatures.signature";
@@ -369,6 +369,7 @@ public final class SimilarReview {
             StackRepository repo=new StackRepository(db);
             List<Models.MediaItem> rows=repo.selected(group.selected(),null);
             if(rows.size()!=group.selected().size()||rows.size()<2)throw new IOException("请在同一相似组内选择至少两张有效图片");
+            BatchStore.requireClosure(db.getReadableDatabase(),rows,0);
             if(!repo.canGroup(rows))return new StackResult(group,0,true);
             boolean fresh=rows.stream().allMatch(m->m.stackId==0);
             long stack=repo.groupSimilar(group.selected(),group.leader());

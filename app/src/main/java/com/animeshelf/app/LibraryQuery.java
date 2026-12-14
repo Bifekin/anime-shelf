@@ -23,6 +23,8 @@ public final class LibraryQuery {
     boolean nestedFolderView;
     public boolean categoryCover=true;
     public boolean foldStacks, onlyPendingSimilar, onlyCrossDirectory;
+    /** 0 all (or legacy pending), 1 pending, 2 stacked, 3 ignored. */
+    public int similarState;
     public static final int CROSS=1,SAME=2,NAMED=4,EXACT=8;
     private int groupConditions;
     public int groupFilters(){return groupConditions|(onlyCrossDirectory?CROSS:0);}
@@ -42,7 +44,7 @@ public final class LibraryQuery {
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{if(matchedStack>0)o.put("matchedStack",matchedStack);if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{if(matchedStack>0)o.put("matchedStack",matchedStack);if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(similarState!=0)o.put("similarState",similarState);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
@@ -50,7 +52,7 @@ public final class LibraryQuery {
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.matchedStack=o.optLong("matchedStack");q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
-            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
+            q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.similarState=o.optInt("similarState",0);q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
             q.groupFilters(o.optInt("groupConditions",0)|(q.onlyCrossDirectory?CROSS:0));
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
@@ -208,7 +210,10 @@ public final class LibraryQuery {
             case "similarClusters":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND "+SimilarReview.indexedImage();
-                if(onlyPendingSimilar)w+=" AND clusters.pending=1";
+                if(similarState==2)w+=" AND clusters.low_stack>0 AND clusters.low_stack=clusters.high_stack";
+                else if(similarState==3)w+=" AND clusters.ignored=1";
+                else if(onlyPendingSimilar||similarState==1)w+=" AND clusters.pending=1";
+                else if(similarState!=0)w+=" AND 0";
                 break;
             case "similarImages":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
@@ -399,7 +404,7 @@ public final class LibraryQuery {
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN
-                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar,groupFilters(),badges)+") clusters ON clusters.leader=g.leader"
+                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar||similarState!=0,groupFilters(),badges)+") clusters ON clusters.leader=g.leader"
                 +" JOIN media rep ON rep.id=clusters.representative";
         else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
                 +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";

@@ -185,7 +185,7 @@ public class SimilarSessionTest {
         }
     }
 
-    @Test public void twelveCombinationsKeepCompleteGroups(){
+    @Test public void twelveCombinationsKeepCompleteGroups() throws Exception {
         String a="a".repeat(64),b="b".repeat(64);
         add(1,1,"A","a.jpg",20,a);add(2,1,"A","b.jpg",21,a);
         add(3,3,"A","a.jpg",30,a);add(4,3,"B","a.jpg",31,b);
@@ -211,6 +211,22 @@ public class SimilarSessionTest {
             assertEquals("mask="+mask,ids,q.ids(db));
             assertEquals(ids.size(),q.count(db));
             assertEquals(ids.size(),MediaSections.counts(db,q).values().stream().mapToInt(Integer::intValue).sum());
+            for(int state=0;state<4;state++){
+                q.similarState=state;
+                LibraryQuery saved=LibraryQuery.parse(q.json());
+                assertEquals(state,saved.similarState);
+                List<Long> matches=state<2?ids:List.of();
+                assertEquals(matches,saved.ids(db));
+                assertEquals(matches.size(),saved.count(db));
+                assertEquals(matches.stream().limit(2).toList(),saved.page(db,0,2).stream().map(m->m.id).toList());
+                if(!matches.isEmpty()){
+                    var store=new BatchStore(db.context());
+                    String batch=store.freeze(saved,null,null,"order",false);
+                    assertEquals(matches.size(),android.database.DatabaseUtils.longForQuery(sql,
+                            "SELECT count(*) FROM review_scope WHERE batch=?",new String[]{batch}));
+                }
+            }
+            q.similarState=0;
             for(int offset=0;offset<ids.size();offset+=2){
                 assertEquals(ids.subList(offset,Math.min(offset+2,ids.size())),
                         q.page(db,offset,2).stream().map(m->m.id).toList());

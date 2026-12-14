@@ -24,12 +24,13 @@ public final class FileJobs extends SQLiteOpenHelper {
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
     private final Map<String,Boolean> scheduled=new java.util.concurrent.ConcurrentHashMap<>();
     public static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
-    FileJobs(Context c){super(c,"file_tasks.db",null,4);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
+    FileJobs(Context c){super(c,"file_tasks.db",null,5);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE tasks(id TEXT PRIMARY KEY,operation TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,post_action TEXT,post_result TEXT)");
         db.execSQL("CREATE TABLE items(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,position INTEGER NOT NULL,media_id INTEGER NOT NULL,source_uri TEXT,source_name TEXT,source_path TEXT,source_proof TEXT,target_dir TEXT,target_name TEXT,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE INDEX task_items ON items(task_id,position)");
+        installBindings(db);
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next){
         if(old==1)db.execSQL("ALTER TABLE items ADD COLUMN source_path TEXT");
@@ -38,6 +39,74 @@ public final class FileJobs extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE tasks ADD COLUMN post_action TEXT");
             db.execSQL("ALTER TABLE tasks ADD COLUMN post_result TEXT");
         }
+        if(old<5){
+            installBindings(db);
+            try(Cursor rows=db.rawQuery("SELECT id,post_action FROM tasks WHERE post_action IS NOT NULL",null)){
+                while(rows.moveToNext())try{indexPost(db,rows.getString(0),rows.getString(1));}
+                catch(Exception stale){android.util.Log.w("FileJobs","Invalid legacy move plan",stale);}
+            }
+        }
+    }
+    private static void installBindings(SQLiteDatabase sql){
+        sql.execSQL("CREATE INDEX IF NOT EXISTS file_item_media ON items(media_id,status,task_id)");
+        sql.execSQL("CREATE TABLE task_members(task TEXT REFERENCES tasks(id) ON DELETE CASCADE,media INTEGER,PRIMARY KEY(media,task))");
+        sql.execSQL("CREATE TABLE task_bindings(task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,payload TEXT NOT NULL,protected INTEGER NOT NULL)");
+    }
+    private static void indexPost(SQLiteDatabase sql,String task,String post)throws Exception{
+        if(post==null)return;
+        for(long id:StackConvergeCoordinator.members(new JSONObject(post)))
+            sql.execSQL("INSERT OR IGNORE INTO task_members VALUES(?,?)",new Object[]{task,id});
+    }
+    boolean busy(Collection<Long> ids,long epoch){
+        if(ids.isEmpty())return false;
+        String slots=BulkMetadataEdit.marks(ids.size());
+        SQLiteDatabase db=getReadableDatabase();
+        String[] args=StackRepository.args(new ArrayList<>(ids));
+        try(Cursor c=db.rawQuery("SELECT 1 FROM items i JOIN tasks t ON t.id=i.task_id WHERE t.epoch="+epoch
+                +" AND i.media_id IN ("+slots+") AND i.status NOT IN ('DONE','SKIPPED')"
+                +" AND t.status IN ('PENDING','RUNNING','PAUSED','PARTIAL') LIMIT 1",args)){
+            if(c.moveToFirst())return true;
+        }
+        try(Cursor c=db.rawQuery("SELECT 1 FROM task_members m JOIN tasks t ON t.id=m.task WHERE t.epoch="+epoch
+                +" AND m.media IN ("+slots+") AND t.post_action IS NOT NULL LIMIT 1",args)){return c.moveToFirst();}
+    }
+
+    // Bind the request and payload in the same transaction as the queue entries.
+    String deliver(String request,String payload)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            JSONObject p=new JSONObject(payload);
+            if(p.getLong("epoch")!=epoch(context))throw new IOException("图库已更换");
+            String digest=StorageAccess.hash(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            SQLiteDatabase sql=getWritableDatabase();
+            sql.beginTransactionNonExclusive();
+            try{
+                try(Cursor c=sql.rawQuery("SELECT b.payload FROM tasks t LEFT JOIN task_bindings b ON b.task=t.id WHERE t.id=?",new String[]{request})){
+                    if(c.moveToFirst()){
+                        if(!digest.equals(c.getString(0)))throw new IOException("任务编号已绑定其他文件计划");
+                        sql.setTransactionSuccessful();
+                        return request;
+                    }
+                }
+                if("TRASH".equals(p.getString("operation"))){
+                    Map<Long,String> proofs=new LinkedHashMap<>();
+                    JSONObject data=p.getJSONObject("proofs");
+                    for(Iterator<String> it=data.keys();it.hasNext();){
+                        String id=it.next();
+                        proofs.put(Long.parseLong(id),data.getString(id));
+                    }
+                    create("TRASH",new ArrayList<>(proofs.keySet()),null,request,null,proofs);
+                }else if("MOVE".equals(p.getString("operation"))){
+                    JSONObject post=p.getJSONObject("post");
+                    create("MOVE",BatchStore.ids(p.getJSONArray("moving")),new StorageAccess(context).fromToken(post.getString("directory")),request,post.toString());
+                }else throw new IOException("未知批次动作");
+                sql.execSQL("INSERT INTO task_bindings VALUES(?,?,1)",new Object[]{request,digest});
+                sql.setTransactionSuccessful();
+                return request;
+            }finally{sql.endTransaction();}
+        }
+    }
+    void acknowledged(String task){
+        getWritableDatabase().execSQL("UPDATE task_bindings SET protected=0 WHERE task=?",new Object[]{task});
     }
     public static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
     static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
@@ -91,6 +160,18 @@ public final class FileJobs extends SQLiteOpenHelper {
             List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
             List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
             String targetDirectory=destination==null?"":destination.token();
+            if(BuildConfig.IMAGE_SEARCH){
+                SQLiteDatabase library=files.db.getReadableDatabase();
+                for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){
+                    List<Long> page=unique.subList(offset,Math.min(unique.size(),offset+CREATE_PAGE));
+                    try(Cursor c=library.rawQuery("SELECT 1 FROM review_claim r WHERE resource IN ("+
+                            page.stream().map(id->"'media:"+id+"'").collect(java.util.stream.Collectors.joining(","))+
+                            ") AND NOT EXISTS(SELECT 1 FROM review_action a WHERE a.batch=r.batch AND a.leader=r.leader AND a.request=?) LIMIT 1",
+                            new String[]{request==null?"":request})){
+                        if(c.moveToFirst())throw new IOException("成员已有批次，请先完成或核对批次记录");
+                    }
+                }
+            }
             for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){
                 List<Long> page=unique.subList(offset,Math.min(offset+CREATE_PAGE,unique.size()));
                 Map<Long,Models.MediaItem> indexed=new HashMap<>();
@@ -156,9 +237,12 @@ public final class FileJobs extends SQLiteOpenHelper {
                 // the first move. Include completed moves whose stack is awaiting recovery.
                 JSONObject request=new JSONObject(post);
                 Set<Long> members=new HashSet<>(StackConvergeCoordinator.members(request));
-                try(Cursor existing=sql.rawQuery("SELECT post_action FROM tasks WHERE epoch=? AND post_action IS NOT NULL"
-                        +" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL','COMPLETE')",
-                        new String[]{Long.toString(epoch(context))})){
+                List<Long> affected=new ArrayList<>(members);
+                for(int start=0;start<affected.size();start+=400){
+                    List<Long> slice=affected.subList(start,Math.min(start+400,affected.size()));
+                    try(Cursor existing=sql.rawQuery("SELECT DISTINCT t.post_action FROM task_members m JOIN tasks t ON t.id=m.task WHERE t.epoch="+epoch(context)
+                            +" AND m.media IN ("+BulkMetadataEdit.marks(slice.size())+") AND post_action IS NOT NULL"
+                            +" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL','COMPLETE')",StackRepository.args(slice))){
                     while(existing.moveToNext()){
                         JSONObject action=new JSONObject(existing.getString(0));
                         if(!"CONVERGE_STACK".equals(action.optString("action")))continue;
@@ -168,10 +252,12 @@ public final class FileJobs extends SQLiteOpenHelper {
                                 :members.size()==other.size()&&members.containsAll(other))
                             throw new IOException("该批图片已有汇聚任务，请在文件任务中查看");
                     }
+                    }
                 }
             }
             long now=System.currentTimeMillis();ContentValues v=new ContentValues();v.put("id",task);v.put("operation",operation);v.put("status","PENDING");v.put("epoch",epoch(context));v.put("created",now);v.put("updated",now);v.put("post_action",post);sql.insertOrThrow("tasks",null,v);
             int position=0;for(Item i:items){v=new ContentValues();v.put("id",UUID.randomUUID().toString());v.put("task_id",task);v.put("position",position++);v.put("media_id",i.media);v.put("source_uri",i.uri);v.put("source_name",i.name);v.put("source_path",i.sourcePath);v.put("source_proof",i.sourceProof);v.put("target_dir",i.dir);v.put("target_name",i.target);v.put("status",i.status==null?"PENDING":i.status);if(i.error!=null)v.put("error",i.error);sql.insertOrThrow("items",null,v);}
+            indexPost(sql,task,post);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}return task;
     }
@@ -302,10 +388,10 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     synchronized boolean deleteTask(String task){
         if(running(task))return false;
-        return getWritableDatabase().delete("tasks","id=?",new String[]{task})==1;
+        return getWritableDatabase().delete("tasks","id=? AND id NOT IN (SELECT task FROM task_bindings WHERE protected=1)",new String[]{task})==1;
     }
     synchronized int deleteCompleted(){
-        String where="status='COMPLETE' AND post_action IS NULL AND operation IN"+OPERATIONS;
+        String where="status='COMPLETE' AND post_action IS NULL AND id NOT IN (SELECT task FROM task_bindings WHERE protected=1) AND operation IN"+OPERATIONS;
         Set<String> protectedTasks=new HashSet<>(active.keySet());
         protectedTasks.addAll(scheduled.keySet());
         String[] running=protectedTasks.toArray(new String[0]);

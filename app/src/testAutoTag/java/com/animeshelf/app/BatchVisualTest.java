@@ -1,0 +1,173 @@
+package com.animeshelf.app;
+
+import android.app.Dialog;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.Looper;
+import android.view.*;
+import android.widget.*;
+import com.animeshelf.app.imagesearch.SimilarImageClusters;
+import java.io.*;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import org.robolectric.shadows.ShadowDialog;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk=34,qualifiers="zh-rCN-w390dp-h844dp-mdpi")
+public class BatchVisualTest {
+    private BatchStore store;
+    private File dir;
+    @Before public void setup()throws Exception{
+        Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+        new ActivitySmokeTest().setup();
+        store=new BatchStore(RuntimeEnvironment.getApplication());
+        store.sql.execSQL("INSERT INTO similar_image_state VALUES(1,'visual',4)");
+        dir=new File(store.context.getFilesDir(),UUID.randomUUID().toString());
+        assertTrue(dir.mkdir());
+    }
+    private long image(String name,Bitmap image,int quality,long leader)throws Exception{
+        File file=new File(dir,name);
+        try(FileOutputStream out=new FileOutputStream(file)){
+            if(name.endsWith(".png")){
+                ByteArrayOutputStream encoded=new ByteArrayOutputStream();
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,encoded));
+                byte[] png=encoded.toByteArray();
+                DataOutputStream chunks=new DataOutputStream(out);
+                chunks.write(png,0,33);
+                byte[] metadata=("tEXtparameters\0lighthouse https://danbooru.donmai.us/posts/7654321\n"
+                        +"Negative prompt: blurry\nSteps: 20, Sampler: Euler, Seed: 123, Size: 768x768").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+                var crc=new java.util.zip.CRC32();crc.update(metadata);
+                chunks.writeInt(metadata.length-4);chunks.write(metadata);chunks.writeInt((int)crc.getValue());
+                chunks.write(png,33,png.length-33);
+            }else assertTrue(image.compress(Bitmap.CompressFormat.JPEG,quality,out));
+        }
+        var m=new Models.MediaItem();
+        m.name=name;m.uri=Uri.fromFile(file).toString();m.path=file.getPath();m.relativePath="Art/";
+        m.width=image.getWidth();m.height=image.getHeight();m.mime=name.endsWith(".png")?"image/png":"image/jpeg";
+        m.size=file.length();m.dateModified=file.lastModified();
+        long id=store.db.upsertMedia(m);
+        store.sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,sscd)"
+                +" SELECT id,?,uri,size,date_modified,width,height,?,X'00',zeroblob(?) FROM media WHERE id=?",
+                new Object[]{ImageSearchIndex.VERSION,StorageAccess.hash(java.nio.file.Files.readAllBytes(file.toPath())),ImageSearchIndex.SSCD_DIMS,id});
+        store.sql.execSQL("INSERT INTO similar_image_members VALUES('visual',?,?)",new Object[]{id,leader==0?id:leader});
+        return id;
+    }
+    private long[] pair(String name,boolean reduced)throws Exception{
+        Bitmap original=FrameReviewTest.scene(1);
+        long high=image(name+"-原图.jpg",original,97,0);
+        Bitmap resized=reduced?Bitmap.createScaledBitmap(original,384,384,true):original;
+        long low=image(name+"-副本.jpg",resized,reduced?90:65,high);
+        store.db.addTagToMedia(low,"旅行","MANUAL",1);
+        store.db.setRating(low,5);
+        if(resized!=original)resized.recycle();
+        original.recycle();
+        return new long[]{high,low};
+    }
+    private BatchRunner scan()throws Exception{
+        String id=store.freeze(SimilarImageClusters.gridQuery(),null,null,"visual",true);
+        var r=new BatchRunner(store,id,x->{});
+        r.scan(false);
+        return r;
+    }
+    @Test public void genericConfirmationNeverGrantsVisualAuthority()throws Exception{
+        var ids=pair("海边",true);
+        var r=scan();var g=store.group(r.batch,ids[0]);var p=new BatchPlan(g.plan());
+        assertEquals(g.reason(),1,p.offers);assertEquals(0,p.chosen);assertEquals(0,p.trash);
+        r.execute(store.get(r.batch));
+        assertEquals("DONE",store.group(r.batch,ids[0]).state());
+        assertEquals(0,store.db.mediaState(ids[1]));
+        assertTrue(store.db.getTagsForMedia(ids[0]).isEmpty());
+        assertTrue(store.db.getMedia(ids[0]).stackId>0);
+    }
+    @Test public void explicitMultiplePairsKeepHighAndArchiveSources()throws Exception{
+        var a=pair("旅行",true);var b=pair("夜景",false);
+        var runner=scan();
+        for(var ids:List.of(a,b)){
+            var g=store.group(runner.batch,ids[0]);var p=new BatchPlan(g.plan());
+            assertEquals(g.reason(),1,p.offers);
+            p.doc.getJSONArray("offers").getJSONObject(0).put("selected",true);
+            p.calculate();assertEquals(List.of(ids[0]),p.survivors);
+            store.save(g,p,"READY","");
+        }
+        assertEquals(2,BatchWorkbench.read(store,runner.batch,0,0).chosen());
+        runner.execute(store.get(runner.batch));
+        for(var ids:List.of(a,b)){
+            var g=store.group(runner.batch,ids[0]);
+            assertEquals(g.reason(),"DONE",g.state());
+            assertEquals(0,store.db.mediaState(ids[0]));
+            assertEquals(1,store.db.mediaState(ids[1]));
+            assertEquals(5,store.db.getMedia(ids[0]).rating);
+            assertEquals(1,store.db.getTagsForMedia(ids[0]).size());
+        }
+    }
+    @Test public void historicalUrlsAndPngParametersSurviveDonorPurge()throws Exception{
+        Bitmap original=FrameReviewTest.scene(1);
+        long keeper=image("master.jpg",original,97,0);
+        long donor=image("112233445_p0_master1200.png",original,100,keeper);
+        original.recycle();
+        var r=scan();var g=store.group(r.batch,keeper);
+        BatchPlan p=new BatchPlan(g.plan());
+        p.manual(List.of(keeper,donor),keeper);
+        store.save(g,p,"READY","");
+        r.execute(store.get(r.batch));
+        g=store.group(r.batch,keeper);
+        assertEquals(g.reason(),"DONE",g.state());
+        String task=BatchRunner.request(g,0);
+        var jobs=FileJobs.get(store.context);
+        String purge=jobs.create("PURGE",List.of(donor),null);
+        jobs.run(purge,x->{});
+        assertNull(store.db.getMedia(donor));
+        jobs.deleteCompleted();
+        var info=MergeArchive.verified(store.sql,task,keeper,donor);
+        assertTrue(info.getString("ai").contains("lighthouse"));
+        assertTrue(info.getJSONArray("sourceUrls").toString().contains("112233445"));
+        assertTrue(info.getJSONArray("sourceUrls").toString().contains("7654321"));
+    }
+    @Test public void previewPhone()throws Exception{preview(390,844,"phone");}
+    @Test @Config(qualifiers="zh-rCN-w640dp-h360dp-land-mdpi")
+    public void previewLandscape()throws Exception{preview(640,360,"land");}
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-mdpi")
+    public void previewLargeType()throws Exception{
+        RuntimeEnvironment.setFontScale(1.4f);
+        try{preview(320,640,"large");}finally{RuntimeEnvironment.setFontScale(1f);}
+    }
+    private static void draw(String key,View view,int w,int h)throws Exception{
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+        view.layout(0,0,w,h);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        String path=System.getProperty("batchScreens");
+        if(path==null)return;
+        Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(0xff969eac);view.draw(new Canvas(b));
+        File file=new File(path,key+".png");file.getParentFile().mkdirs();
+        try(var out=new FileOutputStream(file)){assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,out));}
+        b.recycle();
+    }
+    private static void settle()throws Exception{
+        for(int i=0;i<4;i++){ActivitySmokeTest.drain();Shadows.shadowOf(Looper.getMainLooper()).idle();}
+    }
+    private void preview(int w,int h,String key)throws Exception{
+        pair("春日",true);pair("夏日",false);
+        BatchRunner runner=scan();
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            var wb=new BatchWorkbench(host.get(),()->{});wb.open(runner.batch);settle();
+            RulePage page=(RulePage)ShadowDialog.getLatestDialog();
+            draw(key+"-batch",page.root,w,h);
+            View confirm=ActivitySmokeTest.text(page.root,"确认执行");
+            assertNotNull(confirm);assertTrue(confirm.getWidth()>0);assertTrue(confirm.getHeight()>=48);
+            View pairs=ActivitySmokeTest.text(page.root,"成对比图");
+            assertNotNull(pairs);pairs.performClick();settle();
+            Dialog d=ShadowDialog.getLatestDialog();
+            assertNotSame(page,d);draw(key+"-pairs",d.getWindow().getDecorView(),w,h);
+            d.cancel();
+            assertEquals(0,BatchWorkbench.read(store,runner.batch,0,0).chosen());
+            page.dismiss();
+        }
+    }
+}

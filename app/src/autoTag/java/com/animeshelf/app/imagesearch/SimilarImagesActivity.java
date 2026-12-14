@@ -18,6 +18,7 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.BatchWorkbench;
 import com.animeshelf.app.BaseGalleryActivity;
 import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.DisplayOptions;
@@ -89,6 +90,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private android.app.AlertDialog filterDialog;
     private LinearLayout reviewActions;
     private Button stackSelected,mergeSelected,ignoreSelected;
+    private int reviewState=1;
+    private BatchWorkbench batches;
+    private static final String[] STATES={"全部","待处理","已堆叠","已忽略"};
     private String resultError;
     private volatile int request;
     private boolean active, resultsLoaded, indexReloadScheduled;
@@ -120,6 +124,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         }
         clusters = new SimilarImageClusters(this);
         review = new SimilarReviewUi(this);
+        batches=new BatchWorkbench(this,()->refreshReview(true));
+        if(savedState!=null){
+            reviewState=savedState.getInt("reviewState",1);
+            String id=savedState.getString("reviewBatch");
+            if(id!=null)getWindow().getDecorView().post(()->batches.open(id));
+        }
         if(savedState!=null){
             similarReviewMode=savedState.getBoolean("similarReviewMode");
             groupFilters=savedState.getInt("groupFilters",savedState.getBoolean("onlyCrossDirectory")?LibraryQuery.CROSS:0);
@@ -159,6 +169,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             applyFilters(0);
             return true;
         });
+        Button batch=Ui.button(this,"批次整理");
+        batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);batch.setMinHeight(dp(48));
+        batch.setPadding(dp(6),0,dp(6),0);
+        batch.setTextColor(com.animeshelf.app.GalleryPalette.accent(this));
+        batch.setOnClickListener(v->batch(null));
+        summary.addView(batch,new LinearLayout.LayoutParams(-2,-2));
         summary.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
@@ -271,7 +287,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         LibraryQuery q = SimilarImageClusters.gridQuery();
         DisplayOptions.applyMedia(this,q);
         q.grouping="similarGroups";
-        q.onlyPendingSimilar=similarReviewMode||pendingPreference();
+        q.onlyPendingSimilar=similarReviewMode?reviewState==1:pendingPreference();
+        if(similarReviewMode)q.similarState=reviewState;
         q.groupFilters(groupFilters);
         q.filename = filename;
         return q;
@@ -292,6 +309,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         }
         similarReviewMode=enabled;
         refreshReview(true);
+    }
+
+    void batch(Long leader){batch(leader,false);}
+    void batch(Long leader,boolean stackOnly){
+        if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return;}
+        batches.start(LibraryQuery.parse(pager.query.json()),pager.similarRun(),leader,
+                leader==null?adapter.getSelectedList():java.util.List.of(),stackOnly);
     }
 
     void selectGroup(String key){
@@ -419,7 +443,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String detail;
         if (indexing != null && indexing.scope().equals(scope.json())) detail = indexing.summary(this);
         else detail = saved == null ? "正在读取索引…" : "已索引 " + saved.coverage().ready() + " / " + saved.coverage().total() + " 张";
-        if (resultsLoaded && resultError == null) detail += similarReviewMode?" · 整理模式 · 剩 "+grid.sectionCount()+" 组"
+        if (resultsLoaded && resultError == null) detail += similarReviewMode?" · 整理模式 · "+STATES[reviewState]+" "+grid.sectionCount()+" 组"
                 :" · "+grid.sectionCount()+" 组相似图像";
         if (running) {
             if (stopping) detail += "\n正在停止查找…";
@@ -643,8 +667,14 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             items.add(3,40,22,similarReviewMode?"退出整理":"快速整理堆叠")
                     .setOnMenuItemClickListener(item->{setReviewMode(!similarReviewMode);return true;});
             items.add(3,41,23,"仅显示待处理相似组").setCheckable(true)
-                    .setChecked(similarReviewMode||pendingPreference()).setEnabled(!similarReviewMode)
+                    .setChecked(similarReviewMode?reviewState==1:pendingPreference()).setEnabled(!similarReviewMode)
                     .setOnMenuItemClickListener(item->{display.edit().putBoolean(ONLY_PENDING,!pendingPreference()).apply();reload(true);return true;});
+            if(similarReviewMode)items.add(3,53,25,"处理状态 · "+STATES[reviewState]).setOnMenuItemClickListener(item->{
+                new android.app.AlertDialog.Builder(this).setTitle("处理状态").setSingleChoiceItems(STATES,reviewState,(dialog,n)->{
+                    dialog.dismiss();reviewState=n;refreshReview(true);
+                }).show();return true;
+            });
+            items.add(3,54,26,"批次记录与继续处理").setOnMenuItemClickListener(item->{batches.history(0);return true;});
             int remaining=review.pendingCount();
             if(similarReviewMode&&remaining>0)items.add(3,43,24,"继续跨目录处理（"+remaining+" 组）")
                     .setOnMenuItemClickListener(item->{review.openPending();return true;});
@@ -771,6 +801,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     protected void onSaveInstanceState(Bundle out) {
         if(pager!=null)pager.saveSimilarAnchor(out);
         out.putBoolean("similarReviewMode",similarReviewMode);
+        out.putInt("reviewState",reviewState);
+        if(batches!=null)out.putString("reviewBatch",batches.openId());
         out.putInt("groupFilters",groupFilters);
         out.putBoolean("prevOnlyPending",prevOnlyPending);
         out.putString("filename", filename);

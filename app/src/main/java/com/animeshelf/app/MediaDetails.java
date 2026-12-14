@@ -234,7 +234,7 @@ final class MediaDetails {
         return null;
     }
 
-    private static AiMetadataParser.AiParams extractAiParams(Context context,Models.MediaItem item){
+    static AiMetadataParser.AiParams extractAiParams(Context context,Models.MediaItem item){
         if(item==null||item.offline||item.video)return null;
         if(item.path!=null&&!item.path.isEmpty()){
             File local=new File(item.path);
@@ -348,7 +348,11 @@ final class MediaDetails {
                 .setNeutralButton("复制",null).setPositiveButton(activity.getString(R.string.common_close),null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
-        if(!video)OriginUi.detail(activity,dialog,basicPane.findViewWithTag("details_file_card"),mediaId);
+        if(!video) {
+            android.widget.LinearLayout card=basicPane.findViewWithTag("details_file_card");
+            OriginUi.detail(activity,dialog,card,mediaId);
+            if(card!=null)MergeArchive.attach(activity,card,mediaId);
+        }
         DisplayOptions.plain(dialog);
         View titleView=findTitleView(dialog,name);
         if(titleView!=null){
