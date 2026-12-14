@@ -33,7 +33,7 @@ final class QueryTagPicker {
     private final EditText search;
     private final ListView list;
     private final TextView count;
-    private final Spinner group;
+    private final RuleChoice group;
     private final SearchStyle ui;
     private final ArrayAdapter<String> rows;
     private final List<String> labels=new ArrayList<>();
@@ -81,9 +81,8 @@ final class QueryTagPicker {
         LinearLayout filters=ui.row();header.addView(filters);
         List<String> groups=new ArrayList<>(List.of("全部标签","最近使用","仅看已选"));
         for(var g:data.tags.groups)groups.add(g.name);
-        group=new Spinner(host);
-        group.setAdapter(new ArrayAdapter<>(host,android.R.layout.simple_spinner_dropdown_item,groups));
-        filters.addView(group,new LinearLayout.LayoutParams(0,ui.dp(48),1));
+        group=RuleChoice.catalog(ui,"标签分组",groups.toArray(new String[0]));
+        filters.addView(group,new LinearLayout.LayoutParams(0,-2,1));
         ui.action(filters,"清除",()->{selected.clear();render();}).setTextColor(ui.accent);
         count=ui.text("",13,ui.accent,true);count.setMaxLines(2);count.setEllipsize(TextUtils.TruncateAt.END);
         count.setPadding(ui.dp(6),ui.dp(5),ui.dp(6),ui.dp(7));
@@ -94,10 +93,7 @@ final class QueryTagPicker {
             if(selected.size()>200){selected.remove(tag);list.setItemChecked(i,false);Ui.toast(host,"最多选择 200 个标签");}
             if(group.getSelectedItemPosition()==2)render();else summary();
         });
-        group.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> p,android.view.View v,int index,long id){render();}
-            public void onNothingSelected(AdapterView<?> p){}
-        });
+        group.onChange(index->render());
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
             public void onTextChanged(CharSequence s,int a,int b,int c){}

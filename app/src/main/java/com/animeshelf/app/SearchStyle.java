@@ -20,12 +20,13 @@ final class SearchStyle {
         accent=colors.classic?(dark?0xff95bdf0:0xff2769c7):colors.accent;
         fill=colors.fill;onFill=colors.onFill;
         outline=dark?0xff536174:0xffabb8ca;
-        tint=colors.classic?(dark?0xff202938:0xffe7effa):colors.soft;
-        tone=dark?0xff202731:0xfff2f5f9;
-        rule=dark?0xff303946:0xffe6ebf2;
+        var surface=colors.tone;
+        tint=colors.classic&&surface.original?(dark?0xff202938:0xffe7effa):colors.soft;
+        tone=surface.original?(dark?0xff202731:0xfff2f5f9):surface.raised;
+        rule=surface.original?(dark?0xff303946:0xffe6ebf2):surface.edge;
         head=colors.classic?(dark?0xff164b97:0xff2769c7):colors.bar;
-        bg=dark?0xff11151c:Color.WHITE;
-        field=dark?0xff192738:Color.WHITE;
+        bg=surface.original?(dark?0xff11151c:Color.WHITE):surface.page;
+        field=surface.original?(dark?0xff192738:Color.WHITE):surface.card;
         var cfg=a.getResources().getConfiguration();
         narrow=cfg.screenWidthDp<356;
         large=cfg.fontScale>1.18f;

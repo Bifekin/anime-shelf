@@ -196,7 +196,9 @@ public final class Ui {
         blueChrome(a,window,root,R.color.ink);
     }
     static void blueChrome(Activity a,android.view.Window window,View root,int background){
-        int base=a.getColor(background);
+        GalleryTone tone=GalleryTone.of(a);
+        int base=background==R.color.ink?tone.page:
+                background==R.color.settings_background?tone.settings:a.getColor(background);
         if(root instanceof ViewGroup group&&group.getChildAt(0) instanceof SelectionToolbar bar)
             bar.setBackgroundColor(GalleryPalette.toolbar(a));
         window.setStatusBarColor(GalleryPalette.toolbar(a));window.setNavigationBarColor(base);
@@ -319,7 +321,7 @@ public final class Ui {
 
     public static View divider(Context c) {
         View v = new View(c);
-        v.setBackgroundColor(c.getColor(R.color.line));
+        v.setBackgroundColor(GalleryTone.of(c).edge);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 1));
         p.topMargin = dp(c, 8);

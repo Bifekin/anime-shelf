@@ -117,11 +117,11 @@ public final class SettingsUi {
         GradientDrawable bg=new GradientDrawable();
         bg.setCornerRadius(Ui.dp(c,16));
         if(active){
-            bg.setColor(emphasize?accent:c.getColor(R.color.surface2));
+            bg.setColor(emphasize?accent:GalleryTone.of(c).raised);
             bg.setStroke(Ui.dp(c,1),accent);
         }else{
-            bg.setColor(c.getColor(R.color.surface));
-            bg.setStroke(Ui.dp(c,1),emphasize?accent:c.getColor(R.color.line));
+            bg.setColor(GalleryTone.of(c).card);
+            bg.setStroke(Ui.dp(c,1),emphasize?accent:GalleryTone.of(c).edge);
         }
         chip.setBackground(bg);
         chip.setClickable(true);
@@ -145,7 +145,7 @@ public final class SettingsUi {
 
         GradientDrawable bg=new GradientDrawable();
         bg.setCornerRadius(Ui.dp(c,16));
-        bg.setColor(filled?accent:c.getColor(R.color.surface));
+        bg.setColor(filled?accent:GalleryTone.of(c).card);
         bg.setStroke(Ui.dp(c,1),accent);
         pill.setBackground(bg);
         pill.setClickable(true);
@@ -164,6 +164,6 @@ public final class SettingsUi {
         return v;
     }
 
-    public static void divider(LinearLayout parent){Context c=parent.getContext();View line=new View(c);line.setBackgroundColor(c.getColor(R.color.line));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(c,1));parent.addView(line,lp);}
+    public static void divider(LinearLayout parent){Context c=parent.getContext();View line=new View(c);line.setBackgroundColor(GalleryTone.of(c).edge);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(c,1));parent.addView(line,lp);}
     public static TextView note(Context c,String text){TextView note=Ui.muted(c,text);note.setTextSize(13);note.setTextColor(c.getColor(R.color.settings_secondary));note.setLineSpacing(Ui.dp(c,3),1);note.setPadding(Ui.dp(c,20),Ui.dp(c,14),Ui.dp(c,20),Ui.dp(c,14));return note;}
 }

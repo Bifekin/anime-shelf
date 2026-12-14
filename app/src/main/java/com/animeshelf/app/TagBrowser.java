@@ -86,7 +86,7 @@ public final class TagBrowser extends LinearLayout {
         groupChanged = changed;
         prefs = a.getSharedPreferences("display", 0);
         setOrientation(VERTICAL);
-        setBackgroundColor(a.getColor(R.color.ink));
+        setBackgroundColor(GalleryTone.of(a).page);
         groupLabel = initialLabel(group);
         searchExpanded = searchVisible || !initialSearch.isEmpty();
 

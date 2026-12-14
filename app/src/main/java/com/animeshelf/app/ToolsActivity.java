@@ -113,6 +113,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
         button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("主题色",GalleryPalette.of(this).label,()->GalleryPalette.choose(this));
+        button("背景色调",GalleryTone.of(this).label,()->GalleryTone.choose(this));
         String currentLang=LocaleFormat.selectedLanguage(this);
         String[] langLabels={
                 getString(R.string.settings_language_system),
@@ -281,9 +282,9 @@ public class ToolsActivity extends BaseGalleryActivity {
                 int maxScrollHeight=Ui.dp(this,Math.min(360,getResources().getConfiguration().screenHeightDp/2));
                 MaxHeightScrollView scroller=new MaxHeightScrollView(this,maxScrollHeight);
                 GradientDrawable cardBg=new GradientDrawable();
-                cardBg.setColor(getColor(R.color.surface));
+                cardBg.setColor(GalleryTone.of(this).card);
                 cardBg.setCornerRadius(Ui.dp(this,10));
-                cardBg.setStroke(Ui.dp(this,1),getColor(R.color.line));
+                cardBg.setStroke(Ui.dp(this,1),GalleryTone.of(this).edge);
                 scroller.setBackground(cardBg);
 
                 TextView msg=new TextView(this);
@@ -339,9 +340,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         b.setTextSize(13);
         b.setTextColor(accent?GalleryPalette.accent(this):getColor(R.color.text));
         GradientDrawable bg=new GradientDrawable();
-        bg.setColor(getColor(R.color.surface2));
+        bg.setColor(GalleryTone.of(this).raised);
         bg.setCornerRadius(Ui.dp(this,8));
-        bg.setStroke(Ui.dp(this,1),accent?GalleryPalette.accent(this):getColor(R.color.line));
+        bg.setStroke(Ui.dp(this,1),accent?GalleryPalette.accent(this):GalleryTone.of(this).edge);
         b.setBackground(bg);
         return b;
     }
@@ -382,9 +383,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         cacheCard.setOrientation(LinearLayout.VERTICAL);
         cacheCard.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
         GradientDrawable cacheBg=new GradientDrawable();
-        cacheBg.setColor(getColor(R.color.surface));
+        cacheBg.setColor(GalleryTone.of(this).card);
         cacheBg.setCornerRadius(Ui.dp(this,10));
-        cacheBg.setStroke(Ui.dp(this,1),getColor(R.color.line));
+        cacheBg.setStroke(Ui.dp(this,1),GalleryTone.of(this).edge);
         cacheCard.setBackground(cacheBg);
         TextView cacheTitle=Ui.title(this,getString(R.string.backup_cache_title),13);
         cacheTitle.setTextColor(GalleryPalette.accent(this));
@@ -479,7 +480,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     void showRestore(){
         if(restoreDialog!=null&&restoreDialog.isShowing())return;restoreOpen=true;
-        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(this,24),Ui.dp(this,8),Ui.dp(this,24),0);restoreFileButton=Ui.button(this,restoreUri==null?"选择备份文件":restoreName);restoreFileButton.setBackgroundColor(getColor(R.color.surface2));restoreFileButton.setTextColor(GalleryPalette.accent(this));restoreFileButton.setAllCaps(false);restoreFileButton.setSingleLine(false);restoreFileButton.setOnClickListener(v->pick(4,"application/zip",false));form.addView(restoreFileButton,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(this,24),Ui.dp(this,8),Ui.dp(this,24),0);restoreFileButton=Ui.button(this,restoreUri==null?"选择备份文件":restoreName);restoreFileButton.setBackgroundColor(GalleryTone.of(this).raised);restoreFileButton.setTextColor(GalleryPalette.accent(this));restoreFileButton.setAllCaps(false);restoreFileButton.setSingleLine(false);restoreFileButton.setOnClickListener(v->pick(4,"application/zip",false));form.addView(restoreFileButton,new LinearLayout.LayoutParams(-1,-2));
         CheckBox migrate=new CheckBox(this);migrate.setPadding(0,0,0,0);migrate.setMinHeight(0);migrate.setMinimumHeight(0);migrate.setButtonDrawable(new android.graphics.drawable.InsetDrawable(migrate.getButtonDrawable(),-Ui.dp(this,7),0,0,0));migrate.setText("执行文件夹迁移");migrate.setChecked(restoreMigrate);migrate.setOnCheckedChangeListener((button,value)->restoreMigrate=value);form.addView(migrate,new LinearLayout.LayoutParams(-1,Ui.dp(this,36)));TextView hint=Ui.muted(this,"还原会替换当前图库，并先自动备份当前数据。备份中已有的缩略图、模型推荐标签和搜图索引会自动处理。复制了隐藏目录记录时可勾选迁移。");hint.setTextSize(12);hint.setPadding(0,Ui.dp(this,8),0,0);form.addView(hint);
         restoreDialog=DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("还原").setView(form)
                 .setPositiveButton("确定",null).setNegativeButton("取消",null).create());

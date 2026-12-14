@@ -38,7 +38,7 @@ public class SmartChoicesTest {
             assertEquals(android.view.View.GONE,form.choose.getVisibility());
             SettingsLayoutTest.settle();
             android.widget.LinearLayout body=form.scopeFields.root;
-            android.widget.Spinner range=(android.widget.Spinner)body.getChildAt(1);
+            RuleChoice range=(RuleChoice)body.getChildAt(1);
             assertEquals(5,range.getCount());
             assertEquals("全部媒体",range.getItemAtPosition(0));assertEquals("回收站",range.getItemAtPosition(1));
             assertEquals("待保存元数据",range.getItemAtPosition(2));assertEquals("离线媒体",range.getItemAtPosition(3));

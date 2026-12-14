@@ -49,7 +49,7 @@ public final class NavigationMenu {
             return true;
         });
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        int drawerBackground=activity.getColor(R.color.drawer_bg);
+        int drawerBackground=GalleryTone.of(activity).drawer;
         ScrollView scroll=new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(drawerBackground);
@@ -158,7 +158,7 @@ public final class NavigationMenu {
 
     private static void divider(Activity activity,LinearLayout root){
         View line=new View(activity);
-        line.setBackgroundColor(activity.getColor(R.color.drawer_divider));
+        line.setBackgroundColor(GalleryTone.of(activity).divider);
         LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,Ui.dp(activity,1));
         size.topMargin=Ui.dp(activity,10);
         size.bottomMargin=Ui.dp(activity,9);
@@ -169,10 +169,10 @@ public final class NavigationMenu {
                                        Map<Integer,TextView> badges,IntConsumer open){
         boolean active=index==selected;
         var palette=GalleryPalette.of(activity);
-        boolean themed=active&&!palette.classic;
-        int textColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_text);
-        int iconColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_icon);
-        int countColor=themed?palette.accent:activity.getColor(active?R.color.drawer_text_active:R.color.drawer_muted);
+        int accent=palette.menuAccent(activity,palette.tone);
+        int textColor=active?accent:activity.getColor(R.color.drawer_text);
+        int iconColor=active?accent:activity.getColor(R.color.drawer_icon);
+        int countColor=active?accent:activity.getColor(R.color.drawer_muted);
         LinearLayout button=new LinearLayout(activity);
         button.setId(IDS[index]);
         button.setOrientation(tile?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
@@ -190,9 +190,9 @@ public final class NavigationMenu {
         });
 
         GradientDrawable fill=new GradientDrawable();
-        fill.setColor(themed?palette.soft:activity.getColor(active?R.color.drawer_tile_active:R.color.drawer_tile));
+        fill.setColor(palette.menuFill(activity,palette.tone,active));
         fill.setCornerRadius(Ui.dp(activity,8));
-        fill.setStroke(Ui.dp(activity,1),themed?palette.outline:activity.getColor(active?R.color.drawer_tile_active_border:R.color.drawer_tile_border));
+        fill.setStroke(Ui.dp(activity,1),palette.menuBorder(activity,palette.tone,active));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(activity.getColor(R.color.drawer_ripple)),fill,null));
 
         LinearLayout iconRow=new LinearLayout(activity);

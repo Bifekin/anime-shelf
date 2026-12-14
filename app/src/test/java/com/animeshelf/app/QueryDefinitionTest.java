@@ -239,7 +239,7 @@ public class QueryDefinitionTest {
             var search=(android.widget.EditText)header.getChildAt(0);
             search.setText("绘画");search.setText("角色甲");awaitRows(list);
             assertEquals(1,list.getCount());list.performItemClick(null,0,0);
-            ((android.widget.Spinner)((android.widget.LinearLayout)header.getChildAt(2)).getChildAt(0)).setSelection(3);
+            ((RuleChoice)((android.widget.LinearLayout)header.getChildAt(2)).getChildAt(0)).setSelection(3);
             awaitRows(list);
             assertEquals(1,list.getCount());assertTrue(list.isItemChecked(0));
             page.confirm.performClick();assertEquals(Set.of(a,b),result);

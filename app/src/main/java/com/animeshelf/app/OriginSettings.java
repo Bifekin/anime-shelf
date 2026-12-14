@@ -184,17 +184,19 @@ final class OriginSettings {
         keys.remove(OriginRules.UNKNOWN);
         List<String> labels=new ArrayList<>();
         for(String key:keys)labels.add(config.label(a,key));
-        Spinner spinner=new Spinner(a);
-        spinner.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_spinner_dropdown_item,labels));
-        content.addView(spinner,new LinearLayout.LayoutParams(-1,Ui.dp(a,52)));
+        SearchStyle ui = new SearchStyle(a);
+        content.setPadding(ui.side,ui.dp(8),ui.side,0);
+        RuleChoice platform = RuleChoice.catalog(ui,a.getString(R.string.origin_choose),
+                labels.toArray(new String[0]));
+        content.addView(platform,new LinearLayout.LayoutParams(-1,-2));
         CheckBox automatic=new CheckBox(a);
         automatic.setChecked(type.equals("folder")||type.equals("prefix"));
         automatic.setText(R.string.origin_direct);
         content.addView(automatic);
         String title=type.equals("folder")?SmartValues.folderLabel(value):value;
-        new AlertDialog.Builder(a).setTitle(title).setView(content)
+        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(title).setView(content)
                 .setPositiveButton(a.getString(R.string.origin_sample,OriginStore.PAGE),(d,i)->{
-                    String key=keys.get(spinner.getSelectedItemPosition());
+                    String key=keys.get(platform.getSelectedItemPosition());
                     OriginRules before=config;
                     boolean direct=automatic.isChecked();
                     async(a,()->{
@@ -211,6 +213,7 @@ final class OriginSettings {
                         return true;
                     },ok->refresh())));
                 }).setNegativeButton(android.R.string.cancel,null).show();
+        ui.dialog(dialog);
     }
     private record Proposal(OriginHistory task,OriginRules rules,JSONObject data){}
 

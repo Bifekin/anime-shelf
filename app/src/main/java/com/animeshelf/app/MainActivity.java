@@ -104,6 +104,9 @@ public class MainActivity extends BaseGalleryActivity {
         Ui.blueChrome(this,((ViewGroup)findViewById(android.R.id.content)).getChildAt(0));
         content = findViewById(R.id.content);
         bottomNavContainer = findViewById(R.id.bottomNavContainer);
+        var surface=GalleryTone.of(this);
+        findViewById(R.id.bottomNav).setBackgroundColor(surface.card);
+        findViewById(R.id.bottomNavDivider).setBackgroundColor(surface.edge);
         lastHideHomeShortcuts = hideHomeShortcuts();
         lastShowGroupHeaders = DisplayOptions.showGroupHeaders(this);
         title = findViewById(R.id.title);
@@ -542,7 +545,7 @@ public class MainActivity extends BaseGalleryActivity {
         FrameLayout root = new FrameLayout(this);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackgroundColor(getColor(R.color.ink));
+        root.setBackgroundColor(GalleryTone.of(this).page);
 
         browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;loadPhotos();});
         search=browseUi.input;

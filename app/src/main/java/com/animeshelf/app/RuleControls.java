@@ -12,7 +12,7 @@ final class RuleControls {
     static Button style(Activity activity,Button button){
         int foreground=activity.getColor(R.color.text);
         GradientDrawable fill=new GradientDrawable();
-        fill.setColor(activity.getColor(R.color.surface2));
+        fill.setColor(GalleryTone.of(activity).raised);
         fill.setCornerRadius(Ui.dp(activity,3));
         fill.setStroke(Ui.dp(activity,1),GalleryPalette.of(activity).outline);
         button.setBackgroundTintList(null);

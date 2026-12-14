@@ -23,6 +23,7 @@ public final class GalleryPalette {
             new Preset("rose","山茶红",0xffef7288,0xff673344));
     public final int bar,accent,fill,onFill,soft,outline;
     final String key,label;
+    final GalleryTone tone;
     final boolean classic;
     static String stored(Context c){return c.getSharedPreferences("display",0).getString(PREF,DEFAULT);}
     public static GalleryPalette of(Context c){
@@ -35,21 +36,26 @@ public final class GalleryPalette {
         return colors.classic?c.getColor(R.color.dialog_action):colors.accent;
     }
     public static int toolbar(Context c){return of(c).bar;}
+    // Floating point interpolation of two opaque colors can otherwise round alpha to 254.
+    static int opaqueBlend(int start, int end, float amount) {
+        return ColorUtils.setAlphaComponent(ColorUtils.blendARGB(start, end, amount), 255);
+    }
     static int readable(int seed,int bg,boolean light){
         int end=light?Color.BLACK:Color.WHITE;
         for(int i=0;i<=20;i++){
-            int candidate=ColorUtils.blendARGB(seed,end,i/20f);
+            int candidate=opaqueBlend(seed,end,i/20f);
             if(ColorUtils.calculateContrast(candidate,bg)>=4.5)return candidate;
         }
         return end;
     }
     static int foreground(int color){return Color.luminance(color)>.179f?Color.BLACK:Color.WHITE;}
     GalleryPalette(Context c,String selection){
+        tone=new GalleryTone(c,GalleryTone.stored(c));
         Preset preset=OPTIONS.get(0);
         for(var p:OPTIONS)if(p.key.equals(selection))preset=p;
         if(selection!=null&&selection.matches("#[a-fA-F0-9]{6}")){
             int seed=Color.parseColor(selection);
-            preset=new Preset(selection,"自定义 "+selection,seed,ColorUtils.blendARGB(seed,0xff131921,.69f));
+            preset=new Preset(selection,"自定义 "+selection,seed,opaqueBlend(seed,0xff131921,.69f));
         }
         key=preset.key;label=preset.title;classic=key.equals(DEFAULT);
         boolean light=Ui.isLight(c);
@@ -59,11 +65,26 @@ public final class GalleryPalette {
         // Keep the selected swatch close to the chosen hue, but distinguish it from the page.
         int selected=preset.seed;
         for(int i=1;i<=10&&ColorUtils.calculateContrast(selected,c.getColor(R.color.ink))<1.85;i++)
-            selected=ColorUtils.blendARGB(preset.seed,accent,i/10f);
+            selected=opaqueBlend(preset.seed,accent,i/10f);
         fill=classic?c.getColor(R.color.tag_selected_fill):selected;
         onFill=foreground(fill);
-        soft=ColorUtils.blendARGB(c.getColor(R.color.ink),accent,light?.11f:.17f);
-        outline=ColorUtils.blendARGB(surface,accent,light?.52f:.48f);
+        soft=opaqueBlend(tone.page,accent,light?.11f:.17f);
+        outline=opaqueBlend(tone.raised,accent,light?.52f:.48f);
+    }
+
+    int menuFill(Context c, GalleryTone background, boolean selected) {
+        if (!selected) return background.tile;
+        if (background.original && classic) return c.getColor(R.color.drawer_tile_active);
+        return opaqueBlend(background.page, accent, Ui.isLight(c) ? .11f : .17f);
+    }
+    int menuBorder(Context c, GalleryTone background, boolean selected) {
+        if (!selected) return background.tileBorder;
+        if (background.original && classic) return c.getColor(R.color.drawer_tile_active_border);
+        return opaqueBlend(background.raised, accent, Ui.isLight(c) ? .52f : .48f);
+    }
+    int menuAccent(Context c, GalleryTone background) {
+        if (background.original && classic) return c.getColor(R.color.drawer_text_active);
+        return readable(accent, menuFill(c, background, true), Ui.isLight(c));
     }
 
     static void choose(Activity a){

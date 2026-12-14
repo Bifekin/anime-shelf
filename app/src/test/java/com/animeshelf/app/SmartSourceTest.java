@@ -134,8 +134,8 @@ public class SmartSourceTest {
             assertEquals("图库范围",form.field.getSelectedItem());
             assertNotNull(ActivitySmokeTest.text(form.scopeFields.root,"媒体范围"));
             assertNotNull(ActivitySmokeTest.text(form.scopeFields.root,"存储位置"));
-            android.widget.Spinner media=(android.widget.Spinner)form.scopeFields.root.getChildAt(1);
-            android.widget.Spinner storage=(android.widget.Spinner)form.scopeFields.root.getChildAt(3);
+            RuleChoice media=(RuleChoice)form.scopeFields.root.getChildAt(1);
+            RuleChoice storage=(RuleChoice)form.scopeFields.root.getChildAt(3);
             assertEquals("图片",media.getSelectedItem());
             media.setSelection(1);
             storage.setSelection(1);

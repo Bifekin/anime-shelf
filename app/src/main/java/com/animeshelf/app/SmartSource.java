@@ -78,7 +78,7 @@ final class SmartSource {
         private final LibraryQuery original;
         private final List<String> filterKeys=new ArrayList<>(FILTERS.keySet());
         private List<String> volumes;
-        private final Spinner filter,volume;
+        private final RuleChoice filter,volume;
         private final CheckBox keep;
 
         Fields(Activity activity,AppDatabase db,String value){
@@ -86,12 +86,12 @@ final class SmartSource {
             original=value.isEmpty()?new LibraryQuery():parse(value);
             root=TagUi.column(activity);
             if(!filterKeys.contains(original.filter))filterKeys.add(original.filter);
-            filter=addSpinner("媒体范围",filterKeys.stream().map(SmartSource::filterName).toArray(String[]::new));
+            filter=addChoice("媒体范围",filterKeys.stream().map(SmartSource::filterName).toArray(String[]::new));
             filter.setSelection(filterKeys.indexOf(original.filter));
 
             Set<String> initial=new LinkedHashSet<>(Arrays.asList("","primary",original.volume));
             volumes=new ArrayList<>(initial);
-            volume=addSpinner("存储位置",volumeLabels());
+            volume=addChoice("存储位置",volumeLabels());
             volume.setSelection(volumes.indexOf(original.volume));
 
             keep=new CheckBox(activity);
@@ -115,17 +115,16 @@ final class SmartSource {
                     if(activity.isFinishing()||activity.isDestroyed()||!root.isAttachedToWindow())return;
                     String selected=volumes.get(volume.getSelectedItemPosition());
                     volumes=new ArrayList<>(found);
-                    volume.setAdapter(DisplayOptions.choices(activity,volumeLabels()).getAdapter());
-                    volume.setSelection(volumes.indexOf(selected));
+                    volume.replace(volumeLabels(), volumes.indexOf(selected));
                 });
             });
         }
 
-        private Spinner addSpinner(String title,String[] labels){
+        private RuleChoice addChoice(String title,String[] labels){
             root.addView(SettingsUi.section(activity,title));
-            Spinner spinner=DisplayOptions.choices(activity,labels);
-            root.addView(spinner,new LinearLayout.LayoutParams(-1,Ui.dp(activity,48)));
-            return spinner;
+            RuleChoice choice=new RuleChoice(new SearchStyle(activity),labels);
+            root.addView(choice,new LinearLayout.LayoutParams(-1,-2));
+            return choice;
         }
 
         private String[] volumeLabels(){return volumes.stream().map(SmartSource::volumeName).toArray(String[]::new);}

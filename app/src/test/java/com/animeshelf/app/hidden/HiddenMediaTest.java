@@ -320,9 +320,42 @@ public class HiddenMediaTest {
         File marker=new File(root,".AnimeShelfHidden/.nomedia");
         assertTrue(marker.isFile());
         assertEquals(0,marker.length());
-        Files.write(marker.toPath(),new byte[]{1});
+        assertTrue(marker.delete());
+        assertTrue(marker.mkdir());
         run.beginBatch();
         assertThrows(IOException.class,()->run.prepareBucket(root,bucket));
+        assertTrue(marker.isDirectory());
+    }
+
+    @Test public void videoRoundTripPreservesExistingNonemptyNomedia() throws Exception {
+        File directory = new File(root, HiddenStorage.DIRECTORY);
+        assertTrue(directory.mkdir());
+        File marker = new File(directory, ".nomedia");
+        byte[] contents = "media scan state".getBytes(StandardCharsets.UTF_8);
+        Files.write(marker.toPath(), contents);
+        Models.MediaItem video = media("clip.mp4", 42, "video/mp4");
+        HiddenRepository repository = new HiddenRepository(library);
+        HiddenRepository.Result result = repository.hideMedia(List.of(video.id), null, () -> false);
+        assertEquals(result.reason(), 1, result.succeeded());
+        assertFalse(new File(video.path).exists());
+        assertTrue(repository.verifiedHiddenFile(library.getMedia(video.id)).getName().endsWith(".asvid"));
+        assertArrayEquals(contents, Files.readAllBytes(marker.toPath()));
+        assertEquals(1, repository.unhideMedia(List.of(video.id), null, () -> false).succeeded());
+        assertArrayEquals(new byte[]{42}, Files.readAllBytes(new File(video.path).toPath()));
+        assertArrayEquals(contents, Files.readAllBytes(marker.toPath()));
+    }
+
+    @Test public void nomediaDirectoryBlocksVideoWithoutMovingOriginal() throws Exception {
+        File marker = new File(root, HiddenStorage.DIRECTORY + "/.nomedia");
+        assertTrue(marker.mkdirs());
+        Models.MediaItem video = media("original.mp4", 43, "video/mp4");
+        HiddenRepository.Result result = new HiddenRepository(library).hideMedia(List.of(video.id), null, () -> false);
+        assertEquals(0, result.succeeded());
+        assertEquals(1, result.skipped());
+        assertTrue(result.reason().contains(".nomedia"));
+        assertTrue(marker.isDirectory());
+        assertEquals(video.path, library.getMedia(video.id).path);
+        assertArrayEquals(new byte[]{43}, Files.readAllBytes(new File(video.path).toPath()));
     }
 
     @Test public void batchesSkipUnavailableMediaAndRecheckWriteJournalsBetweenBatches() throws Exception {

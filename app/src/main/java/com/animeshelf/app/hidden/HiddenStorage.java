@@ -97,8 +97,15 @@ public final class HiddenStorage {
         File directory = inside(root, new File(root, DIRECTORY));
         mkdir(directory);
         File marker = inside(root, new File(directory, ".nomedia"));
-        if (!marker.createNewFile() && (!marker.isFile() || marker.length() != 0))
-            throw new IOException("隐藏目录的 .nomedia 不可用");
+        // A scanner may write state to .nomedia. Never truncate or replace an existing marker.
+        StructStat status = stat(marker);
+        if (status == null) {
+            if (marker.createNewFile()) return;
+            // Another writer created the entry between the lookup and creation.
+            status = stat(marker);
+        }
+        if (status == null || !OsConstants.S_ISREG(status.st_mode))
+            throw new IOException("隐藏目录的 .nomedia 不是可用的普通文件");
     }
 
     static void prepareBucket(File root, File directory) throws IOException {
