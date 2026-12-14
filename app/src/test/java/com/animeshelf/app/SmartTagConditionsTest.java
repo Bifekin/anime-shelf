@@ -25,7 +25,7 @@ public class SmartTagConditionsTest {
  SmartRule rule(String op,String value){SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("tag",op,value));return r;}
  Set<Long> ids(SmartRule r){LibraryQuery q=new LibraryQuery();q.mode="smart";q.rule=SmartRule.fromJson(r.toJson()).toJson();return new HashSet<>(q.ids(f.db));}
  long media(String name){Models.MediaItem m=new Models.MediaItem();m.uri="content://multi-tags/"+name;m.name=name;return f.db.upsertMedia(m);}
- ListView list(RulePage page){return (ListView)page.root.getChildAt(1);}
+ ListView list(RulePage page){return (ListView)page.root.getChildAt(2);}
  RulePage chooseTags(SmartAlbumActivity.ConditionForm form)throws Exception{
   assertTrue(form.choose.performClick());
   // SmartTagRules.choose uses TaskUi.loadRead, which posts the picker from interactionWorker.

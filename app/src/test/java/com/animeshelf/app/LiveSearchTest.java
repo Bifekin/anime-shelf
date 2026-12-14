@@ -56,7 +56,9 @@ public class LiveSearchTest {
         s.filters.put("maxDate","2023-11-30");
         s.term="海边";
         assertEquals(List.of(a),SearchSpec.parse(s.json()).query().ids(db));
-        assertThrows(IllegalArgumentException.class,()->s.saveAlbum(db,"不兼容",signal));
+        long multi=s.saveAlbum(db,"海边",signal);
+        LibraryQuery saved=new LibraryQuery();saved.mode="smart";saved.id=multi;
+        assertEquals(s.query().ids(db),saved.ids(db));
         s.fields.retainAll(EnumSet.of(GlobalSearch.Category.FILES));
         long album=s.saveAlbum(db,"海边图片",signal);
         var q=new LibraryQuery();q.mode="smart";q.id=album;
@@ -73,6 +75,8 @@ public class LiveSearchTest {
         sql.execSQL("INSERT INTO album_items(album_id,media_id) VALUES("+x+","+a+"),("+y+","+b+"),("+y+","+c+")");
         sql.execSQL("UPDATE media SET hidden=1 WHERE id="+c);
         SearchSpec s=new SearchSpec();s.term="父级";
+        assertTrue(s.query().ids(db).isEmpty());
+        s.legacy=true;
         assertEquals(Set.of(a,b),new HashSet<>(s.query().ids(db)));
         assertEquals(2,new SearchCandidates(db,s,signal,10).get(3,s.fields).size());
         s.term="";s.filters.put("album:"+x,"父级");s.filters.put("album:"+y,"孩子");

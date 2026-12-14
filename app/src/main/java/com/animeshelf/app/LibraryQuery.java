@@ -12,6 +12,12 @@ public final class LibraryQuery {
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
     public String filename="";
     public long id;
+    long matchedStack;
+    LibraryQuery stackPage(long stack){
+        if(stack<=0)throw new IllegalArgumentException("无效堆叠");
+        LibraryQuery detail=parse(json());detail.matchedStack=stack;detail.foldStacks=false;
+        return detail;
+    }
     public int namePrefixChars=1;
     public boolean descendants;
     boolean nestedFolderView;
@@ -36,13 +42,13 @@ public final class LibraryQuery {
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
-        try{if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
+        try{if(matchedStack>0)o.put("matchedStack",matchedStack);if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
     }
     public static LibraryQuery parse(String s){
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
-        try{JSONObject o=new JSONObject(s);q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
+        try{JSONObject o=new JSONObject(s);q.matchedStack=o.optLong("matchedStack");q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
             q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
             q.groupFilters(o.optInt("groupConditions",0)|(q.onlyCrossDirectory?CROSS:0));
@@ -60,7 +66,7 @@ public final class LibraryQuery {
     private static final Set<String> STACK_MODES = Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch");
 
     boolean canFoldStacks() {
-        return !FLAT_FILTERS.contains(filter) && STACK_MODES.contains(mode);
+        return matchedStack==0&&!FLAT_FILTERS.contains(filter) && STACK_MODES.contains(mode);
     }
 
     boolean folds(AppDatabase db) {
@@ -142,10 +148,16 @@ public final class LibraryQuery {
         List<String> a=new ArrayList<>();
         String w;
         if("smart".equals(mode)){
-            SmartRule.Sql r=db==null?SmartRule.fromJson(rule).toLibrarySql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));
+            SmartRule.Sql r;
+            if(searchSignal!=null&&db!=null){
+                Models.Album album=id>0?AlbumRules.definition(db,id):null;
+                if(id>0&&(album==null||!album.smart))throw new IllegalArgumentException("相册已失效");
+                SmartRule tree=SmartRule.fromJson(album==null?rule:album.ruleJson);
+                r=QueryDefinition.compile(AlbumRules.draft(db,tree,album==null?null:album.parentId,id,searchSignal),QueryDefinition.now());
+            }else r=db==null?SmartRule.fromJson(rule).toLibrarySql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));
             w="("+r.where+")";a.addAll(r.args);
             if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
-        }else if("globalSearch".equals(mode))w="m.deleted=0 AND m.excluded=0";
+        }else if("globalSearch".equals(mode))w=rule.startsWith("live:")&&!SearchSpec.parse(rule.substring(5)).legacy?"1=1":"m.deleted=0 AND m.excluded=0";
         else w=inheritState?"1=1":visibleMedia(filter);
         if ("hidden".equals(filter)) w+=" AND m.hidden=1";
         if (!compilingSource) {
@@ -153,6 +165,11 @@ public final class LibraryQuery {
             if (!"hidden".equals(filter) || "smart".equals(mode)) w+=HiddenSql.visibilityClause("m","all");
             w+=!byId&&(foldStacks&&canFoldStacks()||similarClusters())
                     ?HiddenSql.pendingExclusion("m"):HiddenSql.notPending("m");
+        }
+        if(matchedStack>0){
+            w+=" AND m.stack_id=? AND m.offline=0 AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id)"
+                    +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)";
+            a.add(Long.toString(matchedStack));
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
         switch(mode){

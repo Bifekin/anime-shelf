@@ -99,7 +99,7 @@ final class StackRepository {
     }
 
     private SmartRule.Sql scope(LibraryQuery query) {
-        SmartRule.Sql filter = query != null && (query.canFoldStacks() || "similarImages".equals(query.mode) || "stack".equals(query.mode))
+        SmartRule.Sql filter = query != null && (query.canFoldStacks() || query.matchedStack>0 || "similarImages".equals(query.mode) || "stack".equals(query.mode))
                 ? query.whereForIds(db)
                 : new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all")
                         + HiddenSql.notPending("m"), List.of());

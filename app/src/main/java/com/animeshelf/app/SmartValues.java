@@ -146,6 +146,11 @@ final class SmartValues {
         if("hasGps".equals(c.field)){if("isEmpty".equals(c.op))return "尚未确认";if("isNotEmpty".equals(c.op))return "已确认";if(c.value==null||c.value.isEmpty())return "";return "1".equals(c.value)||"true".equalsIgnoreCase(c.value)?"带有 GPS 信息":"不带 GPS 信息";}
         String v=c.value;if(v==null||v.isEmpty())return "";try{
             if(SmartTagRules.matches(c))return SmartTagRules.ids(c.value).size()+" 个标签";
+            if("stack".equals(c.field))return "cover".equals(v)?"仅正式主图":"none".equals(v)?"未堆叠":"已堆叠";
+            if("pending".equals(c.field))return "有待保存的元数据";
+            if("mediaText".equals(c.field))return v.isEmpty()?"":QueryDefinition.textSpec(v).term;
+            if("calendarDays".equals(c.op))return v+" 个自然日（含今天）";
+            if("rollingDays".equals(c.op))return v+" × 24 小时";
             if(isFolder(c.field))return folderScope(c).display(false);
             if("queryScope".equals(c.field))return SmartSource.describe(SmartSource.parse(v));
             if(c.field.startsWith("date")&&"between".equals(c.op)){JSONArray range=new JSONArray(v);ZoneId zone=ZoneId.systemDefault();return Instant.ofEpochMilli(range.getLong(0)).atZone(zone).toLocalDate()+" 至 "+Instant.ofEpochMilli(range.getLong(1)).atZone(zone).toLocalDate();}

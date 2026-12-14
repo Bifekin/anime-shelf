@@ -152,6 +152,21 @@ final class SearchStyle {
         b.setPadding(dp(7),0,dp(7),0);
         b.setOnClickListener(v->click.run());parent.addView(b);return b;
     }
+    void tool(Button b,String icon,boolean selected){
+        mark(b,selected,tone,18,5);
+        b.setTextSize(13);b.setSingleLine();b.setMinHeight(dp(46));
+        b.setPadding(dp(12),0,dp(12),0);
+        if(icon!=null){
+            Drawable mark=drawable(icon,accent);mark.setBounds(0,0,dp(16),dp(16));
+            b.setCompoundDrawables(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
+        }
+        var lp=new LinearLayout.LayoutParams(-2,-2);
+        lp.setMarginEnd(dp(7));b.setLayoutParams(lp);
+    }
+    LinearLayout.LayoutParams equalAction(){
+        var lp=new LinearLayout.LayoutParams(0,-2,1);
+        lp.setMargins(dp(3),0,dp(3),0);return lp;
+    }
     void mark(Button b,boolean selected){mark(b,selected,tone,11,3);}
     void mark(Button b,boolean selected,int normal,int radius,int inset){
         b.setSelected(selected);surface(b,selected?tint:normal,radius,selected?accent:0,inset);
@@ -200,6 +215,7 @@ final class SearchStyle {
     String summary(SearchSpec spec){
         SearchDraft d=new SearchDraft(spec);
         StringJoiner text=new StringJoiner(" · ");
+        if(!spec.advanced.isEmpty())text.add("组合条件");
         if(!spec.term.trim().isEmpty())text.add(spec.term.trim());
         for(String item:SearchDraft.items(spec))text.add(label(d,item));
         return text.toString();

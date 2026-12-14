@@ -67,7 +67,7 @@ final class AlbumOps {
                     SmartRule original=SmartRule.fromJson(child.ruleJson);
                     // Preserve the deleted parent as a required reference until the rule is edited.
                     if(original.error==null&&original.parentOnly){
-                        SmartRule restricted=new SmartRule();
+                        SmartRule restricted=new SmartRule();restricted.view=original.view;
                         restricted.groups.add(AlbumRules.group(original));
                         restricted.conditions.add(new SmartRule.Condition("albumRef","eq",""+child.parentId));
                         values.put("rule_json",restricted.toJson());

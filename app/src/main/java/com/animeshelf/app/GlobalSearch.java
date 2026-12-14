@@ -120,6 +120,7 @@ final class GlobalSearch {
         sql.execSQL("CREATE TABLE IF NOT EXISTS media_bigrams("
                 +"gram TEXT NOT NULL,media_id INTEGER NOT NULL,"
                 +"PRIMARY KEY(gram,media_id)) WITHOUT ROWID");
+        sql.execSQL("CREATE INDEX IF NOT EXISTS idx_bigrams_media ON media_bigrams(media_id)");
         sql.execSQL("CREATE TABLE IF NOT EXISTS media_bigram_dirty(media_id INTEGER PRIMARY KEY)");
         sql.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+BIGRAM_SYNC_KEY+"','0')");
         sql.execSQL("CREATE TRIGGER IF NOT EXISTS media_bigrams_ad AFTER DELETE ON media BEGIN "
@@ -199,50 +200,59 @@ final class GlobalSearch {
             SQLiteDatabase writable=db.getWritableDatabase();
             synchronized(BIGRAM_SYNC_LOCK){
                 if(isBigramIndexUpToDate(writable))return true;
-                long syncedId=readBigramSyncedId(writable);
-                long maxId=readMaxMediaId(writable);
-                List<Long> dirtyIds=new ArrayList<>();
-                try(Cursor c=writable.rawQuery("SELECT media_id FROM media_bigram_dirty",null)){
-                    while(c.moveToNext())dirtyIds.add(c.getLong(0));
-                }
-                writable.beginTransactionNonExclusive();
-                try{
-                    HashSet<String> grams=new HashSet<>(16);
-                    try(SQLiteStatement insert=writable.compileStatement(
-                            "INSERT OR IGNORE INTO media_bigrams(gram,media_id) VALUES(?,?)")){
-                        if(!dirtyIds.isEmpty()){
-                            try(SQLiteStatement del=writable.compileStatement("DELETE FROM media_bigrams WHERE media_id=?")){
-                                for(long id:dirtyIds){
-                                    del.bindLong(1,id);
-                                    del.executeUpdateDelete();
+                // Claim, rebuild and acknowledge the same bounded set under one writer lock.
+                // Bound a maintenance pass even under continuous concurrent imports.
+                for(int batch=0;batch<512&&!isBigramIndexUpToDate(writable);batch++){
+                    if(Thread.currentThread().isInterrupted())return false;
+                    writable.beginTransactionNonExclusive();
+                    try{
+                        long syncedId=readBigramSyncedId(writable);
+                        long maxId=syncedId;
+                        try(Cursor rows=writable.rawQuery("SELECT MAX(id) FROM (SELECT id FROM media WHERE id>? ORDER BY id LIMIT 400)",
+                                new String[]{Long.toString(syncedId)})){
+                            if(rows.moveToFirst()&&!rows.isNull(0))maxId=rows.getLong(0);
+                        }
+                        List<Long> dirtyIds=new ArrayList<>();
+                        try(Cursor c=writable.rawQuery("SELECT media_id FROM media_bigram_dirty LIMIT 400",null)){
+                            while(c.moveToNext())dirtyIds.add(c.getLong(0));
+                        }
+                        HashSet<String> grams=new HashSet<>(16);
+                        try(SQLiteStatement insert=writable.compileStatement(
+                                "INSERT OR IGNORE INTO media_bigrams(gram,media_id) VALUES(?,?)")){
+                            if(!dirtyIds.isEmpty()){
+                                try(SQLiteStatement del=writable.compileStatement("DELETE FROM media_bigrams WHERE media_id=?")){
+                                    for(long id:dirtyIds){
+                                        del.bindLong(1,id);
+                                        del.executeUpdateDelete();
+                                    }
+                                }
+                                for(int start=0;start<dirtyIds.size();start+=400){
+                                    int end=Math.min(start+400,dirtyIds.size());
+                                    String[] args=new String[end-start];
+                                    for(int i=start;i<end;i++)args[i-start]=Long.toString(dirtyIds.get(i));
+                                    try(Cursor rows=writable.rawQuery(
+                                            "SELECT id,name,relative_path,path,volume FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                                        indexCursorRows(rows,grams,insert);
+                                    }
+                                    writable.execSQL("DELETE FROM media_bigram_dirty WHERE media_id IN("+BulkMetadataEdit.marks(args.length)+")",args);
                                 }
                             }
-                            for(int start=0;start<dirtyIds.size();start+=400){
-                                int end=Math.min(start+400,dirtyIds.size());
-                                String[] args=new String[end-start];
-                                for(int i=start;i<end;i++)args[i-start]=Long.toString(dirtyIds.get(i));
+                            if(maxId>syncedId){
                                 try(Cursor rows=writable.rawQuery(
-                                        "SELECT id,name,relative_path,path,volume FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                                        "SELECT id,name,relative_path,path,volume FROM media WHERE id>? AND id<=? ORDER BY id",
+                                        new String[]{Long.toString(syncedId),Long.toString(maxId)})){
                                     indexCursorRows(rows,grams,insert);
                                 }
+                                writable.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('"+BIGRAM_SYNC_KEY+"',?)",
+                                        new Object[]{Long.toString(maxId)});
                             }
-                            writable.execSQL("DELETE FROM media_bigram_dirty");
                         }
-                        if(maxId>syncedId){
-                            try(Cursor rows=writable.rawQuery(
-                                    "SELECT id,name,relative_path,path,volume FROM media WHERE id>? AND id<=? ORDER BY id",
-                                    new String[]{Long.toString(syncedId),Long.toString(maxId)})){
-                                indexCursorRows(rows,grams,insert);
-                            }
-                            writable.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('"+BIGRAM_SYNC_KEY+"',?)",
-                                    new Object[]{Long.toString(maxId)});
-                        }
+                        writable.setTransactionSuccessful();
+                    }finally{
+                        writable.endTransaction();
                     }
-                    writable.setTransactionSuccessful();
-                }finally{
-                    writable.endTransaction();
                 }
-                return true;
+                return isBigramIndexUpToDate(writable);
             }
         }catch(Exception ignored){
             return false;
@@ -272,12 +282,6 @@ final class GlobalSearch {
             }
         }catch(Exception ignored){}
         return 0L;
-    }
-
-    private static long readMaxMediaId(SQLiteDatabase sql){
-        try(Cursor c=sql.rawQuery("SELECT COALESCE(MAX(id),0) FROM media",null)){
-            return c.moveToFirst()?c.getLong(0):0L;
-        }
     }
 
     private static void indexCursorRows(Cursor rows,HashSet<String> grams,SQLiteStatement insert){
@@ -323,7 +327,7 @@ final class GlobalSearch {
         String ftsCandidate=ftsTrigramQuery(trimmed);
         String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
         String bigramCandidate=ftsTerm==null?cjkBigramQuery(trimmed):null;
-        String bigramTerm=bigramCandidate!=null&&ensureBigramsSynced(db)?bigramCandidate:null;
+        String bigramTerm=bigramCandidate!=null&&isBigramIndexUpToDate(db.getReadableDatabase())?bigramCandidate:null;
 
         Category[] cats=Category.values();
         List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
@@ -401,7 +405,7 @@ final class GlobalSearch {
         String ftsCandidate=ftsTrigramQuery(trimmed);
         String ftsTerm=ftsCandidate!=null&&hasFts5(sql)?ftsCandidate:null;
         String bigramCandidate=ftsTerm==null?cjkBigramQuery(trimmed):null;
-        String bigramTerm=bigramCandidate!=null&&ensureBigramsSynced(db)?bigramCandidate:null;
+        String bigramTerm=bigramCandidate!=null&&isBigramIndexUpToDate(db.getReadableDatabase())?bigramCandidate:null;
         long now=System.currentTimeMillis();
         sql.beginTransactionNonExclusive();
         try{

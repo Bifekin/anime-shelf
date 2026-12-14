@@ -342,7 +342,14 @@ public final class PagedGrid implements AutoCloseable {
         return result;
     }
 
-    private boolean forceExpanded;
+    private boolean forceExpanded,albumFlat;
+    void albumView(boolean flat){albumFlat=flat;}
+    private static final int INLINE_GROUP_LIMIT=480;
+    java.util.function.Consumer<List<Models.MediaItem>> firstSearchPage;
+    private boolean oversized(ScrollIndex loaded){
+        for(int size:loaded.stackSizes.values())if(size>INLINE_GROUP_LIMIT)return true;
+        return false;
+    }
     void forceExpanded() { forceExpanded=true; }
 
     public PagedGrid(Activity activity,MediaRecyclerView grid,MediaAdapter items,IntConsumer changed){
@@ -609,6 +616,7 @@ public final class PagedGrid implements AutoCloseable {
         LibraryQuery scope=pendingQuery!=null?pendingQuery:query;
         if(closed||forceExpanded||!scope.canFoldStacks()||inlineExpandAll)return;
         Position anchor=pendingQuery!=null?pendingPosition:position();
+        if(oversized(index)){expandAllFlatStacks();return;}
         boolean needsReload=!query.foldStacks||!initialized||busy;
         inlineExpandAll=true;
         sessionExpandAll=false;
@@ -701,6 +709,14 @@ public final class PagedGrid implements AutoCloseable {
         if(!initialized||closed||!query.foldStacks||cover.stackVisibleCount<2||!loadingStacks.add(stack))return;
         int token=generation;
         LibraryQuery source=LibraryQuery.parse(query.json());
+        if(cover.stackVisibleCount>INLINE_GROUP_LIMIT){
+            loadingStacks.remove(stack);
+            LibraryQuery detail=source.stackPage(stack);
+            activity.startActivity(new android.content.Intent(activity,GalleryActivity.class)
+                    .putExtra("query",detail.json()).putExtra("title","堆叠命中 · "+cover.stackVisibleCount+" 张")
+                    .putExtra("stackPage",true));
+            return;
+        }
         TaskUi.interactionWorker.execute(()->{
             List<Models.MediaItem> members;
             try{
@@ -898,10 +914,11 @@ public final class PagedGrid implements AutoCloseable {
         boolean hadInline=!expandedStacks.isEmpty();
         LibraryQuery spec=LibraryQuery.parse(source.json());
         boolean live="globalSearch".equals(spec.mode)&&spec.rule.startsWith("live:");
-        if(live){
-            if(searchSignal!=null)searchSignal.cancel();
+        if(searchSignal!=null)searchSignal.cancel();
+        if(live||"smart".equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
-        }else spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&!sessionExpandAll;
+        }
+        if(!live)spec.foldStacks=!forceExpanded&&!albumFlat&&spec.canFoldStacks()&&!sessionExpandAll;
         boolean sameQuery=spec.json().equals(query.json());
         boolean allInline=inlineExpandAll&&spec.foldStacks;
         Set<Long> collapsed=allInline?Set.copyOf(inlineCollapsed):Set.of();
@@ -932,8 +949,12 @@ public final class PagedGrid implements AutoCloseable {
                     if(!"globalSearch".equals(spec.mode)&&spec.foldStacks)new StackRepository(db).reconcile();
                     String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
                             db.getReadableDatabase(),"SELECT COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')",null):"";
-                    ScrollIndex loaded=readIndex(spec,token);
+                    ScrollIndex loaded=readIndex(spec,token,live&&position==null&&firstSearchPage!=null?previewSize:0);
                     if(loaded==null||token!=generation)return;
+                    if(allInline&&oversized(loaded)){
+                        activity.runOnUiThread(()->{if(current(token)){inlineExpandAll=false;expandAllFlatStacks();}});
+                        return;
+                    }
                     int count=loaded.size();
                     Position anchor=spec.similarClusters()?similarAnchor(loaded,position,run,previousRun):foldedAnchor(loaded,position);
                     int location=anchor==null?0:anchor.locate(loaded,count);
@@ -948,7 +969,7 @@ public final class PagedGrid implements AutoCloseable {
                     Map<Long,Long> covers=new HashMap<>();
                     if(!restore.isEmpty())for(var entry:loaded.stacks.entrySet()){
                         long stack=entry.getValue().stack();
-                        if(restore.contains(stack))covers.put(stack,entry.getKey());
+                        if(restore.contains(stack)&&entry.getValue().count()<=INLINE_GROUP_LIMIT)covers.put(stack,entry.getKey());
                     }
                     StackRepository stacks=new StackRepository(db);
                     Map<Long,List<Models.MediaItem>> members=allInline?loadInlineWindow(page,Set.of(),collapsed,spec)
@@ -962,7 +983,7 @@ public final class PagedGrid implements AutoCloseable {
                     if(loaded.sectionCounts!=null)sectionTotals=loaded.sectionCounts;
                     else sectionTotals=loaded.isEmpty()?Map.of():MediaSections.counts(db,spec);
                     if(token!=generation)return;
-                    if(live&&!java.util.Objects.equals(loaded.browseRevision,BrowseIndexCache.revision(db)))continue;
+                    if(spec.searchSignal!=null&&!java.util.Objects.equals(loaded.browseRevision,BrowseIndexCache.revision(db)))continue;
                     String saved=live?null:(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
                             ?prevToken:SelectionStore.save(activity,loaded.idList());
                     final int limit=end;
@@ -1022,7 +1043,7 @@ public final class PagedGrid implements AutoCloseable {
         return groups;
     }
 
-    private ScrollIndex readIndex(LibraryQuery spec,int token){
+    private ScrollIndex readIndex(LibraryQuery spec,int token,int firstPage){
         boolean numericSort;
         String selectCols;
         boolean keysetName="name".equals(spec.sort)&&spec.supportsKeyset();
@@ -1038,7 +1059,7 @@ public final class PagedGrid implements AutoCloseable {
                 break;
         }
         boolean indexedStacks=spec.folds(db);
-        String revision=indexedStacks||"globalSearch".equals(spec.mode)?BrowseIndexCache.revision(db):null;
+        String revision=indexedStacks||spec.searchSignal!=null||"globalSearch".equals(spec.mode)?BrowseIndexCache.revision(db):null;
         ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
         if(cached!=null)return cached;
         LibraryQuery.Browse source=spec.indexBrowse(spec.where(db),indexedStacks);
@@ -1106,6 +1127,18 @@ public final class PagedGrid implements AutoCloseable {
                 }
                 ids[n]=id;
                 positions.put(id,n);
+                // Deliver a read-only prefix of the very same ordered cursor, never a second LIMIT query.
+                if(firstPage>0&&n+1==firstPage&&expected>PAGE*4){
+                    ScrollIndex prefix=new ScrollIndex(Arrays.copyOf(ids,firstPage),firstPage,new LongIntMap(firstPage),
+                            0,new long[0],null,null,null,null,0,null,0);
+                    prefix.stacks=stackCards;prefix.browseRevision=revision;
+                    var page=readPageByIds(spec,prefix,0,firstPage);
+                    if(page.size()==firstPage&&revision.equals(BrowseIndexCache.revision(db))){
+                        activity.runOnUiThread(()->{
+                            if(current(token)&&!initialized&&firstSearchPage!=null)firstSearchPage.accept(page);
+                        });
+                    }
+                }
                 hash=(hash^id)*0x100000001b3L;
                 lastId=id;
                 if(numericSort){
@@ -1261,7 +1294,7 @@ public final class PagedGrid implements AutoCloseable {
         if(start==end)return ordered;
         boolean folded=source.browseRevision!=null;
         SmartRule.Sql scope=spec.searchSignal!=null
-                ?new SmartRule.Sql(GlobalSearch.live(),List.of())
+                ?new SmartRule.Sql("1=1"+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")+com.animeshelf.app.hidden.HiddenSql.notPending("m"),List.of())
                 :folded?spec.whereForIds(db):spec.where(db);
         int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
         String filter=" WHERE ("+scope.where+") AND m.id IN(";

@@ -21,7 +21,9 @@ final class SearchCandidates {
         term=request.term.trim();pattern=GlobalSearch.pattern(term);
         SearchSpec bounds=SearchSpec.parse(request.json());bounds.term="";
         SmartRule.Sql part=bounds.active()?bounds.compile(db,signal):new SmartRule.Sql("1",List.of());
-        scope=GlobalSearch.live()+" AND ("+part.where+")";
+        scope=(request.legacy?GlobalSearch.live():(bounds.active()?"1=1":LibraryQuery.visibleMedia("all"))
+                +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                +com.animeshelf.app.hidden.HiddenSql.notPending("m"))+" AND ("+part.where+")";
         args=part.args;
     }
     private Cursor rows(String sql,List<String> params){

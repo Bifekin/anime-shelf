@@ -579,6 +579,7 @@ public final class LibraryBackup {
             if(snap.includeModels())w.name(ModelRecommendationArchive.FLAG).value(true);
             if(snap.includeIndex())w.name(ImageSearchArchive.FLAG).value(true);
             if(context!=null){
+                w.name("savedQueries").value(SearchHistory.archive(context).toString());
                 w.name("display").value(preferences(context,"display").toString());
                 w.name("viewer").value(preferences(context,"viewer").toString());
                 if(BuildConfig.AUTO_TAG){
@@ -881,8 +882,9 @@ public final class LibraryBackup {
                                     else if("recommendationSort".equals(key))summary.put(key,r.nextInt());
                                     else if("recommendationModel".equals(key))summary.put(key,r.nextString());
                                     else if("migration".equals(key))migrationRows=FolderMigration.readManifestEntries(r);
-                                    else if("organization".equals(key)||"display".equals(key)||"viewer".equals(key)||"assistPreferences".equals(key)){
+                                    else if("savedQueries".equals(key)||"organization".equals(key)||"display".equals(key)||"viewer".equals(key)||"assistPreferences".equals(key)){
                                         String settings=r.nextString();
+                                        if("savedQueries".equals(key)&&new JSONObject(settings).getInt("version")!=1)throw new IOException("不支持的查询备份");
                                         new JSONObject(settings);
                                         summary.put(key,settings);
                                     }else r.skipValue();
@@ -1284,6 +1286,7 @@ public final class LibraryBackup {
                 }finally{db.endTransaction();}
             }finally{db.execSQL("DETACH DATABASE restored");}
 
+            SearchHistory.restore(c,backup);
             restorePreferences(c,backup,"display");
             restorePreferences(c,backup,"viewer");
             c.getSharedPreferences("folderPositions",0).edit().clear().apply();

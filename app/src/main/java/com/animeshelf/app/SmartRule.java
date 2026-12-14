@@ -6,18 +6,21 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder","origin"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder","origin","stack","pending","tagGroup","mediaText"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
         "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹","来源平台"};
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹","来源平台","堆叠状态","待保存元数据","正式标签组","媒体文字"};
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
     public boolean not,parentOnly;
+    QueryDefinition.ViewSpec view;
+    boolean unified;
     public final List<Condition> conditions=new ArrayList<>();
     public final List<Group> groups=new ArrayList<>();
     public static class Condition {
         public String field,op,value;
+        transient Sql resolvedText;
         public Condition(){}
         public Condition(String f,String o,String v){field=f;op=o;value=v==null?"":v;}
     }
@@ -51,6 +54,7 @@ public class SmartRule {
                 +"||m.folder_key||'/'||m.name ELSE '' END)";
     }
     public static String[] opsFor(String field){
+        if(QueryDefinition.fields.contains(field))return new String[]{"eq"};
         if("queryScope".equals(field))return new String[]{"eq"};
         if("origin".equals(field))return new String[]{"in"};
         if("unavailable".equals(field))return new String[]{"eq"};
@@ -60,7 +64,7 @@ public class SmartRule {
         if("orientation".equals(field))return new String[]{"eq","neq","in","notIn"};
         if(Arrays.asList("favorite","video","offline","tagId","albumId","albumRef").contains(field))return new String[]{"eq","neq"};
         if(textField(field))return new String[]{"eq","neq","contains","notContains","startsWith","notStartsWith","endsWith","notEndsWith","isEmpty","isNotEmpty","in","notIn"};
-        if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears"};
+        if(field.startsWith("date"))return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty","lastDays","lastMonths","lastYears","calendarDays","rollingDays"};
         return new String[]{"eq","neq","gte","lte","gt","lt","between","in","notIn","isEmpty","isNotEmpty"};
     }
     private static String alias(String f){
@@ -73,7 +77,15 @@ public class SmartRule {
         if(json==null||json.trim().isEmpty()){r.error="规则为空";return r;}
         try{
             JSONObject o=new JSONObject(json);
-            int version=o.optInt("version",1);if(version<1||version>2)throw new IllegalArgumentException("不支持的规则版本");
+            int version=o.has("version")?o.getInt("version"):1;if(version<1||version>3)throw new IllegalArgumentException("不支持的规则版本");
+            if(version<3&&(o.has("semantics")||o.has("view")||o.has("scope")))throw new IllegalArgumentException("规则与版本不匹配");
+            if(version==3){
+                if(!o.has("conditions")||!o.has("groups")||!o.has("match")||!o.has("not"))throw new IllegalArgumentException("查询定义不完整");
+                if(!"unified-v1".equals(o.getString("semantics"))||!"library".equals(o.getString("scope")))
+                    throw new IllegalArgumentException("查询版本或范围不可用");
+                r.unified=true;
+                if(o.has("view"))r.view=QueryDefinition.ViewSpec.read(o.getJSONObject("view"));
+            }
             r.match=o.optString("match","all");r.not=o.optBoolean("not",false);
             r.parentOnly=o.optBoolean("parentOnly",false);
             if(o.has("conditions")||o.has("groups"))readNode(o,r.conditions,r.groups,0);
@@ -126,7 +138,7 @@ public class SmartRule {
         if((("gt".equals(op)||"neq".equals(op))&&n==0)||("gte".equals(op)&&n==1))return "m.tag_count>0";
         return null;
     }
-    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if(tagCountExistsSql(c)!=null)continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(c.op.startsWith("last"))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else if(c.field.startsWith("date")&&c.value!=null&&c.value.trim().matches("\\d{4}-\\d{2}-\\d{2}")&&("eq".equals(c.op)||"neq".equals(c.op)))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
+    private static int bindings(List<Condition> cs,List<Group> gs){int count=0;for(Condition c:cs){if(Arrays.asList("none","isEmpty","isNotEmpty").contains(c.op))continue;if(tagCountExistsSql(c)!=null)continue;if("queryScope".equals(c.field))count+=SmartSource.where(c.value).args.size();else if(SmartValues.isFolder(c.field))count+=SmartValues.folderSql(c,false).args.size();else if(SmartTagRules.matches(c))count+=SmartTagRules.ids(c.value).size();else if(Arrays.asList("in","notIn","between").contains(c.op))try{count+=new JSONArray(c.value).length();}catch(Exception e){throw new IllegalArgumentException("条件值列表无效");}else if(QueryDefinition.relative(c.op))count+=2;else if("tag".equals(c.field)&&Arrays.asList("has","notHas").contains(c.op))count+=2;else if(c.field.startsWith("date")&&c.value!=null&&c.value.trim().matches("\\d{4}-\\d{2}-\\d{2}")&&("eq".equals(c.op)||"neq".equals(c.op)))count+=2;else count++;}for(Group g:gs)count+=bindings(g.conditions,g.groups);return count;}
     private static void validateNode(String match,List<Condition> cs,List<Group> gs,int depth,int[] count){
         if(depth>8||count[0]>200)throw new IllegalArgumentException("规则过于复杂（最多 8 层、200 个条件）");
         if(!"all".equals(match)&&!"any".equals(match))throw new IllegalArgumentException("组合方式必须是 AND 或 OR");
@@ -135,6 +147,7 @@ public class SmartRule {
             count[0]++;if(count[0]>200)throw new IllegalArgumentException("最多 200 个条件");
             if(c==null||!Arrays.asList(FIELD_KEYS).contains(c.field))throw new IllegalArgumentException("未知筛选字段");
             if(!Arrays.asList(opsFor(c.field)).contains(c.op))throw new IllegalArgumentException(fieldLabel(c.field)+"不支持该操作");
+            if(QueryDefinition.fields.contains(c.field)){QueryDefinition.validate(c);continue;}
             if("queryScope".equals(c.field)){SmartSource.parse(c.value);continue;}
             if("origin".equals(c.field)){OriginStore.keys(c.value);continue;}
             if(SmartValues.isFolder(c.field)){SmartValues.folderScope(c);continue;}
@@ -145,7 +158,7 @@ public class SmartRule {
             if(textField(c.field)&&Arrays.asList("in","notIn").contains(c.op)){
                 try{JSONArray values=new JSONArray(v);if(values.length()==0||values.length()>200)throw new Exception();for(int n=0;n<values.length();n++)if(!(values.get(n) instanceof String)||values.getString(n).trim().isEmpty())throw new Exception();}catch(Exception e){throw new IllegalArgumentException("请选择至少一个有效的文本值");}continue;
             }
-            if(c.op.startsWith("last")){if(!c.field.startsWith("date")||!v.matches("[1-9]\\d{0,3}"))throw new IllegalArgumentException("最近时段数量应为 1–9999");continue;}
+            if(QueryDefinition.relative(c.op)){if(!c.field.startsWith("date")||!v.matches("[1-9]\\d{0,3}"))throw new IllegalArgumentException("最近时段数量应为 1–9999");continue;}
             if(NUM.containsKey(c.field)){
                 if(Arrays.asList("between","in","notIn").contains(c.op)){
                     try{JSONArray a=new JSONArray(v);if(a.length()==0||a.length()>500||("between".equals(c.op)&&a.length()!=2))throw new Exception();
@@ -168,7 +181,12 @@ public class SmartRule {
         LinkedHashSet<String> values=new LinkedHashSet<>();try{JSONArray array=Arrays.asList("in","notIn").contains(c.op)?new JSONArray(c.value):new JSONArray().put(c.value);if(array.length()<1||array.length()>3)throw new Exception();for(int n=0;n<array.length();n++){Object item=array.get(n);if(!(item instanceof String))throw new Exception();String value=(String)item;value="竖图".equals(value)?"portrait":"横图".equals(value)?"landscape":"方图".equals(value)?"square":value;if(!Arrays.asList("portrait","landscape","square").contains(value))throw new Exception();values.add(value);}return values;}catch(Exception e){throw new IllegalArgumentException("请选择横向、纵向或方形");}
     }
     public String toJson(){
-        try{JSONObject json=node(match,not,conditions,groups).put("version",2);if(parentOnly)json.put("parentOnly",true);return json.toString();}catch(Exception e){throw new IllegalArgumentException(e);}
+        try{JSONObject json=node(match,not,conditions,groups).put("version",2);
+            if(unified||view!=null||QueryDefinition.modern(conditions,groups)){
+                json.put("version",3).put("semantics","unified-v1").put("scope","library");
+                if(view!=null)json.put("view",view.json());
+            }
+            if(parentOnly)json.put("parentOnly",true);return json.toString();}catch(Exception e){throw new IllegalArgumentException(e);}
     }
     private static JSONObject node(String match,boolean not,List<Condition> cs,List<Group> gs)throws Exception{
         JSONObject n=new JSONObject().put("match",match).put("not",not);JSONArray c=new JSONArray(),g=new JSONArray();
@@ -269,6 +287,7 @@ public class SmartRule {
     }
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
+        if(QueryDefinition.fields.contains(f))return QueryDefinition.predicate(c,a);
         if("origin".equals(f))return OriginStore.filter(v,a);
         if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
         if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
@@ -304,14 +323,15 @@ public class SmartRule {
             return expr+("neq".equals(op)?"<>":"=")+"?";
         }
         expr=NUM.get(f);
-        if(op.startsWith("last")){long amount=Long.parseLong(v);java.time.ZonedDateTime now=java.time.ZonedDateTime.now();java.time.ZonedDateTime start="lastDays".equals(op)?now.minusDays(amount):"lastMonths".equals(op)?now.minusMonths(amount):now.minusYears(amount);a.add(""+start.toInstant().toEpochMilli());a.add(""+now.toInstant().toEpochMilli());return "("+expr+">0 AND "+expr+" BETWEEN CAST(? AS NUMERIC) AND CAST(? AS NUMERIC))";}
+        if("calendarDays".equals(op)||"rollingDays".equals(op))return QueryDefinition.interval(c,expr,a);
+        if(op.startsWith("last")){long amount=Long.parseLong(v);java.time.ZonedDateTime now=QueryDefinition.now();java.time.ZonedDateTime start="lastDays".equals(op)?now.minusDays(amount):"lastMonths".equals(op)?now.minusMonths(amount):now.minusYears(amount);a.add(""+start.toInstant().toEpochMilli());a.add(""+now.toInstant().toEpochMilli());return "("+expr+">0 AND "+expr+" BETWEEN CAST(? AS NUMERIC) AND CAST(? AS NUMERIC))";}
 
         if("isEmpty".equals(op)||"isNotEmpty".equals(op))return expr+("isEmpty".equals(op)?" IS NULL":" IS NOT NULL");
         String tagCountSql=tagCountExistsSql(c);
         if(tagCountSql!=null)return tagCountSql;
         boolean calendarDate=c.field.startsWith("date")&&v.matches("\\d{4}-\\d{2}-\\d{2}");
         if(calendarDate){
-            java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+            java.time.ZoneId zone=QueryDefinition.now().getZone();
             java.time.LocalDate day=java.time.LocalDate.parse(v);
             long startMs=day.atStartOfDay(zone).toInstant().toEpochMilli();
             long nextDayStartMs=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
@@ -351,7 +371,7 @@ public class SmartRule {
         return (not?"排除 ":"")+"("+String.join("all".equals(m)?" 且 ":" 或 ",p)+")";
     }
     static String fieldLabel(String f){for(int i=0;i<FIELD_KEYS.length;i++)if(FIELD_KEYS[i].equals(f))return FIELD_LABELS[i];return f;}
-    public static String opLabel(String o){if("allTags".equals(o))return "全部包括";if("anyTags".equals(o))return "至少包括一个";if("noTags".equals(o))return "全部不包括";if("lastDays".equals(o))return "最近若干天";if("lastMonths".equals(o))return "最近若干月";if("lastYears".equals(o))return "最近若干年";if("notStartsWith".equals(o))return "开头不是";if("notEndsWith".equals(o))return "结尾不是";for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
+    public static String opLabel(String o){if("calendarDays".equals(o))return "近 N 个自然日";if("rollingDays".equals(o))return "近 N × 24 小时";if("allTags".equals(o))return "全部包括";if("anyTags".equals(o))return "至少包括一个";if("noTags".equals(o))return "全部不包括";if("lastDays".equals(o))return "最近若干天";if("lastMonths".equals(o))return "最近若干月";if("lastYears".equals(o))return "最近若干年";if("notStartsWith".equals(o))return "开头不是";if("notEndsWith".equals(o))return "结尾不是";for(int i=0;i<OP_KEYS.length;i++)if(OP_KEYS[i].equals(o))return OP_LABELS[i];return o;}
     public static String fieldLabelAt(int i){return FIELD_LABELS[i];}
     public static String fieldKeyAt(int i){return FIELD_KEYS[i];}
     public static String opLabelAt(int i){return OP_LABELS[i];}

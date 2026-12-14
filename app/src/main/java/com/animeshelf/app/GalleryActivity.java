@@ -121,7 +121,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         selectBtn.setOnClickListener(v->viewMenu());
         android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->{
             if(getIntent().getBooleanExtra("searchManage",false))Ui.toast(this,"已锁定搜索顺序，返回搜索页可修改排序");
-            else DisplayOptions.show(this,v,browseQuery(),this::load);
+            else DisplayOptions.show(this,v,browseQuery(),()->{overrideView=true;load();});
         });getWindow().setStatusBarColor(getColor(R.color.toolbar));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
@@ -479,11 +479,24 @@ public class GalleryActivity extends BaseGalleryActivity {
     }
 
     private void albumItems(android.widget.PopupMenu menu){
-        if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0)return;
+        if(getIntent().getBooleanExtra("stackPage",false)||(!"album".equals(mode)&&!"smart".equals(mode))||id<=0)return;
         Models.Album album=AlbumRules.definition(db,id);if(album==null)return;
         menu.getMenu().setGroupDividerEnabled(true);
         if(!album.smart)AlbumUi.memberItems(this,menu.getMenu(),id);
         if(album.smart)menu.getMenu().add(3,34,30,"编辑规则").setOnMenuItemClickListener(item->AlbumUi.editRules(this,id));
+        menu.getMenu().add(3,56,31,"在此相册内搜索").setOnMenuItemClickListener(item->{
+            startActivity(new Intent(this,GlobalSearchActivity.class).putExtra("within",id).putExtra("albumName",album.name));return true;
+        });
+        if(album.smart&&!com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()){
+            boolean pinned=SearchHistory.pinnedAlbums(this).contains(id);
+            menu.getMenu().add(3,57,32,pinned?"从搜索首页取消置顶":"置顶到搜索首页").setOnMenuItemClickListener(item->{
+                SearchHistory.pin(this,id,!pinned);Ui.toast(this,pinned?"已取消置顶":"已置顶到搜索首页");return true;
+            });
+        }
+        if(album.smart)menu.getMenu().add(3,55,31,"在搜索中调整规则").setOnMenuItemClickListener(item->{
+            startActivity(new Intent(this,GlobalSearchActivity.class).putExtra("owner",id).putExtra("tree",album.ruleJson)
+                    .putExtra("albumName",album.name).putExtra("parentId",album.parentId==null?0L:album.parentId));return true;
+        });
         AlbumUi.createItems(this,menu.getMenu().addSubMenu(3,35,31,"新建子相册"),id,this::showChildren);
     }
 
@@ -512,7 +525,8 @@ public class GalleryActivity extends BaseGalleryActivity {
                         else if(getIntent().getBooleanExtra("searchAll",false))pager.toggleAll();
                     }
                 }
-                ((TextView)findViewById(R.id.subtitle)).setText(count+" 个媒体");
+                ((TextView)findViewById(R.id.subtitle)).setText("smart".equals(mode)&&pager.ready()
+                        ?new SearchStyle(this).count(pager.rawSearchCount(),count):count+" 个媒体");
                 if("stack".equals(mode)&&count<2&&pager.ready())checkStackExists();
                 if(duplicateResults()){
                     if(count==0){
@@ -538,7 +552,14 @@ public class GalleryActivity extends BaseGalleryActivity {
             long anchor=getIntent().getLongExtra("searchAnchor",0);
             pager.load(q,anchor==0?null:new PagedGrid.Position(new long[]{anchor},0,-1,0));
             return;
-        }else if(!getIntent().getBooleanExtra("searchManage",false))DisplayOptions.applyMedia(this,q);
+        }else if(!getIntent().getBooleanExtra("searchManage",false)&&q.matchedStack==0)DisplayOptions.applyMedia(this,q);
+        if("smart".equals(q.mode)&&!overrideView){
+            Models.Album current=q.id>0?AlbumRules.definition(db,q.id):null;
+            SmartRule tree=SmartRule.fromJson(current==null?q.rule:current.ruleJson);
+            if(tree.view!=null)tree.view.apply(q);
+            pager.albumView(tree.view!=null&&!tree.view.fold());
+            pager.onLoadError(error->Ui.toast(this,"条件失效或查询失败 · "+SidecarManager.message(error)));
+        }else pager.albumView(false);
         if(duplicateResults()){
             if(adapter.getCount()==0||grid.getVisibility()!=View.VISIBLE){
                 duplicateStatus("正在载入查找结果","");
@@ -572,6 +593,7 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     @Override protected void onPause(){saveFolderPosition();super.onPause();}
 
+    private boolean overrideView;
     private LibraryQuery browseQuery(){
         LibraryQuery q=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(!getIntent().hasExtra("query")){

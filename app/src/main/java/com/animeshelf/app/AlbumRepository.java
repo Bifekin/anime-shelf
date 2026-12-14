@@ -75,6 +75,7 @@ final class AlbumRepository {
     private static List<Models.Album> definitions(AppDatabase db, String where, String[] args) {
         SQLiteDatabase sql = db.getReadableDatabase();
         long revision = LibrarySchema.readLibraryRevision(sql);
+        String stackKey=stackKey(sql);
         long today = LocalDate.now().toEpochDay();
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String query = "SELECT a.*,COALESCE(c.media_count,0) AS cnt,COALESCE(c.latest_modified,0) AS modified,"
@@ -101,10 +102,17 @@ final class AlbumRepository {
                 Models.Album a = db.readAlbum(c);
                 out.add(a);
                 String expectedHash=ruleHash(a,false);
+                if(a.smart&&c.getString(hash)!=null&&c.getString(hash).contains("|stack="))expectedHash+=stackKey;
+                String savedHash=c.getString(hash);
+                boolean inWindow=false;
+                if(savedHash!=null&&savedHash.startsWith(expectedHash+"|window=")){
+                    inWindow=currentWindow(savedHash,System.currentTimeMillis());
+                    expectedHash=savedHash;
+                }
                 boolean compatible = !showHidden && STICKY_COVER_ORDER.equals(c.getString(order))
                         && (expectedHash.equals(c.getString(hash)) || a.smart&&(expectedHash+"|origin").equals(c.getString(hash)));
                 boolean fresh = compatible && revision >= 0 && c.getLong(rev) == revision
-                        && (c.getInt(timeSensitive) == 0 || c.getLong(day) == today);
+                        && (c.getInt(timeSensitive)==0||inWindow&&c.getLong(day)==today);
                 String pin = c.getString(pinned);
                 String sticky = c.getString(cached);
                 if (a.smart) {
@@ -236,6 +244,7 @@ final class AlbumRepository {
     static RefreshResult refreshSmartAlbum(AppDatabase db, Models.Album album, Map<Long, Models.Album> sharedDefs) {
         SQLiteDatabase sql = db.getReadableDatabase();
         long revBefore = LibrarySchema.readLibraryRevision(sql);
+        String stackKey=stackKey(sql);
         long today = LocalDate.now().toEpochDay();
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String mediaVisibility = visible("m", showHidden);
@@ -279,7 +288,9 @@ final class AlbumRepository {
         if (count == 0) coverUri = null;
         if (!showHidden && revBefore >= 0) {
             persistSmartStats(sql, album, count, modified, resolvedCoverId, coverUri,
-                    revBefore, today, compiled.timeSensitive, originRevision);
+                    revBefore, today, compiled.timeSensitive||!compiled.valid||compiled.sql.where.contains("sidecar_jobs")
+                            ||compiled.sql.where.contains("tag_group_items")||compiled.sql.where.contains("model_"), originRevision,
+                    (compiled.sql.where.contains("media_stacks")?stackKey:"")+windowKey(sql,album,compiled));
         }
         return new RefreshResult(count, modified, coverUri, coverComputed);
     }
@@ -321,9 +332,68 @@ final class AlbumRepository {
         });
     }
 
+    // Older caches contain a day but no rolling deadline. Recompute those once.
+    private static boolean currentWindow(String hash,long now){
+        int start=hash.indexOf("|window=");
+        if(start<0)return false;
+        int end=hash.indexOf('|',start+8);
+        String[] parts=hash.substring(start+8,end<0?hash.length():end).split(",");
+        try{
+            return parts.length==3&&parts[0].equals(java.time.ZoneId.systemDefault().getId())
+                    &&now>=Long.parseLong(parts[1])&&now<Long.parseLong(parts[2]);
+        }catch(NumberFormatException invalid){return false;}
+    }
+
+    private static long earliest(SQLiteDatabase sql,String field,long threshold){
+        try(Cursor c=sql.rawQuery("SELECT MIN("+field+") FROM media m WHERE "+field+">0 AND "+field+">=?",
+                new String[]{Long.toString(threshold)})){
+            return c.moveToFirst()&&!c.isNull(0)?c.getLong(0):Long.MAX_VALUE;
+        }
+    }
+
+    private static String windowKey(SQLiteDatabase sql,Models.Album album,AlbumRules.CompiledRule compiled){
+        if(!compiled.timeSensitive||!compiled.valid)return "";
+        // Composite rolling windows may enter/leave through multiple branches. Do not guess their expiry.
+        SmartRule tree=SmartRule.fromJson(album.ruleJson);
+        if(tree.parentOnly||!tree.groups.isEmpty()||tree.conditions.size()!=1)return "";
+        SmartRule.Condition condition=tree.conditions.get(0);
+        if(!condition.field.startsWith("date"))return "";
+        java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+        long now=System.currentTimeMillis();
+        long expires=java.time.LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        if(QueryDefinition.relative(condition.op)&&!"calendarDays".equals(condition.op)){
+            if(!java.util.Set.of("lastDays","rollingDays").contains(condition.op)||compiled.sql.args.size()!=2)return "";
+            String field=SmartRule.NUM.get(condition.field);
+            long from=Long.parseLong(compiled.sql.args.get(0));
+            now=Long.parseLong(compiled.sql.args.get(1));
+            long entering=earliest(sql,field,now+1);
+            long oldest=earliest(sql,field,from);
+            expires=Math.min(expires,entering);
+            if(oldest<=now)expires=Math.min(expires,now+(oldest-from)+1);
+            if("lastDays".equals(condition.op)){
+                // A local-day offset is linear only until either endpoint crosses a zone transition.
+                for(long endpoint:new long[]{from,now}){
+                    var instant=java.time.Instant.ofEpochMilli(endpoint);
+                    var rules=zone.getRules();
+                    var transition=rules.nextTransition(instant);
+                    if(transition!=null)expires=Math.min(expires,now+(transition.getInstant().toEpochMilli()-endpoint));
+                    if(!rules.isFixedOffset()&&rules.getValidOffsets(instant.atZone(zone).toLocalDateTime()).size()!=1)return "";
+                }
+                var at=java.time.Instant.ofEpochMilli(now).atZone(zone);
+                if(!at.toLocalTime().equals(java.time.Instant.ofEpochMilli(from).atZone(zone).toLocalTime()))return "";
+            }
+        }
+        return "|window="+zone.getId()+","+now+","+expires;
+    }
+
+    private static String stackKey(SQLiteDatabase sql){
+        return "|stack="+android.database.DatabaseUtils.stringForQuery(sql,
+                "SELECT COALESCE((SELECT value FROM library_settings WHERE key='stack_rev'),'0')",null);
+    }
+
     private static void persistSmartStats(SQLiteDatabase sql, Models.Album album, int count, long modified,
                                           long coverId, String coverUri, long revision, long today,
-                                          boolean timeSensitive,long originRevision) {
+                                          boolean timeSensitive,long originRevision,String stackKey) {
         if (HiddenPrefs.showHiddenInApp() || sql.isReadOnly()) return;
         try {
             // Check the revision atomically with the write so a late worker cannot overwrite
@@ -332,7 +402,7 @@ final class AlbumRepository {
                             + "(SELECT CAST(\"value\" AS INTEGER) FROM library_settings WHERE \"key\"='library_rev')"
                             + (originRevision<0?"":" AND "+OriginStore.REV+"="+originRevision),
                     new Object[]{album.id, count, modified, coverUri == null ? 0L : coverId, coverUri,
-                            STICKY_COVER_ORDER, revision, ruleHash(album, false)+(originRevision<0?"":"|origin"), today,
+                            STICKY_COVER_ORDER, revision, ruleHash(album, false)+stackKey+(originRevision<0?"":"|origin"), today,
                             timeSensitive ? 1 : 0, System.currentTimeMillis(), revision});
         } catch (android.database.SQLException | IllegalStateException ignored) {
             // Cache persistence is optional when the database is being closed or restored.

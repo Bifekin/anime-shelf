@@ -10,17 +10,26 @@ import static com.animeshelf.app.GlobalSearch.Category;
 /** Only typed values cross the activity boundary. SQL is always derived in-process. */
 final class SearchSpec {
     String term="",sort="modified",grouping="none";
-    boolean ascending,fold=true;
+    boolean ascending,fold=true,legacy;
+    String advanced="";
+    long parent;
+    QueryDefinition.ViewSpec view(){return new QueryDefinition.ViewSpec(sort,grouping,ascending,fold);}
+    void replaceTree(SmartRule tree){
+        term="";filters.clear();legacy=false;fields.clear();fields.addAll(new SearchSpec().fields);
+        advanced=tree.toJson();
+        if(tree.view!=null)tree.view.apply(this);
+    }
     final TreeMap<String,String> filters=new TreeMap<>();
     final EnumSet<Category> fields=EnumSet.allOf(Category.class);
     SearchSpec(){if(!BuildConfig.AUTO_TAG)fields.remove(Category.MODELS);}
-    boolean active(){return !term.trim().isEmpty()||!filters.isEmpty();}
+    boolean active(){return !term.trim().isEmpty()||!filters.isEmpty()||!advanced.isEmpty();}
     String json(){
         try{
             JSONArray names=new JSONArray();
             for(var field:fields)names.put(field.name());
             return new JSONObject().put("text",term).put("sort",sort).put("group",grouping)
                     .put("asc",ascending).put("fold",fold).put("fields",names)
+                    .put("schema",legacy?1:2).put("advanced",advanced).put("parent",parent)
                     .put("filters",new JSONObject(filters)).toString();
         }catch(JSONException e){throw new IllegalArgumentException(e);}
     }
@@ -28,6 +37,11 @@ final class SearchSpec {
         try{
             var o=new JSONObject(json);
             var s=new SearchSpec();
+            int schema=o.has("schema")?o.getInt("schema"):1;
+            if(schema<1||schema>2)throw new IllegalArgumentException("搜索版本不可用");
+            s.legacy=schema==1;
+            if(s.legacy&&!o.optString("advanced").isEmpty())throw new IllegalArgumentException("旧格式不支持组合条件");
+            if(!s.legacy){s.advanced=o.getString("advanced");s.parent=o.getLong("parent");}
             s.term=o.getString("text");s.sort=o.getString("sort");s.grouping=o.getString("group");
             s.ascending=o.getBoolean("asc");s.fold=o.getBoolean("fold");
             s.fields.clear();
@@ -61,6 +75,13 @@ final class SearchSpec {
         if(!active())return new SmartRule.Sql("0",List.of());
         if(signal==null)signal=new CancellationSignal();
         signal.throwIfCanceled();
+        if(legacy)return compileLegacy(db,signal);
+        SmartRule tree=rule(db,true);
+        SmartRule resolved=AlbumRules.draft(db,tree,parent>0?Long.valueOf(parent):null,0,signal);
+        SmartRule.Sql part=QueryDefinition.compile(resolved,QueryDefinition.now());
+        return term.trim().isEmpty()?part:new GlobalSearch.IdFilter(part.where,part.args);
+    }
+    SmartRule.Sql compileLegacy(AppDatabase db,CancellationSignal signal){
         SQLiteDatabase sql=db.getReadableDatabase();
         var restrictions=new ArrayList<String>();
         var args=new ArrayList<String>();
@@ -127,20 +148,18 @@ final class SearchSpec {
         if(!filters.isEmpty()){
             SmartRule rule=rule(db,false);
             if(!rule.conditions.isEmpty()||!rule.groups.isEmpty()){
-                SmartRule.Sql filter=AlbumRules.sql(db,rule);
+                SmartRule.Sql filter=QueryDefinition.compile(AlbumRules.draft(db,rule,null,0,signal),QueryDefinition.now());
                 restrictions.add("("+filter.where+")");
                 args.addAll(filter.args);
             }
-            if(filters.containsKey("pending"))restrictions.add("EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')");
-            for(String key:filters.keySet())if(key.startsWith("tagGroup:")){
-                restrictions.add("m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id=?)");
-                args.add(key.substring(9));
-            }
-            String stack=filters.get("stack");
-            if(stack!=null){
-                String valid="m.stack_id>0 AND m.offline=0 AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id"
-                        +("cover".equals(stack)?" AND s.cover_media_id=m.id":"")+") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)";
-                restrictions.add(("none".equals(stack)?"NOT ":"")+"("+valid+")");
+            for(var entry:filters.entrySet()){
+                String key=entry.getKey();
+                if(key.startsWith("tagGroup:")||key.equals("stack")||key.equals("pending")){
+                    SmartRule.Condition c=key.startsWith("tagGroup:")?new SmartRule.Condition("tagGroup","eq",key.substring(9))
+                            :new SmartRule.Condition(key,"eq",entry.getValue());
+                    QueryDefinition.validate(c);
+                    restrictions.add(QueryDefinition.predicate(c,args));
+                }
             }
         }
         if(args.size()>900||restrictions.isEmpty())throw new IllegalArgumentException("请检查搜索条件");
@@ -155,6 +174,7 @@ final class SearchSpec {
     }
     SmartRule rule(AppDatabase db,boolean converting){
         var rule=new SmartRule();
+        List<Long> includeIds=new ArrayList<>(),excludeIds=new ArrayList<>();
         var tags=new SmartRule.Group();
         tags.match=filters.containsKey("any")?"any":"all";
         var albums=new SmartRule.Group();
@@ -166,16 +186,19 @@ final class SearchSpec {
             String key=parts[0],id=parts.length>1?parts[1]:"",value=pair.getValue();
             switch(key){
                 case "tagGroup":
-                    if(converting)throw new IllegalArgumentException("标签组暂不能转换，请保存搜索");
-                    require(sql,"SELECT 1 FROM tag_groups WHERE id=?",id);break;
+                    if(converting)rule.conditions.add(new SmartRule.Condition(key,"eq",id));
+                    else require(sql,"SELECT 1 FROM tag_groups WHERE id=?",id);
+                    break;
                 case "tag":case "exclude":
                     if(filters.containsKey("tag:"+id)&&filters.containsKey("exclude:"+id))
                         throw new IllegalArgumentException("同一标签不能同时包含和排除");
-                    require(sql,"SELECT 1 FROM tags WHERE id=?",id);
+                    if(!converting)require(sql,"SELECT 1 FROM tags WHERE id=?",id);
                     boolean exclude=key.equals("exclude");
-                    (exclude?rule.conditions:tags.conditions).add(new SmartRule.Condition("tagId",exclude?"neq":"eq",id));break;
+                    if(converting)(exclude?excludeIds:includeIds).add(Long.parseLong(id));
+                    else (exclude?rule.conditions:tags.conditions).add(new SmartRule.Condition("tagId",exclude?"neq":"eq",id));
+                    break;
                 case "album":
-                    AlbumRules.resolve(db,Long.parseLong(id),new LinkedHashSet<>());
+                    if(!converting)AlbumRules.resolve(db,Long.parseLong(id),new LinkedHashSet<>());
                     albums.conditions.add(new SmartRule.Condition("albumRef","eq",id));break;
                 case "folder":
                     int separator=id.indexOf('|');
@@ -195,6 +218,7 @@ final class SearchSpec {
                 case "favorite":rule.conditions.add(new SmartRule.Condition("favorite","eq","1"));break;
                 case "untagged":rule.conditions.add(new SmartRule.Condition("tagCount","eq","0"));break;
                 case "type":
+                    if(!Set.of("gif","video","image").contains(value))throw new IllegalArgumentException("媒体类型无效");
                     rule.conditions.add("gif".equals(value)?new SmartRule.Condition("extension","eq","gif")
                             :new SmartRule.Condition("video","eq","video".equals(value)?"1":"0"));break;
                 case "orientation":case "rating":case "extension":
@@ -207,12 +231,17 @@ final class SearchSpec {
                     };
                     rule.conditions.add(new SmartRule.Condition(field,key.startsWith("min")?"gte":"lte",value));break;
                 case "stack":case "pending":
-                    if(converting)throw new IllegalArgumentException("堆叠或待保存条件暂不能转换，请使用保存搜索");
+                    if(converting)rule.conditions.add(new SmartRule.Condition(key,"eq",value));
                     break;
                 case "any":case "children":break;
                 default:throw new IllegalArgumentException("不支持的搜索条件");
             }
         }
+        if(!includeIds.isEmpty()){
+            if(filters.containsKey("untagged"))throw new IllegalArgumentException("无标签与包含标签冲突");
+            rule.conditions.add(new SmartRule.Condition("tag",filters.containsKey("any")?"anyTags":"allTags",SmartTagRules.value(includeIds)));
+        }
+        if(!excludeIds.isEmpty())rule.conditions.add(new SmartRule.Condition("tag","noTags",SmartTagRules.value(excludeIds)));
         if(!tags.conditions.isEmpty()){
             if(filters.containsKey("untagged"))throw new IllegalArgumentException("无标签与包含标签冲突");
             rule.groups.add(tags);
@@ -220,9 +249,21 @@ final class SearchSpec {
         if(!albums.conditions.isEmpty())rule.groups.add(albums);
         if(!folders.isEmpty())rule.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(folders,filters.containsKey("children"))));
         if(!origins.isEmpty())rule.conditions.add(new SmartRule.Condition("origin","in",new JSONArray(origins).toString()));
-        if(converting&&!term.trim().isEmpty()){
-            if(!fields.equals(EnumSet.of(Category.FILES)))throw new IllegalArgumentException("跨字段文字不能等价转换，请仅选文件名或保存搜索");
-            rule.conditions.add(new SmartRule.Condition("name","contains",term.trim()));
+        if(converting){
+            if(legacy)throw new IllegalArgumentException("旧搜索保留原范围，请先明确切换为新版规则");
+            if(!term.trim().isEmpty())rule.conditions.add(new SmartRule.Condition("mediaText","eq",QueryDefinition.text(term.trim(),fields)));
+            if(!advanced.isEmpty()){
+                SmartRule base=SmartRule.fromJson(advanced);
+                base.validate();
+                if(rule.conditions.isEmpty()&&rule.groups.isEmpty())rule=base;
+                else{
+                    rule.parentOnly=base.parentOnly;
+                    if("all".equals(base.match)&&!base.not){
+                        rule.conditions.addAll(base.conditions);rule.groups.addAll(base.groups);
+                    }else rule.groups.add(AlbumRules.group(base));
+                }
+            }
+            rule.unified=true;rule.view=view();
         }
         if(!rule.conditions.isEmpty()||!rule.groups.isEmpty()||converting)rule.validate();
         return rule;
@@ -241,11 +282,6 @@ final class SearchSpec {
         return ids;
     }
     long saveAlbum(AppDatabase db,String name,CancellationSignal cancel){
-        SmartRule dynamic=rule(db,true);
-        var expected=new HashSet<>(raw(db,cancel));
-        var q=new LibraryQuery();q.mode="smart";q.rule=dynamic.toJson();
-        if(!expected.equals(new HashSet<>(q.ids(db))))throw new IllegalArgumentException("可见范围不同，请改用保存搜索");
-        cancel.throwIfCanceled();
-        return db.createAlbum(name,null,true,q.rule);
+        return QueryDefinition.save(db,rule(db,true),name,parent>0?Long.valueOf(parent):null,0,null,cancel);
     }
 }

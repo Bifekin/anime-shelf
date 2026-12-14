@@ -112,6 +112,8 @@ public class LibraryBackupV4Test {
 
         f.db.getWritableDatabase().execSQL("INSERT INTO similar_ignored_groups VALUES(?,?)",
                 new Object[]{live.id+","+trashed.id,123L});
+        SearchSpec spec=new SearchSpec();spec.filters.put("stack","cover");
+        new SearchHistory(f.c).save(null,"保留主图",spec);
         File archive=new File(f.dir,"v4-full.zip");
         LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(true,true,true),null);
 
@@ -139,7 +141,12 @@ public class LibraryBackupV4Test {
             assertEquals(4,stage.getInt("archiveVersion"));
             BackupMedia.resolve(f.c,stage,null);
             f.db.getWritableDatabase().delete("similar_ignored_groups",null,null);
+            f.c.getSharedPreferences("search_history",0).edit().clear().commit();
             LibraryBackup.restore(f.c,stage);
+            var history=new SearchHistory(f.c);
+            assertTrue(history.recent.isEmpty());
+            assertEquals("保留主图",history.saved.get(0).name());
+            assertEquals("cover",SearchSpec.parse(history.saved.get(0).query()).filters.get("stack"));
             assertEquals(live.id+","+trashed.id,f.db.getReadableDatabase()
                     .compileStatement("SELECT signature FROM similar_ignored_groups").simpleQueryForString());
             Models.MediaItem restoredLive=f.db.getMedia(live.id);

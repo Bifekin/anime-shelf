@@ -27,8 +27,18 @@ final class SmartTagRules {
   }
   return new SmartRule.Sql("m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN("+marks+"))",args);
  }
- static String label(AppDatabase db,String value){List<String> labels=new ArrayList<>();try{for(long id:ids(value)){Models.Tag tag=db.getTag(id);labels.add(tag==null?"已删除的标签（"+id+"）":tag.name);}}catch(Exception ignored){}return String.join("、",labels);}
- static void choose(Activity a,AppDatabase db,String original,BooleanSupplier active,Consumer<String> selected,Consumer<Dialog> register){
-  TaskUi.loadRead(a,"读取标签",()->TagCatalogCache.snapshot(db).allTags,tags->{if(!active.getAsBoolean())return;LinkedHashMap<Long,String> names=new LinkedHashMap<>();for(Models.Tag tag:tags)names.put(tag.id,tag.name);Set<Long> checked=new LinkedHashSet<>();try{checked.addAll(ids(original));}catch(Exception ignored){}for(long id:checked)names.putIfAbsent(id,"已删除的标签（"+id+"）");List<Long> keys=new ArrayList<>(names.keySet());ListView list=new ListView(a);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);list.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_list_item_multiple_choice,new ArrayList<>(names.values())));for(int n=0;n<keys.size();n++)list.setItemChecked(n,checked.contains(keys.get(n)));RulePage page=new RulePage(a,"选择标签",list);register.accept(page);page.confirm.setOnClickListener(v->{if(!active.getAsBoolean()){page.dismiss();return;}try{List<Long> chosen=new ArrayList<>();for(int n=0;n<keys.size();n++)if(list.isItemChecked(n))chosen.add(keys.get(n));selected.accept(value(chosen));page.dismiss();}catch(Exception e){Ui.toast(a,e.getMessage());}});page.show();});
+ static String label(AppDatabase db,String value){
+  if(value.isEmpty())return "";
+  try{
+   var selected=ids(value);
+   Map<Long,String> names=new HashMap<>();
+   String[] args=selected.stream().map(String::valueOf).toArray(String[]::new);
+   try(var rows=db.getReadableDatabase().rawQuery("SELECT id,name FROM tags WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+    while(rows.moveToNext())names.put(rows.getLong(0),rows.getString(1));
+   }
+   StringJoiner labels=new StringJoiner("、");
+   for(long id:selected)labels.add(names.getOrDefault(id,"已删除的标签（"+id+"）"));
+   return labels.toString();
+  }catch(IllegalArgumentException ignored){return "";}
  }
 }
