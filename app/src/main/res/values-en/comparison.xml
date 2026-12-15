@@ -23,7 +23,6 @@
     <string name="selection_single_total">Single images · %1$d in total</string>
     <string name="selection_move_scope">Confirm move scope</string>
     <string name="selection_scope_changed">Selection scope changed. Choose the action again.</string>
-    <string name="stack_dedup_action">Merge copies</string>
     <string name="stack_dedup_next">Next</string>
     <string name="stack_dedup_local">Same folder</string>
     <string name="stack_dedup_cross">Across folders</string>
@@ -31,5 +30,7 @@
     <string name="stack_dedup_stale">%1$s · Images (%2$d) · Hash changed</string>
     <string name="stack_dedup_batch">Merge groups (%1$d)</string>
     <string name="stack_dedup_hint">%1$s · Tap to keep, hold to preview%2$s</string>
-    <string name="stack_local_copies">Merge identical copies within each folder</string>
+    <string name="similar_unstack">Remove from stack</string>
+    <string name="similar_removed">Removed from stack (%1$d)</string>
+    <string name="similar_break_stack">Removing this selection (%1$d of %2$d) will dissolve the stack. All files will be kept.</string>
 </resources>

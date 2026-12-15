@@ -17,4 +17,10 @@
     <string name="group_remove">条件外の選択を解除します（%1$d 枚）。</string>
     <string name="group_changed">選択または結果が変わりました。再度適用してください</string>
     <string name="image_selection_total">%2$d 枚中 %1$d 枚を選択。タップして選択終了</string>
+    <string name="group_status">処理状態</string>
+    <string name="group_pending">未処理</string>
+    <string name="group_stacked">スタック済み</string>
+    <string name="group_ignored">無視済み</string>
+    <string name="group_state_empty">「%1$s」に該当するグループはありません</string>
+    <string name="group_stack_hint">スタック済みの画像のみを表示します。無視はグループ全体に適用されます。</string>
 </resources>

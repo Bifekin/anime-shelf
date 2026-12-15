@@ -8,9 +8,14 @@ import java.util.*;
 
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
-    private record Options(int archived, boolean canHide, boolean canRestore, boolean sameDirectory, int images) {}
+    private record Options(int archived,boolean canHide,boolean canRestore,boolean sameDirectory,
+                           int images,StackRepository.SimilarTarget target) {}
 
-    private static Options inspect(AppDatabase library,List<Long> ids,boolean smart){
+    private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q){
+        boolean smart="smart".equals(q.mode),similar=q.similarClusters();
+        long stack=0,leader=0;
+        String run=null;
+        boolean removable=similar&&!ids.isEmpty();
         boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1;
         String directory=null;
         int validImages=0,archived=0;
@@ -18,7 +23,9 @@ final class SelectionActions {
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
             try(Cursor rows=library.getReadableDatabase().rawQuery(
                     "SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path,deleted,offline"
-                    +" FROM media WHERE id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                    +(similar?",m.stack_id,p.leader,p.run FROM media m LEFT JOIN similar_image_members p"
+                            +" ON p.media_id=m.id AND p.run="+ImageSearchIndex.SIMILAR_RUN:" FROM media m")
+                    +" WHERE m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
                     if(rows.getInt(7)!=0){if(smart)archived++;continue;}
                     if(rows.getInt(8)!=0)continue;
@@ -26,6 +33,13 @@ final class SelectionActions {
                         if(rows.getInt(0)==0)canHide=true;else canRestore=true;
                     }
                     if(rows.getInt(1)!=0)continue;
+                    if(removable){
+                        if(validImages==0){
+                            stack=rows.getLong(9);leader=rows.getLong(10);run=rows.getString(11);
+                        }
+                        removable=stack>0&&leader>0&&run!=null&&stack==rows.getLong(9)
+                                &&leader==rows.getLong(10)&&run.equals(rows.getString(11));
+                    }
                     validImages++;
                     if(sameDirectory){
                         String next=StackRepository.key(rows.getString(3),rows.getString(4),
@@ -36,7 +50,13 @@ final class SelectionActions {
                 }
             }
         }
-        return new Options(archived,canHide,canRestore,sameDirectory,validImages);
+        StackRepository.SimilarTarget target=null;
+        if(removable&&validImages==ids.size()){
+            int size=StackRepository.memberCount(library.getReadableDatabase(),stack);
+            if(size>=ids.size()&&size>=2)target=new StackRepository.SimilarTarget(stack,leader,run,size,
+                    FileJobs.epoch(library.context()),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+        }
+        return new Options(archived,canHide,canRestore,sameDirectory,validImages,target);
     }
 
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
@@ -44,7 +64,7 @@ final class SelectionActions {
         List<Long> ids=SelectionUi.snapshot(selection);
         PopupMenu popup=new PopupMenu(a,anchor);
         AppDatabase library=AppDatabase.get(a);
-        SelectionUi.check(a,ids,()->inspect(library,ids,"smart".equals(q.mode)),options->{
+        SelectionUi.check(a,ids,()->inspect(library,ids,q),options->{
             if(ids.size()>=BulkMetadataEdit.PAGE&&!anchor.isAttachedToWindow())return;
             populate(a,popup,library,ids,q,done,options);
         });
@@ -106,7 +126,8 @@ final class SelectionActions {
             if(single)menu.add(5,45,40,"设为主图");
             menu.add(5,46,41,"移出此版本组");
         }else{
-            if(options.images>=2){
+            if(options.target!=null)menu.add(5,50,43,R.string.similar_unstack);
+            else if(options.images>=2){
                 boolean similar="similarClusters".equals(q.mode);
                 if(options.sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
                 else if(!"hidden".equals(q.filter)&&!options.canRestore&&options.images==ids.size())
@@ -116,18 +137,15 @@ final class SelectionActions {
                 menu.add(5,45,40,"设为主图");
                 menu.add(5,41,41,"查看版本组");
             }
-            if(stacks!=null){
+            if(stacks!=null&&!q.similarClusters()){
                 menu.add(5,42,42,"逐组快选主图");
                 menu.add(5,43,43,"取消堆叠");
             }
         }
-        if(SameFolderCopies.supports(q)&&(options.images>=2||
-                stacks!=null&&StackUi.wholeGroupEnabled(a)&&stacks.expandedSize>1))
-            menu.add(5,49,44,R.string.stack_local_copies);
         long openStack=viewedStack;
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
-                case 49:SameFolderCopies.start(a,ids,q,done);break;
+                case 50:StackUi.removeSimilar(a,ids,q,options.target,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
                 case 47:StackUi.withScope(a,ids,q,chosen->StackConflictWorkbenchDialog.showSingle(a,chosen,q,done));break;

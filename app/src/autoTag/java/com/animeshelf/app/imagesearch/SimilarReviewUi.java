@@ -11,7 +11,6 @@ import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.TaskUi;
 import com.animeshelf.app.Ui;
 import com.animeshelf.app.grid.MediaRecyclerAdapter;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -68,7 +67,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
             return;
         }
         LibraryQuery scope=activity.currentQuery();
-        ignoreGroups(List.of(leader),()->store.forLeaders(List.of(leader),scope),false);
+        ignoreGroups(List.of(leader),null,scope);
     }
 
     void selectionAction(Map<Long,Integer> counts,List<Long> ids,boolean stack){
@@ -76,24 +75,24 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
         var selected=List.copyOf(ids);
         if(stack){activity.batch(null,selected);return;}
         LibraryQuery scope=activity.currentQuery();
-        ignoreGroups(List.copyOf(counts.keySet()),()->store.forSelection(selected,scope),true);
+        ignoreGroups(List.copyOf(counts.keySet()),selected,scope);
     }
 
-    private void ignoreGroups(List<Long> leaders,TaskUi.Load<List<SimilarReview.Group>> load,boolean selection){
+    private void ignoreGroups(List<Long> leaders,List<Long> selected,LibraryQuery scope){
         if(leaders.stream().anyMatch(inFlightClusters::contains))return;
         inFlightClusters.addAll(leaders);
         long epoch=FileJobs.epoch(activity);
-        run(()->{
-            if(epoch!=FileJobs.epoch(activity))throw new java.io.IOException("图库已变化，请重新选择");
-            var groups=new ArrayList<>(load.run());
-            var requested=Set.copyOf(leaders);
-            groups.removeIf(g->!requested.contains(g.leader())||g.selected().size()!=g.members().size());
-            if(groups.isEmpty())throw new java.io.IOException("忽略前请选择完整相似组");
-            return store.ignore(groups);
-        },added->{
+        String run=activity.similarRun();
+        run(()->store.ignoreSelection(leaders,selected,scope,run,epoch),added->{
             inFlightClusters.removeAll(leaders);
-            activity.refreshReview(selection);
-            ActionSnackbar.show(activity,"已忽略 "+added.size()+" 组","撤销",UNDO_MS,
+            if(added.isEmpty()){
+                Ui.toast(activity,"请选择尚未忽略的完整相似组");
+                return;
+            }
+            activity.refreshReview(selected!=null);
+            int skipped=leaders.size()-added.size();
+            String message="已忽略 "+added.size()+" 组"+(skipped>0?"，跳过 "+skipped+" 组":"");
+            ActionSnackbar.show(activity,message,"撤销",UNDO_MS,
                     ()->run(()->{store.undoIgnore(added);return true;},done->activity.refreshReview(false)));
         },()->inFlightClusters.removeAll(leaders));
     }

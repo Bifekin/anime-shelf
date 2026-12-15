@@ -224,6 +224,110 @@ public class SimilarConflictWorkbenchTest {
         assertEquals(0,db.getMedia(a).stackId);
     }
 
+    @Test public void normalMenuRemovesOnlySelectedMembersOfOneStack()throws Exception{
+        long a=add("A","one.jpg",1,0),b=add("A","two.jpg",2,a),c=add("A","three.jpg",3,a);
+        long d=add("A","four.jpg",4,a),e=add("A","five.jpg",5,a),f=add("A","six.jpg",6,a);
+        long other=add("A","other.jpg",7,a),loose=add("A","loose.jpg",8,a);
+        var repo=new StackRepository(db);
+        long stack=repo.groupSimilar(List.of(a,b,c,d,e),a);
+        long separate=repo.groupSimilar(List.of(f,other),a);
+        repo.covers(Map.of(stack,b),null);
+        var q=SimilarImageClusters.gridQuery();q.similarState=2;
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();idle(owner);
+            Button anchor=ReflectionHelpers.getField(owner,"crossFilter");
+            for(var ids:List.of(List.of(a,loose),List.of(a,f),List.of(loose))){
+                var m=SelectionActions.show(owner,anchor,ids,q,()->{});
+                assertNull(m.getMenu().findItem(50));
+                assertNull(m.getMenu().findItem(43));
+                m.dismiss();
+            }
+            var m=SelectionActions.show(owner,anchor,List.of(b),q,()->{});
+            assertEquals("取消堆叠",m.getMenu().findItem(50).getTitle());
+            assertTrue(m.getMenu().performIdentifierAction(50,0));
+            m.dismiss();idle(owner);
+            assertEquals(0,db.getMedia(b).stackId);
+            var remaining=repo.groups(List.of(stack),null).get(0);
+            assertEquals(4,remaining.images().size());
+            assertEquals(a,remaining.cover());
+            m=SelectionActions.show(owner,anchor,List.of(c,d),q,()->{});
+            assertNull(m.getMenu().findItem(40));
+            assertTrue(m.getMenu().performIdentifierAction(50,0));
+            m.dismiss();idle(owner);
+            assertEquals(0,db.getMedia(c).stackId);
+            assertEquals(0,db.getMedia(d).stackId);
+            assertEquals(stack,db.getMedia(a).stackId);
+            assertEquals(stack,db.getMedia(e).stackId);
+            for(int answer:new int[]{-2,-1}){
+                m=SelectionActions.show(owner,anchor,List.of(e),q,()->{});
+                assertTrue(m.getMenu().performIdentifierAction(50,0));
+                m.dismiss();idle(owner);
+                assertEquals(stack,db.getMedia(e).stackId);
+                press(ShadowAlertDialog.getLatestAlertDialog().getButton(answer));idle(owner);
+                assertEquals(answer==-2?stack:0,db.getMedia(e).stackId);
+            }
+            assertFalse(repo.exists(stack));
+            assertEquals(0,db.getMedia(a).stackId);
+            assertEquals(separate,db.getMedia(other).stackId);
+            assertEquals(separate,db.getMedia(f).stackId);
+            assertEquals(0,taskCount());
+            assertTrue(new File(db.getMedia(b).path).isFile());
+        }
+    }
+
+    @Test public void staleOrCrossGroupSelectionNeverRemovesMembers()throws Exception{
+        long a=add("A","one.jpg",1,0),b=add("A","two.jpg",2,a);
+        long x=add("A","three.jpg",3,0),y=add("A","four.jpg",4,x);
+        var repo=new StackRepository(db);
+        long stack=repo.group(List.of(a,b,x,y),null);
+        var q=SimilarImageClusters.gridQuery();
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();idle(owner);
+            Button anchor=ReflectionHelpers.getField(owner,"crossFilter");
+            var m=SelectionActions.show(owner,anchor,List.of(a,x),q,()->{});
+            assertNull(m.getMenu().findItem(50));m.dismiss();
+        }
+        var target=new StackRepository.SimilarTarget(stack,a,"demo",4,FileJobs.epoch(context),
+                com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+        assertThrows(java.io.IOException.class,()->repo.removeSimilar(List.of(a,x),q,target));
+        sql.execSQL("UPDATE similar_image_state SET active_run='changed'");
+        assertThrows(java.io.IOException.class,()->repo.removeSimilar(List.of(b),q,target));
+        assertEquals(4,StackRepository.memberCount(sql,stack));
+    }
+
+    @Test public void fastPathStopsBeforeACopyAndContinuesAfterExplicitAnswer()throws Exception{
+        long a=add("A","a.jpg",1,0);
+        add("A","b.jpg",2,a);
+        long b=add("B","a.jpg",3,0);
+        add("B","b.jpg",3,b);
+        long c=add("C","a.jpg",4,0);
+        add("C","b.jpg",5,c);
+        var quick=start(null,null);
+        assertEquals(QuickStack.Kind.COPIES,quick.advance(null).kind());
+        assertTrue(db.getMedia(a).stackId>0);
+        assertEquals(0,db.getMedia(b).stackId);
+        assertEquals(0,db.getMedia(c).stackId);
+        assertNull(quick.advance(no(true)));
+        quick.finish(0);
+        assertEquals(3,quick.stacked);
+        assertEquals(0,taskCount());
+    }
+
+    @Test public void stoppingAtAPageBoundaryLeavesTheNextGroupAlone()throws Exception{
+        long last=0;
+        for(int i=0;i<65;i++){
+            last=add("Local"+i,"one.jpg",1,0);
+            add("Local"+i,"two.jpg",2,last);
+        }
+        QuickStack[] q=new QuickStack[1];
+        q[0]=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"demo",null,null,
+                progress->{if(progress.contains("64 / 65"))q[0].stop=true;});
+        assertNull(q[0].advance(null));
+        q[0].finish(0);
+        assertEquals(64,q[0].stacked);
+        assertEquals(0,db.getMedia(last).stackId);
+    }
+
     @Test public void sameFolderLargeSelectionKeepsQuickPath()throws Exception{
         List<Long> all=new ArrayList<>();
         for(int i=0;i<65;i++){

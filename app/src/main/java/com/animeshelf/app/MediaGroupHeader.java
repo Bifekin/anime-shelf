@@ -49,10 +49,12 @@ public class MediaGroupHeader extends LinearLayout {
             params.height=height;
             setLayoutParams(params);
         }
-        setOnClickListener(active&&selecting?select:null);
-        setClickable(active&&selecting);
-        leftArea.setOnClickListener(active&&!selecting?select:null);
-        leftArea.setClickable(active&&!selecting);
+        setOnClickListener(null);
+        setClickable(false);
+        if(active){
+            setOnLongClickListener(select==null?null:v->{select.onClick(v);return true;});
+            setLongClickable(select!=null);
+        }
         if(!active&&rightActions==null)return;
         if(rightActions==null)createActions();
         rightActions.setVisibility(active?VISIBLE:GONE);
@@ -65,6 +67,12 @@ public class MediaGroupHeader extends LinearLayout {
             check.setText(picked==0?"☐":picked>=total?"☑":"⊟");
             check.setContentDescription("已选 "+picked+" / "+total+" 张");
         }
+    }
+
+    /** Leave the two quick buttons to their own touch listeners. */
+    public boolean quickActionAt(float x){
+        return rightActions!=null&&rightActions.getVisibility()==VISIBLE&&btnStack.getVisibility()==VISIBLE
+                &&x>=rightActions.getX()&&x<rightActions.getX()+rightActions.getWidth();
     }
 
     private void createActions(){

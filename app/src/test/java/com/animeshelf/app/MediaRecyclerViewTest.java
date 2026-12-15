@@ -84,6 +84,13 @@ public class MediaRecyclerViewTest {
             GalleryInteractionTest.layout(grid,360,540);
             var header=(android.view.ViewGroup)grid.getChildAt(0);
             tapPart(grid,header.getChildAt(0));
+            assertTrue(actions.isEmpty());
+            long now=android.os.SystemClock.uptimeMillis();
+            assertTrue(GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_DOWN,30,20,now));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(
+                    android.view.ViewConfiguration.getLongPressTimeout()+100,java.util.concurrent.TimeUnit.MILLISECONDS);
+            GalleryInteractionTest.touch(grid,android.view.MotionEvent.ACTION_UP,30,20,now);
+            assertEquals(List.of("select 10"),actions);
             var actionsRow=(android.view.ViewGroup)header.getChildAt(1);
             tapPart(grid,actionsRow.getChildAt(0));
             tapPart(grid,actionsRow.getChildAt(1));
@@ -92,6 +99,8 @@ public class MediaRecyclerViewTest {
             GalleryInteractionTest.layout(grid,360,540);
             header=(android.view.ViewGroup)grid.getChildAt(0);
             tapPart(grid,((android.view.ViewGroup)header.getChildAt(1)).getChildAt(2));
+            assertEquals(List.of("select 10","stack 10","ignore 10"),actions);
+            assertTrue(header.performLongClick());
             assertEquals(List.of("select 10","stack 10","ignore 10","select 10"),actions);
         }
     }

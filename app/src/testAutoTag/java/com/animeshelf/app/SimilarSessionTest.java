@@ -284,8 +284,11 @@ public class SimilarSessionTest {
             panel.getButton(-3).performClick();
             assertEquals(before,(int)ReflectionHelpers.getField(grid,"generation"));
             panel.cancel();
-            assertTrue(button.performLongClick());
-            assertEquals(before,(int)ReflectionHelpers.getField(grid,"generation"));
+            assertEquals(1,grid.query.similarState);
+            assertTrue(button.performLongClick());settle(a);
+            assertEquals(before+1,(int)ReflectionHelpers.getField(grid,"generation"));
+            assertEquals(0,grid.query.similarState);
+            before=ReflectionHelpers.getField(grid,"generation");
             grid.selectAll();
             assertTrue(button.performClick());
             panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
@@ -303,6 +306,118 @@ public class SimilarSessionTest {
             assertEquals(4,grid.total);
             assertEquals(Set.of(1L,2L),grid.adapter.getSelected());
             assertEquals(before+2,(int)ReflectionHelpers.getField(grid,"generation"));
+        }
+    }
+
+    @Test public void partialStacksAreVisibleBeforeAndAfterWholeGroupIgnore()throws Exception{
+        for(int i=1;i<=6;i++)add(i,1,"A",i+".jpg",i,null);
+        var stacks=new StackRepository(db);
+        List<Long> all=List.of(1L,2L,3L,4L,5L,6L),five=all.subList(0,5);
+        stacks.groupSimilar(five,1);
+        var q=SimilarImageClusters.gridQuery();
+        q.similarState=1;
+        assertEquals(all,q.ids(db));
+        q.similarState=2;
+        assertEquals(five,q.ids(db));
+        assertEquals(Map.of("1",5),MediaSections.counts(db,q));
+        assertEquals(five,MediaSections.groupIds(db,q,"1"));
+        assertEquals(1,q.outsideSelection(db,Set.copyOf(all)));
+        var viewer=LibraryQuery.parse(q.json());
+        viewer.mode="similarImages";viewer.id=1;viewer.rule="order";
+        assertEquals(five,viewer.ids(db));
+        var s=new BatchStore(db.context());
+        String batch=s.freeze(q,null,1L,"order",false);
+        assertEquals(five,s.members(s.group(batch,1)));
+        var review=new SimilarReview(db.context());
+        assertTrue(review.ignoreSelection(List.of(1L),five,q,"order",s.epoch).isEmpty());
+        q.similarState=1;
+        var receipt=review.ignoreSelection(List.of(1L),null,q,"order",s.epoch);
+        assertEquals(1,receipt.size());
+        assertTrue(q.ids(db).isEmpty());
+        q.similarState=2;
+        assertEquals(five,q.ids(db));
+        q.similarState=3;
+        assertEquals(all,q.ids(db));
+        review.undoIgnore(receipt);
+        assertTrue(q.ids(db).isEmpty());
+        q.similarState=1;
+        assertEquals(all,q.ids(db));
+    }
+
+    @Test public void separateStacksCoverOneGroupWithoutForcingAMerge()throws Exception{
+        for(int i=1;i<=6;i++)add(i,1,"A",i+".jpg",i,null);
+        var repo=new StackRepository(db);
+        long left=repo.groupSimilar(List.of(1L,2L,3L),1);
+        long right=repo.groupSimilar(List.of(4L,5L,6L),1);
+        assertNotEquals(left,right);
+        var q=SimilarImageClusters.gridQuery();
+        q.similarState=1;
+        assertEquals(0,q.count(db));
+        q.similarState=2;
+        assertEquals(6,q.count(db));
+        assertEquals(Map.of("1",6),MediaSections.counts(db,q));
+        assertEquals(Set.of(left,right),q.page(db,0,10).stream().map(m->m.stackId).collect(java.util.stream.Collectors.toSet()));
+        repo.remove(List.of(4L),null);
+        assertEquals(List.of(1L,2L,3L,5L,6L),q.ids(db));
+        q.similarState=1;
+        assertEquals(6,q.count(db));
+        var legacy=LibraryQuery.parse("{\"mode\":\"similarClusters\",\"onlyPendingSimilar\":true}");
+        assertEquals(q.ids(db),legacy.ids(db));
+    }
+
+    @Test public void ignoreUndoExcludesEarlierRecordsAndIncompletePicks()throws Exception{
+        for(int i=1;i<=6;i++)add(i,i-(i+1)%2,"A",i+".jpg",i,null);
+        var review=new SimilarReview(db.context());
+        var q=SimilarImageClusters.gridQuery();
+        long epoch=FileJobs.epoch(db.context());
+        var original=review.ignoreSelection(List.of(1L),null,q,"order",epoch);
+        var batch=review.ignoreSelection(List.of(1L,3L,5L),List.of(1L,2L,3L,4L,5L),q,"order",epoch);
+        assertEquals(Set.of("3,4"),batch.keySet());
+        review.undoIgnore(batch);
+        q.similarState=3;
+        assertEquals(List.of(1L,2L),q.ids(db));
+        review.undoIgnore(original);
+        assertTrue(q.ids(db).isEmpty());
+    }
+
+    @Test public void sharedStateSurvivesSwitchAndRotationButNotFreshEntry()throws Exception{
+        for(int i=1;i<=3;i++)add(i,1,"A",i+".jpg",i,null);
+        new StackRepository(db).groupSimilar(List.of(1L,2L),1);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var a=host.get();settle(a);
+            PagedGrid grid=ReflectionHelpers.getField(a,"pager");
+            assertEquals(1,grid.query.similarState);
+            assertEquals(3,grid.total);
+            android.widget.Button button=ReflectionHelpers.getField(a,"crossFilter");
+            button.performClick();
+            var panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var content=panel.getWindow().getDecorView();
+            ActivitySmokeTest.text(content,"已堆叠").performClick();
+            panel.getButton(-1).performClick();
+            settle(a);
+            assertEquals(2,grid.total);
+            assertEquals(2,grid.query.similarState);
+            for(int pass=0;pass<2;pass++){
+                var menu=a.showMenu();
+                assertNull(menu.getMenu().findItem(41));
+                assertNull(menu.getMenu().findItem(53));
+                menu.getMenu().performIdentifierAction(40,0);
+                menu.dismiss();settle(a);
+                assertEquals(2,grid.query.similarState);
+                assertEquals(2,grid.total);
+            }
+            host.recreate();settle(host.get());
+            grid=ReflectionHelpers.getField(host.get(),"pager");
+            assertEquals(2,grid.query.similarState);
+            button=ReflectionHelpers.getField(host.get(),"crossFilter");
+            button.performLongClick();settle(host.get());
+            assertEquals(0,grid.query.similarState);
+            assertEquals(3,grid.total);
+        }
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            settle(host.get());
+            PagedGrid grid=ReflectionHelpers.getField(host.get(),"pager");
+            assertEquals(1,grid.query.similarState);
         }
     }
 

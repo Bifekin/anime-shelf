@@ -67,7 +67,7 @@ public final class StackConflictWorkbenchDialog {
         }
         @Override public void onDetach(){
             if(open!=null){
-                if(open.queue.local==null&&open.queue.showing&&!open.queue.submitting)restore=open.queue;
+                if(open.queue.showing&&!open.queue.submitting)restore=open.queue;
                 open.detach();
                 open=null;
             }
@@ -115,25 +115,6 @@ public final class StackConflictWorkbenchDialog {
         });
     }
 
-    static void showLocal(Activity owner,List<Long> cards,LibraryQuery query,Runnable changed,SameFolderCopies.Plan plan){
-        var session=SingleSession.forActivity(owner);
-        if(session==null||session.open!=null&&session.open.live())return;
-        var queue=new Queue(plan.groups(),query,plan.scope().epoch(),plan.report());
-        queue.local=plan;
-        Host host=new Host(){
-            @Override public void onChanged(boolean clearSelection){
-                if(clearSelection)BaseGalleryActivity.clearSubmittedSelection(owner,cards);
-                if(changed!=null)changed.run();
-            }
-            @Override public void openPreview(MediaItem image){preview(owner,image);}
-            @Override public boolean canIgnore(){return false;}
-            @Override public boolean isActive(){return !owner.isFinishing()&&!owner.isDestroyed();}
-        };
-        session.open=new StackConflictWorkbenchDialog(owner,host,new SimilarReview(owner),queue);
-        session.open.session=session;
-        session.open.show();
-    }
-
     public static void preview(Activity owner,MediaItem image){
         owner.startActivity(new Intent(owner,ViewerActivity.class)
                 .putExtra("ids",new long[]{image.id}).putExtra("readOnlyReview",true));
@@ -145,7 +126,6 @@ public final class StackConflictWorkbenchDialog {
         final long epoch,visibility;
         final Set<Long> handled=new HashSet<>();
         final Set<Long> skipped=new HashSet<>();
-        SameFolderCopies.Plan local;
         final String exclusions;
         final boolean mergeOnly;
         private final Set<Long> reservedIds=new HashSet<>();
@@ -253,7 +233,7 @@ public final class StackConflictWorkbenchDialog {
         public boolean showing(){return showing;}
         public boolean submitting(){return submitting;}
         public boolean valid(Context c){
-            return epoch==FileJobs.epoch(c)&&visibility==HiddenPrefs.visibilityRevision()&&(local==null||local.scope().valid(c));
+            return epoch==FileJobs.epoch(c)&&visibility==HiddenPrefs.visibilityRevision();
         }
         int find(int start,int step){
             Integer index=step>0?available.ceiling(start):available.floor(start);
@@ -601,9 +581,8 @@ public final class StackConflictWorkbenchDialog {
         controls();
         TaskUi.worker.execute(()->{
             try{
-                if(queue.local==null&&folderTimes==null)folderTimes=store.folderTimes();
-                var data=queue.local!=null?queue.local.candidates(owner.getApplicationContext(),List.of(group))
-                        :store.candidates(List.of(group),folderTimes);
+                if(folderTimes==null)folderTimes=store.folderTimes();
+                var data=store.candidates(List.of(group),folderTimes);
                 List<Candidate> items=ordered(group,data);
                 var annotations=store.annotations(group);
                 owner.runOnUiThread(()->{
@@ -790,24 +769,22 @@ public final class StackConflictWorkbenchDialog {
         busy("正在校验 "+groups.size()+" 组文件并合并标注…");
         FileWorkUi.submit(owner,"同图去重",false,()->{
             if(!queue.valid(app))throw new IOException("图库或显隐范围已变化");
-            if(queue.mergeOnly&&queue.local==null&&store.completeInScope(groups,queue.scope).size()!=groups.size())
+            if(queue.mergeOnly&&store.completeInScope(groups,queue.scope).size()!=groups.size())
                 throw new IOException("选择范围已变化，请重新选择");
             List<MediaMetadataMerger.Choice> batch=new ArrayList<>();
             for(int start=0;start<groups.size();start+=100){
                 List<Group> part=groups.subList(start,Math.min(groups.size(),start+100));
-                Map<Long,Candidate> data=queue.local!=null?queue.local.candidates(app,part)
-                        :single==null?store.candidates(part,folderTimes):Map.of();
+                Map<Long,Candidate> data=single==null?store.candidates(part,folderTimes):Map.of();
                 for(Group group:part){
                     List<Candidate> items=group==here?viewed:ordered(group,data);
                     if(!identical(items))throw new IOException("文件摘要已变化，请重新选择");
                     long keep=manual.getOrDefault(group.leader(),policy.choose(items));
                     List<MediaItem> images=new ArrayList<>();
                     for(Candidate item:items)images.add(item.image());
-                    Group source=queue.local==null?group:new Group(0,group.signature(),group.members(),group.selected(),false);
-                    batch.add(new MediaMetadataMerger.Choice(source,keep,images));
+                    batch.add(new MediaMetadataMerger.Choice(group,keep,images));
                 }
             }
-            return MediaMetadataMerger.mergeUnion(app,batch,queue.epoch,queue.visibility,queue.local);
+            return MediaMetadataMerger.mergeUnion(app,batch,queue.epoch,queue.visibility);
         },()->accepted(groups),this::failed);
     }
 }

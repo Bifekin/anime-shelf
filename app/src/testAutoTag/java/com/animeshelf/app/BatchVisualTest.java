@@ -156,6 +156,15 @@ public class BatchVisualTest {
 
     private void preview(int w,int h,String key)throws Exception{
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            var filter=SimilarFilterSheet.show(host.get(),new ScrollView(host.get()),2,LibraryQuery.CROSS|LibraryQuery.NAMED,(mask,state)->{});
+            var panel=filter.getWindow().getDecorView();
+            draw(key+"-filters",panel,w,h);
+            assertTrue(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
+            assertTrue(((CheckBox)ActivitySmokeTest.text(panel,"同名")).isChecked());
+            assertTrue(filter.getButton(-1).getHeight()>=48);
+            filter.getButton(-3).performClick();
+            assertFalse(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
+            filter.dismiss();
             var wb=new BatchWorkbench(host.get(),0,()->{});
             for(var kind:QuickStack.Kind.values()){
                 var dialog=wb.ask(new QuickStack.Prompt(kind,2,3,"Pictures/Illustration/作品集",true));

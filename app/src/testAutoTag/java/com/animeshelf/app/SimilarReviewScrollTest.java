@@ -122,7 +122,8 @@ public class SimilarReviewScrollTest {
             enterReview(host.get());
             long[] anchor=grid.scrollAnchor();
             ReflectionHelpers.callInstanceMethod(host.get(),"applyFilters",
-                    ReflectionHelpers.ClassParameter.from(int.class,LibraryQuery.SAME));
+                    ReflectionHelpers.ClassParameter.from(int.class,LibraryQuery.SAME),
+                    ReflectionHelpers.ClassParameter.from(int.class,1));
             settle();
             assertEquals(LibraryQuery.SAME,pager.query.groupFilters());
             assertArrayEquals(anchor,grid.scrollAnchor());

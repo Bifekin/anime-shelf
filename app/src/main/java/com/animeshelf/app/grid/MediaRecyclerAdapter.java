@@ -811,7 +811,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             GroupReview review=groupReview;
             boolean rapid=review!=null;
             boolean canHold = !rapid&&onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, canHold ? "，长按查看分组操作" : "", e.similarFlags);
+            hh.header.bind(e.label, e.count, rapid ? "，长按选择或取消本组" : canHold ? "，长按查看分组操作" : "", e.similarFlags);
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);

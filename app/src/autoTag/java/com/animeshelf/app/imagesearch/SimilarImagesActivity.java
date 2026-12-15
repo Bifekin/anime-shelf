@@ -37,6 +37,7 @@ import com.animeshelf.app.PullScanLayout;
 import com.animeshelf.app.R;
 import com.animeshelf.app.SelectionDrag;
 import com.animeshelf.app.SelectionUi;
+import com.animeshelf.app.SimilarFilterSheet;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.SlideChrome;
 import com.animeshelf.app.TitleCountLayout;
@@ -79,8 +80,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private LinearLayout empty, selectionBar, selectionTop;
     private TextView status, emptyTitle, emptyHint;
     private String filename = "";
-    private boolean filterExpanded,similarReviewMode,prevOnlyPending;
-    private static final String ONLY_PENDING="onlyPendingSimilar";
+    private boolean filterExpanded,similarReviewMode;
     private SimilarReviewUi review;
     private static final int VIEW_GROUP=704;
     private long returnId;
@@ -92,7 +92,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private Button stackSelected,ignoreSelected,batch;
     private int reviewState=1;
     private BatchWorkbench batches;
-    private static final String[] STATES={"全部","待处理","已堆叠","已忽略"};
     private String resultError;
     private volatile int request;
     private boolean active, resultsLoaded, indexReloadScheduled;
@@ -129,7 +128,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         if(savedState!=null){
             similarReviewMode=savedState.getBoolean("similarReviewMode");
             groupFilters=savedState.getInt("groupFilters",savedState.getBoolean("onlyCrossDirectory")?LibraryQuery.CROSS:0);
-            prevOnlyPending=savedState.getBoolean("prevOnlyPending",pendingPreference());
         }
         setContentView(R.layout.activity_gallery);
         LinearLayout root = (LinearLayout) ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
@@ -155,14 +153,14 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         crossFilter.setMinHeight(dp(48));
         crossFilter.setOnClickListener(v->showFilters());
         crossFilter.setOnLongClickListener(v->{
-            if(groupFilters!=0){
+            if(groupFilters!=0||reviewState!=0){
                 Haptics.perform(v,HapticFeedbackConstants.LONG_PRESS);
-                applyFilters(0);
+                applyFilters(0,0);
             }
             return true;
         });
         androidx.core.view.ViewCompat.addAccessibilityAction(crossFilter,getString(R.string.group_clear),(view,args)->{
-            applyFilters(0);
+            applyFilters(0,0);
             return true;
         });
         batch=Ui.button(this,"批量堆叠");
@@ -287,26 +285,19 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         LibraryQuery q = SimilarImageClusters.gridQuery();
         DisplayOptions.applyMedia(this,q);
         q.grouping="similarGroups";
-        q.onlyPendingSimilar=similarReviewMode?reviewState==1:pendingPreference();
-        if(similarReviewMode)q.similarState=reviewState;
+        q.similarState=reviewState;
+        q.onlyPendingSimilar=reviewState==1;
         q.groupFilters(groupFilters);
         q.filename = filename;
         return q;
     }
 
-    private boolean pendingPreference(){
-        return getSharedPreferences("display",0).getBoolean(ONLY_PENDING,false);
-    }
 
-    boolean reviewing(){return similarReviewMode;}
+    String similarRun(){return pager.similarRun();}
 
     private void setReviewMode(boolean enabled){
         if(similarReviewMode==enabled)return;
-        if(enabled)prevOnlyPending=pendingPreference();
-        else {
-            review.close();
-            getSharedPreferences("display",0).edit().putBoolean(ONLY_PENDING,prevOnlyPending).apply();
-        }
+        if(!enabled)review.close();
         similarReviewMode=enabled;
         refreshReview(true);
     }
@@ -439,8 +430,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String detail;
         if (indexing != null && indexing.scope().equals(scope.json())) detail = indexing.summary(this);
         else detail = saved == null ? "正在读取索引…" : "已索引 " + saved.coverage().ready() + " / " + saved.coverage().total() + " 张";
-        if (resultsLoaded && resultError == null) detail += similarReviewMode?" · 整理模式 · "+STATES[reviewState]+" "+grid.sectionCount()+" 组"
-                :" · "+grid.sectionCount()+" 组相似图像";
+        if(resultsLoaded&&resultError==null)detail+=" · "+(similarReviewMode?"整理 · ":"")
+                +SimilarFilterSheet.state(this,reviewState)+" "+grid.sectionCount()+" 组";
         if (running) {
             if (stopping) detail += "\n正在停止查找…";
             else if (current == null) detail += "\n正在准备查找…";
@@ -461,25 +452,27 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         else if (saved.compared() == 0) emptyMsg = "从右上角菜单开始查找";
         else if (!filename.isEmpty()) emptyMsg = "没有符合搜索条件的相似图像";
         else if(groupFilters!=0)emptyMsg=getString(R.string.group_none);
-        else emptyMsg = similarReviewMode?"没有待整理的相似组":"没有找到符合条件的相似图像";
+        else if(reviewState!=0)emptyMsg=getString(R.string.group_state_empty,SimilarFilterSheet.state(this,reviewState));
+        else emptyMsg="没有找到符合条件的相似图像";
         emptyTitle.setText(emptyMsg);
         emptyHint.setText(R.string.group_clear);
         emptyHint.setMinHeight(dp(48));
-        emptyHint.setOnClickListener(v->applyFilters(0));
-        emptyHint.setVisibility(groupFilters==0?View.GONE:View.VISIBLE);
+        emptyHint.setOnClickListener(v->applyFilters(0,0));
+        emptyHint.setVisibility(groupFilters==0&&reviewState==0?View.GONE:View.VISIBLE);
     }
 
     private int boundFilters=-1;
     private void bindFilters(){
-        if(boundFilters==groupFilters)return;
-        boundFilters=groupFilters;
-        int count=Integer.bitCount(groupFilters);
-        String badge=count==0?"":count==1?" ①":count==2?" ②":" ③";
+        int key=groupFilters|(reviewState<<4);
+        if(boundFilters==key)return;
+        boundFilters=key;
+        int count=Integer.bitCount(groupFilters)+(reviewState==0?0:1);
+        String badge=new String[]{""," ①"," ②"," ③"," ④"}[count];
         String text=getString(R.string.group_filter)+badge;
         if(!text.contentEquals(crossFilter.getText()))crossFilter.setText(text);
         crossFilter.setSelected(count>0);
-        crossFilter.setTextColor(getColor(count>0?R.color.dialog_action:R.color.muted));
-        StringBuilder label=new StringBuilder(text);
+        crossFilter.setTextColor(count>0?com.animeshelf.app.GalleryPalette.accent(this):getColor(R.color.muted));
+        StringBuilder label=new StringBuilder(text).append(" · ").append(SimilarFilterSheet.state(this,reviewState));
         if((groupFilters&LibraryQuery.CROSS)!=0)label.append(" · ").append(getString(R.string.group_cross));
         if((groupFilters&LibraryQuery.SAME)!=0)label.append(" · ").append(getString(R.string.group_same));
         if((groupFilters&LibraryQuery.NAMED)!=0)label.append(" · ").append(getString(R.string.group_named));
@@ -487,15 +480,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         crossFilter.setContentDescription(label);
     }
 
-    private void applyFilters(int draft){
+    private void applyFilters(int draft,int state){
         int token=++filterToken;
-        if(draft==groupFilters||!active)return;
+        if(draft==groupFilters&&state==reviewState||!active)return;
         LibraryQuery next=currentQuery();
         next.groupFilters(draft);
+        next.similarState=state;
+        next.onlyPendingSimilar=state==1;
         int oldDir=groupFilters&3,newDir=draft&3;
-        boolean narrower=(newDir!=0&&newDir!=oldDir)||(draft&~groupFilters&12)!=0;
+        boolean narrower=(state!=reviewState&&state!=0)||(newDir!=0&&newDir!=oldDir)||(draft&~groupFilters&12)!=0;
         if(!narrower||adapter.getSelected().isEmpty()){
-            commitFilters(draft);
+            commitFilters(draft,state);
             return;
         }
         Set<Long> snapshot=Set.copyOf(adapter.getSelected());
@@ -516,7 +511,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                         Ui.toast(this,getString(R.string.group_changed));
                         return;
                     }
-                    commitFilters(draft);
+                    commitFilters(draft,state);
                 };
                 if(lost==0)accept.run();
                 else new android.app.AlertDialog.Builder(this).setMessage(getString(R.string.group_remove,lost))
@@ -526,7 +521,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         });
     }
 
-    private void commitFilters(int mask){
+    private void commitFilters(int mask,int state){
+        reviewState=state;
         groupFilters=mask;
         bindFilters();
         reload(true);
@@ -549,50 +545,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 return super.dispatchTouchEvent(e);
             }
         };
-        LinearLayout list=new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(20),dp(6),dp(20),dp(8));
-        sheet.addView(list);
-        list.addView(Ui.title(this,getString(R.string.group_dirs),15));
-        android.widget.RadioGroup dirs=new android.widget.RadioGroup(this);
-        int[] ids={View.generateViewId(),View.generateViewId(),View.generateViewId()};
-        int[] labels={R.string.group_any,R.string.group_cross,R.string.group_same};
-        for(int i=0;i<3;i++){
-            android.widget.RadioButton option=new android.widget.RadioButton(this);
-            option.setId(ids[i]);
-            option.setMinHeight(dp(48));
-            option.setText(labels[i]);
-            dirs.addView(option);
-        }
-        dirs.check(ids[groupFilters&3]);
-        list.addView(dirs);
-        list.addView(Ui.title(this,getString(R.string.group_extra),15));
-        var named=new android.widget.CheckBox(this);
-        named.setText(R.string.group_named);
-        named.setChecked((groupFilters&LibraryQuery.NAMED)!=0);
-        var exact=new android.widget.CheckBox(this);
-        exact.setText(R.string.group_exact);
-        exact.setChecked((groupFilters&LibraryQuery.EXACT)!=0);
-        for(var box:java.util.List.of(named,exact)){
-            box.setMinHeight(dp(48));
-            list.addView(box);
-        }
-        list.addView(Ui.muted(this,getString(R.string.group_hash)));
-        filterDialog=new android.app.AlertDialog.Builder(this).setTitle(R.string.group_filter_title)
-                .setView(sheet).setNeutralButton(R.string.group_reset,null)
-                .setPositiveButton(R.string.group_apply,(d,w)->{
-                    int dir=dirs.indexOfChild(dirs.findViewById(dirs.getCheckedRadioButtonId()));
-                    applyFilters(Math.max(0,dir)|(named.isChecked()?LibraryQuery.NAMED:0)
-                            |(exact.isChecked()?LibraryQuery.EXACT:0));
-                }).create();
+        filterDialog=SimilarFilterSheet.show(this,sheet,reviewState,groupFilters,this::applyFilters);
         filterDialog.setOnDismissListener(d->{if(d==filterDialog)filterDialog=null;});
-        filterDialog.show();
-        filterDialog.getButton(-3).setOnClickListener(v->{dirs.check(ids[0]);named.setChecked(false);exact.setChecked(false);});
-        android.view.Window window=filterDialog.getWindow();
-        if(window!=null){
-            window.setGravity(android.view.Gravity.BOTTOM);
-            window.setLayout(Math.min(dp(560),getResources().getDisplayMetrics().widthPixels),-2);
-        }
     }
 
     private void updateSelection() {
@@ -663,14 +617,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             items.removeItem(2);
             items.add(3,40,22,similarReviewMode?"退出整理":"快速整理堆叠")
                     .setOnMenuItemClickListener(item->{setReviewMode(!similarReviewMode);return true;});
-            items.add(3,41,23,"仅显示待处理相似组").setCheckable(true)
-                    .setChecked(similarReviewMode?reviewState==1:pendingPreference()).setEnabled(!similarReviewMode)
-                    .setOnMenuItemClickListener(item->{display.edit().putBoolean(ONLY_PENDING,!pendingPreference()).apply();reload(true);return true;});
-            if(similarReviewMode)items.add(3,53,25,"处理状态 · "+STATES[reviewState]).setOnMenuItemClickListener(item->{
-                new android.app.AlertDialog.Builder(this).setTitle("处理状态").setSingleChoiceItems(STATES,reviewState,(dialog,n)->{
-                    dialog.dismiss();reviewState=n;refreshReview(true);
-                }).show();return true;
-            });
             if(batches.canRecover())items.add(3,54,26,"继续未完成的文件任务")
                     .setOnMenuItemClickListener(item->{batches.recover();return true;});
             int ignored=review.ignoredCount();
@@ -798,7 +744,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         out.putBoolean("similarReviewMode",similarReviewMode);
         out.putInt("reviewState",reviewState);
         out.putInt("groupFilters",groupFilters);
-        out.putBoolean("prevOnlyPending",prevOnlyPending);
         out.putString("filename", filename);
         out.putBoolean("filterExpanded", browseUi != null && browseUi.expanded());
         super.onSaveInstanceState(out);

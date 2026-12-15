@@ -110,7 +110,8 @@ final class BatchPlan {
         BatchPlan plan=new BatchPlan(doc);
         if(batch.rule().has("excluded"))doc.put("excluded",batch.rule().getJSONArray("excluded"));
         plan.rules(batch.rule());
-        plan.preflight(store,group);
+        // An automatic quick decision is checked again at dispatch. Keep the legacy draft check.
+        if(!quick)plan.preflight(store,group);
         return plan;
     }
     void preflight(BatchStore store,Group group)throws Exception{

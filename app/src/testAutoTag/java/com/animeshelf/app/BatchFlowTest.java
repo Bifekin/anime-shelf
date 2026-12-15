@@ -233,11 +233,11 @@ public class BatchFlowTest {
         assertFalse(review.stack(selected,query).crossDirectory());
         assertEquals(0,db.getMedia(copy.id).stackId);
         query.similarState=2;
-        assertTrue(query.ids(db).isEmpty());
+        assertEquals(Set.of(keep.id,b.id),new HashSet<>(query.ids(db)));
         var x=image("new","x.jpg",4,0);var y=image("new","y.jpg",5,x.id);
         new StackRepository(db).groupSimilar(List.of(x.id,y.id),x.id);
         review.ignore(review.forLeaders(List.of(x.id),SimilarImageClusters.gridQuery()));
-        assertEquals(Set.of(x.id,y.id),new HashSet<>(query.ids(db)));
+        assertEquals(Set.of(keep.id,b.id,x.id,y.id),new HashSet<>(query.ids(db)));
         query.similarState=3;assertEquals(Set.of(x.id,y.id),new HashSet<>(query.ids(db)));
         query.similarState=1;assertEquals(Set.of(keep.id,b.id,copy.id),new HashSet<>(query.ids(db)));
     }

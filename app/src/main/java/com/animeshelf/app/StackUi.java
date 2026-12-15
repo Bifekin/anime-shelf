@@ -194,6 +194,23 @@ public final class StackUi {
         });
     }
 
+    static void removeSimilar(Activity a,List<Long> ids,LibraryQuery query,
+                              StackRepository.SimilarTarget target,Runnable done){
+        Runnable apply=()->TaskUi.load(a,a.getString(R.string.similar_unstack),()->{
+            new StackRepository(AppDatabase.get(a)).removeSimilar(ids,query,target);
+            StackRepository.changed(a);
+            return ids.size();
+        },count->{
+            BaseGalleryActivity.clearSubmittedSelection(a,ids);
+            Ui.toast(a,a.getString(R.string.similar_removed,count));
+            if(done!=null)done.run();
+        });
+        if(target.size()-ids.size()<2){
+            Ui.confirm(a,a.getString(R.string.similar_unstack),
+                    a.getString(R.string.similar_break_stack,ids.size(),target.size()),apply);
+        }else apply.run();
+    }
+
     static void remove(Activity a, List<Long> ids, LibraryQuery query, Runnable done) {
         TaskUi.load(a, "更新版本堆叠", () -> {
             new StackRepository(AppDatabase.get(a)).remove(ids, query);

@@ -210,7 +210,7 @@ public final class LibraryQuery {
             case "similarClusters":
                 if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND "+SimilarReview.indexedImage();
-                if(similarState==2)w+=" AND clusters.low_stack>0 AND clusters.low_stack=clusters.high_stack";
+                if(similarState==2)w+=" AND m.stack_id>0";
                 else if(similarState==3)w+=" AND clusters.ignored=1";
                 else if(onlyPendingSimilar||similarState==1)w+=" AND clusters.pending=1";
                 else if(similarState!=0)w+=" AND 0";
@@ -221,6 +221,7 @@ public final class LibraryQuery {
                         +" AND leader=?"+(rule.isEmpty()?"":" AND run=?")+") AND "+SimilarReview.indexedImage();
                 a.add(Long.toString(id));
                 if(!rule.isEmpty())a.add(rule);
+                if(similarState==2)w+=" AND m.stack_id>0";
                 break;
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "modelRecommendations":
@@ -404,7 +405,7 @@ public final class LibraryQuery {
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN
-                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,onlyPendingSimilar||similarState!=0,groupFilters(),badges)+") clusters ON clusters.leader=g.leader"
+                +" JOIN ("+SimilarReview.clusterSql(filter,similarLeaders,similarState==1||similarState==3||similarState==0&&onlyPendingSimilar,groupFilters(),badges)+") clusters ON clusters.leader=g.leader"
                 +" JOIN media rep ON rep.id=clusters.representative";
         else if ("stack".equals(mode)) base="media m JOIN media_stack_items stack_member ON stack_member.media_id=m.id"
                 +" JOIN media_stacks stack_group ON stack_group.id=stack_member.stack_id";

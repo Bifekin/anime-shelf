@@ -123,12 +123,15 @@ public final class BatchWorkbench {
         return result;
     }
 
+    private volatile String latest;
+    private final Runnable updateProgress=()->{
+        if(!busy||asking||stopped)return;
+        message=latest;
+        if(dialog!=null)dialog.setMessage(message);
+    };
     private void progress(String value){
-        main.post(()->{
-            if(!busy||asking||stopped)return;
-            message=value;
-            if(dialog!=null)dialog.setMessage(message);
-        });
+        latest=value;
+        if(!main.hasCallbacks(updateProgress))main.postDelayed(updateProgress,100);
     }
 
     private void progressDialog(){
@@ -149,6 +152,7 @@ public final class BatchWorkbench {
 
     private void dismiss(){
         main.removeCallbacks(showProgress);
+        main.removeCallbacks(updateProgress);
         if(dialog!=null){dialog.dismiss();dialog=null;}
     }
 

@@ -209,12 +209,7 @@ final class StackRepository {
         for (Models.MediaItem image : images) {
             if (!roles.containsKey(image.id)) roles.put(image.id, losslessWebp(image) ? "lossless" : "");
         }
-        Models.MediaItem primary = images.stream().min(java.util.Comparator
-                .comparingLong((Models.MediaItem m) -> m.dateModified>0?m.dateModified:Long.MAX_VALUE)
-                .thenComparing(m -> !("image/png".equalsIgnoreCase(m.mime) || "lossless".equals(roles.get(m.id))))
-                .thenComparingLong(m -> -(long)m.width*m.height)
-                .thenComparingLong(m -> -m.size).thenComparingLong(m -> m.id)).orElseThrow();
-        long cover = images.stream().anyMatch(m -> m.id == preserve) ? preserve : primary.id;
+        long cover = images.stream().anyMatch(m -> m.id == preserve) ? preserve : primaryId(images,roles);
         long now = System.currentTimeMillis();
         ContentValues values = new ContentValues();
         values.put("cover_media_id", cover);
@@ -234,6 +229,49 @@ final class StackRepository {
             }
         }
         return stack;
+    }
+
+    private static long primaryId(List<Models.MediaItem> images,Map<Long,String> roles){
+        return images.stream().min(java.util.Comparator
+                .comparingLong((Models.MediaItem m) -> m.dateModified>0?m.dateModified:Long.MAX_VALUE)
+                .thenComparing(m -> !("image/png".equalsIgnoreCase(m.mime) || "lossless".equals(roles.get(m.id))))
+                .thenComparingLong(m -> -(long)m.width*m.height)
+                .thenComparingLong(m -> -m.size).thenComparingLong(m -> m.id)).orElseThrow().id;
+    }
+
+    /** Only for fresh, validated local groups in the caller's short transaction.
+     * The standard membership triggers still maintain media.stack_id. */
+    long insertFresh(List<List<Models.MediaItem>> groups){
+        SQLiteDatabase sql=db.getWritableDatabase();
+        if(!sql.inTransaction()||groups.isEmpty())throw new IllegalStateException();
+        long now=System.currentTimeMillis(),last=0;
+        StringBuilder values=new StringBuilder("INSERT INTO media_stack_items(media_id,stack_id,role,sort_order) VALUES ");
+        int count=0;
+        for(var group:groups){
+            for(int pos=0;pos<group.size();pos++){
+                if(count++>0)values.append(',');
+                values.append("(?,?,'',").append(pos).append(')');
+            }
+        }
+        if(count>PAGE)throw new IllegalArgumentException();
+        try(SQLiteStatement stack=sql.compileStatement("INSERT INTO media_stacks(cover_media_id,kind,created_at,updated_at) VALUES(?,'version',?,?)");
+            SQLiteStatement members=sql.compileStatement(values.toString())){
+            stack.bindLong(2,now);
+            stack.bindLong(3,now);
+            int bind=1;
+            for(var group:groups){
+                stack.bindLong(1,primaryId(group,Map.of()));
+                last=stack.executeInsert();
+                if(last<=0)throw new IllegalStateException("不能创建堆叠");
+                for(var image:group){
+                    members.bindLong(bind++,image.id);
+                    members.bindLong(bind++,last);
+                }
+            }
+            members.execute();
+        }
+        LibrarySchema.bumpStackRevision(sql);
+        return last;
     }
 
     private boolean losslessWebp(Models.MediaItem image) {
@@ -411,6 +449,57 @@ final class StackRepository {
             } finally {
                 sql.endTransaction();
             }
+        }
+    }
+
+    record SimilarTarget(long stack,long leader,String run,int size,long epoch,long visibility){}
+
+    static int memberCount(SQLiteDatabase sql,long stack){
+        return (int)android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?",new String[]{Long.toString(stack)});
+    }
+
+    // Thumbnail selections in the similarity grid never imply the rest of a folded stack.
+    void removeSimilar(List<Long> ids,LibraryQuery query,SimilarTarget target)throws Exception{
+        synchronized(SidecarManager.LOCK){
+            var sql=db.getWritableDatabase();
+            if(!query.similarClusters()||ids.isEmpty()||MOVING.containsKey(target.stack)
+                    ||target.epoch!=FileJobs.epoch(db.context())
+                    ||target.visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision())
+                throw BatchStore.changed();
+            var jobs=FileJobs.get(db.context());
+            for(int first=0;first<ids.size();first+=PAGE){
+                if(jobs.busy(ids.subList(first,Math.min(first+PAGE,ids.size())),target.epoch))
+                    throw new IOException("成员已有文件任务");
+            }
+            sql.beginTransactionNonExclusive();
+            try(SQLiteStatement remove=sql.compileStatement(
+                    "DELETE FROM media_stack_items WHERE stack_id=? AND media_id=?")){
+                if(!target.run.equals(BatchStore.run(sql))||memberCount(sql,target.stack)!=target.size
+                        ||android.database.DatabaseUtils.longForQuery(sql,
+                        "SELECT COUNT(*) FROM review_claim WHERE resource=?",new String[]{"stack:"+target.stack})!=0)
+                    throw BatchStore.changed();
+                // Recheck the displayed subset once, before the first delete can change its status.
+                var scope=query.where(db);
+                String from=query.from(List.of(target.leader),false);
+                for(int first=0;first<ids.size();first+=PAGE){
+                    var page=ids.subList(first,Math.min(first+PAGE,ids.size()));
+                    var args=new ArrayList<>(scope.args);
+                    args.add(Long.toString(target.stack));
+                    for(long id:page)args.add(Long.toString(id));
+                    long count=android.database.DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM "+from
+                            +" WHERE ("+scope.where+") AND m.stack_id=? AND m.id IN ("+marks(page.size())+")",
+                            args.toArray(new String[0]));
+                    if(count!=page.size())throw BatchStore.changed();
+                }
+                remove.bindLong(1,target.stack);
+                for(long id:ids){
+                    remove.bindLong(2,id);
+                    remove.executeUpdateDelete(); // The removal trigger also releases a last singleton.
+                }
+                LibrarySchema.bumpStackRevision(sql);
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
         }
     }
 

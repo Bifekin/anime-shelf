@@ -1,8 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
@@ -20,16 +18,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /** Explicit ordinary selection only. No similarity index or persisted media hashes. */
 final class SameFolderCopies {
-    private static final Set<Activity> scanning=java.util.Collections.newSetFromMap(new WeakHashMap<>());
-
     static boolean supports(LibraryQuery query){
         return (query.canFoldStacks()||"stack".equals(query.mode))&&!"hidden".equals(query.filter);
     }
@@ -44,52 +38,6 @@ final class SameFolderCopies {
             return epoch==FileJobs.epoch(context)&&visibility==HiddenPrefs.visibilityRevision()
                     &&whole==StackUi.wholeGroupEnabled(context);
         }
-    }
-
-    static void start(Activity owner,List<Long> cards,LibraryQuery query,Runnable changed){
-        if(scanning.contains(owner))return;
-        Scope scope=Scope.capture(owner,query);
-        var targets=StackUi.targets(cards);
-        int expected=targets!=null&&scope.whole?targets.expandedSize:cards.size();
-        StackUi.withScope(owner,cards,query,ids->{
-            if(!scope.valid(owner)||ids.size()!=expected||!new HashSet<>(ids).containsAll(cards)){
-                Ui.toast(owner,"所选版本已变化，请重新核对");return;
-            }
-            if(!scanning.add(owner))return;
-            ProgressDialog progress=new ProgressDialog(owner);
-            progress.setTitle(R.string.stack_local_copies);
-            progress.setMessage("正在核对 "+ids.size()+" 张图片…");
-            progress.setCanceledOnTouchOutside(false);
-            AtomicBoolean stopped=new AtomicBoolean();
-            progress.setButton(AlertDialog.BUTTON_NEGATIVE,"取消",(d,w)->stopped.set(true));
-            progress.setOnCancelListener(d->stopped.set(true));
-            progress.show();
-            Context app=owner.getApplicationContext();
-            StackConflictWorkbenchDialog.contentChecks.execute(()->{
-                try{
-                    Plan plan=scan(app,ids,query,scope,()->stopped.get()||owner.isFinishing()||owner.isDestroyed(),
-                            message->owner.runOnUiThread(()->{if(progress.isShowing())progress.setMessage(message);}));
-                    owner.runOnUiThread(()->{
-                        scanning.remove(owner);
-                        if(owner.isFinishing()||owner.isDestroyed())return;
-                        progress.dismiss();
-                        if(stopped.get())return;
-                        if(!scope.valid(owner)){Ui.toast(owner,"选择范围已变化，请重新核对");return;}
-                        if(plan.groups.isEmpty()){
-                            new AlertDialog.Builder(owner).setTitle("没有可合并的同目录副本")
-                                    .setMessage(plan.report).setPositiveButton("知道了",null).show();
-                        }else StackConflictWorkbenchDialog.showLocal(owner,cards,query,changed,plan);
-                    });
-                }catch(Exception error){
-                    owner.runOnUiThread(()->{
-                        scanning.remove(owner);
-                        if(owner.isFinishing()||owner.isDestroyed())return;
-                        progress.dismiss();
-                        if(!stopped.get())Ui.toast(owner,SidecarManager.message(error));
-                    });
-                }
-            });
-        });
     }
 
     private record Bucket(String directory,long size){}

@@ -17,4 +17,10 @@
     <string name="group_remove">Selections outside the new filter will be cleared (%1$d).</string>
     <string name="group_changed">Selection or results changed. Apply again.</string>
     <string name="image_selection_total">Selected %1$d of %2$d. Tap to exit selection</string>
+    <string name="group_status">Processing status</string>
+    <string name="group_pending">Pending</string>
+    <string name="group_stacked">Stacked</string>
+    <string name="group_ignored">Ignored</string>
+    <string name="group_state_empty">No similar groups match “%1$s”</string>
+    <string name="group_stack_hint">Only stacked images appear here. Ignore applies to the full group.</string>
 </resources>
