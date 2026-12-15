@@ -7,11 +7,15 @@ import android.widget.LinearLayout;
 
 final class RuleControls {
     static Button style(Activity activity,Button button){
-        ActionStyle.secondary(button);
+        ActionStyle.outline(button,false);
         button.setTextSize(14);
         button.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-        button.setPaddingRelative(Ui.dp(activity,14),Ui.dp(activity,9),Ui.dp(activity,14),Ui.dp(activity,9));
-        button.setMinimumHeight(Ui.dp(activity,48));
+        button.setTextColor(activity.getColor(R.color.text));
+        button.setPaddingRelative(Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,10),Ui.dp(activity,8));
+        var arrow=new ToolbarIcons.Icon("down",activity.getColor(R.color.muted));
+        arrow.setBounds(0,0,Ui.dp(activity,16),Ui.dp(activity,16));
+        button.setCompoundDrawablesRelative(null,null,arrow,null);
+        button.setCompoundDrawablePadding(Ui.dp(activity,8));
         return button;
     }
 

@@ -237,9 +237,13 @@ final class MetadataConflict {
             closeBtn.setTag("conflict_close");
             closeBtn.setText("×");
             closeBtn.setContentDescription("关闭核对");
+            ActionStyle.icon(closeBtn);
             closeBtn.setTextSize(18);
+            closeBtn.setMinimumWidth(Ui.dp(activity, 48));
+            closeBtn.setMinimumHeight(Ui.dp(activity, 48));
+            closeBtn.setGravity(Gravity.CENTER);
             closeBtn.setTextColor(activity.getColor(R.color.muted));
-            closeBtn.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 4), Ui.dp(activity, 4), Ui.dp(activity, 4));
+            closeBtn.setPadding(0, 0, 0, 0);
             closeBtn.setOnClickListener(v -> { if (dialog != null) dialog.dismiss(); });
             top.addView(closeBtn);
             root.addView(top);
@@ -305,32 +309,20 @@ final class MetadataConflict {
             legacyBtn.setTag("btn_convert_legacy");
             legacyBtn.setVisibility(View.GONE);
             legacyBtn.setOnClickListener(v -> runAction("legacy"));
-            root.addView(legacyBtn, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams legacySize = new LinearLayout.LayoutParams(-2, -2);
+            legacySize.gravity = Gravity.END;
+            root.addView(legacyBtn, legacySize);
 
-            // Bottom quick action rows (2 rows x 2 buttons for crisp legibility on all phone widths)
-            LinearLayout row1 = new LinearLayout(activity);
-            row1.setOrientation(LinearLayout.HORIZONTAL);
-            row1.setPadding(0, Ui.dp(activity, 8), 0, 0);
-
-            mergeBtn = quickButton("合并保留（推荐）", "btn_merge", true, () -> runAction("merge"));
-            libraryBtn = quickButton("用图库", "btn_library", false, () -> runAction("library"));
-            row1.addView(mergeBtn, new LinearLayout.LayoutParams(0, -2, 1.3f));
-            View gap1 = new View(activity);
-            row1.addView(gap1, new LinearLayout.LayoutParams(Ui.dp(activity, 8), 1));
-            row1.addView(libraryBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-            root.addView(row1);
-
-            LinearLayout row2 = new LinearLayout(activity);
-            row2.setOrientation(LinearLayout.HORIZONTAL);
-            row2.setPadding(0, Ui.dp(activity, 6), 0, 0);
-
-            externalBtn = quickButton("用外部", "btn_external", false, () -> runAction("external"));
+            LinearLayout actions = new SearchWrap(activity, Gravity.END);
+            actions.setPadding(0, Ui.dp(activity, 8), 0, 0);
             skipBtn = quickButton("跳过", "btn_skip", false, this::skipCurrent);
-            row2.addView(externalBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-            View gap2 = new View(activity);
-            row2.addView(gap2, new LinearLayout.LayoutParams(Ui.dp(activity, 8), 1));
-            row2.addView(skipBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-            root.addView(row2);
+            libraryBtn = quickButton("用图库", "btn_library", false, () -> runAction("library"));
+            externalBtn = quickButton("用外部", "btn_external", false, () -> runAction("external"));
+            mergeBtn = quickButton("合并保留（推荐）", "btn_merge", true, () -> runAction("merge"));
+            for (Button button : List.of(skipBtn, libraryBtn, externalBtn, mergeBtn)) {
+                actions.addView(button, new LinearLayout.LayoutParams(-2, -2));
+            }
+            root.addView(actions, new LinearLayout.LayoutParams(-1, -2));
 
             return root;
         }
@@ -339,10 +331,7 @@ final class MetadataConflict {
             TextView tv = new TextView(activity);
             tv.setTag(tag);
             tv.setText(text);
-            tv.setTextSize(13);
-            tv.setTypeface(null, Typeface.BOLD);
-            tv.setTextColor(activity.getColor(R.color.dialog_action));
-            tv.setPadding(Ui.dp(activity, 8), Ui.dp(activity, 6), Ui.dp(activity, 8), Ui.dp(activity, 6));
+            ActionStyle.secondary(tv);
             tv.setOnClickListener(v -> onClick.run());
             return tv;
         }

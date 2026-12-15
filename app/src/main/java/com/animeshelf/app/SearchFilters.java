@@ -128,19 +128,18 @@ final class SearchFilters {
         String[] icons={"calendar","disk","dimensions","file","tag"};
         if(!display)for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
         ui.line(root,0);
-        LinearLayout bottom=ui.row();bottom.setPadding(ui.side,ui.dp(12),ui.side,0);root.addView(bottom);
-        Button cancel=ui.action(bottom,ui.str(R.string.live_search_cancel),sheet::dismiss);
-        cancel.setTag("cancel");ActionStyle.secondary(cancel);cancel.setTextSize(14);
-        var lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=ui.dp(10);cancel.setLayoutParams(lp);
-        apply=ui.action(bottom,"",()->{
+        SearchWrap bottom=ui.footer();
+        root.addView(bottom);
+        Button cancel=ui.footerAction(bottom,ui.str(R.string.live_search_cancel),false,sheet::dismiss);
+        cancel.setTag("cancel");
+        apply=ui.footerAction(bottom,"",true,()->{
             if(!draft.valid())return;
             normalize(draft.spec);
             boolean changed=!draft.same(committed);
             sheet.dismiss();
             if(changed)host.apply(draft.spec);
         });
-        apply.setTag("apply");ActionStyle.primary(apply);apply.setTextSize(14);
-        apply.setLayoutParams(new LinearLayout.LayoutParams(0,-2,2));
+        apply.setTag("apply");
         sheet.setContentView(viewport);sheet.setCanceledOnTouchOutside(true);
         Window w=sheet.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setGravity(Gravity.CENTER);w.setDimAmount(.36f);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);

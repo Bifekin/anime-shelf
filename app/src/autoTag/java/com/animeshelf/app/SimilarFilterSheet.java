@@ -43,7 +43,7 @@ public final class SimilarFilterSheet {
     private SearchWrap section(int title){
         var label=ui.text(ui.str(title),14,ui.ink,true);
         label.setAccessibilityHeading(true);
-        var wrap=new SearchWrap(ui.a,true);
+        var wrap=new SearchWrap(ui.a);
         if(compact){
             var row=ui.row();
             row.addView(label,new LinearLayout.LayoutParams(ui.dp(90),-2));

@@ -10,10 +10,7 @@ import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AbsListView;
-import android.widget.CheckedTextView;
 import android.widget.CompoundButton;
-import android.widget.ListView;
 import android.widget.TextView;
 
 /** Shared faces for actions. Insets belong to the drawable so the entire view remains tappable. */
@@ -42,68 +39,83 @@ public final class ActionStyle {
         b.setMinimumHeight(Ui.dp(c,48));
         b.setMinWidth(0);
         b.setMinimumWidth(Ui.dp(c,48));
-        b.setTextSize(13);
+        b.setTextSize(14);
         b.setTypeface(MEDIUM);
     }
 
-    private static void face(TextView b,int fill,int ink,int line,int radius,int x,int y){
+    private static void face(TextView b,int fill,int ink,int line,int radius,int x,int y,int padding){
         Context c=b.getContext();
         prepare(b);
         b.setTextColor(colors(ink,ink));
         GradientDrawable d=Ui.roundRect(fill,Ui.dp(c,radius));
-        d.setStroke(Math.max(1,Ui.dp(c,1)),colors(line,ink));
+        if(line!=Color.TRANSPARENT)d.setStroke(Math.max(1,Ui.dp(c,1)),colors(line,ink));
         int dx=Ui.dp(c,x),dy=Ui.dp(c,y);
+        var mask=Ui.roundRect(Color.WHITE,Ui.dp(c,radius));
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ink,43)),
-                new InsetDrawable(d,dx,dy,dx,dy),null));
-        b.setPadding(Ui.dp(c,9+x),dy,Ui.dp(c,9+x),dy);
+                new InsetDrawable(d,dx,dy,dx,dy),new InsetDrawable(mask,dx,dy,dx,dy)));
+        int horizontal=Ui.dp(c,x+padding);
+        b.setPadding(horizontal,dy,horizontal,dy);
     }
 
-    /** A form toggle may be updated by a RadioGroup or an existing checked-change listener. */
+    /** Leave the indicator and checked state under the control of the native widget. */
     public static void toggle(CompoundButton b){
-        b.setButtonDrawable(null);
-        checkedFace(b);
-    }
-
-    private static void checkedFace(TextView b){
         Context c=b.getContext();
-        GalleryPalette p=GalleryPalette.of(c);
-        int text=c.getColor(R.color.text);
         prepare(b);
-        int[][] states={{-android.R.attr.state_enabled,android.R.attr.state_checked},
-                {-android.R.attr.state_enabled},{android.R.attr.state_checked},{}};
-        b.setTextColor(new ColorStateList(states,new int[]{Ui.alpha(p.onFill,160),Ui.alpha(text,105),p.onFill,text}));
-        android.graphics.drawable.StateListDrawable state=new android.graphics.drawable.StateListDrawable();
-        int[] fills={Ui.alpha(p.fill,155),p.tone.raised,p.fill,p.tone.card};
-        for(int i=0;i<states.length;i++){
-            GradientDrawable shape=Ui.roundRect(fills[i],Ui.dp(c,3));
-            shape.setStroke(Ui.dp(c,1),colors(i==2?p.fill:p.outline,text));
-            state.addState(states[i],shape);
+        b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        b.setTypeface(Typeface.DEFAULT);
+        b.setTextColor(colors(c.getColor(R.color.text),c.getColor(R.color.text)));
+        int accent=GalleryPalette.action(c);
+        if(b.getButtonDrawable()==null){
+            CompoundButton stock=b instanceof android.widget.RadioButton
+                    ?new android.widget.RadioButton(c):new android.widget.CheckBox(c);
+            b.setButtonDrawable(stock.getButtonDrawable());
         }
-        int x=Ui.dp(c,3),y=Ui.dp(c,6);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(text,38)),
-                new InsetDrawable(state,x,y,x,y),null));
-        b.setPadding(Ui.dp(c,12),y,Ui.dp(c,12),y);
+        b.setButtonTintList(new ColorStateList(new int[][]{
+                {-android.R.attr.state_enabled},{android.R.attr.state_checked},{}},
+                new int[]{Ui.alpha(c.getColor(R.color.muted),105),accent,c.getColor(R.color.muted)}));
+        b.setPaddingRelative(Ui.dp(c,6),Ui.dp(c,4),Ui.dp(c,6),Ui.dp(c,4));
     }
 
     public static void secondary(TextView b){
-        Context c=b.getContext();
-        GalleryPalette p=GalleryPalette.of(c);
-        face(b,p.tone.raised,c.getColor(R.color.text),p.outline,4,3,6);
-    }
-
-    public static void primary(TextView b){
-        GalleryPalette p=GalleryPalette.of(b.getContext());
-        face(b,p.fill,p.onFill,p.fill,4,3,6);
-    }
-
-    public static void danger(TextView b,boolean confirm){
-        Context c=b.getContext();
-        int red=SettingsUi.dangerColor(c);
-        face(b,confirm?red:GalleryTone.of(c).card,confirm?GalleryPalette.foreground(red):red,red,4,3,6);
+        face(b,Color.TRANSPARENT,GalleryPalette.action(b.getContext()),Color.TRANSPARENT,4,0,4,8);
     }
 
     public static void toolbar(TextView b){
-        face(b,Ui.alpha(Color.WHITE,32),Color.WHITE,Ui.alpha(Color.WHITE,140),4,3,6);
+        face(b,Color.TRANSPARENT,Color.WHITE,Color.TRANSPARENT,4,0,4,8);
+    }
+
+    public static void outline(TextView b,boolean positive){
+        Context c=b.getContext();
+        int accent=GalleryPalette.action(c);
+        int ink=positive?accent:c.getColor(R.color.text);
+        int line=positive?Ui.alpha(accent,185):Ui.alpha(c.getColor(R.color.muted),130);
+        face(b,Color.TRANSPARENT,ink,line,4,4,6,12);
+        if(!positive)b.setTypeface(Typeface.DEFAULT);
+    }
+
+    public static void primary(TextView b){
+        outline(b,true);
+    }
+
+    public static void danger(TextView b,boolean confirm){
+        int red=SettingsUi.dangerColor(b.getContext());
+        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,4,6,12);
+    }
+
+    /** Only the short controls on a colored review bar use solid contrast. */
+    public static void review(TextView b,boolean primary){
+        GalleryPalette p=GalleryPalette.of(b.getContext());
+        face(b,primary?p.fill:Ui.alpha(Color.WHITE,32),primary?p.onFill:Color.WHITE,
+                primary?p.fill:Ui.alpha(Color.WHITE,140),4,3,6,8);
+    }
+
+    static void sortChoice(TextView b,boolean active){
+        Context c=b.getContext();
+        GalleryPalette p=GalleryPalette.of(c);
+        int ink=active?GalleryPalette.readable(p.accent,p.soft,Ui.isLight(c)):c.getColor(R.color.text);
+        b.setSelected(active);
+        face(b,active?p.soft:Color.TRANSPARENT,ink,Color.TRANSPARENT,4,0,7,10);
+        if(!active)b.setTypeface(Typeface.DEFAULT);
     }
 
     public static void choice(TextView b,boolean active){
@@ -117,7 +129,8 @@ public final class ActionStyle {
         }
         b.setSelected(active);
         face(b,active?p.fill:p.tone.card,active?p.onFill:b.getContext().getColor(R.color.text),
-                active?p.fill:p.outline,3,inset,inset>0?6:8);
+                active?p.fill:p.outline,3,inset,inset>0?6:8,9);
+        b.setTextSize(13);
         b.setTypeface(TagChipStyle.TYPEFACE);
     }
 
@@ -125,7 +138,8 @@ public final class ActionStyle {
         Context c=b.getContext();
         face(b,filled?accent:GalleryTone.of(c).card,
                 filled?GalleryPalette.foreground(accent):emphasize?accent:c.getColor(R.color.text),
-                emphasize||filled?accent:GalleryPalette.of(c).outline,3,0,8);
+                emphasize||filled?accent:GalleryPalette.of(c).outline,3,0,8,9);
+        b.setTextSize(13);
     }
 
     /** Icon-only controls keep their original glyphs, sizing and accessible names. */
@@ -141,44 +155,13 @@ public final class ActionStyle {
     }
 
     static void dialog(AlertDialog dialog,boolean destructive){
-        // Only native single/multi-choice lists. Keep their adapter, checked IDs and callbacks.
-        ListView list=dialog.getListView();
-        if(list!=null&&list.getChoiceMode()!=ListView.CHOICE_MODE_NONE){
-            list.setDivider(null);
-            list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            GalleryPalette palette=GalleryPalette.of(list.getContext());
-            // The native list updates checked positions before item clicks, even without a layout pass.
-            Runnable render=()->{
-                for(int i=0;i<list.getChildCount();i++){
-                    if(!(list.getChildAt(i) instanceof CheckedTextView row))continue;
-                    boolean active=list.isItemChecked(list.getFirstVisiblePosition()+i);
-                    if(row.getTag() instanceof Boolean previous&&previous==active)continue;
-                    row.setCheckMarkDrawable(null);
-                    row.setCompoundDrawablesRelative(null,null,null,null);
-                    row.setSingleLine(false);
-                    row.setHorizontallyScrolling(false);
-                    choice(row,active,palette,6);
-                    row.setTag(active);
-                }
-            };
-            var listener=list.getOnItemClickListener();
-            list.setOnItemClickListener((parent,view,position,id)->{
-                if(listener!=null)listener.onItemClick(parent,view,position,id);
-                render.run();
-            });
-            list.setOnScrollListener(new AbsListView.OnScrollListener(){
-                @Override public void onScroll(AbsListView view,int first,int count,int total){render.run();}
-                @Override public void onScrollStateChanged(AbsListView view,int state){}
-            });
-            list.addOnLayoutChangeListener((v,left,top,right,bottom,ol,ot,or,ob)->render.run());
-        }
+        // The platform owns single- and multi-choice lists, including selection and recycling.
         for(int id:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE}){
             TextView b=dialog.getButton(id);
             if(b==null||b.getVisibility()==View.GONE)continue;
-            if(id!=AlertDialog.BUTTON_POSITIVE)secondary(b);
-            else if(destructive)danger(b,true);
-            else primary(b);
-            b.setTextSize(14);
+            if(id==AlertDialog.BUTTON_NEUTRAL)secondary(b);
+            else if(id==AlertDialog.BUTTON_POSITIVE&&destructive)danger(b,true);
+            else outline(b,id==AlertDialog.BUTTON_POSITIVE);
             b.setSingleLine(false);
             b.setHorizontallyScrolling(false);
             b.setMaxLines(3);

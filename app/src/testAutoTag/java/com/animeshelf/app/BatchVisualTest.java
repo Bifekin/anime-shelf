@@ -182,6 +182,16 @@ public class BatchVisualTest {
                 var root=dialog.getWindow().getDecorView();
                 draw(key+"-"+kind,root,w,h);
                 var button=dialog.getButton(-1);
+                String label=kind==QuickStack.Kind.COPIES?"本批后续同图沿用本次选择":"本批后续跨目录组也执行移动";
+                CheckBox remember=(CheckBox)ActivitySmokeTest.text(root,label);
+                assertNotNull(remember.getButtonDrawable());
+                assertFalse(remember.isChecked());
+                assertTrue(remember.getHeight()>=48);
+                remember.performClick();
+                assertTrue(remember.isChecked());
+                remember.performClick();
+                assertFalse(remember.isChecked());
+                assertTrue(button.getWidth()<w*.55f);
                 assertTrue(button.getWidth()>0);
                 assertTrue(button.getHeight()>=48);
                 assertNotNull(ActivitySmokeTest.text(root,kind==QuickStack.Kind.COPIES?"仅堆叠":"跳过本组"));

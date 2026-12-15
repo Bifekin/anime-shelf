@@ -82,7 +82,7 @@ public final class DisplayOptions {
                 reload.run();
             });
             final CheckBox grouping=panel.toggle("显示分组",false);
-            final Button groupMode=panel.button("");
+            final Button groupMode=Ui.button(a,intervals[0]);
             PopupWindow submenu;
 
             boolean customAvailable;
@@ -135,7 +135,7 @@ public final class DisplayOptions {
                 panel.render(sort,ascending,fixed);
                 if(similar)return;
                 boolean checked=!cover&&!fixed&&!"none".equals(view.grouping);
-                panel.style(grouping,checked);
+                SortPanel.checked(grouping,checked);
                 grouping.setEnabled(!cover&&!fixed);
                 boolean date=MediaSections.chronological(sort);
                 groupMode.setText(date?intervals[unit()]:prefixes[prefix()]);
@@ -143,10 +143,14 @@ public final class DisplayOptions {
                 groupMode.setEnabled(checked);
             }
             void groups(){
-                ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",a.getColor(R.color.muted));
+                groupMode.setSingleLine(false);
+                groupMode.setHorizontallyScrolling(false);
+                ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",groupMode.getCurrentTextColor());
                 arrow.setBounds(0,0,Ui.dp(a,14),Ui.dp(a,14));
                 groupMode.setCompoundDrawablesRelative(null,null,arrow,null);
-                panel.pair(grouping,groupMode);
+                groupMode.setCompoundDrawablePadding(Ui.dp(a,4));
+                groupMode.setCompoundDrawableTintList(groupMode.getTextColors());
+                panel.flow(grouping,groupMode);
                 grouping.setOnClickListener(v->{
                     boolean checked=grouping.isChecked();
                     SharedPreferences.Editor edit=editCurrent()
@@ -172,7 +176,7 @@ public final class DisplayOptions {
                 if(!similar)groups();
                 CheckBox fit=panel.toggle("保留缩略图原始比例",prefs.getBoolean("fit",false));
                 fit.setOnClickListener(v->{
-                    panel.style(fit,fit.isChecked());
+                    SortPanel.checked(fit,fit.isChecked());
                     prefs.edit().putBoolean("fit",fit.isChecked()).apply();
                     fitReload.run();
                 });
@@ -182,7 +186,7 @@ public final class DisplayOptions {
                     local.setOnClickListener(v->{
                         order.setLocal(local.isChecked());
                         if(smart&&order.local())editCurrent().apply();
-                        panel.style(local,order.local());
+                        SortPanel.checked(local,order.local());
                         refresh();
                     });
                     panel.body.addView(local,new LinearLayout.LayoutParams(-1,-2));

@@ -169,7 +169,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         batch=Ui.button(this,"批量堆叠");
         batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);batch.setMinHeight(dp(48));
         batch.setPadding(dp(6),0,dp(6),0);
-        com.animeshelf.app.ActionStyle.primary(batch);
         batch.setOnClickListener(v->{
             if(adapter.isSelectionMode()){
                 if(adapter.getSelected().isEmpty()){Ui.toast(this,"请先选择图片");return;}
@@ -327,8 +326,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         button.setMinimumHeight(dp(48));
         button.setPadding(dp(8),0,dp(8),0);
         button.setTextSize(13);
-        if("堆叠".equals(label))com.animeshelf.app.ActionStyle.primary(button);
-        else com.animeshelf.app.ActionStyle.toolbar(button);
+        com.animeshelf.app.ActionStyle.review(button,"堆叠".equals(label));
         button.setOnClickListener(v->action.run());
         return button;
     }

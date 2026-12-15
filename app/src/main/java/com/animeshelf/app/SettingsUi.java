@@ -115,12 +115,12 @@ public final class SettingsUi {
         return chip;
     }
 
-    public static TextView actionPill(Context c,String label,int accentColor,boolean filled,Runnable action){
+    public static TextView actionPill(Context c,String label,int accentColor,boolean emphasize,Runnable action){
         TextView pill=new TextView(c);
         pill.setText(label);
-        pill.setSingleLine(true);
-        int accent=accentColor!=0?accentColor:GalleryPalette.of(c).fill;
-        ActionStyle.tinted(pill,accent,filled,true);
+        ActionStyle.secondary(pill);
+        if(accentColor!=0)pill.setTextColor(accentColor);
+        if(!emphasize)pill.setTypeface(Typeface.DEFAULT);
         pill.setClickable(true);
         pill.setFocusable(true);
         if(action!=null)pill.setOnClickListener(v->action.run());

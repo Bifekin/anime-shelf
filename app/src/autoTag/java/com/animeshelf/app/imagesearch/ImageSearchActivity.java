@@ -47,6 +47,7 @@ import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
 import com.animeshelf.app.SelectionUi;
+import com.animeshelf.app.SearchWrap;
 import com.animeshelf.app.SettingsUi;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.StoragePaths;
@@ -171,14 +172,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryRow.addView(queryPreview,thumb);
         LinearLayout actions=TagUi.column(this);
         queryRow.addView(actions,new LinearLayout.LayoutParams(0,-2,1));
-        LinearLayout primaryActions=new LinearLayout(this);
-        Button pickButton=addButton(primaryActions,"选图",this::pick);
-        com.animeshelf.app.ActionStyle.primary(pickButton);
+        LinearLayout primaryActions=new SearchWrap(this);
+        addButton(primaryActions,"选图",this::pick);
         scopeButton=addButton(primaryActions,"",this::chooseScope);
         scopeButton.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         updateScopeButton();
         actions.addView(primaryActions,new LinearLayout.LayoutParams(-1,-2));
-        queryActions=new LinearLayout(this);
+        queryActions=new SearchWrap(this);
         addButton(queryActions,"框选区域",this::editCrop);
         resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();search(false);});
         LinearLayout.LayoutParams regionActions=new LinearLayout.LayoutParams(-1,-2);
@@ -248,23 +248,19 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         return button;
     }
 
-
-
     private Button addButton(LinearLayout row,String label,Runnable action) {
         Button button=button(label,action);
-        button.setPadding(dp(4),0,dp(4),0);
-        if (row.getChildCount()>0) {
-            View previous=row.getChildAt(row.getChildCount()-1);
-            LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)previous.getLayoutParams();
-            params.setMarginEnd(dp(6));
-            previous.setLayoutParams(params);
-        }
-        row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(button,new LinearLayout.LayoutParams(-2,-2));
         return button;
     }
 
     private Button addTabButton(LinearLayout row,String label,Runnable action,Runnable longPressAction) {
-        Button button=addButton(row,label,action);
+        Button button=button(label,action);
+        if(row.getChildCount()>0){
+            LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)row.getChildAt(row.getChildCount()-1).getLayoutParams();
+            params.setMarginEnd(dp(6));
+        }
+        row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
         button.setTooltipText(getString(R.string.image_search_tab_long_press_hint));
         button.setOnLongClickListener(view->{
             longPressAction.run();

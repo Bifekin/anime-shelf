@@ -799,7 +799,16 @@ public class AssistNavigationTest {
             for(String label:List.of("新建标签","关联标签","忽略标签","不符合"))preview.action(label,()->{});preview.show();
             View decor=preview.dialog.getWindow().getDecorView();int width=preview.dialog.getWindow().getAttributes().width,height=preview.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(decor,width,height);
             assertTrue(preview.grid.getHeight()>Ui.dp(activity,360));assertEquals(4,preview.actions.getChildCount());
-            for(int n=0;n<4;n++){View button=preview.actions.getChildAt(n);assertTrue(button.getHeight()>=Ui.dp(activity,48));assertTrue(button.getWidth()>=Ui.dp(activity,48));assertEquals(preview.actions.getChildAt(0).getTop(),button.getTop());assertEquals(activity.getColor(R.color.dialog_action),((TextView)button).getCurrentTextColor());}
+            for(int n=0;n<4;n++){
+                View button=preview.actions.getChildAt(n);
+                assertTrue(button.getHeight()>=Ui.dp(activity,48));
+                assertTrue(button.getWidth()>=Ui.dp(activity,48));
+                assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,button.getLayoutParams().width);
+                assertEquals(preview.actions.getChildAt(0).getTop(),button.getTop());
+                if(n>0)assertTrue(button.getLeft()-preview.actions.getChildAt(n-1).getRight()>=Ui.dp(activity,8));
+                assertEquals(GalleryPalette.action(activity),((TextView)button).getCurrentTextColor());
+            }
+            assertEquals(preview.actions.getWidth(),preview.actions.getChildAt(3).getRight());
             File destination=new File("build/qa/assist17-preview-"+theme+".png");destination.getParentFile().mkdirs();Bitmap rendered=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);decor.draw(new Canvas(rendered));try(var output=new FileOutputStream(destination)){rendered.compress(Bitmap.CompressFormat.PNG,100,output);}rendered.recycle();preview.dialog.dismiss();
             AssistImageSheet review=new AssistImageSheet(activity,"核对标签",images,new LinkedHashSet<>(List.of(1L)),id->{});review.action("加入本批",()->{}).open("不符合",()->{}).popup("忽略标签",v->{}).show();GalleryInteractionTest.layout(review.dialog.getWindow().getDecorView(),width,height);
             assertEquals(height,review.dialog.getWindow().getAttributes().height);assertEquals(((TextView)review.actions.getChildAt(0)).getTextSize(),((TextView)review.actions.getChildAt(1)).getTextSize(),.01f);assertEquals(((TextView)review.actions.getChildAt(1)).getTextSize(),((TextView)review.actions.getChildAt(2)).getTextSize(),.01f);assertTrue(review.grid.getHeight()>Ui.dp(activity,360));review.dialog.dismiss();

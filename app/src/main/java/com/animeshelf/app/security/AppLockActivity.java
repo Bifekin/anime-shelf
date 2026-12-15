@@ -97,14 +97,14 @@ public final class AppLockActivity extends BaseGalleryActivity {
         unlockButton = Ui.button(this, "解锁");
         com.animeshelf.app.ActionStyle.primary(unlockButton);
         unlockButton.setOnClickListener(v -> submitPin());
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(Ui.dp(this, 220), Ui.dp(this, 44));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-2,-2);
         page.addView(unlockButton, btnLp);
 
         biometricButton = Ui.button(this, "使用生物识别解锁");
         biometricButton.setOnClickListener(v -> startBiometricPrompt());
         boolean showBio = AppLockManager.isBiometricEnabled(this) && AppLockManager.canUseBiometric(this);
         biometricButton.setVisibility(showBio ? View.VISIBLE : View.GONE);
-        LinearLayout.LayoutParams bioLp = new LinearLayout.LayoutParams(Ui.dp(this, 220), Ui.dp(this, 44));
+        LinearLayout.LayoutParams bioLp = new LinearLayout.LayoutParams(-2,-2);
         bioLp.topMargin = Ui.dp(this, 12);
         page.addView(biometricButton, bioLp);
 

@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.CheckBox;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import java.util.ArrayList;
 import java.util.List;
@@ -158,7 +159,7 @@ public final class BatchWorkbench {
         var column=TagUi.column(a);
         column.setPadding(ui.side,ui.dp(10),ui.side,ui.dp(6));
         String info=copies?"本组有 "+p.sets()+" 套完全相同的图片，共 "+p.count()+" 张副本。"
-                :"将 "+p.count()+" 张图片移入本组最早修改图片所在的目录";
+                :"将 "+p.count()+" 张图片移到最早修改的图片所在目录";
         column.addView(ui.text(info,15,ui.ink,false));
         if(!copies){
             var path=ui.text(p.directory(),14,ui.accent,true);
@@ -171,11 +172,11 @@ public final class BatchWorkbench {
         hint.setPadding(0,ui.dp(8),0,ui.dp(6));column.addView(hint);
         CheckBox remember=new CheckBox(a);
         if(p.remember()){
-            remember.setText(copies?"本批后续完全同图使用相同选择":"本批后续跨目录组使用相同规则");
+            remember.setText(copies?"本批后续同图沿用本次选择":"本批后续跨目录组也执行移动");
             ActionStyle.toggle(remember);
             remember.setChecked(rememberChecked);
             remember.setOnCheckedChangeListener((button,checked)->rememberChecked=checked);
-            column.addView(remember);
+            column.addView(remember,new LinearLayout.LayoutParams(-1,-2));
         }
         ScrollView scroll=new ScrollView(a);scroll.addView(column);
         var result=new GalleryDialogBuilder(a,copies)

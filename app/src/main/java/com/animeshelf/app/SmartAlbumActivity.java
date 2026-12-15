@@ -69,12 +69,10 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         showActions();
         parentOnly=new CheckBox(this);
         parentOnly.setText("仅使用上级相册的图片");
-        ActionStyle.choice(parentOnly,r.parentOnly);
+        ActionStyle.toggle(parentOnly);
+        parentOnly.setChecked(r.parentOnly);
         parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);
-        parentOnly.setOnCheckedChangeListener((button,checked)->{
-            ActionStyle.choice(button,checked);
-            changed();
-        });
+        parentOnly.setOnCheckedChangeListener((button,checked)->changed());
         body.addView(parentOnly);
 
         SmartRule.Group g=new SmartRule.Group();g.match=r.match;g.not=r.not;g.conditions.addAll(r.conditions);g.groups.addAll(r.groups);
@@ -82,22 +80,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         repair=Ui.button(this,"重新设置条件");repair.setVisibility(invalidOriginal==null?View.GONE:View.VISIBLE);repair.setOnClickListener(v->TagUi.confirm(this,"重新设置条件","放弃原有无效规则，重新选择条件；只有保存后才更新相册。",()->{int position=body.indexOfChild(editor.root);body.removeView(editor.root);editor=new GroupEditor(new SmartRule.Group(),0,null);editor.mode.setSelection(0);body.addView(editor.root,position);invalidOriginal=null;repair.setVisibility(View.GONE);changed();}));body.addView(repair);
         preview=Ui.muted(this,"");preview.setTextSize(14);preview.setPadding(Ui.dp(this,4),Ui.dp(this,12),Ui.dp(this,4),0);preview.setVisibility(View.GONE);body.addView(preview);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout actions=style.row();actions.setBackgroundColor(style.bg);
-        actions.setPadding(style.dp(10),style.dp(6),style.dp(10),style.dp(8));
-        if(!treeEditor){
-            Button search=style.action(actions,"搜索与筛选",this::searchDraft);
-            style.mark(search,false);search.setLayoutParams(style.equalAction());
-        }
-        Button previewButton=style.action(actions,"预览结果",this::preview);style.mark(previewButton,false);previewButton.setTextColor(style.accent);
-        previewButton.setLayoutParams(style.equalAction());
-        Button submit=style.action(actions,treeEditor?"应用":"保存",this::save);
-        ActionStyle.primary(submit);
-        submit.setLayoutParams(style.equalAction());
-        for(int i=0;i<actions.getChildCount();i++){
-            if(actions.getChildAt(i) instanceof Button action){
-                action.setMinimumHeight(style.dp(48));action.setSingleLine(false);action.setMaxLines(3);
-            }
-        }
+        SearchWrap actions=style.footer();
+        actions.setBackgroundColor(style.bg);
+        actions.setPaddingRelative(style.side,style.dp(6),style.side,style.dp(8));
+        if(!treeEditor)style.action(actions,"搜索与筛选",this::searchDraft).setTextColor(style.accent);
+        style.action(actions,"预览结果",this::preview).setTextColor(style.accent);
+        style.footerAction(actions,treeEditor?"应用":"保存",true,this::save);
         root.addView(actions);setContentView(root);
         baseline=saved==null?snapshot():saved.getString("baseline",snapshot());loading=false;
         name.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int start,int before,int count){changed();}public void afterTextChanged(android.text.Editable e){}});
@@ -141,7 +129,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         LinearLayout form=TagUi.column(this);
         form.setPadding(style.dp(20),style.dp(8),style.dp(20),style.dp(8));
         CheckBox descendants=new CheckBox(this);descendants.setText("包含子目录");
-        descendants.setTextColor(style.ink);descendants.setTextSize(15);descendants.setMinHeight(style.dp(48));
+        ActionStyle.toggle(descendants);
         form.addView(descendants);
         TextView hint=style.text("关闭时只匹配所选目录直属的媒体。开启后可使用通配路径。",13,style.muted,false);
         hint.setPadding(style.dp(5),style.dp(6),style.dp(5),0);form.addView(hint);
@@ -276,8 +264,8 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 openCondition(this,null,new SmartRule.Condition("folder","in",""));
                 activeForm.field.expand(true);
             });
-            actions.addView(add,new LinearLayout.LayoutParams(-1,-2));root.addView(actions);
-            style.mark(add,false,style.tint,3,6);add.setTextColor(style.accent);add.setStateListAnimator(null);
+            actions.addView(add,new LinearLayout.LayoutParams(-2,-2));root.addView(actions);
+            add.setTextColor(style.accent);
             add.setPadding(style.dp(8),0,style.dp(8),0);
             if(d>0){
                 SearchWrap nested=new SearchWrap(SmartAlbumActivity.this);root.addView(nested);
@@ -360,12 +348,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         final TextView inputHint=Ui.muted(SmartAlbumActivity.this,"");
         final LinearLayout scopeHost=TagUi.column(SmartAlbumActivity.this);
         SmartSource.Fields scopeFields;
-        final SearchWrap inlineChoices=new SearchWrap(SmartAlbumActivity.this,true);
+        final SearchWrap inlineChoices=new SearchWrap(SmartAlbumActivity.this);
         final LinearLayout relativeDate=new LinearLayout(SmartAlbumActivity.this);
         final EditText dateQuantity=new EditText(SmartAlbumActivity.this);
         final RuleChoice dateUnit=new RuleChoice(style,"年","月","日");
         final Button choose=RuleControls.style(SmartAlbumActivity.this,Ui.button(SmartAlbumActivity.this,"选择值"));
-        final Button readGps=RuleControls.style(SmartAlbumActivity.this,Ui.button(SmartAlbumActivity.this,"读取 GPS 有无状态"));
+        final Button readGps=Ui.button(SmartAlbumActivity.this,"读取 GPS 有无状态");
         String[] ops;int lastField,pickerGeneration;String lastOp,inputFamily;final List<Dialog> dialogs=new ArrayList<>();
         ConditionForm(SmartRule.Condition c){
             dateUnit.setSelection(2);
@@ -404,7 +392,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             root.addView(relativeDate);
             dateQuantity.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){if(!s.toString().equals(value.getText().toString()))value.setText(s);}public void afterTextChanged(android.text.Editable e){}});
             dateUnit.onChange(index->refreshValue());
-            root.addView(readGps);readGps.setOnClickListener(v->GpsMetadataUi.read(SmartAlbumActivity.this));
+            root.addView(readGps,new LinearLayout.LayoutParams(-2,-2));readGps.setOnClickListener(v->GpsMetadataUi.read(SmartAlbumActivity.this));
             root.addView(folderPreview,new LinearLayout.LayoutParams(-1,-2));
             LinearLayout.LayoutParams buttonSize=new LinearLayout.LayoutParams(-2,-2);
             buttonSize.topMargin=Ui.dp(SmartAlbumActivity.this,8);
@@ -432,8 +420,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                     EditText word=new EditText(SmartAlbumActivity.this);word.setHint("输入关键词");word.setSingleLine();word.setText(s.term);box.addView(word);
                     for(var f:new SearchSpec().fields){
                         if(Set.of(GlobalSearch.Category.ALBUMS,GlobalSearch.Category.SMART_ALBUMS,GlobalSearch.Category.GROUPS).contains(f))continue;
-                        CheckBox b=new CheckBox(SmartAlbumActivity.this);b.setText(f.label);ActionStyle.choice(b,s.fields.contains(f));
-                        b.setOnCheckedChangeListener((v1,on)->{ActionStyle.choice(b,on);if(on)s.fields.add(f);else s.fields.remove(f);});box.addView(b);
+                        CheckBox b=new CheckBox(SmartAlbumActivity.this);
+                        b.setText(f.label);
+                        ActionStyle.toggle(b);
+                        b.setChecked(s.fields.contains(f));
+                        b.setOnCheckedChangeListener((v1,on)->{if(on)s.fields.add(f);else s.fields.remove(f);});
+                        box.addView(b);
                     }
                     ScrollView scroll=new ScrollView(SmartAlbumActivity.this);scroll.addView(box);
                     watchDialog(new GalleryDialogBuilder(SmartAlbumActivity.this).setTitle("媒体文字").setView(scroll)
@@ -532,13 +524,28 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 return;
             }
             if(direction){Set<String> checked=new LinkedHashSet<>();try{checked.addAll(SmartRule.orientationValues(c));}catch(Exception ignored){}String[] keys={"portrait","landscape","square"},names={"纵向","横向","方形"};for(int n=0;n<keys.length;n++){String key=keys[n];CheckBox box=new CheckBox(SmartAlbumActivity.this);box.setText(names[n]);box.setTextSize(14);style.choice(box,checked.contains(key));inlineChoices.addView(box,new LinearLayout.LayoutParams(-2,-2));box.setOnCheckedChangeListener((b,on)->{Set<String> selected=new LinkedHashSet<>(checked);if(on)selected.add(key);else selected.remove(key);org.json.JSONArray array=new org.json.JSONArray();for(String item:keys)if(selected.contains(item))array.put(item);selectOp(Arrays.asList("neq","notIn").contains(c.op)?"notIn":"in");value.setText(array.toString());});}return;}
-            if(radio){RadioGroup group=new RadioGroup(SmartAlbumActivity.this);
-                group.setOrientation(RadioGroup.HORIZONTAL);
-                String[] labels="video".equals(c.field)?new String[]{"图片","视频"}:new String[]{"属于收藏夹","不属于收藏夹"};String[] values="video".equals(c.field)?new String[]{"0","1"}:new String[]{"1","0"};for(int n=0;n<2;n++){RadioButton button=new RadioButton(SmartAlbumActivity.this);button.setId(View.generateViewId());button.setText(labels[n]);button.setTextSize(14);button.setTextColor(getColor(R.color.text));
-                RadioGroup.LayoutParams cell=new RadioGroup.LayoutParams(0,-2,1);
-                if(n>0)cell.setMarginStart(style.dp(4));
-                group.addView(button,cell);if(values[n].equals(c.value)||("true".equalsIgnoreCase(c.value)&&"1".equals(values[n]))||("false".equalsIgnoreCase(c.value)&&"0".equals(values[n])))button.setChecked(true);String selected=values[n];style.choice(button,button.isChecked());
-                    button.setOnClickListener(v->value.setText(selected));}inlineChoices.addView(group,new LinearLayout.LayoutParams(-1,-2));}
+            if(radio){
+                boolean media="video".equals(c.field);
+                RadioGroup group=new RadioGroup(SmartAlbumActivity.this);
+                boolean vertical=!media&&style.large&&getResources().getConfiguration().screenWidthDp<440;
+                group.setOrientation(vertical?RadioGroup.VERTICAL:RadioGroup.HORIZONTAL);
+                String[] labels=media?new String[]{"图片","视频"}:new String[]{"属于收藏夹","不属于收藏夹"};
+                String[] values=media?new String[]{"0","1"}:new String[]{"1","0"};
+                for(int n=0;n<labels.length;n++){
+                    String selected=values[n];
+                    RadioButton button=new RadioButton(SmartAlbumActivity.this);
+                    button.setId(View.generateViewId());
+                    button.setText(labels[n]);
+                    RadioGroup.LayoutParams cell=new RadioGroup.LayoutParams(-2,-2);
+                    if(n>0&&!vertical)cell.setMarginStart(style.dp(4));
+                    group.addView(button,cell);
+                    style.choice(button,selected.equals(c.value)
+                            ||("true".equalsIgnoreCase(c.value)&&"1".equals(selected))
+                            ||("false".equalsIgnoreCase(c.value)&&"0".equals(selected)));
+                    button.setOnClickListener(v->value.setText(selected));
+                }
+                inlineChoices.addView(group,new LinearLayout.LayoutParams(-2,-2));
+            }
         }
         private boolean isListInput(SmartRule.Condition condition){
             return Arrays.asList("tagCount","name","fullPath").contains(condition.field)

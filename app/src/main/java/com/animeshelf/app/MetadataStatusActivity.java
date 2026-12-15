@@ -86,8 +86,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         runNote=Ui.muted(this,"");runNote.setTextSize(13);runNote.setPadding(0,Ui.dp(this,4),0,0);runNote.setVisibility(View.GONE);heading.addView(runNote);
 
         // Compact active batch controls (shown only when a batch is active)
-        batchActionRow=new LinearLayout(this);
-        batchActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        batchActionRow=new SearchWrap(this);
         batchActionRow.setPadding(0,Ui.dp(this,8),0,0);
         batchActionRow.setVisibility(View.GONE);
         heading.addView(batchActionRow);
@@ -140,14 +139,15 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         body.addView(bottomSpacer);
 
         pagerBar=new LinearLayout(this);
-        pagerBar.setGravity(Gravity.CENTER_VERTICAL);
+        pagerBar.setGravity(Gravity.CENTER);
         pagerBar.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,4));
         pagerBar.setVisibility(View.GONE);
         previousBtn=Ui.button(this,"上一页");nextBtn=Ui.button(this,"下一页");
         pageLabel=Ui.muted(this,"第 1 页");pageLabel.setGravity(Gravity.CENTER);
-        pagerBar.addView(previousBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
-        pagerBar.addView(pageLabel,new LinearLayout.LayoutParams(0,-2,1));
-        pagerBar.addView(nextBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        pageLabel.setPadding(Ui.dp(this,8),0,Ui.dp(this,8),0);
+        pagerBar.addView(previousBtn,new LinearLayout.LayoutParams(-2,-2));
+        pagerBar.addView(pageLabel,new LinearLayout.LayoutParams(-2,-2));
+        pagerBar.addView(nextBtn,new LinearLayout.LayoutParams(-2,-2));
         previousBtn.setOnClickListener(v->{page--;rowsLoaded=false;loadRows(true);});
         nextBtn.setOnClickListener(v->{page++;rowsLoaded=false;loadRows(true);});
         scroll.addView(body,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));

@@ -442,7 +442,7 @@ final class VideoPlayer {
 
     private void updateLoopControl() {
         loopControl.setText("循环");
-        if(looping)ActionStyle.primary(loopControl);else ActionStyle.toolbar(loopControl);
+        if(looping)ActionStyle.review(loopControl,true);else ActionStyle.toolbar(loopControl);
         loopControl.setPadding(0,0,0,0);
         loopControl.setSelected(looping);
         loopControl.setContentDescription(looping ? "单曲循环播放：已开启" : "单曲循环播放：已关闭");

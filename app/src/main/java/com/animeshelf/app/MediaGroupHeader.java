@@ -101,7 +101,7 @@ public class MediaGroupHeader extends LinearLayout {
             @Override public CharSequence getAccessibilityClassName(){return android.widget.Button.class.getName();}
         };
         button.setText(label);
-        if(primary)ActionStyle.primary(button);else ActionStyle.toolbar(button);
+        ActionStyle.review(button,primary);
         button.setTextSize(14);
         button.setMaxLines(1);
         button.setFocusable(true);

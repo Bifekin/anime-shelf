@@ -1,74 +1,87 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 
-/** Wrap content-sized controls using their measured widths, including scaled text. */
-final class SearchWrap extends LinearLayout {
-    private final int gap,extraLimit;
-    private boolean[] starts=new boolean[0];
-    SearchWrap(Context c){this(c,false);}
-    SearchWrap(Context c,boolean balance){
-        super(c);gap=Ui.dp(c,4);extraLimit=balance?Ui.dp(c,32):0;
+/** Flow content-sized controls. Each action row aligns to the end, including after wrapping. */
+public final class SearchWrap extends LinearLayout {
+    private final int gap;
+    private int[] widths=new int[0],heights=new int[0];
+
+    public SearchWrap(Context c){this(c,Gravity.START);}
+    SearchWrap(Context c,int gravity){
+        super(c);
+        setGravity(gravity|Gravity.CENTER_VERTICAL);
+        gap=Ui.dp(c,gravity==Gravity.END?8:4);
     }
-    private void balance(int first,int end,int space,int count,int line){
-        if(extraLimit==0||count==0)return;
-        int extra=Math.min(extraLimit,space/count);
-        for(int i=first;i<end;i++){
-            View child=getChildAt(i);
-            if(child.getVisibility()==GONE)continue;
-            child.measure(MeasureSpec.makeMeasureSpec(child.getMeasuredWidth()+extra,MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(line,MeasureSpec.EXACTLY));
-        }
-    }
+
     @Override public void onViewAdded(View child){
         super.onViewAdded(child);
-        if(starts.length<getChildCount())starts=new boolean[Math.max(8,getChildCount()*2)];
+        if(widths.length<getChildCount()){
+            int capacity=Math.max(8,getChildCount()*2);
+            widths=new int[capacity];
+            heights=new int[capacity];
+        }
     }
+
     @Override protected void onMeasure(int width,int height){
-        int available=MeasureSpec.getSize(width),x=0,y=0,line=0,first=0,count=0;
-        int last=-1,previous=-1,visible=0;
-        for(int i=0;i<getChildCount();i++){
+        int count=getChildCount();
+        int padding=getPaddingLeft()+getPaddingRight();
+        int available=MeasureSpec.getMode(width)==MeasureSpec.UNSPECIFIED
+                ?Integer.MAX_VALUE:Math.max(0,MeasureSpec.getSize(width)-padding);
+        int last=-1,previous=-1;
+        for(int i=0;i<count;i++){
             View child=getChildAt(i);
             if(child.getVisibility()==GONE)continue;
             measureChild(child,width,height);
-            previous=last;last=i;visible++;
+            previous=last;last=i;
         }
-        if(extraLimit>0&&visible==2){
-            int half=Math.min(Ui.dp(getContext(),178),(available-gap)/2);
-            int size=Math.max(getChildAt(previous).getMeasuredHeight(),getChildAt(last).getMeasuredHeight());
-            if(getChildAt(previous).getMeasuredWidth()<=half&&getChildAt(last).getMeasuredWidth()<=half){
-                for(int i=previous;i<=last;i++)if(getChildAt(i).getVisibility()!=GONE){
-                    getChildAt(i).measure(MeasureSpec.makeMeasureSpec(half,MeasureSpec.EXACTLY),
-                            MeasureSpec.makeMeasureSpec(size,MeasureSpec.EXACTLY));
-                    starts[i]=false;
-                }
-                setMeasuredDimension(available,resolveSize(size,height));return;
+        int start=-1,used=0,line=0,items=0,widest=0,total=0;
+        for(int i=0;i<count;i++){
+            View child=getChildAt(i);
+            if(child.getVisibility()==GONE)continue;
+            int w=child.getMeasuredWidth();
+            // Keep the last two chips together if one would otherwise be left alone.
+            int pair=w+gap+getChildAt(last).getMeasuredWidth();
+            boolean keepPair=i==previous&&items>=2&&pair<=available&&used+gap+pair>available;
+            if(items>0&&(used+gap+w>available||keepPair)){
+                total+=line;
+                used=line=items=0;
             }
+            widths[i]=-1;
+            if(items==0)start=i;
+            else used+=gap;
+            used+=w;
+            items++;
+            line=Math.max(line,child.getMeasuredHeight());
+            widths[start]=used;
+            heights[start]=line;
+            widest=Math.max(widest,used);
         }
-        for(int i=0;i<getChildCount();i++){
-            View child=getChildAt(i);if(child.getVisibility()==GONE)continue;
-            // Move a penultimate item down if the last chip would otherwise sit alone.
-            int pair=child.getMeasuredWidth()+gap+getChildAt(last).getMeasuredWidth();
-            boolean keepPair=i==previous&&count>=2&&pair<=available&&x+pair>available;
-            starts[i]=x>0&&(x+child.getMeasuredWidth()>available||keepPair);
-            if(starts[i]){
-                balance(first,i,available-x+gap,count,line);
-                y+=line;x=line=count=0;first=i;
-            }
-            count++;
-            x+=child.getMeasuredWidth()+gap;line=Math.max(line,child.getMeasuredHeight());
-        }
-        balance(first,getChildCount(),available-x+gap,count,line);
-        setMeasuredDimension(available,resolveSize(y+line,height));
+        setMeasuredDimension(resolveSize(widest+padding,width),
+                resolveSize(total+line+getPaddingTop()+getPaddingBottom(),height));
     }
+
     @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
-        int x=0,y=0,line=0;
+        boolean rtl=getLayoutDirection()==LAYOUT_DIRECTION_RTL;
+        boolean alignEnd=(getGravity()&Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)==Gravity.END;
+        boolean right=alignEnd!=rtl;
+        int x=0,y=getPaddingTop(),line=0;
         for(int i=0;i<getChildCount();i++){
-            View child=getChildAt(i);if(child.getVisibility()==GONE)continue;int w=child.getMeasuredWidth(),h=child.getMeasuredHeight();
-            if(starts[i]){y+=line;x=line=0;}
-            child.layout(x,y,x+w,y+h);x+=w+gap;line=Math.max(line,h);
+            View child=getChildAt(i);
+            if(child.getVisibility()==GONE)continue;
+            if(widths[i]>=0){
+                y+=line;
+                line=heights[i];
+                x=right?getWidth()-getPaddingRight()-widths[i]:getPaddingLeft();
+                if(rtl)x+=widths[i];
+            }
+            int w=child.getMeasuredWidth(),h=child.getMeasuredHeight();
+            int left=rtl?x-w:x,top=y+(line-h)/2;
+            child.layout(left,top,left+w,top+h);
+            x+=rtl?-(w+gap):w+gap;
         }
     }
 }

@@ -53,12 +53,11 @@ final class QueryTagPicker {
             @Override public android.view.View getView(int i,android.view.View reuse,android.view.ViewGroup parent){
                 CheckedTextView row=(CheckedTextView)super.getView(i,reuse,parent);
                 if(reuse==null){
-                    row.setCheckMarkDrawable(null);row.setTextSize(15);row.setTextColor(ui.ink);
-                    var bg=new android.graphics.drawable.StateListDrawable();
-                    bg.addState(new int[]{android.R.attr.state_checked},ui.shape(ui.tint,3,ui.accent));
-                    bg.addState(new int[]{},ui.shape(ui.bg,3,0));
-                    row.setBackground(new android.graphics.drawable.InsetDrawable(bg,0,ui.dp(3),0,ui.dp(3)));
-                    row.setPadding(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));row.setMinimumHeight(ui.dp(48));
+                    row.setTextSize(15);row.setTextColor(ui.ink);
+                    row.setCheckMarkTintList(new android.content.res.ColorStateList(
+                            new int[][]{{android.R.attr.state_checked},{}},new int[]{ui.accent,ui.muted}));
+                    row.setPaddingRelative(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));
+                    row.setMinimumHeight(ui.dp(48));
                 }
                 return row;
             }
@@ -69,13 +68,13 @@ final class QueryTagPicker {
         header.setPadding(ui.side,ui.dp(12),ui.side,ui.dp(6));header.setBackgroundColor(ui.bg);
         page.root.addView(header,1);
         search=new EditText(host);search.setHint("搜索标签或别名");ui.searchField(search);header.addView(search);
-        LinearLayout modes=ui.row();header.addView(modes);
+        SearchWrap modes=new SearchWrap(host);header.addView(modes);
         Runnable mark=()->{for(int n=0;n<3;n++)ui.mark((Button)modes.getChildAt(n),n==mode);};
         String[] titles={"全部包含","至少一个","全部排除"};
         for(int n=0;n<3;n++){
             int index=n;
             Button b=ui.action(modes,titles[n],()->{mode=index;mark.run();});
-            b.setTextSize(13);b.setMinimumHeight(ui.dp(48));b.setSingleLine(false);b.setLayoutParams(ui.equalAction());
+            b.setTextSize(13);b.setMinimumHeight(ui.dp(48));b.setSingleLine(false);b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         }
         mark.run();
         LinearLayout filters=ui.row();header.addView(filters);

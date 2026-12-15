@@ -98,29 +98,38 @@ final class ToolbarChoices {
             heading.setTextColor(a.getColor(R.color.muted));
             heading.setBackground(null);
             heading.setFocusable(false);
-            rows.addView(heading,new LinearLayout.LayoutParams(-1,Ui.dp(a,36)));
+            heading.setMinimumHeight(Ui.dp(a,36));
+            heading.setAccessibilityHeading(true);
+            rows.addView(heading,new LinearLayout.LayoutParams(-1,-2));
             SettingsUi.divider(rows);
         }
-        if(labels.length*Ui.dp(a,ROW_DP)+(title==null?0:Ui.dp(a,37))>maxHeight)popup.setHeight(maxHeight);
         for(int i=0;i<labels.length;i++){
             final int index=i;
             TextView row=row(a,labels[i]);
             if(current>=0||title!=null){
-                ActionStyle.choice(row,current==i,GalleryPalette.of(a),6);
-                row.setSingleLine(false);
-                row.setHorizontallyScrolling(false);
-                row.setEllipsize(null);
+                ActionStyle.sortChoice(row,current==i);
                 row.setTextSize(14);
+                row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                row.setPaddingRelative(Ui.dp(a,PADDING_DP),row.getPaddingTop(),
+                        Ui.dp(a,PADDING_DP),row.getPaddingBottom());
             }
+            row.setSingleLine(false);
+            row.setHorizontallyScrolling(false);
+            row.setEllipsize(null);
+            row.setMinimumHeight(Ui.dp(a,ROW_DP));
             if(i==expandable){
                 ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("submenu",row.getCurrentTextColor());
                 int size=Ui.dp(a,ARROW_DP);arrow.setBounds(0,0,size,size);
                 row.setCompoundDrawablesRelative(null,null,arrow,null);
                 row.setCompoundDrawablePadding(Ui.dp(a,4));
             }
-            rows.addView(row,new LinearLayout.LayoutParams(-1,current>=0||title!=null?-2:Ui.dp(a,ROW_DP)));
+            rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
             row.setOnClickListener(v->clicked.click(popup,index,row));
         }
+        // Scaled or long labels can span multiple lines.
+        rows.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(),View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+        if(rows.getMeasuredHeight()>maxHeight)popup.setHeight(maxHeight);
         return popup;
     }
 
@@ -199,8 +208,6 @@ final class ToolbarChoices {
         view.setFocusable(true);
         return view;
     }
-
-
 
     private ToolbarChoices(){}
 }

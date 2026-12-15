@@ -176,7 +176,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             if(page>0||hasNext){
                 LinearLayout pager=new LinearLayout(this);
                 pager.setTag("model_pager_bar");
-                pager.setGravity(Gravity.CENTER_VERTICAL);
+                pager.setGravity(Gravity.CENTER);
                 pager.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,4));
                 Button prev=Ui.button(this,"上一页");
                 prev.setEnabled(page>0);
@@ -186,9 +186,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 Button next=Ui.button(this,"下一页");
                 next.setEnabled(hasNext);
                 next.setOnClickListener(v->go(0,page+1));
-                pager.addView(prev,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
-                pager.addView(pageText,new LinearLayout.LayoutParams(0,-2,1));
-                pager.addView(next,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+                pageText.setPadding(Ui.dp(this,8),0,Ui.dp(this,8),0);
+                pager.addView(prev,new LinearLayout.LayoutParams(-2,-2));
+                pager.addView(pageText,new LinearLayout.LayoutParams(-2,-2));
+                pager.addView(next,new LinearLayout.LayoutParams(-2,-2));
                 body.addView(pager);
             }
         }else{

@@ -48,6 +48,8 @@ public class Controls114Test {
             root.layout(0,0,width,root.getMeasuredHeight());
         }
         checkText(root);
+        // Capture the settled native check mark, not the first frame of its transition.
+        root.jumpDrawablesToCurrentState();
         String output=System.getProperty("controlsScreens");
         if(output==null)return;
         Bitmap bitmap=Bitmap.createBitmap(width,root.getHeight(),Bitmap.Config.ARGB_8888);
@@ -67,7 +69,8 @@ public class Controls114Test {
         if(v.getVisibility()!=View.VISIBLE)return;
         if(v instanceof Button b){
             assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),48));
-            assertTrue(b.getText().toString(),b.getBackground() instanceof RippleDrawable);
+            if(b instanceof CompoundButton toggle)assertNotNull(toggle.getButtonDrawable());
+            else assertTrue(b.getText().toString(),b.getBackground() instanceof RippleDrawable);
             assertNotNull(b.getLayout());
             for(int i=0;i<b.getLineCount();i++)assertEquals(b.getText().toString(),0,b.getLayout().getEllipsisCount(i));
         }
@@ -95,13 +98,17 @@ public class Controls114Test {
             if(!similar){
                 assertFalse(item(root,"自定义排序").isEnabled());
                 assertTrue(item(root,"请先在「更多」中设置自定义排序").getVisibility()==View.VISIBLE);
-                assertNull(((CheckBox)item(root,"显示分组")).getButtonDrawable());
+                assertNotNull(((CheckBox)item(root,"显示分组")).getButtonDrawable());
+                assertNotNull(((CheckBox)item(root,"排序只在当前界面生效")).getButtonDrawable());
             }else{
                 for(String s:List.of("显示分组","排序只在当前界面生效","自定义排序"))
                     assertNull(ActivitySmokeTest.text(root,s));
             }
             int max=a.getResources().getConfiguration().screenHeightDp-96;
             draw(root,name,popup.getWidth(),max);
+            assertTrue(item(root,"评分").getWidth()<popup.getWidth()/2);
+            assertTrue(item(root,"升序").getWidth()<popup.getWidth()/2);
+            assertNotNull(((CheckBox)item(root,"保留缩略图原始比例")).getButtonDrawable());
             if(root instanceof ScrollView scroll&&scroll.getChildAt(0).getHeight()>root.getHeight()){
                 scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
                 assertTrue(scroll.getScrollY()>0);
@@ -172,13 +179,14 @@ public class Controls114Test {
             LinearLayout page=TagUi.column(a);
             page.setPadding(12,12,12,12);
             a.setContentView(page);
-            LinearLayout buttons=new LinearLayout(a);
-            page.addView(buttons);
+            SearchWrap buttons=new SearchWrap(a,Gravity.END);
+            page.addView(buttons,new LinearLayout.LayoutParams(-1,-2));
             Button cancel=Ui.button(a,"取消"),apply=Ui.button(a,"应用");
+            ActionStyle.outline(cancel,false);
             ActionStyle.primary(apply);
-            for(Button b:List.of(cancel,apply))buttons.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+            for(Button b:List.of(cancel,apply))buttons.addView(b,new LinearLayout.LayoutParams(-2,-2));
             CheckBox toggle=new CheckBox(a);
-            toggle.setText("本批后续跨目录组使用相同规则");
+            toggle.setText("本批后续跨目录组也执行移动");
             ActionStyle.toggle(toggle);
             page.addView(toggle);
             int[] callbacks={0};
@@ -186,14 +194,19 @@ public class Controls114Test {
             toggle.performClick();
             assertTrue(toggle.isChecked());
             assertEquals(1,callbacks[0]);
-            assertEquals(GalleryPalette.of(a).onFill,toggle.getCurrentTextColor());
+            assertNotNull(toggle.getButtonDrawable());
+            assertEquals(a.getColor(R.color.text),toggle.getCurrentTextColor());
             CheckBox option=new CheckBox(a);
             option.setText("同名文件自动编号");ActionStyle.toggle(option);
             page.addView(option);
             Button danger=Ui.button(a,"移入回收站");
-            ActionStyle.danger(danger,false);page.addView(danger);
+            ActionStyle.danger(danger,false);page.addView(danger,new LinearLayout.LayoutParams(-2,-2));
             Button disabled=Ui.button(a,"自定义排序");disabled.setEnabled(false);page.addView(disabled);
             draw(page,"07-actions",360,540);
+            assertTrue(cancel.getWidth()<buttons.getWidth()/3);
+            assertTrue(apply.getWidth()<buttons.getWidth()/3);
+            assertEquals(buttons.getWidth(),apply.getRight());
+            assertEquals(GalleryPalette.action(a),apply.getCurrentTextColor());
             toggle.setChecked(false);
             assertEquals(2,callbacks[0]);
             assertEquals(a.getColor(R.color.text),toggle.getCurrentTextColor());
@@ -237,17 +250,18 @@ public class Controls114Test {
             draw(decor,"08-list",360,560);
             assertTrue(list.isItemChecked(0));
             CheckedTextView first=(CheckedTextView)list.getChildAt(0);
-            assertNull(first.getCheckMarkDrawable());
-            assertEquals(GalleryPalette.of(a).onFill,first.getCurrentTextColor());
+            assertTrue(first.isChecked());
+            assertFalse(((CheckedTextView)list.getChildAt(1)).isChecked());
             list.performItemClick(list.getChildAt(1),1,1);
             settle();
             assertEquals(1,chosen[0]);
             assertEquals(1,clicks[0]);
             assertTrue(list.isItemChecked(1));
             assertFalse(list.isItemChecked(0));
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(300,TimeUnit.MILLISECONDS);
             draw(decor,"09-list-changed",360,560);
-            assertEquals(GalleryPalette.of(a).onFill,((TextView)list.getChildAt(1)).getCurrentTextColor());
-            assertEquals(a.getColor(R.color.text),((TextView)list.getChildAt(0)).getCurrentTextColor());
+            assertTrue(((CheckedTextView)list.getChildAt(1)).isChecked());
+            assertFalse(((CheckedTextView)list.getChildAt(0)).isChecked());
             dialog.dismiss();
 
             boolean[] checks={true,false};
@@ -260,8 +274,57 @@ public class Controls114Test {
             options.performItemClick(options.getChildAt(1),1,1);
             settle();
             assertTrue(checks[0]&&checks[1]);
-            assertEquals(GalleryPalette.of(a).onFill,((TextView)options.getChildAt(1)).getCurrentTextColor());
+            assertTrue(options.isItemChecked(0));
+            assertTrue(options.isItemChecked(1));
             multi.dismiss();
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.4f)
+    public void filterAndEditorActionsWrapWithinTheirAvailableWidth() throws Exception {
+        try(var h=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=h.get();
+            a.showFilters("common");
+            var sheet=a.panel.sheet;
+            View root=sheet.findViewById(android.R.id.content);
+            Button apply=root.findViewWithTag("apply");
+            Button cancel=root.findViewWithTag("cancel");
+            ViewGroup bar=(ViewGroup)apply.getParent();
+            draw(bar,"11-search",288,200);
+            assertTrue(apply.getRight()<=bar.getWidth()-bar.getPaddingRight());
+            assertTrue(cancel.getLeft()>=bar.getPaddingLeft());
+            assertTrue(cancel.getRight()<=apply.getLeft()||cancel.getBottom()<=apply.getTop());
+            sheet.dismiss();
+        }
+        try(var h=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+            var a=h.get();
+            TextView save=item(a.findViewById(android.R.id.content),"保存");
+            ViewGroup bar=(ViewGroup)save.getParent();
+            draw(bar,"12-smart",320,240);
+            assertTrue(save.getWidth()<160);
+            for(int i=0;i<bar.getChildCount();i++){
+                View v=bar.getChildAt(i);
+                assertTrue(v.getLeft()>=bar.getPaddingLeft());
+                assertTrue(v.getRight()<=bar.getWidth()-bar.getPaddingRight());
+            }
+        }
+    }
+
+    @Test public void footerStaysCompactOnTabletAndFollowsLayoutDirection() throws Exception {
+        try(var h=Robolectric.buildActivity(Activity.class).setup()){
+            Activity a=h.get();Ui.prepare(a);
+            SearchStyle ui=new SearchStyle(a);
+            var bar=ui.footer();
+            var cancel=ui.footerAction(bar,"取消",false,()->{});
+            var confirm=ui.footerAction(bar,"应用",true,()->{});
+            draw(bar,"13-tablet",640,150);
+            assertEquals(640-bar.getPaddingRight(),confirm.getRight());
+            assertTrue(cancel.getLeft()>320);
+            assertTrue(cancel.getRight()<confirm.getLeft());
+            bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            draw(bar,"14-rtl",320,150);
+            assertEquals(bar.getPaddingLeft(),confirm.getLeft());
+            assertTrue(confirm.getRight()<cancel.getLeft());
         }
     }
 
@@ -274,6 +337,9 @@ public class Controls114Test {
                     new String[]{"名称","创建时间","媒体数量"},true,()->{});
             assertTrue(item(popup.getContentView(),"创建时间").isSelected());
             draw(popup.getContentView(),"05-album",popup.getWidth(),580);
+            TextView count=item(popup.getContentView(),"媒体数量");
+            assertTrue(count.getWidth()<popup.getWidth()/2);
+            assertEquals(item(popup.getContentView(),"名称").getTop(),count.getTop());
             popup.dismiss();
             int[] events={0};
             AlertDialog dialog=new GalleryDialogBuilder(a,true).setTitle("移入回收站")
@@ -283,8 +349,10 @@ public class Controls114Test {
             dialog.show();settle();
             Button confirm=dialog.getButton(-1);
             assertTrue(confirm.getBackground() instanceof RippleDrawable);
-            assertEquals(GalleryPalette.foreground(SettingsUi.dangerColor(a)),confirm.getCurrentTextColor());
+            assertEquals(SettingsUi.dangerColor(a),confirm.getCurrentTextColor());
             draw(dialog.getWindow().getDecorView(),"06-confirm",360,560);
+            assertTrue(confirm.getWidth()<160);
+            assertTrue(dialog.getButton(-2).getWidth()<110);
             confirm.performClick();settle();
             assertEquals(2,events[0]);
         }

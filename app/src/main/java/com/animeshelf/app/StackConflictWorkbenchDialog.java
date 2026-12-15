@@ -331,15 +331,17 @@ public final class StackConflictWorkbenchDialog {
             ignore.setVisibility(View.GONE);
         }else if(!host.canIgnore()&&!queue.mergeOnly)ignore.setVisibility(View.GONE);
         for(Button b:List.of(previous,skip,ignore))navigation.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
-        actions=row(body);
+        actions=new SearchWrap(owner,Gravity.END);
+        body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         merge=action(owner.getString(R.string.stack_merge),()->{
             if(queue.mergeOnly&&queue.groups.size()>1)confirmBatch();else confirmOne();
         });
         move=action(owner.getString(R.string.stack_move),this::converge);
         if(queue.mergeOnly)move.setVisibility(View.GONE);
-        ActionStyle.primary(merge);
-        actions.addView(merge,new LinearLayout.LayoutParams(0,dp(48),1.2f));
-        actions.addView(move,new LinearLayout.LayoutParams(0,dp(48),1));
+        ActionStyle.danger(merge,true);
+        ActionStyle.primary(move);
+        actions.addView(merge,new LinearLayout.LayoutParams(-2,dp(48)));
+        actions.addView(move,new LinearLayout.LayoutParams(-2,dp(48)));
         compact=action(owner.getString(R.string.stack_actions),this::allActions);
         body.addView(compact,new LinearLayout.LayoutParams(-1,-2));
     }

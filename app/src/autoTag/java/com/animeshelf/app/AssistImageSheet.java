@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.*;
-import android.graphics.drawable.GradientDrawable;
 import android.view.*;
 import android.widget.*;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -63,7 +62,8 @@ final class AssistImageSheet {
         grid.setLayoutManager(new GridLayoutManager(activity,AssistThumbnailAdapter.COLUMNS));
         grid.setItemAnimator(null);
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
-        actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);body.addView(actions);
+        actions=new SearchWrap(activity,Gravity.END);
+        body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         dialog=new GalleryDialogBuilder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
         thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->checked!=null&&checked.contains(id),
                 id->existing.contains(id),id->scores.get(id),(position,longPress)->{
@@ -140,28 +140,16 @@ final class AssistImageSheet {
     private TextView quickChip(String label,Runnable onClick){
         TextView chip=new TextView(activity);
         chip.setText(label);
-        chip.setTextSize(12);
         chip.setSingleLine(true);
-        chip.setGravity(Gravity.CENTER);
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(label);
-        chip.setMinHeight(Ui.dp(activity,32));
-        chip.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
-        styleChip(chip,false);
+        ActionStyle.secondary(chip);
         chip.setOnClickListener(v->onClick.run());
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2);
         params.rightMargin=Ui.dp(activity,6);
         quickActions.addView(chip,params);
         return chip;
-    }
-
-    private void styleChip(TextView chip,boolean active){
-        GradientDrawable bg=new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(activity,14));
-        bg.setColor(activity.getColor(active?R.color.toolbar:R.color.surface2));
-        chip.setBackground(bg);
-        chip.setTextColor(active?0xffffffff:activity.getColor(R.color.dialog_action));
     }
 
     private void selectVisible(boolean selectAll){
@@ -206,8 +194,8 @@ final class AssistImageSheet {
     }
 
     private void updateFilterChips(){
-        if(filterUnlabeledButton!=null)styleChip(filterUnlabeledButton,filterMode==FILTER_UNLABELED);
-        if(filterSelectedButton!=null)styleChip(filterSelectedButton,filterMode==FILTER_SELECTED);
+        if(filterUnlabeledButton!=null)ActionStyle.choice(filterUnlabeledButton,filterMode==FILTER_UNLABELED);
+        if(filterSelectedButton!=null)ActionStyle.choice(filterSelectedButton,filterMode==FILTER_SELECTED);
     }
 
     AssistImageSheet editInViewer(LongConsumer open){
@@ -272,7 +260,7 @@ final class AssistImageSheet {
         navigation=parent;
         buildQuickActions();
         for(int i=0;i<labels.size();i++){int index=i;Button button=AssistDialogs.button(activity,labels.get(i));
-            actions.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+            actions.addView(button,new LinearLayout.LayoutParams(-2,-2));
             button.setOnClickListener(v->{if(!attached.contains(index))dialog.dismiss();callbacks.get(index).accept(v);});
         }
         sync();navigation.push(dialog);

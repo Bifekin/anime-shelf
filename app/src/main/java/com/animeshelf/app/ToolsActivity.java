@@ -297,9 +297,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 scroller.addView(msg,new FrameLayout.LayoutParams(-1,-2));
                 view.addView(scroller,new LinearLayout.LayoutParams(-1,-2));
 
-                LinearLayout actionRow=new LinearLayout(this);
-                actionRow.setOrientation(LinearLayout.HORIZONTAL);
-                actionRow.setGravity(Gravity.CENTER_VERTICAL);
+                SearchWrap actionRow=new SearchWrap(this,Gravity.END);
                 LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-1,-2);
                 rowLp.topMargin=Ui.dp(this,12);
 
@@ -309,13 +307,11 @@ public class ToolsActivity extends BaseGalleryActivity {
                     if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("AnimeShelfDiagnostics",summary));
                     Ui.toast(this,getString(R.string.settings_diagnostics_copied));
                 });
-                actionRow.addView(copyBtn,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+                actionRow.addView(copyBtn,new LinearLayout.LayoutParams(-2,-2));
 
                 Button exportBtn=dialogActionButton(getString(R.string.settings_diagnostics_export),true);
                 exportBtn.setOnClickListener(v->exportDiagnosticsBundle(summary));
-                LinearLayout.LayoutParams exportLp=new LinearLayout.LayoutParams(0,Ui.dp(this,40),1);
-                exportLp.leftMargin=Ui.dp(this,8);
-                actionRow.addView(exportBtn,exportLp);
+                actionRow.addView(exportBtn,new LinearLayout.LayoutParams(-2,-2));
                 view.addView(actionRow,rowLp);
 
                 AlertDialog.Builder dialog=new GalleryDialogBuilder(this)
@@ -334,10 +330,8 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     private Button dialogActionButton(String label,boolean accent){
         Button b=Ui.button(this,label);
-        b.setSingleLine(true);
-        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        b.setGravity(Gravity.CENTER);
-        b.setTextSize(13);
+        b.setSingleLine(false);
+        b.setHorizontallyScrolling(false);
         if(accent)ActionStyle.primary(b);
         return b;
     }
@@ -475,8 +469,8 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     void showRestore(){
         if(restoreDialog!=null&&restoreDialog.isShowing())return;restoreOpen=true;
-        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(this,24),Ui.dp(this,8),Ui.dp(this,24),0);restoreFileButton=Ui.button(this,restoreUri==null?"选择备份文件":restoreName);restoreFileButton.setBackgroundColor(GalleryTone.of(this).raised);restoreFileButton.setTextColor(GalleryPalette.accent(this));restoreFileButton.setAllCaps(false);restoreFileButton.setSingleLine(false);restoreFileButton.setOnClickListener(v->pick(4,"application/zip",false));form.addView(restoreFileButton,new LinearLayout.LayoutParams(-1,-2));
-        CheckBox migrate=new CheckBox(this);migrate.setPadding(0,0,0,0);migrate.setMinHeight(0);migrate.setMinimumHeight(0);migrate.setButtonDrawable(new android.graphics.drawable.InsetDrawable(migrate.getButtonDrawable(),-Ui.dp(this,7),0,0,0));migrate.setText("执行文件夹迁移");migrate.setChecked(restoreMigrate);migrate.setOnCheckedChangeListener((button,value)->restoreMigrate=value);form.addView(migrate,new LinearLayout.LayoutParams(-1,Ui.dp(this,36)));TextView hint=Ui.muted(this,"还原会替换当前图库，并先自动备份当前数据。备份中已有的缩略图、模型推荐标签和搜图索引会自动处理。复制了隐藏目录记录时可勾选迁移。");hint.setTextSize(12);hint.setPadding(0,Ui.dp(this,8),0,0);form.addView(hint);
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(this,24),Ui.dp(this,8),Ui.dp(this,24),0);restoreFileButton=Ui.button(this,restoreUri==null?"选择备份文件":restoreName);restoreFileButton.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);restoreFileButton.setTextColor(GalleryPalette.accent(this));restoreFileButton.setAllCaps(false);restoreFileButton.setSingleLine(false);restoreFileButton.setOnClickListener(v->pick(4,"application/zip",false));form.addView(restoreFileButton,new LinearLayout.LayoutParams(-1,-2));
+        CheckBox migrate=new CheckBox(this);ActionStyle.toggle(migrate);migrate.setText("执行文件夹迁移");migrate.setChecked(restoreMigrate);migrate.setOnCheckedChangeListener((button,value)->restoreMigrate=value);form.addView(migrate,new LinearLayout.LayoutParams(-1,-2));TextView hint=Ui.muted(this,"还原会替换当前图库，并先自动备份当前数据。备份中已有的缩略图、模型推荐标签和搜图索引会自动处理。复制了隐藏目录记录时可勾选迁移。");hint.setTextSize(12);hint.setPadding(0,Ui.dp(this,8),0,0);form.addView(hint);
         restoreDialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("还原").setView(form)
                 .setPositiveButton("确定",null).setNegativeButton("取消",null).create());
         restoreDialog.setOnDismissListener(dialog->restoreOpen=false);

@@ -17,6 +17,7 @@ import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.FileWorkUi;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
+import com.animeshelf.app.SearchWrap;
 import com.animeshelf.app.SelectionStore;
 import com.animeshelf.app.SettingsUi;
 import com.animeshelf.app.SidecarManager;
@@ -157,12 +158,10 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         transformCard.addView(caseSpinner, new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)));
         body.addView(transformCard, cardLp());
 
-        // Primary bottom action button
         previewButton = Ui.button(this, getString(R.string.rename_preview_action));
-        com.animeshelf.app.ActionStyle.primary(previewButton);
-        previewButton.setTextSize(14);
         previewButton.setOnClickListener(v -> preview());
-        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48));
+        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-2, -2);
+        ctaLp.gravity = Gravity.END;
         ctaLp.topMargin = Ui.dp(this, 4);
         body.addView(previewButton, ctaLp);
 
@@ -397,23 +396,16 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout filterRow = new LinearLayout(this);
-        filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout filterRow = new SearchWrap(this);
         filterRow.setBackgroundColor(getColor(R.color.surface));
         filterRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
 
         TextView chipChanged = previewFilterChip(getString(R.string.rename_preview_filter_changed, changedCount));
         TextView chipUnchanged = previewFilterChip(getString(R.string.rename_preview_filter_unchanged, unchangedCount));
         TextView chipAll = previewFilterChip(getString(R.string.rename_preview_filter_all, allEntries.size()));
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        filterRow.addView(chipChanged, chipLp);
-        LinearLayout.LayoutParams chipMidLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        chipMidLp.leftMargin = Ui.dp(this, 6);
-        filterRow.addView(chipUnchanged, chipMidLp);
-        LinearLayout.LayoutParams chipEndLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        chipEndLp.leftMargin = Ui.dp(this, 6);
-        filterRow.addView(chipAll, chipEndLp);
+        for (TextView chip : List.of(chipChanged, chipUnchanged, chipAll)) {
+            filterRow.addView(chip, new LinearLayout.LayoutParams(-2, -2));
+        }
         container.addView(filterRow, new LinearLayout.LayoutParams(-1, -2));
 
         View topLine = new View(this);

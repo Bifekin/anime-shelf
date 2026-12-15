@@ -96,7 +96,7 @@ final class SmartSource {
 
             keep=new CheckBox(activity);
             keep.setText("保留原有分类和搜索");
-            keep.setTextColor(activity.getColor(R.color.text));
+            ActionStyle.toggle(keep);
             keep.setChecked(true);
             if(!"filter".equals(original.mode)||!original.text.trim().isEmpty()||!original.filename.isEmpty()){
                 root.addView(keep);

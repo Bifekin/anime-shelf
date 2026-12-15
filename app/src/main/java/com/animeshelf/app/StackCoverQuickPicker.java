@@ -77,8 +77,8 @@ final class StackCoverQuickPicker {
             if(right-left!=oldRight-oldLeft)scroll.post(this::resizePreviews);
         });
 
-        LinearLayout actions=new LinearLayout(owner);
-        body.addView(actions);
+        LinearLayout actions=new SearchWrap(owner,Gravity.END);
+        body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         previous=Ui.dialogActionButton(owner,"上一组");
         previous.setOnClickListener(v->{
             if(!advancing&&position>0){position--;render();}
@@ -89,12 +89,11 @@ final class StackCoverQuickPicker {
             pending.remove(groups.get(position).id());
             next();
         });
-        saveButton=Ui.dialogActionButton(owner,"完成并保存");
+        saveButton=Ui.button(owner,"完成并保存");
         ActionStyle.primary(saveButton);
-        saveButton.setPadding(Ui.dp(owner,6),0,Ui.dp(owner,6),0);
         saveButton.setOnClickListener(v->save());
         for(Button action:List.of(previous,skip,saveButton))
-            actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));
+            actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
     }
 
     private void show(){

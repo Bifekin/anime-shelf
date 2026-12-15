@@ -82,10 +82,16 @@ final class RotateSheet {
             hint.setPadding(Ui.dp(activity, 8), 0, Ui.dp(activity, 8), Ui.dp(activity, 8));
             sheet.addView(hint);
         }
-        LinearLayout actions = new LinearLayout(activity);
-        add(actions, "取消", dialog::dismiss);
-        add(actions, "应用", this::apply);
-        sheet.addView(actions);
+        LinearLayout actions = new SearchWrap(activity, Gravity.END);
+        Button cancel = Ui.button(activity, "取消");
+        ActionStyle.outline(cancel, false);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        actions.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
+        Button apply = Ui.button(activity, "应用");
+        ActionStyle.primary(apply);
+        apply.setOnClickListener(v -> apply());
+        actions.addView(apply, new LinearLayout.LayoutParams(-2, -2));
+        sheet.addView(actions, new LinearLayout.LayoutParams(-1, -2));
 
         dialog.setContentView(sheet);
         dialog.setOnDismissListener(d -> resetPreview());

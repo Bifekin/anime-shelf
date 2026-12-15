@@ -128,7 +128,7 @@ public class SimilarConflictWorkbenchTest {
             var dialog=submitAll(activity);
             assertNotNull(find(dialog,"发现完全相同的图片"));
             assertNotNull(find(dialog,"仅堆叠"));
-            assertNull(find(dialog,"本批后续完全同图使用相同选择"));
+            assertNull(find(dialog,"本批后续同图沿用本次选择"));
             assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"合并同图"));
             assertEquals(0,taskCount());
             dialog.cancel();idle(activity);
@@ -462,7 +462,7 @@ public class SimilarConflictWorkbenchTest {
             var old=host.get();
             var prompt=submitAll(old);
             BatchWorkbench job=ReflectionHelpers.getField(old,"batches");
-            String label="本批后续完全同图使用相同选择";
+            String label="本批后续同图沿用本次选择";
             var checked=(android.widget.CheckBox)find(prompt,label);
             checked.performClick();
             assertTrue(checked.isChecked());
@@ -490,7 +490,7 @@ public class SimilarConflictWorkbenchTest {
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
             var owner=host.get();
             var prompt=submitAll(owner);
-            var box=(android.widget.CheckBox)find(prompt,"本批后续完全同图使用相同选择");
+            var box=(android.widget.CheckBox)find(prompt,"本批后续同图沿用本次选择");
             box.performClick();
             assertTrue(box.isChecked());
             BatchWorkbench job=ReflectionHelpers.getField(owner,"batches");
@@ -545,7 +545,7 @@ public class SimilarConflictWorkbenchTest {
             assertEquals(0,taskCount());
             press(filter.getButton(-1));idle(activity);
             var prompt=ShadowAlertDialog.getLatestAlertDialog();
-            var box=(android.widget.CheckBox)find(prompt,"本批后续完全同图使用相同选择");
+            var box=(android.widget.CheckBox)find(prompt,"本批后续同图沿用本次选择");
             assertFalse(box.isChecked());
             assertTrue(box.isEnabled());
             box.performClick();
@@ -572,7 +572,7 @@ public class SimilarConflictWorkbenchTest {
         long b=add("B","a.jpg",2,0);add("B","b.jpg",2,b);
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
             var activity=host.get();var first=submitAll(activity);
-            assertNotNull(find(first,"本批后续完全同图使用相同选择"));
+            assertNotNull(find(first,"本批后续同图沿用本次选择"));
             press(first.getButton(-2));idle(activity);
             var second=ShadowAlertDialog.getLatestAlertDialog();
             assertNotSame(first,second);

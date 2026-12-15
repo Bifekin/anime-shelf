@@ -70,7 +70,7 @@ public final class TagUi {
     }
     static final class Chooser {
         final Activity activity;final List<Choice> all,visible=new ArrayList<>();final Set<Long> selected;final boolean multi;
-        private SearchStyle compact;
+        private boolean compact;
         final EditText search;final ListView list;final TextView empty;final BaseAdapter adapter;final AlertDialog dialog;
         Chooser(Activity a,String title,String subtitle,List<Choice> choices,Collection<Long> initial,boolean multiple,String primary,Consumer<Set<Long>> saved,String extra,Consumer<Set<Long>> extraAction){
             activity=a;all=new ArrayList<>(choices);visible.addAll(all);selected=new LinkedHashSet<>(initial);multi=multiple;
@@ -87,18 +87,11 @@ public final class TagUi {
         private View row(Choice choice, View old) {
             boolean active = selected.contains(choice.id);
             View row = choiceRow(activity,choice,active,multi,old);
-            if(compact != null) {
-                ChoiceViews views = (ChoiceViews) row.getTag();
-                views.check.setVisibility(View.GONE);
-                views.name.setTextColor(active ? compact.onFill : compact.ink);
-                views.hint.setTextColor(active ? compact.onFill : compact.muted);
-                row.setMinimumHeight(compact.dp(48));
-                row.setBackground(active ? compact.shape(compact.fill,4,0) : null);
-            }
+            if(compact)row.setMinimumHeight(Ui.dp(activity,48));
             return row;
         }
         void showCompact(SearchStyle ui) {
-            compact = ui;
+            compact = true;
             ui.searchField(search);
             search.getLayoutParams().height = ui.dp(48);
             View frame = (View) list.getParent();

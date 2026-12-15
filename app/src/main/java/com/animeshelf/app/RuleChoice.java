@@ -55,7 +55,7 @@ final class RuleChoice extends LinearLayout {
         labels = items;
         selected = index;
         if (title == null) {
-            SearchWrap row = new SearchWrap(ui.a, true);
+            SearchWrap row = new SearchWrap(ui.a);
             addView(row, new LayoutParams(-1, -2));
             for (int i = 0; i < items.length; i++) chip(row, i);
             return;
@@ -63,7 +63,7 @@ final class RuleChoice extends LinearLayout {
         LinearLayout header = ui.row();
         header.setMinimumHeight(ui.dp(48));
         header.setPaddingRelative(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-        ui.surface(header, ui.tone, 6, ui.outline, 0);
+        ui.surface(header, ui.tone, 4, ui.outline, 0);
         header.addView(ui.glyph(keys == null ? "fields" : "filter", ui.accent, 18, 34));
         if (keys != null) header.addView(ui.text(title, 13, ui.muted, false));
         current = ui.text(items[index], 15, ui.ink, true);
@@ -131,7 +131,7 @@ final class RuleChoice extends LinearLayout {
                         heading.setPadding(0, ui.dp(8), 0, 0);
                         heading.setAccessibilityHeading(true);
                         sectionBox.addView(heading);
-                        row = new SearchWrap(ui.a, true);
+                        row = new SearchWrap(ui.a);
                         sectionBox.addView(row, new LayoutParams(-1, -2));
                     }
                     chip(row, i);

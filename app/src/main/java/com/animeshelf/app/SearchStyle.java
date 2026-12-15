@@ -167,8 +167,8 @@ final class SearchStyle {
     }
     Button action(LinearLayout parent,String title,Runnable click){
         Button b=Ui.button(a,title);b.setStateListAnimator(null);b.setLetterSpacing(0);
-        b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
-        b.setIncludeFontPadding(false);b.setTextColor(ink);b.setTextSize(14);
+        b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(dp(48));
+        b.setIncludeFontPadding(false);b.setTextSize(14);
         b.setPadding(dp(7),0,dp(7),0);
         b.setOnClickListener(v->click.run());parent.addView(b);return b;
     }
@@ -183,9 +183,17 @@ final class SearchStyle {
         var lp=new LinearLayout.LayoutParams(-2,-2);
         lp.setMarginEnd(dp(7));b.setLayoutParams(lp);
     }
-    LinearLayout.LayoutParams equalAction(){
-        var lp=new LinearLayout.LayoutParams(0,-2,1);
-        lp.setMargins(dp(3),0,dp(3),0);return lp;
+    SearchWrap footer(){
+        SearchWrap bar=new SearchWrap(a,Gravity.END);
+        bar.setPaddingRelative(side,dp(6),side,0);
+        return bar;
+    }
+    Button footerAction(SearchWrap bar,String title,boolean positive,Runnable click){
+        Button b=action(bar,title,click);
+        ActionStyle.outline(b,positive);
+        b.setSingleLine(false);
+        b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        return b;
     }
     void mark(Button b,boolean selected){choice(b,selected);}
     void mark(Button b,boolean selected,int normal,int radius,int inset){

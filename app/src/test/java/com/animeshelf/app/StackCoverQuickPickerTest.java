@@ -8,7 +8,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.GridLayout;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -18,11 +17,13 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowAlertDialog;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class StackCoverQuickPickerTest {
     @Test @Config(qualifiers="w360dp-h640dp-mdpi")
     public void phoneLaysOutTwoEqualColumnsAndSavesTheSelectedCover()throws Exception{
@@ -85,11 +86,16 @@ public class StackCoverQuickPickerTest {
             assertFalse(previous.isEnabled());
             assertEquals(.4f,previous.getAlpha(),.001f);
             for(Button button:List.of(previous,skip,save)){
-                assertEquals(1f,((LinearLayout.LayoutParams)button.getLayoutParams()).weight,.001f);
-                assertEquals(button==save?GalleryPalette.of(activity).onFill:GalleryPalette.action(activity),button.getCurrentTextColor());
+                assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,button.getLayoutParams().width);
+                assertTrue(button.getWidth()>=Ui.dp(activity,48));
+                assertTrue(button.getHeight()>=Ui.dp(activity,48));
+                if(button.isEnabled())assertEquals(GalleryPalette.action(activity),button.getCurrentTextColor());
                 assertTrue(button.getBackground() instanceof android.graphics.drawable.RippleDrawable);
             }
-            assertEquals((float)previous.getWidth(),save.getWidth(),1f);
+            View actions=(View)save.getParent();
+            assertEquals(actions.getWidth()-actions.getPaddingRight(),save.getRight());
+            assertTrue("save="+save.getWidth()+", skip="+skip.getWidth(),save.getWidth()>skip.getWidth());
+            assertTrue(save.getLeft()-skip.getRight()>=Ui.dp(activity,8));
 
             assertTrue(right.performClick());
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(120,TimeUnit.MILLISECONDS);

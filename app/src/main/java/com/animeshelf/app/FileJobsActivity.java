@@ -352,10 +352,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         Collection<String> scopeIds=checkedCount>0?new ArrayList<>(selectedItemIds):null;
         String id=task.id;
 
-        HorizontalScrollView actionsScroll=new HorizontalScrollView(this);
-        actionsScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout actionsRow=new LinearLayout(this);
-        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        SearchWrap actionsRow=new SearchWrap(this);
         actionsRow.setPadding(Ui.dp(this,16),Ui.dp(this,2),Ui.dp(this,16),Ui.dp(this,10));
 
         TextView btnNumber=SettingsUi.actionPill(this,"编号重试",getColor(R.color.dialog_action),true,()->
@@ -419,11 +416,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                         render();
                                     }));
                         }));
+        ActionStyle.danger(btnOverwrite,true);
         btnOverwrite.setTag("btn_batch_safe_overwrite");
         actionsRow.addView(btnOverwrite);
 
-        actionsScroll.addView(actionsRow);
-        body.addView(actionsScroll);
+        body.addView(actionsRow,new LinearLayout.LayoutParams(-1,-2));
         SettingsUi.divider(body);
     }
 
@@ -706,7 +703,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         button.setText(text);button.setGravity(Gravity.CENTER);button.setTextSize(14);
         button.setContentDescription(current?description+"，当前页":description);
         if("‹".equals(text)||"›".equals(text))ActionStyle.icon(button);
-        else ActionStyle.choice(button,current,GalleryPalette.of(this),3);
+        else ActionStyle.sortChoice(button,current);
         button.setEnabled(enabled);
         button.setPadding(Ui.dp(this,6),0,Ui.dp(this,6),0);
         if(enabled)button.setOnClickListener(v->action.run());
