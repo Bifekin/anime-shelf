@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
+import com.animeshelf.app.ActionStyle;
 import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.BatchWorkbench;
@@ -151,9 +152,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout summary=new LinearLayout(this);
         summary.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        summary.setBaselineAligned(false);
+        summary.setPaddingRelative(0,dp(6),dp(10),dp(6));
         summary.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         crossFilter=Ui.button(this,getString(R.string.group_filter));
-        crossFilter.setMinHeight(dp(48));
         crossFilter.setOnClickListener(v->showFilters());
         crossFilter.setOnLongClickListener(v->{
             if(groupFilters!=0||reviewState!=0){
@@ -167,7 +169,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             return true;
         });
         batch=Ui.button(this,"批量堆叠");
-        batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);batch.setMinHeight(dp(48));
+        batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);
+        batch.setMinHeight(dp(30));batch.setMinimumHeight(dp(30));
         batch.setPadding(dp(6),0,dp(6),0);
         batch.setOnClickListener(v->{
             if(adapter.isSelectionMode()){
@@ -176,7 +179,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             }else batch(null,null);
         });
         summary.addView(batch,new LinearLayout.LayoutParams(-2,-2));
-        summary.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
+        var filterLayout=new LinearLayout.LayoutParams(-2,-2);
+        filterLayout.setMarginStart(dp(6));
+        summary.addView(crossFilter,filterLayout);
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
         grid = findViewById(R.id.grid);
@@ -233,13 +238,14 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         reviewActions=new LinearLayout(this);
         reviewActions.setGravity(android.view.Gravity.CENTER);
+        reviewActions.setBaselineAligned(false);
         Ui.bg(reviewActions,com.animeshelf.app.GalleryPalette.toolbar(this),7);
         stackSelected=reviewButton("堆叠",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),true));
         ignoreSelected=reviewButton("忽略",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),false));
         reviewActions.setPadding(dp(5),dp(4),dp(5),dp(4));
         for(Button action:java.util.List.of(stackSelected,ignoreSelected)){
             var layout=new LinearLayout.LayoutParams(-2,-2);
-            if(action!=stackSelected)layout.setMarginStart(dp(7));
+            if(action!=stackSelected)layout.setMarginStart(dp(8));
             reviewActions.addView(action,layout);
         }
         selectionBar.addView(reviewActions);
@@ -322,11 +328,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private Button reviewButton(String label,Runnable action){
         Button button=Ui.button(this,label);
-        button.setMinWidth(dp(84));
-        button.setMinimumHeight(dp(48));
-        button.setPadding(dp(8),0,dp(8),0);
-        button.setTextSize(13);
-        com.animeshelf.app.ActionStyle.review(button,"堆叠".equals(label));
+        ActionStyle.similarAction(button,"堆叠".equals(label));
         button.setOnClickListener(v->action.run());
         return button;
     }
@@ -476,8 +478,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String badge=new String[]{""," ①"," ②"," ③"," ④"}[count];
         String text=getString(R.string.group_filter)+badge;
         if(!text.contentEquals(crossFilter.getText()))crossFilter.setText(text);
-        crossFilter.setSelected(count>0);
-        com.animeshelf.app.ActionStyle.choice(crossFilter,count>0);
+        ActionStyle.similarFilter(crossFilter,count>0);
         StringBuilder label=new StringBuilder(text).append(" · ").append(SimilarFilterSheet.state(this,reviewState));
         if((groupFilters&LibraryQuery.CROSS)!=0)label.append(" · ").append(getString(R.string.group_cross));
         if((groupFilters&LibraryQuery.SAME)!=0)label.append(" · ").append(getString(R.string.group_same));

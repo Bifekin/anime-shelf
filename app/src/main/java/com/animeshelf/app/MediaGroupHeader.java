@@ -84,6 +84,7 @@ public class MediaGroupHeader extends LinearLayout {
         Context c=getContext();
         rightActions=new LinearLayout(c);
         rightActions.setGravity(Gravity.CENTER_VERTICAL);
+        rightActions.setBaselineAligned(false);
         LayoutParams params=new LayoutParams(-2,-1);
         params.setMarginStart(Ui.dp(c,8));
         addView(rightActions,params);
@@ -101,13 +102,9 @@ public class MediaGroupHeader extends LinearLayout {
             @Override public CharSequence getAccessibilityClassName(){return android.widget.Button.class.getName();}
         };
         button.setText(label);
-        ActionStyle.review(button,primary);
-        button.setTextSize(14);
-        button.setMaxLines(1);
+        ActionStyle.similarAction(button,primary);
         button.setFocusable(true);
-        button.setMinWidth(Ui.dp(c,68));
-        button.setPadding(Ui.dp(c,8),0,Ui.dp(c,8),0);
-        LayoutParams lp=new LayoutParams(-2,-1);
+        LayoutParams lp=new LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.WRAP_CONTENT);
         if(!primary)lp.setMarginStart(Ui.dp(c,8));
         rightActions.addView(button,lp);
         return button;
@@ -119,6 +116,11 @@ public class MediaGroupHeader extends LinearLayout {
             if(rightActions!=null&&rightActions.getVisibility()==VISIBLE){
                 rightActions.measure(MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED),heightSpec);
                 free-=rightActions.getMeasuredWidth()+Ui.dp(getContext(),8);
+                // Large type needs more room for the group name and count than a fixed allowance.
+                int heading=(int)Math.ceil(title.getPaint().measureText(title.getText(),0,title.length()))
+                        +(int)Math.ceil(count.getPaint().measureText(count.getText(),0,count.length()))
+                        +count.getPaddingStart();
+                free-=Math.max(0,heading-Ui.dp(getContext(),78));
             }
             free=fit(identical,Models.MediaItem.IDENTICAL,free);
             free=fit(crossDirectory,Models.MediaItem.CROSS_DIRECTORY,free);

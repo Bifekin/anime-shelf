@@ -8,6 +8,8 @@ import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 import com.animeshelf.app.imagesearch.SimilarImageClusters;
+import com.animeshelf.app.imagesearch.SimilarImagesActivity;
+import org.robolectric.util.ReflectionHelpers;
 import java.io.*;
 import java.util.*;
 import org.junit.*;
@@ -130,6 +132,65 @@ public class BatchVisualTest {
         assertTrue(info.getJSONArray("sourceUrls").toString().contains("112233445"));
         assertTrue(info.getJSONArray("sourceUrls").toString().contains("7654321"));
     }
+    private static void checkFilterLabel(TextView label){
+        assertNotNull(label);
+        assertTrue(label.getText().toString(),label.getHeight()>=30&&label.getHeight()<=34);
+        int textWidth=(int)Math.ceil(label.getPaint().measureText(label.getText().toString()));
+        assertTrue(label.getText().toString(),label.getWidth()>=textWidth&&label.getWidth()<=textWidth+20);
+        assertEquals(1,label.getLineCount());
+        assertEquals(0,label.getLayout().getEllipsisCount(0));
+    }
+
+    private static void settle(SimilarImagesActivity screen)throws Exception{
+        java.util.concurrent.ExecutorService reader=ReflectionHelpers.getField(screen,"reader");
+        PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+        for(int pass=0;pass<3;pass++){
+            reader.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    @Test public void similarPageFilterAndSelectionUseCompactActions()throws Exception{
+        pair("相似组",true);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var screen=host.get();
+            settle(screen);
+            Button filter=ReflectionHelpers.getField(screen,"crossFilter");
+            View content=screen.findViewById(android.R.id.content);
+            draw("home-pending",content,390,844);
+            checkFilterLabel(filter);
+            assertTrue(filter.isSelected());
+            assertTrue(filter.performLongClick());
+            settle(screen);
+            draw("home-all",content,390,844);
+            assertFalse(filter.isSelected());
+            checkFilterLabel(filter);
+            var menu=screen.showMenu();
+            assertTrue(menu.getMenu().performIdentifierAction(40,0));
+            menu.dismiss();
+            settle(screen);
+            draw("home-quick",content,390,844);
+            PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+            pager.selectAll();
+            settle(screen);
+            View actions=ReflectionHelpers.getField(screen,"reviewActions");
+            draw("home-selection",actions,actions.getWidth(),100);
+            TextView stack=ReflectionHelpers.getField(screen,"stackSelected");
+            TextView ignore=ReflectionHelpers.getField(screen,"ignoreSelected");
+            assertEquals(34,stack.getHeight());
+            assertEquals(34,ignore.getHeight());
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w390dp-h844dp-notnight-mdpi")
+    public void previewLight()throws Exception{
+        var prefs=store.context.getSharedPreferences("display",0);
+        String previous=prefs.getString("theme",null);
+        prefs.edit().putString("theme","light").commit();
+        try{preview(390,844,"light");}
+        finally{prefs.edit().putString("theme",previous).commit();}
+    }
     @Test public void previewPhone()throws Exception{preview(390,844,"phone");}
     @Test @Config(qualifiers="zh-rCN-w640dp-h360dp-land-mdpi")
     public void previewLandscape()throws Exception{preview(640,360,"land");}
@@ -169,8 +230,23 @@ public class BatchVisualTest {
             var filter=SimilarFilterSheet.show(host.get(),new ScrollView(host.get()),2,LibraryQuery.CROSS|LibraryQuery.NAMED,(mask,state)->{});
             var panel=filter.getWindow().getDecorView();
             draw(key+"-filters",panel,w,h);
+            for(String name:new String[]{"全部","待处理","已堆叠","已忽略","仅跨目录","仅同目录","同名","完全同图"})
+                checkFilterLabel((TextView)ActivitySmokeTest.text(panel,name));
+            View named=ActivitySmokeTest.text(panel,"同名");
+            View exact=ActivitySmokeTest.text(panel,"完全同图");
+            assertEquals(named.getTop(),exact.getTop());
+            assertTrue(exact.getLeft()-named.getRight()>=4);
+            assertTrue(exact.getWidth()>named.getWidth());
+            assertTrue(exact.getRight()<((View)exact.getParent()).getWidth());
             assertTrue(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
-            assertTrue(((CheckBox)ActivitySmokeTest.text(panel,"同名")).isChecked());
+            assertTrue(((CheckBox)named).isChecked());
+            int before=named.getWidth();
+            assertTrue(exact.performClick());
+            draw(key+"-both",panel,w,h);
+            assertTrue(((CheckBox)named).isChecked());
+            assertTrue(((CheckBox)exact).isChecked());
+            checkFilterLabel((TextView)exact);
+            assertEquals(before,named.getWidth());
             checkDialogAction(filter.getButton(-1));
             filter.getButton(-3).performClick();
             assertFalse(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
@@ -211,14 +287,24 @@ public class BatchVisualTest {
             header.bind("第 128 组",6,"",7);
             header.review(true,false,0,6,null,v->{},v->{});
             draw(key+"-header",header,w,48);
+            TextView heading=(TextView)ActivitySmokeTest.text(header,"第 128 组");
+            assertEquals(0,heading.getLayout().getEllipsisCount(0));
             var stack=ActivitySmokeTest.text(header,"堆叠");
             var ignore=ActivitySmokeTest.text(header,"忽略");
-            assertTrue(stack.getWidth()>=68&&stack.getHeight()==48);
+            assertTrue(stack.getWidth()>=68);
+            assertEquals(34,stack.getHeight());
+            assertEquals(34,ignore.getHeight());
+            assertEquals(7,stack.getTop());
+            assertEquals(stack.getTop(),ignore.getTop());
             assertTrue(ignore.getLeft()-stack.getRight()>=8);
             assertTrue(((View)ignore.getParent()).getRight()<=w);
             header.setRestoreIgnored(true);
             draw(key+"-restore",header,w,48);
             assertNotNull(ActivitySmokeTest.text(header,"取消忽略"));
+            assertEquals(0,heading.getLayout().getEllipsisCount(0));
+            assertEquals(34,ignore.getHeight());
+            assertEquals(7,ignore.getTop());
+            assertEquals(0,((TextView)ignore).getLayout().getEllipsisCount(0));
             assertTrue(((View)ignore.getParent()).getRight()<=w);
             header.review(false,false,0,0,null,null,null);
             assertEquals(34,header.getLayoutParams().height);

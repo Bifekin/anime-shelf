@@ -30,27 +30,31 @@ public final class SimilarFilterSheet {
         body.setPadding(ui.side,ui.dp(6),ui.side,ui.dp(10));
         radios(R.string.group_status,states,STATES);
         hint=ui.text(ui.str(R.string.group_stack_hint),12,ui.muted,false);
+        hint.setPadding(0,ui.dp(6),0,0);
         if(!compact)body.addView(hint);
         radios(R.string.group_dirs,directories,DIRECTORIES);
         var extra=section(R.string.group_extra);
         named=check(extra,R.string.group_named);
         exact=check(extra,R.string.group_exact);
         if(compact)body.addView(hint);
-        body.addView(ui.text(ui.str(R.string.group_hash),12,ui.muted,false));
+        var note=ui.text(ui.str(R.string.group_hash),12,ui.muted,false);
+        note.setPadding(0,ui.dp(6),0,0);
+        body.addView(note);
         set(state,mask);
     }
 
     private SearchWrap section(int title){
         var label=ui.text(ui.str(title),14,ui.ink,true);
         label.setAccessibilityHeading(true);
-        var wrap=new SearchWrap(ui.a);
+        var wrap=new SearchWrap(ui.a,Gravity.START,6);
         if(compact){
             var row=ui.row();
+            row.setPadding(0,ui.dp(5),0,ui.dp(5));
             row.addView(label,new LinearLayout.LayoutParams(ui.dp(90),-2));
             row.addView(wrap,new LinearLayout.LayoutParams(0,-2,1));
             body.addView(row,new LinearLayout.LayoutParams(-1,-2));
         }else{
-            label.setPadding(0,ui.dp(8),0,0);
+            label.setPadding(0,ui.dp(12),0,ui.dp(6));
             body.addView(label);
             body.addView(wrap,new LinearLayout.LayoutParams(-1,-2));
         }
@@ -68,21 +72,21 @@ public final class SimilarFilterSheet {
         }
     }
     private void choose(RadioButton[] group,RadioButton value){
-        for(var b:group)ui.choice(b,b==value);
+        for(var b:group)ActionStyle.similarFilter(b,b==value);
         if(group==states)hint.setVisibility(states[2].isChecked()?View.VISIBLE:View.GONE);
     }
     private CheckBox check(LinearLayout row,int label){
         var b=new CheckBox(ui.a);
         b.setText(label);
-        b.setOnClickListener(v->ui.choice(b,b.isChecked()));
+        b.setOnClickListener(v->ActionStyle.similarFilter(b,b.isChecked()));
         row.addView(b,new LinearLayout.LayoutParams(-2,-2));
         return b;
     }
     private void set(int state,int mask){
         choose(states,states[state]);
         choose(directories,directories[mask&3]);
-        ui.choice(named,(mask&LibraryQuery.NAMED)!=0);
-        ui.choice(exact,(mask&LibraryQuery.EXACT)!=0);
+        ActionStyle.similarFilter(named,(mask&LibraryQuery.NAMED)!=0);
+        ActionStyle.similarFilter(exact,(mask&LibraryQuery.EXACT)!=0);
     }
     private static int checked(RadioButton[] buttons){
         for(int i=0;i<buttons.length;i++)if(buttons[i].isChecked())return i;
@@ -99,6 +103,10 @@ public final class SimilarFilterSheet {
         dialog.getButton(-3).setOnClickListener(v->panel.set(0,0));
         panel.ui.dialog(dialog);
         dialog.getButton(-3).setTextColor(panel.ui.accent);
+        Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        panel.ui.surface(confirm,panel.ui.fill,4,0);
+        confirm.setTextColor(panel.ui.onFill);
+        confirm.setMinimumWidth(panel.ui.dp(56));
         var window=dialog.getWindow();
         window.setGravity(Gravity.BOTTOM);
         window.setLayout(Math.min(panel.ui.dp(560),a.getResources().getDisplayMetrics().widthPixels),-2);

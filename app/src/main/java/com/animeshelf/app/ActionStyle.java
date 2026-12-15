@@ -120,6 +120,29 @@ public final class ActionStyle {
                 primary?p.fill:Ui.alpha(Color.WHITE,140),4,8);
     }
 
+    private static void compactSize(TextView b,int minWidth,int minHeight){
+        Context c=b.getContext();
+        int height=Math.max(Ui.dp(c,minHeight),b.getLineHeight()+Ui.dp(c,6));
+        b.setMinHeight(height);
+        b.setMinimumHeight(height);
+        b.setMinWidth(Ui.dp(c,minWidth));
+        b.setMinimumWidth(Ui.dp(c,minWidth));
+    }
+
+    /** Shared by the similar group header and the multi-selection bar. */
+    public static void similarAction(TextView b,boolean primary){
+        GalleryPalette p=GalleryPalette.of(b.getContext());
+        face(b,primary?p.fill:Ui.alpha(Color.WHITE,40),primary?p.onFill:Color.WHITE,
+                Color.TRANSPARENT,4,8);
+        b.setMaxLines(1);
+        compactSize(b,68,34);
+    }
+
+    /** The filter trigger and its options follow the label width, including after wrapping. */
+    public static void similarFilter(TextView b,boolean active){
+        choice(b,active,true);
+    }
+
     static void sortChoice(TextView b,boolean active){
         Context c=b.getContext();
         GalleryPalette p=GalleryPalette.of(c);
@@ -130,16 +153,22 @@ public final class ActionStyle {
     }
 
     public static void choice(TextView b,boolean active){
+        choice(b,active,false);
+    }
+
+    private static void choice(TextView b,boolean active,boolean compact){
         GalleryPalette p=GalleryPalette.of(b.getContext());
         if(b instanceof CompoundButton box){
             box.setButtonDrawable(null);
             box.setChecked(active);
         }
         b.setSelected(active);
-        face(b,active?p.fill:p.tone.card,active?p.onFill:b.getContext().getColor(R.color.text),
-                active?p.fill:p.outline,3,9);
+        int normal=compact?Color.TRANSPARENT:p.tone.card;
+        face(b,active?p.fill:normal,active?p.onFill:b.getContext().getColor(R.color.text),
+                active?p.fill:p.outline,compact?2:3,9);
         b.setTextSize(13);
         b.setTypeface(TagChipStyle.TYPEFACE);
+        if(compact)compactSize(b,0,30);
     }
 
     static void tinted(TextView b,int accent,boolean filled,boolean emphasize){
