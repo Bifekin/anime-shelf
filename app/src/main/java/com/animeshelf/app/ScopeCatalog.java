@@ -106,7 +106,7 @@ final class ScopeCatalog {
                 if(group.getChildAt(group.getChildCount()-1) instanceof CompoundButton indicator)
                     indicator.setVisibility(View.GONE);
                 choice.setSelected(selected);
-                style.surface(choice,selected?style.tint:style.bg,3,selected?style.accent:0,2);
+                style.surface(choice,selected?style.tint:style.bg,3,selected?style.accent:0);
                 choice.setPaddingRelative(style.dp(Math.min(row.depth,6)*12),style.dp(4),style.dp(8),style.dp(4));
                 return choice;
             }

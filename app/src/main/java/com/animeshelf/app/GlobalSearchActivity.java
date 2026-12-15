@@ -502,7 +502,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 case "未评分"->"unrated";case "已堆叠"->"stack";default->"wide";
             };
             LinearLayout item=ui.row();item.setMinimumHeight(ui.dp(48));
-            ui.surface(item,ui.bg,2,ui.outline,8);
+            ui.surface(item,ui.bg,2,ui.outline);
             item.setPadding(ui.dp(8),ui.dp(9),ui.dp(9),ui.dp(9));
             item.addView(ui.glyph(glyph,ui.accent,16,16));
             String label=shortcutLabel(key);

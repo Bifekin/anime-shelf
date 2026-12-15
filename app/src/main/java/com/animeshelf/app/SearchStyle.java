@@ -39,10 +39,8 @@ final class SearchStyle {
         if(border!=0)d.setStroke(dp(1),border);
         return d;
     }
-    void surface(View v,int color,int radius,int border,int inset){
-        Drawable base=shape(color,radius,border);
-        if(inset>0)base=new InsetDrawable(base,0,dp(inset),0,dp(inset));
-        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(Ui.alpha(accent,40)),base,shape(Color.WHITE,radius,0)));
+    void surface(View v,int color,int radius,int border){
+        v.setBackground(ActionStyle.feedback(shape(color,radius,border),color,accent,dp(radius)));
     }
     void searchField(EditText input){
         input.setBackgroundTintList(null);
@@ -51,7 +49,6 @@ final class SearchStyle {
         input.setBackground(shape(tone,6,0));
         input.setPadding(dp(12),0,dp(12),0);input.setMinimumHeight(dp(48));
     }
-    // Keep a 48 dp touch target around the compact 32 dp tag face.
     void choice(TextView b,boolean active){
         ActionStyle.choice(b,active);
     }
@@ -82,8 +79,7 @@ final class SearchStyle {
     LinearLayout pill(LinearLayout parent){return pill(parent,false,false);}
     LinearLayout pill(LinearLayout parent,boolean applied,boolean recent){
         LinearLayout row=row();row.setMinimumHeight(dp(recent?48:44));
-        row.setBackground(new InsetDrawable(shape(applied?tint:bg,2,applied?accent:outline),0,dp(7),0,dp(7)));
-        // The visual inset must not reduce the touch target.
+        row.setBackground(shape(applied?tint:bg,2,applied?accent:outline));
         row.setPadding(0,0,0,0);
         var lp=new LinearLayout.LayoutParams(-2,-2);
         if(!recent)lp.rightMargin=dp(7);
@@ -99,7 +95,7 @@ final class SearchStyle {
         if(symbol!=null)row.getChildAt(0).setOnClickListener(v->click.run());
         if(recent){
             b.setMinimumHeight(dp(48));b.setMinHeight(dp(48));b.setTextSize(14);
-            surface(b,Color.TRANSPARENT,2,0,7);b.setPadding(dp(10),0,dp(4),0);
+            surface(b,Color.TRANSPARENT,2,0);b.setPadding(dp(10),0,dp(4),0);
         }else{
             View separator=new View(a);separator.setBackgroundColor(Ui.alpha(accent,60));
             row.addView(separator,new LinearLayout.LayoutParams(dp(1),dp(15)));
@@ -196,8 +192,8 @@ final class SearchStyle {
         return b;
     }
     void mark(Button b,boolean selected){choice(b,selected);}
-    void mark(Button b,boolean selected,int normal,int radius,int inset){
-        b.setSelected(selected);surface(b,selected?fill:normal,Math.min(radius,4),selected?fill:outline,inset);
+    void mark(Button b,boolean selected,int normal,int radius){
+        b.setSelected(selected);surface(b,selected?fill:normal,Math.min(radius,4),selected?fill:outline);
         b.setTextColor(selected?onFill:ink);b.setTypeface(TagChipStyle.TYPEFACE);
     }
     String title(String key){

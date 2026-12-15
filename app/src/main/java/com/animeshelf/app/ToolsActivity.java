@@ -14,6 +14,24 @@ public class ToolsActivity extends BaseGalleryActivity {
     AppDatabase db;StorageAccess storage;LinearLayout body,modelRow;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
     String restoreUri,restoreName;AlertDialog restoreDialog;Button restoreFileButton;
 
+    private SettingsScroll scroll;
+    private Bundle homePosition,backupPosition;
+
+    private void rememberPage(){
+        if(scroll==null)return;
+        if(backupPage)backupPosition=scroll.position();
+        else homePosition=scroll.position();
+    }
+
+    private void startPage(LinearLayout page,boolean backup){
+        rememberPage();
+        backupPage=backup;
+        scroll=new SettingsScroll(this);
+        scroll.restorePosition(backup?backupPosition:homePosition);
+        body=scroll.body;
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+    }
+
     static final class CacheStats {
         final long thumbBytes, thumbCount;
         final long modelBytes, modelCount;
@@ -30,10 +48,44 @@ public class ToolsActivity extends BaseGalleryActivity {
         }
     }
 
-    @Override public void onCreate(Bundle saved){Ui.prepare(this);super.onCreate(saved);db=AppDatabase.get(this);storage=new StorageAccess(this);backupThumbnails=saved!=null&&saved.getBoolean("backupThumbnails");backupModels=saved!=null&&saved.getBoolean("backupModels");backupIndex=saved!=null&&saved.getBoolean("backupIndex");home();if(saved!=null){restoreMigrate=saved.getBoolean("restoreMigrate");restoreUri=saved.getString("restoreUri");restoreName=saved.getString("restoreName");if(saved.getBoolean("backupPage"))backupHome();if(saved.getBoolean("restoreOpen"))showRestore();}if(getIntent().hasExtra("resolveMetadata")){long id=getIntent().getLongExtra("resolveMetadata",0);Models.MediaItem m=db.getMedia(id);if(m!=null)resolve(id,m.name);}}
+    @Override public void onCreate(Bundle saved){
+        Ui.prepare(this);
+        super.onCreate(saved);
+        db=AppDatabase.get(this);
+        storage=new StorageAccess(this);
+        if(saved!=null){
+            homePosition=saved.getBundle("homePosition");
+            backupPosition=saved.getBundle("backupPosition");
+            backupThumbnails=saved.getBoolean("backupThumbnails");
+            backupModels=saved.getBoolean("backupModels");
+            backupIndex=saved.getBoolean("backupIndex");
+            restoreMigrate=saved.getBoolean("restoreMigrate");
+            restoreUri=saved.getString("restoreUri");
+            restoreName=saved.getString("restoreName");
+        }
+        if(saved!=null&&saved.getBoolean("backupPage"))backupHome();
+        else home();
+        if(saved!=null&&saved.getBoolean("restoreOpen"))showRestore();
+        if(getIntent().hasExtra("resolveMetadata")){
+            long id=getIntent().getLongExtra("resolveMetadata",0);
+            Models.MediaItem m=db.getMedia(id);
+            if(m!=null)resolve(id,m.name);
+        }
+    }
     @Override protected void onResume(){super.onResume();if(!backupPage)refreshModelSummary();}
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
-    LinearLayout button(String text,String hint,Runnable action){LinearLayout row=SettingsUi.row(this,text,hint,action);body.addView(row);return row;}
+    private LinearLayout button(int title,String hint,Runnable action){
+        return button("res:"+title,getString(title),hint,action);
+    }
+    private void button(String title,String hint,Runnable action){
+        button(title,title,hint,action);
+    }
+    private LinearLayout button(String key,String title,String hint,Runnable action){
+        LinearLayout row=SettingsUi.row(this,title,hint,action);
+        scroll.identify(row,key);
+        body.addView(row);
+        return row;
+    }
     private final com.animeshelf.app.security.AppLockSettings appLock =
             new com.animeshelf.app.security.AppLockSettings(this,this::home);
 
@@ -43,13 +95,13 @@ public class ToolsActivity extends BaseGalleryActivity {
         boolean enabled=AppLockManager.isEnabled(this);
         section(getString(R.string.settings_section_privacy));
         String on=getString(R.string.settings_privacy_enabled),off=getString(R.string.settings_privacy_disabled);
-        button(getString(R.string.settings_app_lock),getString(enabled?R.string.settings_app_lock_enabled
+        button(R.string.settings_app_lock,getString(enabled?R.string.settings_app_lock_enabled
                 :R.string.settings_app_lock_disabled),appLock::toggle);
         if(enabled){
-            button(getString(R.string.settings_app_lock_change_pin),getString(R.string.settings_app_lock_change_pin_hint),
+            button(R.string.settings_app_lock_change_pin,getString(R.string.settings_app_lock_change_pin_hint),
                     appLock::changePin);
             boolean biometric=AppLockManager.isBiometricEnabled(this);
-            button(getString(R.string.settings_app_lock_biometric),biometric?on:off,()->{
+            button(R.string.settings_app_lock_biometric,biometric?on:off,()->{
                 if(!biometric&&!AppLockManager.canUseBiometric(this)){
                     Ui.toast(this,getString(R.string.settings_app_lock_biometric_enroll));return;
                 }
@@ -60,35 +112,35 @@ public class ToolsActivity extends BaseGalleryActivity {
                     getString(R.string.settings_app_lock_timeout_5m)};
             int index=AppLockManager.timeoutIndex(this);
             String timeout=getString(R.string.settings_app_lock_timeout);
-            button(timeout,labels[index],()->DisplayOptions.choose(this,timeout,labels,index,selected->{
+            button(R.string.settings_app_lock_timeout,labels[index],()->DisplayOptions.choose(this,timeout,labels,index,selected->{
                 AppLockManager.setTimeoutMs(this, AppLockManager.TIMEOUT_VALUES_MS[selected]);home();
             }));
         }
         boolean secure=AppLockManager.isSecureScreenEnabled(this);
-        button(getString(R.string.settings_screen_protection),secure?on:off,()->{
+        button(R.string.settings_screen_protection,secure?on:off,()->{
             AppLockManager.setSecureScreenEnabled(this,!secure);
             refreshScreenProtection();home();
         });
     }
 
-    void home(){backupPage=false;
+    void home(){
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);page.addView(SettingsUi.toolbar(this,getString(R.string.settings_title)));
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        startPage(page,false);
         section(getString(R.string.settings_section_library));
-        button(getString(R.string.settings_all_files),StorageAccess.allFilesAccess()?getString(R.string.settings_all_files_on):getString(R.string.settings_all_files_off),()->FilePermissionUi.explain(this));
-        button(getString(R.string.settings_notifications),getString(R.string.settings_notifications_hint),()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        button(R.string.settings_all_files,StorageAccess.allFilesAccess()?getString(R.string.settings_all_files_on):getString(R.string.settings_all_files_off),()->FilePermissionUi.explain(this));
+        button(R.string.settings_notifications,getString(R.string.settings_notifications_hint),()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
-        button(getString(R.string.settings_excluded_folders),getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
+        button(R.string.settings_excluded_folders,getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
         section(getString(R.string.settings_section_organize));
-        button(getString(R.string.origin_title),getString(R.string.origin_description),()->OriginSettings.open(this));
-        button("同名多格式自动堆叠","将同目录的同名图片版本收在一起",()->StackUi.autoGroup(this));
-        button(getString(R.string.settings_duplicates),getString(R.string.settings_duplicates_hint),this::duplicates);
-        if(BuildConfig.IMAGE_SEARCH)button(getString(R.string.settings_similar),getString(R.string.settings_similar_hint),
+        button(R.string.origin_title,getString(R.string.origin_description),()->OriginSettings.open(this));
+        button(R.string.auto_stack_title,getString(R.string.auto_stack_hint),()->StackUi.autoGroup(this));
+        button(R.string.settings_duplicates,getString(R.string.settings_duplicates_hint),this::duplicates);
+        if(BuildConfig.IMAGE_SEARCH)button(R.string.settings_similar,getString(R.string.settings_similar_hint),
                 ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
-        button(getString(R.string.settings_large_files),getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
+        button(R.string.settings_large_files,getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
         if(BuildConfig.AUTO_TAG){
             section(getString(R.string.settings_section_ai));
-            modelRow=button(getString(R.string.settings_model_management),getString(R.string.settings_model_management_hint),
+            modelRow=button(R.string.settings_model_management,getString(R.string.settings_model_management_hint),
                     ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelManagementActivity")));
             button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",
                     ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.HarukaDictionaryActivity")));
@@ -97,9 +149,9 @@ public class ToolsActivity extends BaseGalleryActivity {
         }
         privacySettings();
         section(getString(R.string.settings_section_backup));
-        LinearLayout backupRow=button(getString(R.string.settings_backup),getString(R.string.settings_backup_hint),this::backupHome);
+        LinearLayout backupRow=button(R.string.settings_backup,getString(R.string.settings_backup_hint),this::backupHome);
         section(getString(R.string.settings_section_display));
-        button(getString(R.string.settings_startup_view),StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
+        button(R.string.settings_startup_view,StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
         displayToggle(getString(R.string.settings_hide_home_shortcuts),getString(R.string.settings_hide_home_shortcuts_hint),"hideHomeShortcuts");
         displayToggle(getString(R.string.settings_show_media_group_headers),getString(R.string.settings_show_media_group_headers_hint),"showMediaGroupHeaders",true);
@@ -111,7 +163,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         displayToggle(getString(R.string.settings_haptic_feedback),getString(R.string.settings_haptic_feedback_hint),Haptics.PREF_ENABLED,true);
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
-        button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new GalleryDialogBuilder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
+        button(R.string.settings_theme,"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new GalleryDialogBuilder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("主题色",GalleryPalette.of(this).label,()->GalleryPalette.choose(this));
         button("背景色调",GalleryTone.of(this).label,()->GalleryTone.choose(this));
         String currentLang=LocaleFormat.selectedLanguage(this);
@@ -121,23 +173,23 @@ public class ToolsActivity extends BaseGalleryActivity {
                 getString(R.string.settings_language_en),
                 getString(R.string.settings_language_ja)
         };
-        button(getString(R.string.settings_language),LocaleFormat.languageLabel(this,currentLang),()->new GalleryDialogBuilder(this)
+        button(R.string.settings_language,LocaleFormat.languageLabel(this,currentLang),()->new GalleryDialogBuilder(this)
                 .setTitle(getString(R.string.settings_language))
                 .setItems(langLabels,(d,n)->{
                     LocaleFormat.saveLanguage(this,LocaleFormat.LANGUAGE_CODES[n]);
                     recreate();
                 }).show());
-        button(getString(R.string.settings_clear_thumb_cache),getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
+        button(R.string.settings_clear_thumb_cache,getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
         section(getString(R.string.settings_section_help));
-        button(getString(R.string.settings_app_guide),getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
-        button(getString(R.string.settings_diagnostics),diagnosticsSummary(),this::showDiagnostics);
+        button(R.string.settings_app_guide,getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
+        button(R.string.settings_diagnostics,diagnosticsSummary(),this::showDiagnostics);
         body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
 
         TaskUi.worker.execute(()->{
             CacheStats stats=computeCacheStats();
             runOnUiThread(()->{
-                if(isFinishing()||isDestroyed()||backupPage)return;
+                if(isFinishing()||isDestroyed()||backupPage||backupRow.getParent()!=body)return;
                 if(backupRow.getChildCount()>1&&backupRow.getChildAt(1) instanceof TextView){
                     String summary="缩略图 "+Ui.size(stats.thumbBytes)
                             +" · 模型推荐 "+Ui.size(stats.modelBytes)
@@ -186,10 +238,12 @@ public class ToolsActivity extends BaseGalleryActivity {
             settings.edit().putBoolean(key,on).apply();
             if(Haptics.PREF_ENABLED.equals(key))Haptics.install(this);
         });
+        scroll.identify(control,key);
         body.addView(control);
         TextView description=Ui.muted(this,hint);
         description.setTextSize(13);
         description.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));
+        scroll.identify(description,key+":hint");
         body.addView(description);
     }
     private String diagnosticsSummary(){
@@ -363,9 +417,9 @@ public class ToolsActivity extends BaseGalleryActivity {
             }
         });
     }
-    void backupHome(){backupPage=true;
+    void backupHome(){
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(0,0,0,Ui.dp(this,16));scroll.addView(body);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        startPage(page,true);
         section("备份");button("备份","图库数据、元数据、标签组、相册、封面、排序和显示设置",this::backupDialog);
 
         LinearLayout cacheCard=new LinearLayout(this);
@@ -387,6 +441,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         cacheCard.addView(cacheBody);
         LinearLayout.LayoutParams cacheLp=new LinearLayout.LayoutParams(-1,-2);
         cacheLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,12));
+        scroll.identify(cacheCard,"cache");
         body.addView(cacheCard,cacheLp);
 
         section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->TaskUi.run(this,"准备文件夹",p->FolderMigration.prepare(this,p),null)).setNegativeButton("取消",null).show()));
@@ -395,7 +450,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         TaskUi.worker.execute(()->{
             CacheStats stats=computeCacheStats();
             runOnUiThread(()->{
-                if(isFinishing()||isDestroyed()||!backupPage)return;
+                if(isFinishing()||isDestroyed()||!backupPage||cacheCard.getParent()!=body)return;
                 cacheBody.setText(formatCacheBreakdown(stats));
             });
         });
@@ -522,7 +577,11 @@ public class ToolsActivity extends BaseGalleryActivity {
         query.mode="duplicates";
         open(query,"完全相同的文件");
     }
-    @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("backupThumbnails",backupThumbnails);out.putBoolean("backupModels",backupModels);out.putBoolean("backupIndex",backupIndex);out.putBoolean("backupPage",backupPage);out.putBoolean("restoreOpen",restoreOpen);out.putBoolean("restoreMigrate",restoreMigrate);out.putString("restoreUri",restoreUri);out.putString("restoreName",restoreName);super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        rememberPage();
+        out.putBundle("homePosition",homePosition);
+        out.putBundle("backupPosition",backupPosition);
+        out.putBoolean("backupThumbnails",backupThumbnails);out.putBoolean("backupModels",backupModels);out.putBoolean("backupIndex",backupIndex);out.putBoolean("backupPage",backupPage);out.putBoolean("restoreOpen",restoreOpen);out.putBoolean("restoreMigrate",restoreMigrate);out.putString("restoreUri",restoreUri);out.putString("restoreName",restoreName);super.onSaveInstanceState(out);}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request==FilePermissionUi.REQUEST){home();if(StorageAccess.allFilesAccess()){MetadataQueue.changed(this);Ui.toast(this,"统一授权已开启，可管理本机图片及标注文件");}else Ui.toast(this,"尚未开启统一文件授权");return;}

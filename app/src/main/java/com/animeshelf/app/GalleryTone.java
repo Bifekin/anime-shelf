@@ -129,7 +129,7 @@ final class GalleryTone {
                 boolean active = tone.key.equals(row.getTag());
                 row.setSelected(active);
                 row.setTextColor(active ? colors.accent : ui.ink);
-                ui.surface(row, active ? colors.soft : ui.bg, 4, active ? colors.outline : 0, 4);
+                ui.surface(row, active ? colors.soft : ui.bg, 4, active ? colors.outline : 0);
                 row.setPadding(ui.dp(10), 0, ui.dp(10), 0);
             }
             String actual = String.format(Locale.ROOT, "#%06X", tone.page & 0xffffff);

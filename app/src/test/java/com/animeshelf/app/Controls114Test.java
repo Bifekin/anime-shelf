@@ -68,7 +68,17 @@ public class Controls114Test {
     private void checkText(View v){
         if(v.getVisibility()!=View.VISIBLE)return;
         if(v instanceof Button b){
-            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),48));
+            boolean dialogAction=b.getId()==android.R.id.button1||b.getId()==android.R.id.button2
+                    ||b.getId()==android.R.id.button3;
+            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),dialogAction?36:48));
+            if(dialogAction){
+                var lp=(ViewGroup.MarginLayoutParams)b.getLayoutParams();
+                assertTrue(b.getHeight()+lp.topMargin+lp.bottomMargin>=Ui.dp(b.getContext(),48));
+                View bar=(View)b.getParent();
+                assertNotNull(bar.getTouchDelegate());
+                assertTrue(b.getTop()>=bar.getPaddingTop());
+                assertTrue(b.getBottom()<=bar.getHeight()-bar.getPaddingBottom());
+            }
             if(b instanceof CompoundButton toggle)assertNotNull(toggle.getButtonDrawable());
             else assertTrue(b.getText().toString(),b.getBackground() instanceof RippleDrawable);
             assertNotNull(b.getLayout());

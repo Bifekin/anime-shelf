@@ -114,7 +114,6 @@ public class ViewerActivity extends BaseGalleryActivity {
             if(compareGroup||stackGrid)compareAt((awaiting==null?index:awaiting.index)+delta);
             else{index+=delta;load();}
         });
-        pager.setOnDismissListener(()->{finish();overridePendingTransition(0,android.R.anim.fade_out);});
         android.content.SharedPreferences viewer=getSharedPreferences("viewer",0);
         boolean savedControls=viewer.getBoolean("controlsVisible",true),savedInformation=viewer.getBoolean("informationVisible",true);
         controlsVisible=savedInstanceState==null?savedControls:savedInstanceState.getBoolean("controlsVisible",savedControls);
@@ -379,7 +378,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void move(int delta) {
         if(ids==null||ids.length==0||delta==0)return;
         if(compareGroup){
-            if(pager.animator!=null&&!pager.dismissing)pager.animator.end();
+            if(pager.animator!=null)pager.animator.end();
             int target=(awaiting==null?index:awaiting.index)+delta;
             if(awaiting==null&&Math.abs(delta)==1&&image.canPage()&&previewOf(delta<0?before:after)!=null)
                 pager.go(delta);

@@ -240,7 +240,7 @@ final class SearchEditors {
         bindings.add(()->{
             boolean match=group.equals("Extension")?min.equals(spec.filters.get("extension")):
                     min.equals(d.input(keys.get(0)))&&max.equals(d.input(keys.get(1)));
-            ui.mark(b,match,ui.bg,3,6);
+            ui.mark(b,match,ui.bg,3);
         });
     }
 
@@ -349,7 +349,7 @@ final class SearchEditors {
                 String value=d.input(endpoint).replace('-','.');
                 b.setText(value.isEmpty()?title:value);b.setContentDescription(title+" "+value);
                 boolean selected=dateKey.equals(endpoint);b.setSelected(selected);
-                b.setTextColor(selected?ui.accent:ui.ink);ui.surface(b,ui.bg,8,selected?ui.accent:0,1);
+                b.setTextColor(selected?ui.accent:ui.ink);ui.surface(b,ui.bg,8,selected?ui.accent:0);
             });
         }
         LinearLayout nav=line(box);
@@ -388,7 +388,7 @@ final class SearchEditors {
                 boolean edge=value.equals(start)||value.equals(end);
                 boolean between=start!=null&&end!=null&&value.isAfter(start)&&value.isBefore(end);
                 b.setSelected(edge);b.setTextColor(edge?ui.onFill:between?ui.accent:ui.ink);
-                ui.surface(b,edge?ui.fill:between?ui.tint:ui.bg,3,0,3);
+                ui.surface(b,edge?ui.fill:between?ui.tint:ui.bg,3,0);
                 b.setOnClickListener(v->{
                     d.edit(dateKey,value.toString());
                     if(dateKey.equals("minDate"))dateKey="maxDate";

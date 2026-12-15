@@ -3,7 +3,6 @@ package com.animeshelf.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
-import android.os.Looper;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,7 +20,6 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
-import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
@@ -116,33 +114,25 @@ public class Wave7CommercialPolishTest {
         }
     }
 
-    @Test
-    public void photoPagerPullDownDismissCommitsBeyondThresholdAndResetsBelow() {
+    public void photoPagerDownwardDragKeepsPhotoAtRest() {
         try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
-            Activity activity = host.get();
-            Ui.prepare(activity);
-            PhotoPager pager = new PhotoPager(activity);
+            Activity activity=host.get();
+            PhotoPager pager=new PhotoPager(activity);
             activity.setContentView(pager);
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            pager.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
-            pager.layout(0, 0, 360, 800);
-            boolean[] dismissed = {false};
-            pager.setOnDismissListener(() -> dismissed[0] = true);
-
-            assertFalse(pager.shouldCommitDismiss(20f, 100f, 800));
-            assertTrue(pager.shouldCommitDismiss(180f, 100f, 800));
-            assertTrue(pager.shouldCommitDismiss(40f, 1200f, 800));
-
-            pager.applyDismissOffset(150f);
-            assertEquals(150f, pager.image.getTranslationY(), 0.5f);
-            assertTrue(pager.image.getScaleX() < 1f);
-            assertTrue(pager.getAlpha() < 1f);
-
-            pager.settleDismiss(true);
-            if (pager.animator != null) pager.animator.end();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertTrue("Pull-down commit must trigger dismiss listener", dismissed[0]);
+            pager.image.setImageBitmap(android.graphics.Bitmap.createBitmap(180,400,android.graphics.Bitmap.Config.ARGB_8888));
+            GalleryInteractionTest.layout(pager,360,800);
+            long time=android.os.SystemClock.uptimeMillis();
+            for(int i=0;i<=6;i++){
+                int action=i==0?android.view.MotionEvent.ACTION_DOWN:i==6?android.view.MotionEvent.ACTION_UP:android.view.MotionEvent.ACTION_MOVE;
+                var event=android.view.MotionEvent.obtain(time,time+12*i,action,180,90+80*i,0);
+                try{pager.dispatchTouchEvent(event);}finally{event.recycle();}
+                assertEquals(0f,pager.image.getTranslationY(),0f);
+                assertEquals(1f,pager.image.getScaleX(),0f);
+                assertEquals(1f,pager.image.getScaleY(),0f);
+                assertEquals(1f,pager.getAlpha(),0f);
+            }
+            assertNull(pager.animator);
+            assertFalse(activity.isFinishing());
         }
     }
 

@@ -111,7 +111,7 @@ public final class GalleryPalette {
             for(int i=0;i<list.getChildCount();i++){
                 TextView row=(TextView)list.getChildAt(i);boolean active=current.key.equals(row.getTag());
                 row.setSelected(active);row.setTextColor(active?current.accent:ui.ink);
-                ui.surface(row,active?current.soft:ui.bg,3,active?current.outline:0,3);
+                ui.surface(row,active?current.soft:ui.bg,3,active?current.outline:0);
                 row.setPadding(ui.dp(10),0,ui.dp(10),0);
             }
         };

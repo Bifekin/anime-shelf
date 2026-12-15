@@ -154,6 +154,16 @@ public class BatchVisualTest {
     @Test @Config(qualifiers="zh-rCN-w360dp-h720dp-night-mdpi")
     public void previewDark()throws Exception{preview(360,720,"dark");}
 
+    private static void checkDialogAction(Button action){
+        var lp=(ViewGroup.MarginLayoutParams)action.getLayoutParams();
+        assertTrue(action.getHeight()>=36);
+        assertTrue(action.getHeight()+lp.topMargin+lp.bottomMargin>=48);
+        View bar=(View)action.getParent();
+        assertNotNull(bar.getTouchDelegate());
+        assertTrue(action.getTop()>=bar.getPaddingTop());
+        assertTrue(action.getBottom()<=bar.getHeight()-bar.getPaddingBottom());
+    }
+
     private void preview(int w,int h,String key)throws Exception{
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             var filter=SimilarFilterSheet.show(host.get(),new ScrollView(host.get()),2,LibraryQuery.CROSS|LibraryQuery.NAMED,(mask,state)->{});
@@ -161,7 +171,7 @@ public class BatchVisualTest {
             draw(key+"-filters",panel,w,h);
             assertTrue(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
             assertTrue(((CheckBox)ActivitySmokeTest.text(panel,"同名")).isChecked());
-            assertTrue(filter.getButton(-1).getHeight()>=48);
+            checkDialogAction(filter.getButton(-1));
             filter.getButton(-3).performClick();
             assertFalse(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
             filter.dismiss();
@@ -193,7 +203,7 @@ public class BatchVisualTest {
                 assertFalse(remember.isChecked());
                 assertTrue(button.getWidth()<w*.55f);
                 assertTrue(button.getWidth()>0);
-                assertTrue(button.getHeight()>=48);
+                checkDialogAction(button);
                 assertNotNull(ActivitySmokeTest.text(root,kind==QuickStack.Kind.COPIES?"仅堆叠":"跳过本组"));
                 dialog.dismiss();
             }

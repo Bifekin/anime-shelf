@@ -34,6 +34,10 @@ public class ZoomImageView extends ImageView {
     private GestureDetector gestureDetector;
     private OnSwipeListener swipeListener;
     private Runnable swipeUpListener;
+    private static final long QUICK_TAG_COOLDOWN_MS = 300L;
+    private boolean quickTagCandidate;
+    private boolean multiOrScaling;
+    private long quickTagAfter;
     private String memoryKey;
     public void setMemoryKey(String key){memoryKey=key;}
     private void remember(){
@@ -110,6 +114,8 @@ public class ZoomImageView extends ImageView {
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScaleBegin(ScaleGestureDetector detector) {
+                multiOrScaling = true;
+                quickTagCandidate = false;
                 cancelZoomAnimation();
                 return true;
             }
@@ -148,6 +154,7 @@ public class ZoomImageView extends ImageView {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
+                quickTagCandidate = false;
                 Drawable d = getDrawable();
                 if (!ready || d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0) return false;
                 matrix.getValues(values);
@@ -170,7 +177,9 @@ public class ZoomImageView extends ImageView {
                     else swipeListener.onSwipeRight();
                     return true;
                 }
-                if (swipeUpListener != null && dy < -110 && Math.abs(dy) > Math.abs(dx) * 1.4f) {
+                if (swipeUpListener != null && quickTagCandidate && !multiOrScaling
+                        && e2.getPointerCount() == 1 && zoomAnimator == null && atFitScale()
+                        && vy < 0 && dy < -110 && Math.abs(dy) > Math.abs(dx) * 1.4f) {
                     swipeUpListener.run();
                     return true;
                 }
@@ -288,14 +297,35 @@ public class ZoomImageView extends ImageView {
         setImageMatrix(matrix);
     }
 
+    private boolean atFitScale() {
+        return ready && getScale() <= baseScale * 1.001f;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (!ready) return super.onTouchEvent(event);
-        if(event.getActionMasked()==MotionEvent.ACTION_DOWN)gestureDetector.setIsLongpressEnabled(true);
-        if(event.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)gestureDetector.setIsLongpressEnabled(false);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            gestureDetector.setIsLongpressEnabled(true);
+            multiOrScaling = false;
+            // Decide once at DOWN so a continued pinch cannot become an upward fling at lift-off.
+            quickTagCandidate = event.getEventTime() >= quickTagAfter
+                    && zoomAnimator == null && atFitScale();
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) {
+            // Even a pinch clamped at the minimum scale owns this whole gesture.
+            gestureDetector.setIsLongpressEnabled(false);
+            multiOrScaling = true;
+            quickTagCandidate = false;
+        }
         scaleDetector.onTouchEvent(event);
         gestureDetector.onTouchEvent(event);
-        if(event.getActionMasked()==MotionEvent.ACTION_UP&&zoomAnimator==null)remember();
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (multiOrScaling) quickTagAfter = event.getEventTime() + QUICK_TAG_COOLDOWN_MS;
+            quickTagCandidate = false;
+            multiOrScaling = false;
+            if (action == MotionEvent.ACTION_UP && zoomAnimator == null) remember();
+        }
         return true;
     }
 

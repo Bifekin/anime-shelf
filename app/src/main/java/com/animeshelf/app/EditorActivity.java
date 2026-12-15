@@ -67,7 +67,9 @@ public class EditorActivity extends BaseGalleryActivity {
         for (int i = 0; i < RATIOS.length; i++) {
             int index = i;
             Button button = Ui.button(this, RATIOS[i]);
-            ratios.addView(button, new LinearLayout.LayoutParams(-2, Ui.dp(this, 48)));
+            var lp = new LinearLayout.LayoutParams(-2, Ui.dp(this, 48));
+            if (index > 0) lp.setMarginStart(Ui.dp(this, 6));
+            ratios.addView(button, lp);
             ratioButtons[index] = button;
             button.setOnClickListener(v -> selectRatio(index));
         }
@@ -127,7 +129,7 @@ public class EditorActivity extends BaseGalleryActivity {
     private void styleRatios() {
         for (int i = 0; i < ratioButtons.length; i++) {
             boolean active = selectedRatio == i;
-            ActionStyle.choice(ratioButtons[i],active,GalleryPalette.of(this),3);
+            ActionStyle.choice(ratioButtons[i],active);
             ratioButtons[i].setContentDescription(RATIOS[i] + (active && swappedRatio ? "，已交换横竖比例" : ""));
         }
     }

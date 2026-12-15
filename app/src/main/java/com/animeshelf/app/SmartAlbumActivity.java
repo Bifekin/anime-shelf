@@ -291,7 +291,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             this.parent=parent;condition=new SmartRule.Condition(c.field,c.op,c.value);
             root.setGravity(Gravity.CENTER_VERTICAL);
             var size=new LinearLayout.LayoutParams(-1,-2);size.topMargin=style.dp(6);root.setLayoutParams(size);
-            style.surface(root,style.bg,4,style.outline,0);
+            style.surface(root,style.bg,4,style.outline);
             root.setPadding(style.dp(12),style.dp(5),0,style.dp(5));root.setMinimumHeight(style.dp(56));
             summary.setTypeface(android.graphics.Typeface.DEFAULT);summary.setTextSize(14);
             summary.setTextColor(style.ink);summary.setMinimumHeight(style.dp(48));

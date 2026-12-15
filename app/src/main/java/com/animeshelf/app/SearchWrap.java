@@ -47,7 +47,7 @@ public final class SearchWrap extends LinearLayout {
             int pair=w+gap+getChildAt(last).getMeasuredWidth();
             boolean keepPair=i==previous&&items>=2&&pair<=available&&used+gap+pair>available;
             if(items>0&&(used+gap+w>available||keepPair)){
-                total+=line;
+                total+=line+gap;
                 used=line=items=0;
             }
             widths[i]=-1;
@@ -73,7 +73,7 @@ public final class SearchWrap extends LinearLayout {
             View child=getChildAt(i);
             if(child.getVisibility()==GONE)continue;
             if(widths[i]>=0){
-                y+=line;
+                if(line>0)y+=line+gap;
                 line=heights[i];
                 x=right?getWidth()-getPaddingRight()-widths[i]:getPaddingLeft();
                 if(rtl)x+=widths[i];

@@ -121,6 +121,14 @@
     <string name="settings_privacy_enabled">已开启</string>
     <string name="settings_privacy_disabled">已关闭</string>
     <string name="settings_section_organize">文件整理</string>
+    <string name="auto_stack_title">同名多格式自动堆叠</string>
+    <string name="auto_stack_hint">将同目录的同名图片版本收在一起</string>
+    <string name="auto_stack_find">查找同名多格式图片</string>
+    <string name="auto_stack_summary">找到 %1$d 组同目录同名图片。</string>
+    <string name="auto_stack_scan">扫描图库时自动配对</string>
+    <string name="auto_stack_all">全部堆叠</string>
+    <string name="auto_stack_progress">建立版本堆叠</string>
+    <string name="auto_stack_done">已处理 %1$d 组</string>
     <string name="settings_section_ai">AI 与模型</string>
     <string name="settings_model_management">模型管理</string>
     <string name="settings_model_management_hint">管理本地 AI 模型的下载、导入、默认项与清理</string>

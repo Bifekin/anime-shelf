@@ -63,7 +63,7 @@ final class RuleChoice extends LinearLayout {
         LinearLayout header = ui.row();
         header.setMinimumHeight(ui.dp(48));
         header.setPaddingRelative(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-        ui.surface(header, ui.tone, 4, ui.outline, 0);
+        ui.surface(header, ui.tone, 4, ui.outline);
         header.addView(ui.glyph(keys == null ? "fields" : "filter", ui.accent, 18, 34));
         if (keys != null) header.addView(ui.text(title, 13, ui.muted, false));
         current = ui.text(items[index], 15, ui.ink, true);

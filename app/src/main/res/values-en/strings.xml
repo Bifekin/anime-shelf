@@ -115,6 +115,14 @@
     <string name="settings_privacy_enabled">On</string>
     <string name="settings_privacy_disabled">Off</string>
     <string name="settings_section_organize">Organization</string>
+    <string name="auto_stack_title">Auto-stack matching names</string>
+    <string name="auto_stack_hint">Group different formats of the same image name within each folder</string>
+    <string name="auto_stack_find">Finding matching images</string>
+    <string name="auto_stack_summary">Groups with matching names in the same folder: %1$d</string>
+    <string name="auto_stack_scan">Pair images during library scans</string>
+    <string name="auto_stack_all">Stack all</string>
+    <string name="auto_stack_progress">Creating stacks</string>
+    <string name="auto_stack_done">Groups processed: %1$d</string>
     <string name="settings_section_ai">AI &amp; Models</string>
     <string name="settings_model_management">Model Management</string>
     <string name="settings_model_management_hint">Download, import, switch default, and remove local AI models</string>

@@ -115,6 +115,14 @@
     <string name="settings_privacy_enabled">オン</string>
     <string name="settings_privacy_disabled">オフ</string>
     <string name="settings_section_organize">ファイル整理</string>
+    <string name="auto_stack_title">同名の画像を自動でスタック</string>
+    <string name="auto_stack_hint">同じフォルダの同名で形式が異なる画像をまとめます</string>
+    <string name="auto_stack_find">同名の画像を検索中</string>
+    <string name="auto_stack_summary">同じフォルダの同名画像が %1$d 組見つかりました。</string>
+    <string name="auto_stack_scan">スキャン時に自動でまとめる</string>
+    <string name="auto_stack_all">すべてまとめる</string>
+    <string name="auto_stack_progress">スタックを作成中</string>
+    <string name="auto_stack_done">%1$d 組を処理しました</string>
     <string name="settings_section_ai">AI とモデル</string>
     <string name="settings_model_management">モデル管理</string>
     <string name="settings_model_management_hint">ローカル AI モデルのダウンロード・インポート・切替・削除</string>

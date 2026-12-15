@@ -5,15 +5,21 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.Rect;
+import android.view.MotionEvent;
+import android.view.TouchDelegate;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import androidx.core.graphics.ColorUtils;
 import android.widget.CompoundButton;
 import android.widget.TextView;
 
-/** Shared faces for actions. Insets belong to the drawable so the entire view remains tappable. */
+/** Shared faces for actions. The border, press state and ripple all use the view bounds. */
 public final class ActionStyle {
     private static final int[][] STATES={
             {-android.R.attr.state_enabled},{android.R.attr.state_focused},{}
@@ -43,18 +49,23 @@ public final class ActionStyle {
         b.setTypeface(MEDIUM);
     }
 
-    private static void face(TextView b,int fill,int ink,int line,int radius,int x,int y,int padding){
+    static RippleDrawable feedback(GradientDrawable base,int fill,int ink,int radiusPx){
+        // Keep the entire face highlighted even while a long press holds the ripple.
+        base.setColor(new ColorStateList(new int[][]{
+                {android.R.attr.state_enabled,android.R.attr.state_pressed},{}},
+                new int[]{ColorUtils.compositeColors(Ui.alpha(ink,24),fill),fill}));
+        return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ink,43)),base,Ui.roundRect(Color.WHITE,radiusPx));
+    }
+
+    private static void face(TextView b,int fill,int ink,int line,int radius,int padding){
         Context c=b.getContext();
         prepare(b);
         b.setTextColor(colors(ink,ink));
         GradientDrawable d=Ui.roundRect(fill,Ui.dp(c,radius));
         if(line!=Color.TRANSPARENT)d.setStroke(Math.max(1,Ui.dp(c,1)),colors(line,ink));
-        int dx=Ui.dp(c,x),dy=Ui.dp(c,y);
-        var mask=Ui.roundRect(Color.WHITE,Ui.dp(c,radius));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ink,43)),
-                new InsetDrawable(d,dx,dy,dx,dy),new InsetDrawable(mask,dx,dy,dx,dy)));
-        int horizontal=Ui.dp(c,x+padding);
-        b.setPadding(horizontal,dy,horizontal,dy);
+        b.setBackground(feedback(d,fill,ink,Ui.dp(c,radius)));
+        int horizontal=Ui.dp(c,padding);
+        b.setPadding(horizontal,0,horizontal,0);
     }
 
     /** Leave the indicator and checked state under the control of the native widget. */
@@ -77,11 +88,11 @@ public final class ActionStyle {
     }
 
     public static void secondary(TextView b){
-        face(b,Color.TRANSPARENT,GalleryPalette.action(b.getContext()),Color.TRANSPARENT,4,0,4,8);
+        face(b,Color.TRANSPARENT,GalleryPalette.action(b.getContext()),Color.TRANSPARENT,4,8);
     }
 
     public static void toolbar(TextView b){
-        face(b,Color.TRANSPARENT,Color.WHITE,Color.TRANSPARENT,4,0,4,8);
+        face(b,Color.TRANSPARENT,Color.WHITE,Color.TRANSPARENT,4,8);
     }
 
     public static void outline(TextView b,boolean positive){
@@ -89,7 +100,7 @@ public final class ActionStyle {
         int accent=GalleryPalette.action(c);
         int ink=positive?accent:c.getColor(R.color.text);
         int line=positive?Ui.alpha(accent,185):Ui.alpha(c.getColor(R.color.muted),130);
-        face(b,Color.TRANSPARENT,ink,line,4,4,6,12);
+        face(b,Color.TRANSPARENT,ink,line,4,12);
         if(!positive)b.setTypeface(Typeface.DEFAULT);
     }
 
@@ -99,14 +110,14 @@ public final class ActionStyle {
 
     public static void danger(TextView b,boolean confirm){
         int red=SettingsUi.dangerColor(b.getContext());
-        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,4,6,12);
+        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,12);
     }
 
     /** Only the short controls on a colored review bar use solid contrast. */
     public static void review(TextView b,boolean primary){
         GalleryPalette p=GalleryPalette.of(b.getContext());
         face(b,primary?p.fill:Ui.alpha(Color.WHITE,32),primary?p.onFill:Color.WHITE,
-                primary?p.fill:Ui.alpha(Color.WHITE,140),4,3,6,8);
+                primary?p.fill:Ui.alpha(Color.WHITE,140),4,8);
     }
 
     static void sortChoice(TextView b,boolean active){
@@ -114,22 +125,19 @@ public final class ActionStyle {
         GalleryPalette p=GalleryPalette.of(c);
         int ink=active?GalleryPalette.readable(p.accent,p.soft,Ui.isLight(c)):c.getColor(R.color.text);
         b.setSelected(active);
-        face(b,active?p.soft:Color.TRANSPARENT,ink,Color.TRANSPARENT,4,0,7,10);
+        face(b,active?p.soft:Color.TRANSPARENT,ink,Color.TRANSPARENT,4,10);
         if(!active)b.setTypeface(Typeface.DEFAULT);
     }
 
     public static void choice(TextView b,boolean active){
-        choice(b,active,GalleryPalette.of(b.getContext()),0);
-    }
-
-    static void choice(TextView b,boolean active,GalleryPalette p,int inset){
+        GalleryPalette p=GalleryPalette.of(b.getContext());
         if(b instanceof CompoundButton box){
             box.setButtonDrawable(null);
             box.setChecked(active);
         }
         b.setSelected(active);
         face(b,active?p.fill:p.tone.card,active?p.onFill:b.getContext().getColor(R.color.text),
-                active?p.fill:p.outline,3,inset,inset>0?6:8,9);
+                active?p.fill:p.outline,3,9);
         b.setTextSize(13);
         b.setTypeface(TagChipStyle.TYPEFACE);
     }
@@ -138,7 +146,7 @@ public final class ActionStyle {
         Context c=b.getContext();
         face(b,filled?accent:GalleryTone.of(c).card,
                 filled?GalleryPalette.foreground(accent):emphasize?accent:c.getColor(R.color.text),
-                emphasize||filled?accent:GalleryPalette.of(c).outline,3,0,8,9);
+                emphasize||filled?accent:GalleryPalette.of(c).outline,3,9);
         b.setTextSize(13);
     }
 
@@ -165,6 +173,58 @@ public final class ActionStyle {
             b.setSingleLine(false);
             b.setHorizontallyScrolling(false);
             b.setMaxLines(3);
+            Context context=b.getContext();
+            int height=Math.max(Ui.dp(context,36),b.getLineHeight()+Ui.dp(context,12));
+            b.setMinHeight(height);
+            b.setMinimumHeight(height);
+            int horizontal=Ui.dp(context,10);
+            b.setPadding(horizontal,0,horizontal,0);
+            if(b.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp){
+                lp.height=ViewGroup.LayoutParams.WRAP_CONTENT;
+                if(lp instanceof LinearLayout.LayoutParams row)row.gravity=Gravity.CENTER_VERTICAL;
+                lp.topMargin=lp.bottomMargin=Ui.dp(context,6);
+                int gap=Ui.dp(b.getContext(),4);
+                lp.setMarginStart(gap);
+                lp.setMarginEnd(gap);
+                b.setLayoutParams(lp);
+            }
+            if(b.getParent() instanceof ViewGroup bar&&bar.getTouchDelegate()==null){
+                bar.setMinimumHeight(Math.max(bar.getMinimumHeight(),Ui.dp(context,48)));
+                if(bar instanceof LinearLayout line)line.setBaselineAligned(false);
+                bar.setTouchDelegate(new DialogTouches(bar));
+            }
+        }
+    }
+
+    /** Only the empty space above and below a dialog action needs forwarding. */
+    private static final class DialogTouches extends TouchDelegate {
+        private final ViewGroup bar;
+        private TouchDelegate target;
+
+        DialogTouches(ViewGroup bar){
+            super(new Rect(),bar);
+            this.bar=bar;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event){
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                target=null;
+                Rect bounds=new Rect();
+                for(int i=0;i<bar.getChildCount();i++){
+                    View child=bar.getChildAt(i);
+                    if(!(child instanceof Button)||!child.isEnabled()||child.getVisibility()!=View.VISIBLE)continue;
+                    child.getHitRect(bounds);
+                    bounds.inset(0,-Ui.dp(child.getContext(),6));
+                    if(bounds.contains((int)event.getX(),(int)event.getY())){
+                        target=new TouchDelegate(bounds,child);
+                        break;
+                    }
+                }
+            }
+            boolean handled=target!=null&&target.onTouchEvent(event);
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)target=null;
+            return handled;
         }
     }
 }

@@ -39,20 +39,31 @@ public final class StackUi {
 
     static void autoGroup(Activity a) {
         StackRepository repository = new StackRepository(AppDatabase.get(a));
-        TaskUi.loadRead(a,"查找同名多格式图片",repository::sameNameCandidates, groups -> {
+        TaskUi.loadRead(a,a.getString(R.string.auto_stack_find),repository::sameNameCandidates, groups -> {
+            var content=TagUi.column(a);
+            int side=Ui.dp(a,24);
+            content.setPaddingRelative(side,Ui.dp(a,12),side,Ui.dp(a,4));
+            var summary=new android.widget.TextView(a);
+            summary.setText(a.getString(R.string.auto_stack_summary,groups.size()));
+            summary.setTextSize(15);
+            summary.setTextColor(a.getColor(R.color.text));
+            content.addView(summary,new android.widget.LinearLayout.LayoutParams(-1,-2));
             CheckBox automatic = new CheckBox(a);
-            automatic.setText("扫描图库时自动配对");
+            automatic.setText(R.string.auto_stack_scan);
             ActionStyle.toggle(automatic);
+            automatic.setSingleLine(false);
+            automatic.setPaddingRelative(Ui.dp(a,6),0,0,0);
+            content.addView(automatic,new android.widget.LinearLayout.LayoutParams(-1,-2));
             var prefs = a.getSharedPreferences("display",0);
             automatic.setChecked(prefs.getBoolean("autoStackSameName",false));
             automatic.setOnCheckedChangeListener((b,checked)->prefs.edit().putBoolean("autoStackSameName",checked).apply());
-            new GalleryDialogBuilder(a).setTitle("同名多格式自动堆叠").setMessage("找到 "+groups.size()+" 组同目录同名图片。")
-                    .setView(automatic).setNegativeButton("关闭",null).setPositiveButton("全部堆叠",(d,which)->{
+            new GalleryDialogBuilder(a).setTitle(R.string.auto_stack_title)
+                    .setView(content).setNegativeButton(R.string.common_close,null).setPositiveButton(R.string.auto_stack_all,(d,which)->{
                         if(groups.isEmpty()) return;
-                        TaskUi.notice(a,"建立版本堆叠",progress->{
+                        TaskUi.notice(a,a.getString(R.string.auto_stack_progress),progress->{
                             int added=repository.groupCandidates(groups,progress);
                             if(added>0)StackRepository.changed(a);
-                            return "已处理 "+added+" 组";
+                            return a.getString(R.string.auto_stack_done,added);
                         },null);
                     }).show();
         });
