@@ -41,21 +41,95 @@ final class StackRepository {
         }
     }
 
+    record DissolveTarget(List<Long> stacks,List<Long> cards,int total,long epoch,String revision){}
+
+    // Only folded cards participate. Album and search scopes can hide some of their members.
+    DissolveTarget previewDissolve(StackSelection.Targets selection,LibraryQuery query)throws IOException{
+        var sql=db.getReadableDatabase();
+        long epoch=FileJobs.epoch(db.context());
+        String revision=BrowseIndexCache.revision(db);
+        var wanted=new LinkedHashSet<>(selection.stacks);
+        var cards=new ArrayList<Long>();
+        var scope=query.where(db);
+        for(int first=0;first<selection.size();first+=PAGE){
+            var page=selection.subList(first,Math.min(first+PAGE,selection.size()));
+            var params=new ArrayList<>(scope.args);
+            for(long id:page)params.add(Long.toString(id));
+            try(Cursor c=sql.rawQuery("SELECT m.id,m.stack_id FROM "+query.from()+" WHERE ("+scope.where
+                    +") AND m.id IN ("+marks(page.size())+") AND m.deleted=0 AND m.offline=0",
+                    params.toArray(new String[0]))){
+                while(c.moveToNext())if(wanted.remove(c.getLong(1)))cards.add(c.getLong(0));
+            }
+        }
+        if(!wanted.isEmpty()||cards.isEmpty())throw BatchStore.changed();
+        int total=0;
+        for(int first=0;first<selection.stacks.size();first+=PAGE){
+            var page=selection.stacks.subList(first,Math.min(first+PAGE,selection.stacks.size()));
+            try(Cursor c=sql.rawQuery("SELECT stack_id,COUNT(*) FROM media_stack_items WHERE stack_id IN ("
+                    +marks(page.size())+") GROUP BY stack_id",args(page))){
+                if(c.getCount()!=page.size())throw BatchStore.changed();
+                while(c.moveToNext()){
+                    if(c.getInt(1)<2)throw BatchStore.changed();
+                    total+=c.getInt(1);
+                }
+            }
+        }
+        if(epoch!=FileJobs.epoch(db.context())||!revision.equals(BrowseIndexCache.revision(db)))throw BatchStore.changed();
+        return new DissolveTarget(selection.stacks,List.copyOf(cards),total,epoch,revision);
+    }
+
+    void dissolveConfirmed(DissolveTarget target)throws IOException{
+        synchronized(SidecarManager.LOCK){
+            var sql=db.getWritableDatabase();
+            var jobs=FileJobs.get(db.context());
+            sql.beginTransactionNonExclusive();
+            try{
+                if(target.epoch!=FileJobs.epoch(db.context())||!target.revision.equals(BrowseIndexCache.revision(db)))
+                    throw BatchStore.changed();
+                int count=0;
+                var members=new ArrayList<Long>(PAGE);
+                for(int first=0;first<target.stacks.size();first+=PAGE){
+                    var page=target.stacks.subList(first,Math.min(first+PAGE,target.stacks.size()));
+                    for(long id:page)if(MOVING.containsKey(id))throw BatchStore.changed();
+                    try(Cursor c=sql.rawQuery("SELECT media_id FROM media_stack_items si WHERE stack_id IN ("
+                            +marks(page.size())+") AND NOT EXISTS(SELECT 1 FROM review_claim WHERE resource='stack:'||si.stack_id)",
+                            args(page))){
+                        while(c.moveToNext()){
+                            members.add(c.getLong(0));
+                            count++;
+                            if(members.size()==PAGE){
+                                if(jobs.busy(members,target.epoch))throw new IOException("成员已有文件任务");
+                                members.clear();
+                            }
+                        }
+                    }
+                }
+                if(count!=target.total||jobs.busy(members,target.epoch))throw BatchStore.changed();
+                clearStacks(sql,target.stacks);
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
+        }
+    }
+
     void dissolve(Collection<Long> ids) {
         synchronized (SidecarManager.LOCK) {
             SQLiteDatabase sql = db.getWritableDatabase();
             sql.beginTransactionNonExclusive();
             try {
-                for(long id : new LinkedHashSet<>(ids)) {
-                    sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id>0 AND stack_id=?",new Object[]{id});
-                    sql.delete("media_stacks","id=?",args(List.of(id)));
-                }
-                LibrarySchema.bumpStackRevision(sql);
+                clearStacks(sql,ids);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();
             }
         }
+    }
+
+    private static void clearStacks(SQLiteDatabase sql,Collection<Long> ids){
+        for(long id:new LinkedHashSet<>(ids)){
+            sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id>0 AND stack_id=?",new Object[]{id});
+            sql.delete("media_stacks","id=?",args(List.of(id)));
+        }
+        LibrarySchema.bumpStackRevision(sql);
     }
 
     static boolean hasStacks(AppDatabase db) {
@@ -239,36 +313,58 @@ final class StackRepository {
                 .thenComparingLong(m -> -m.size).thenComparingLong(m -> m.id)).orElseThrow().id;
     }
 
+    record FreshGroup(long leader,long cover,List<Long> members){}
+
     /** Only for fresh, validated local groups in the caller's short transaction.
      * The standard membership triggers still maintain media.stack_id. */
-    long insertFresh(List<List<Models.MediaItem>> groups){
+    long insertFresh(String batch,List<FreshGroup> groups){
         SQLiteDatabase sql=db.getWritableDatabase();
         if(!sql.inTransaction()||groups.isEmpty())throw new IllegalStateException();
         long now=System.currentTimeMillis(),last=0;
-        StringBuilder values=new StringBuilder("INSERT INTO media_stack_items(media_id,stack_id,role,sort_order) VALUES ");
         int count=0;
-        for(var group:groups){
-            for(int pos=0;pos<group.size();pos++){
-                if(count++>0)values.append(',');
-                values.append("(?,?,'',").append(pos).append(')');
-            }
-        }
+        for(var group:groups)count+=group.members.size();
         if(count>PAGE)throw new IllegalArgumentException();
-        try(SQLiteStatement stack=sql.compileStatement("INSERT INTO media_stacks(cover_media_id,kind,created_at,updated_at) VALUES(?,'version',?,?)");
-            SQLiteStatement members=sql.compileStatement(values.toString())){
-            stack.bindLong(2,now);
-            stack.bindLong(3,now);
+        // One insert per page. Resolve SQLite's actual generated IDs by cover in this
+        // writer transaction rather than assuming the allocated row IDs are contiguous.
+        long previous=android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT COALESCE(MAX(id),0) FROM media_stacks",null);
+        String headers="INSERT INTO media_stacks(cover_media_id,kind,created_at,updated_at) VALUES "
+                +String.join(",",java.util.Collections.nCopies(groups.size(),"(?, 'version', ?, ?)"));
+        try(SQLiteStatement create=sql.compileStatement(headers)){
             int bind=1;
             for(var group:groups){
-                stack.bindLong(1,primaryId(group,Map.of()));
-                last=stack.executeInsert();
-                if(last<=0)throw new IllegalStateException("不能创建堆叠");
-                for(var image:group){
-                    members.bindLong(bind++,image.id);
-                    members.bindLong(bind++,last);
-                }
+                create.bindLong(bind++,group.cover);
+                create.bindLong(bind++,now);
+                create.bindLong(bind++,now);
             }
-            members.execute();
+            create.execute();
+        }
+        var byCover=new LinkedHashMap<Long,Long>();
+        try(Cursor rows=sql.rawQuery("SELECT cover_media_id,id FROM media_stacks WHERE id>?",
+                new String[]{Long.toString(previous)})){
+            while(rows.moveToNext())byCover.put(rows.getLong(0),rows.getLong(1));
+        }
+        if(byCover.size()!=groups.size())throw new android.database.sqlite.SQLiteException("无法核对新堆叠");
+        // Join the verified, frozen selection by leader. Only two bindings per group
+        // cross the Java/SQLite boundary. Preserve ascending media ID as the stored order.
+        String write="INSERT INTO media_stack_items(media_id,stack_id,role,sort_order) "
+                +"WITH heads(leader,stack) AS (VALUES "
+                +String.join(",",java.util.Collections.nCopies(groups.size(),"(?,?)"))+") "
+                +"SELECT s.media,h.stack,'',(SELECT COUNT(*) FROM review_scope prev WHERE prev.batch=s.batch "
+                +"AND prev.leader=s.leader AND prev.media<s.media) FROM heads h CROSS JOIN review_scope s "
+                +"ON s.batch=? AND s.leader=h.leader";
+        try(SQLiteStatement members=sql.compileStatement(write)){
+            int bind=1;
+            for(var group:groups){
+                Long id=byCover.get(group.cover);
+                if(id==null||id<=0)throw new android.database.sqlite.SQLiteException("无法核对新堆叠主图");
+                last=id;
+                members.bindLong(bind++,group.leader);
+                members.bindLong(bind++,last);
+            }
+            members.bindString(bind,batch);
+            if(members.executeUpdateDelete()!=count)
+                throw new android.database.sqlite.SQLiteException("堆叠成员数量已变化");
         }
         LibrarySchema.bumpStackRevision(sql);
         return last;
@@ -452,18 +548,21 @@ final class StackRepository {
         }
     }
 
-    record SimilarTarget(long stack,long leader,String run,int size,long epoch,long visibility){}
+    record MemberTarget(long stack,long leader,String run,int size,long epoch,long visibility){}
 
     static int memberCount(SQLiteDatabase sql,long stack){
         return (int)android.database.DatabaseUtils.longForQuery(sql,
                 "SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?",new String[]{Long.toString(stack)});
     }
 
-    // Thumbnail selections in the similarity grid never imply the rest of a folded stack.
-    void removeSimilar(List<Long> ids,LibraryQuery query,SimilarTarget target)throws Exception{
+    // The visible selection is authoritative, never expand it via the whole-stack preference.
+    void removeMembers(List<Long> ids,LibraryQuery query,MemberTarget target)throws Exception{
         synchronized(SidecarManager.LOCK){
             var sql=db.getWritableDatabase();
-            if(!query.similarClusters()||ids.isEmpty()||MOVING.containsKey(target.stack)
+            var picked=new LinkedHashSet<>(ids);
+            boolean similar=target.run!=null;
+            if(query.similarClusters()!=similar||ids.isEmpty()||MOVING.containsKey(target.stack)
+                    ||ids instanceof StackSelection.Targets||picked.size()!=ids.size()
                     ||target.epoch!=FileJobs.epoch(db.context())
                     ||target.visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision())
                 throw BatchStore.changed();
@@ -475,13 +574,24 @@ final class StackRepository {
             sql.beginTransactionNonExclusive();
             try(SQLiteStatement remove=sql.compileStatement(
                     "DELETE FROM media_stack_items WHERE stack_id=? AND media_id=?")){
-                if(!target.run.equals(BatchStore.run(sql))||memberCount(sql,target.stack)!=target.size
+                if((target.run!=null&&!target.run.equals(BatchStore.run(sql)))||memberCount(sql,target.stack)!=target.size
                         ||android.database.DatabaseUtils.longForQuery(sql,
                         "SELECT COUNT(*) FROM review_claim WHERE resource=?",new String[]{"stack:"+target.stack})!=0)
                     throw BatchStore.changed();
+                // Removing all but one also releases the final member via the stack trigger.
+                if(target.size==ids.size()+1){
+                    try(Cursor c=sql.rawQuery("SELECT media_id FROM media_stack_items WHERE stack_id=?",
+                            new String[]{Long.toString(target.stack)})){
+                        while(c.moveToNext()){
+                            long id=c.getLong(0);
+                            if(!picked.contains(id)&&jobs.busy(List.of(id),target.epoch))
+                                throw new IOException("剩余成员已有文件任务");
+                        }
+                    }
+                }
                 // Recheck the displayed subset once, before the first delete can change its status.
-                var scope=query.where(db);
-                String from=query.from(List.of(target.leader),false);
+                var scope=similar?query.where(db):query.whereForIds(db);
+                String from=similar?query.from(List.of(target.leader),false):query.from();
                 for(int first=0;first<ids.size();first+=PAGE){
                     var page=ids.subList(first,Math.min(first+PAGE,ids.size()));
                     var args=new ArrayList<>(scope.args);

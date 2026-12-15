@@ -166,6 +166,17 @@ public class BatchVisualTest {
             assertFalse(((RadioButton)ActivitySmokeTest.text(panel,"已堆叠")).isChecked());
             filter.dismiss();
             var wb=new BatchWorkbench(host.get(),0,()->{});
+            var progress=new BatchProgressView(new SearchStyle(host.get()));
+            progress.render(new QuickStack.Progress(6200,10000,6180,20,126,18,""),false);
+            var progressDialog=new android.app.AlertDialog.Builder(host.get()).setTitle("批量堆叠")
+                    .setView(progress.root).setNegativeButton("停止",null).show();
+            new SearchStyle(host.get()).dialog(progressDialog);
+            draw(key+"-progress",progressDialog.getWindow().getDecorView(),w,h);
+            assertNotNull(ActivitySmokeTest.text(progress.root,"62%"));
+            assertNotNull(ActivitySmokeTest.text(progress.root,key.equals("large")?"6200 / 10000 组":"已处理 6200 / 10000 组"));
+            progress.render(new QuickStack.Progress(5,10,5,0,0,0,""),true);
+            assertNotNull(ActivitySmokeTest.text(progress.root,"50%"));
+            progressDialog.dismiss();
             for(var kind:QuickStack.Kind.values()){
                 var dialog=wb.ask(new QuickStack.Prompt(kind,2,3,"Pictures/Illustration/作品集",true));
                 var root=dialog.getWindow().getDecorView();
@@ -184,6 +195,10 @@ public class BatchVisualTest {
             var ignore=ActivitySmokeTest.text(header,"忽略");
             assertTrue(stack.getWidth()>=68&&stack.getHeight()==48);
             assertTrue(ignore.getLeft()-stack.getRight()>=8);
+            assertTrue(((View)ignore.getParent()).getRight()<=w);
+            header.setRestoreIgnored(true);
+            draw(key+"-restore",header,w,48);
+            assertNotNull(ActivitySmokeTest.text(header,"取消忽略"));
             assertTrue(((View)ignore.getParent()).getRight()<=w);
             header.review(false,false,0,0,null,null,null);
             assertEquals(34,header.getLayoutParams().height);

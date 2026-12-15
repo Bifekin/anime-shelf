@@ -44,7 +44,7 @@ public class BatchScaleTest {
             assertNull(quick.advance(null));
             quick.finish(0);
             assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stacks",null));
-            System.out.println("QUICK112 rows="+n+" groups="+groups+" scope_ms="+elapsed+" cancel_ms="+((System.nanoTime()-frozen)/1000000));
+            System.out.println("QUICK113 rows="+n+" groups="+groups+" scope_ms="+elapsed+" cancel_ms="+((System.nanoTime()-frozen)/1000000));
         }
         // Regular runs cover several pages. Release validation processes all 10,000 groups.
         int limit=Boolean.getBoolean("quickFullScale")?100000:1500;
@@ -66,22 +66,32 @@ public class BatchScaleTest {
         assertEquals(100000-limit,pending.count(store.db));
         long undoStart=System.nanoTime();
         review.undoIgnore(receipt);
-        System.out.println("QUICK112 ignored="+receipt.size()+" ignore_ms="+ignoreMs+" undo_ms="+(System.nanoTime()-undoStart)/1000000);
+        System.out.println("QUICK113 ignored="+receipt.size()+" ignore_ms="+ignoreMs+" undo_ms="+(System.nanoTime()-undoStart)/1000000);
         assertEquals(0,review.ignoredCount());
         Runtime vm=Runtime.getRuntime();
         long baseline=vm.totalMemory()-vm.freeMemory();
         long[] peak={baseline};
+        int[] finished={0};
         long started=System.nanoTime();
         var execution=new QuickStack(store,pending,"scale",null,picked,
-                line->peak[0]=Math.max(peak[0],vm.totalMemory()-vm.freeMemory()));
+                point->{
+                    assertTrue(point.completed()>=finished[0]);
+                    assertEquals(limit/10,point.total());
+                    finished[0]=point.completed();
+                    peak[0]=Math.max(peak[0],vm.totalMemory()-vm.freeMemory());
+                });
         assertNull(execution.advance(null));
         execution.finish(0);
+        assertEquals(limit/10,finished[0]);
         assertEquals(execution.summary(),limit/10,execution.stacked);
         assertEquals(0,execution.skipped);
         assertEquals(limit,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items",null));
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_action",null));
-        System.out.println("QUICK112 local_rows="+limit+" stacks="+execution.stacked+" elapsed_ms="+(System.nanoTime()-started)/1000000
+        System.out.println("QUICK113 local_rows="+limit+" stacks="+execution.stacked+" elapsed_ms="+(System.nanoTime()-started)/1000000
                 +" heap_start_MiB="+(baseline>>20)+" heap_sample_max_MiB="+(peak[0]>>20));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items i "
+                +"JOIN media_stacks s ON s.id=i.stack_id WHERE s.cover_media_id<>i.media_id-((i.media_id-1)%10)"
+                +" OR i.sort_order<>(i.media_id-1)%10",null));
         assertEquals(100000-limit,pending.count(store.db));
         var stacked=SimilarImageClusters.gridQuery();
         stacked.similarState=2;

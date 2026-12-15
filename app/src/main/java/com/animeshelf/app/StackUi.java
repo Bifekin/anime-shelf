@@ -140,6 +140,21 @@ public final class StackUi {
                 .putExtra("query",query.json()).putExtra("title","版本组"));
     }
 
+    static void confirmDissolve(Activity a,StackSelection.Targets selected,LibraryQuery query,Runnable done){
+        var repo=new StackRepository(AppDatabase.get(a));
+        String title=a.getString(R.string.stack_dissolve);
+        TaskUi.loadRead(a,title,()->repo.previewDissolve(selected,query),target->
+                Ui.confirm(a,title,a.getString(R.string.stack_dissolve_confirm,target.stacks().size(),target.total()),
+                        ()->TaskUi.load(a,title,()->{
+                            repo.dissolveConfirmed(target);
+                            StackRepository.changed(a);
+                            return target.cards();
+                        },cards->{
+                            BaseGalleryActivity.clearSubmittedSelection(a,cards);
+                            if(done!=null)done.run();
+                        })));
+    }
+
     static void dissolve(Activity activity, List<Long> stacks, Runnable done) {
         TaskUi.notice(activity,"解散版本组",progress -> {
             new StackRepository(AppDatabase.get(activity)).dissolve(stacks);
@@ -194,10 +209,10 @@ public final class StackUi {
         });
     }
 
-    static void removeSimilar(Activity a,List<Long> ids,LibraryQuery query,
-                              StackRepository.SimilarTarget target,Runnable done){
+    static void removeMembers(Activity a,List<Long> ids,LibraryQuery query,
+                              StackRepository.MemberTarget target,Runnable done){
         Runnable apply=()->TaskUi.load(a,a.getString(R.string.similar_unstack),()->{
-            new StackRepository(AppDatabase.get(a)).removeSimilar(ids,query,target);
+            new StackRepository(AppDatabase.get(a)).removeMembers(ids,query,target);
             StackRepository.changed(a);
             return ids.size();
         },count->{

@@ -555,12 +555,18 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
     private GroupReview groupReview;
     private Map<Long,Integer> reviewSelected=Map.of();
-    private boolean reviewingSelection;
+    private boolean reviewingSelection,restoreIgnored;
+    boolean groupTitleSelects;
 
     public boolean isGroupReviewActive(){return groupReview!=null;}
 
     public void setGroupReview(GroupReview review,boolean selecting,Map<Long,Integer> selected){
-        boolean modeChanged=groupReview!=review||reviewingSelection!=selecting;
+        setGroupReview(review,selecting,selected,false);
+    }
+
+    public void setGroupReview(GroupReview review,boolean selecting,Map<Long,Integer> selected,boolean restore){
+        boolean modeChanged=groupReview!=review||reviewingSelection!=selecting||restoreIgnored!=restore;
+        restoreIgnored=restore;
         if(!modeChanged&&reviewSelected.equals(selected))return;
         groupReview=review;
         reviewingSelection=selecting;
@@ -811,7 +817,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             GroupReview review=groupReview;
             boolean rapid=review!=null;
             boolean canHold = !rapid&&onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, rapid ? "，长按选择或取消本组" : canHold ? "，长按查看分组操作" : "", e.similarFlags);
+            hh.header.bind(e.label, e.count, rapid || (canHold && groupTitleSelects) ? "，长按选择或取消本组" : canHold ? "，长按查看分组操作" : "", e.similarFlags);
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);
@@ -820,6 +826,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             hh.header.setLongClickable(canHold);
             hh.header.review(rapid,reviewingSelection,reviewSelected.getOrDefault(groupId(e.key),0),e.count,
                     rapid?v->review.select(e.key):null,rapid?v->review.stack(e.key):null,rapid?v->review.ignore(e.key):null);
+            if(rapid)hh.header.setRestoreIgnored(restoreIgnored);
             return;
         }
         MediaHolder mh = (MediaHolder) holder;

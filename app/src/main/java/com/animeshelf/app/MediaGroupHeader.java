@@ -38,6 +38,7 @@ public class MediaGroupHeader extends LinearLayout {
         count=new TextView(context);
         count.setTextColor(0xd9ffffff);
         count.setTextSize(12);
+        count.setPaddingRelative(Ui.dp(context,4),0,0,0);
         leftArea.addView(count);
     }
 
@@ -75,6 +76,10 @@ public class MediaGroupHeader extends LinearLayout {
                 &&x>=rightActions.getX()&&x<rightActions.getX()+rightActions.getWidth();
     }
 
+    public void setRestoreIgnored(boolean restore){
+        if(btnIgnore!=null)btnIgnore.setText(restore?"取消忽略":"忽略");
+    }
+
     private void createActions(){
         Context c=getContext();
         rightActions=new LinearLayout(c);
@@ -104,7 +109,6 @@ public class MediaGroupHeader extends LinearLayout {
         button.setFocusable(true);
         button.setMinWidth(Ui.dp(c,68));
         int pad=Ui.dp(c,8);
-        button.setPadding(pad,0,pad,0);
         // Full-height hit area with a compact inset face.
         android.graphics.drawable.GradientDrawable face=new android.graphics.drawable.GradientDrawable();
         face.setColor(primary?colors.fill:GalleryPalette.opaqueBlend(colors.bar,Color.WHITE,.17f));
@@ -113,6 +117,7 @@ public class MediaGroupHeader extends LinearLayout {
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x44ffffff),
                 new android.graphics.drawable.InsetDrawable(face,0,inset,0,inset),null));
+        button.setPadding(pad,0,pad,0);
         LayoutParams lp=new LayoutParams(-2,-1);
         if(!primary)lp.setMarginStart(pad);
         rightActions.addView(button,lp);

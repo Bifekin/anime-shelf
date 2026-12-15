@@ -223,6 +223,123 @@ public class StackGalleryTest {
         }
     }
 
+    @Test public void ordinarySelectionRemovesOnlyMembersAndProtectsLastPair()throws Exception{
+        var f=new StackRepositoryTest();f.prepare();
+        var ids=new ArrayList<Long>();
+        for(int i=0;i<8;i++)ids.add(f.image("m"+i+".jpg","A/",i+1,8,8,4).id);
+        long stack=f.stacks.group(ids.subList(0,5),null);
+        long other=f.stacks.group(ids.subList(5,7),null);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            var anchor=new android.widget.Button(a);a.setContentView(anchor);
+            var q=new LibraryQuery();
+            for(var invalid:List.of(List.of(ids.get(0),ids.get(5)),List.of(ids.get(0),ids.get(7)),List.of(ids.get(7)))){
+                var bad=SelectionUi.menu(a,anchor,invalid,q,()->{});
+                assertNull(bad.getMenu().findItem(50));
+                bad.dismiss();
+            }
+            q.foldStacks=true;
+            var one=SelectionUi.menu(a,anchor,List.of(ids.get(0)),q,()->{});
+            assertNotNull(one.getMenu().findItem(45));
+            assertNull(one.getMenu().findItem(43));
+            assertTrue(one.getMenu().performIdentifierAction(50,0));
+            one.dismiss();idleWrites();
+            assertEquals(0,f.db.getMedia(ids.get(0)).stackId);
+            assertNotEquals(ids.get(0).longValue(),f.stacks.groups(List.of(stack),null).get(0).cover());
+            q.foldStacks=false;
+            var two=SelectionUi.menu(a,anchor,ids.subList(1,3),q,()->{});
+            assertNull(two.getMenu().findItem(40));
+            assertTrue(two.getMenu().performIdentifierAction(50,0));two.dismiss();idleWrites();
+            assertEquals(2,StackRepository.memberCount(f.db.getReadableDatabase(),stack));
+            for(int answer:new int[]{-2,-1}){
+                var last=SelectionUi.menu(a,anchor,List.of(ids.get(3)),q,()->{});
+                assertTrue(last.getMenu().performIdentifierAction(50,0));last.dismiss();
+                var confirmation=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertTrue(confirmation.getButton(answer).performClick());
+                idleWrites();
+                assertEquals(answer==-2?stack:0L,f.db.getMedia(ids.get(4)).stackId);
+            }
+            assertTrue(f.stacks.exists(other));
+        }
+    }
+
+    private static void idleWrites()throws Exception{
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        TaskUi.worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void memberRemovalChecksTheCurrentFolderAlbumTagAndSearchScope()throws Exception{
+        var f=new StackRepositoryTest();f.prepare();
+        var db=f.db;var sql=db.getWritableDatabase();
+        long album=db.createAlbum("Local",null,false,null);
+        var rule=new SmartRule();
+        rule.conditions.add(new SmartRule.Condition("rating","gte","4"));
+        long smart=db.createAlbum("Rated",null,true,rule.toJson());
+        for(String mode:List.of("folder","album","smart","tag","globalSearch")){
+            long a=f.image(mode+"A.jpg","A/",10,8,8,10).id;
+            long b=f.image(mode+"B.jpg","A/",20,8,8,11).id;
+            long c=f.image(mode+"C.jpg","A/",30,8,8,12).id;
+            long stack=f.stacks.group(List.of(a,b,c),null);
+            LibraryQuery scope=new LibraryQuery();scope.mode=mode;
+            switch(mode){
+                case "album":scope.id=album;db.addToAlbum(album,List.of(a));break;
+                case "folder":scope.folder="primary|A";scope.filename=mode+"A";break;
+                case "smart":db.setRating(a,5);scope.id=smart;break;
+                case "tag":scope.id=db.addTagToMedia(a,"group","MANUAL",1);break;
+                case "globalSearch":
+                    scope.rule="token113";
+                    sql.execSQL("INSERT INTO global_search_media(token,media_id,created) VALUES(?,?,?)",
+                            new Object[]{scope.rule,a,System.currentTimeMillis()});
+                    break;
+            }
+            assertEquals(mode,List.of(a),scope.ids(db));
+            var target=new StackRepository.MemberTarget(stack,0,null,3,FileJobs.epoch(f.context),
+                    com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+            assertThrows(java.io.IOException.class,()->f.stacks.removeMembers(List.of(b),scope,target));
+            f.stacks.removeMembers(List.of(a),scope,target);
+            assertEquals(mode,0,db.getMedia(a).stackId);
+            assertEquals(mode,stack,db.getMedia(b).stackId);
+            assertEquals(mode,stack,db.getMedia(c).stackId);
+        }
+    }
+
+    @Test public void foldedMenuCountsAllMembersAndDissolvesOnlyFoldedCards()throws Exception{
+        var f=new StackRepositoryTest();f.prepare();
+        var ids=new ArrayList<Long>();
+        for(int i=0;i<8;i++)ids.add(f.image((i==0||i==3||i>=5?"visible":"other")+i+".jpg","A/",i+1,8,8,4).id);
+        long first=f.stacks.group(ids.subList(0,3),null);
+        long second=f.stacks.group(ids.subList(3,5),null);
+        long untouched=f.stacks.group(ids.subList(5,7),null);
+        var selected=new StackSelection();
+        selected.use(java.util.Map.of(ids.get(0),new StackSelection.Card(first,1),ids.get(3),new StackSelection.Card(second,1)));
+        selected.addAll(List.of(ids.get(0),ids.get(3),ids.get(5),ids.get(7)));
+        var q=new LibraryQuery();q.foldStacks=true;q.filename="visible";
+        var snapshot=(StackSelection.Targets)selected.snapshot(List.copyOf(selected));
+        var plan=f.stacks.previewDissolve(snapshot,q);
+        assertEquals(5,plan.total());
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();var anchor=new android.widget.Button(a);a.setContentView(anchor);
+            for(int answer:new int[]{-2,-1}){
+                var menu=SelectionUi.menu(a,anchor,snapshot,q,()->{});
+                assertNull(menu.getMenu().findItem(50));
+                assertEquals(a.getString(R.string.stack_dissolve),menu.getMenu().findItem(43).getTitle());
+                assertTrue(menu.getMenu().performIdentifierAction(43,0));
+                menu.dismiss();idleInteraction();
+                var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),
+                        a.getString(R.string.stack_dissolve_confirm,2,5)));
+                assertTrue(dialog.getButton(answer).performClick());
+                idleWrites();
+                assertEquals(answer==-2,f.stacks.exists(first));
+                assertEquals(answer==-2,f.stacks.exists(second));
+                assertTrue(f.stacks.exists(untouched));
+                assertEquals(0,f.db.getMedia(ids.get(7)).stackId);
+            }
+            assertThrows(java.io.IOException.class,()->f.stacks.dissolveConfirmed(plan));
+        }
+    }
+
     @Test public void singleExpandedMemberCanBeSetAsCoverFromTheGridMenu() throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();

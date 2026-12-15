@@ -12,46 +12,109 @@ import java.util.List;
 
 /** A single review invocation. No dialog or batch preference is written to the file journal. */
 public final class BatchWorkbench {
-    private final Activity a;
-    private final SearchStyle ui;
-    private final Runnable refresh;
+    private final android.content.Context app;
+    // Only attached while the page is visible. Rotation retains the work, never its window.
+    private Activity a;
+    private SearchStyle ui;
+    private Runnable refresh;
     private final long source;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Runnable showProgress=this::progressDialog;
     private AlertDialog dialog;
     private volatile QuickStack work;
     private volatile boolean stopped;
-    private boolean busy,closed,asking;
-    private String message;
+    private boolean busy,closed,bulk,rememberChecked,ownsScreenFlag;
+    private QuickStack.Prompt question;
+    private record Confirmation(LibraryQuery scope,String run){}
+    private Confirmation confirmation;
+    private BatchProgressView panel;
+    private record Result(String message,QuickStack.Undo undo,boolean changed){}
+    private Result result;
     private record Pending(String id,String label){}
     private List<Pending> pending=List.of();
 
     public BatchWorkbench(Activity activity,long source,Runnable refresh){
-        a=activity;this.source=source;this.refresh=refresh;ui=new SearchStyle(a);
+        app=activity.getApplicationContext();
+        this.source=source;
+        attach(activity,refresh);
     }
 
-    private boolean alive(){return !closed&&!a.isDestroyed()&&!a.isFinishing();}
+    public long source(){return source;}
+    private boolean alive(){return !closed&&a!=null&&!a.isDestroyed()&&!a.isFinishing();}
     public boolean busy(){return busy;}
+
+    public void attach(Activity owner,Runnable callback){
+        if(closed||a==owner)return;
+        a=owner;
+        ui=new SearchStyle(a);
+        refresh=callback;
+        if(result!=null)showResult();
+        else if(confirmation!=null)confirmAll();
+        else if(busy&&(bulk||question!=null||work!=null)){
+            keepScreen(bulk&&!stopped);
+            if(question!=null)dialog=ask(question);
+            else progressDialog();
+        }
+    }
+
+    public void detach(boolean changingConfigurations){
+        if(!changingConfigurations){
+            confirmation=null;
+            stopForeground();
+        }
+        keepScreen(false);
+        dismiss();
+        a=null;
+        ui=null;
+        refresh=null;
+    }
+
+    private void keepScreen(boolean on){
+        if(a==null)return;
+        int flag=android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        var window=a.getWindow();
+        if(on&&(window.getAttributes().flags&flag)==0){
+            window.addFlags(flag);
+            ownsScreenFlag=true;
+        }else if(!on&&ownsScreenFlag){
+            window.clearFlags(flag);
+            ownsScreenFlag=false;
+        }
+    }
 
     /** An empty selection can never mean all. Only the explicit filter action passes two nulls. */
     public void start(LibraryQuery scope,String run,Long leader,List<Long> selected){
-        if(busy||!alive()||selected!=null&&selected.isEmpty())return;
+        if(busy||confirmation!=null||!alive()||selected!=null&&selected.isEmpty())return;
         ActionSnackbar.dismiss(a);
         if(leader==null&&selected==null){
-            dialog=new AlertDialog.Builder(a).setTitle("堆叠当前筛选结果")
-                    .setMessage("按相似组整理全部命中图片。同目录直接堆叠，遇到完全同图或需要移动文件时再确认。")
-                    .setNegativeButton("取消",null).setPositiveButton("批量堆叠",(d,i)->begin(scope,run,null,null)).show();
-            ui.dialog(dialog);
+            confirmation=new Confirmation(scope,run);
+            confirmAll();
         }else begin(scope,run,leader,selected==null?null:List.copyOf(selected));
+    }
+
+    private void confirmAll(){
+        var expected=confirmation;
+        dialog=new AlertDialog.Builder(a).setTitle("堆叠当前筛选结果")
+                .setMessage("按相似组整理全部命中图片。同目录直接堆叠，遇到完全同图或需要移动文件时再确认。")
+                .setOnCancelListener(d->confirmation=null)
+                .setNegativeButton("取消",(d,i)->confirmation=null)
+                .setPositiveButton("批量堆叠",(d,i)->{
+                    if(expected!=confirmation||d!=dialog)return;
+                    confirmation=null;
+                    begin(expected.scope(),expected.run(),null,null);
+                }).show();
+        ui.dialog(dialog);
     }
 
     private void begin(LibraryQuery scope,String run,Long leader,List<Long> picks){
         if(busy||!alive())return;
-        busy=true;stopped=false;
+        busy=true;stopped=false;bulk=leader==null;
+        latest=null;
+        if(bulk)keepScreen(true);
         waiting();
         BatchRunner.lane.execute(()->{
             try{
-                work=new QuickStack(new BatchStore(a),scope,run,leader,picks,this::progress);
+                work=new QuickStack(new BatchStore(app),scope,run,leader,picks,this::progress);
                 step(null);
             }catch(Exception e){complete(SidecarManager.message(e));}
         });
@@ -64,10 +127,11 @@ public final class BatchWorkbench {
             QuickStack.Prompt prompt=q.stop?null:q.advance(answer);
             if(prompt!=null){
                 main.post(()->{
-                    asking=true;
-                    if(stopped||!alive()){stop();return;}
+                    question=prompt;
+                    rememberChecked=false;
+                    if(stopped||closed){stop();return;}
                     dismiss();
-                    dialog=ask(prompt);
+                    if(alive())dialog=ask(prompt);
                 });
                 return;
             }
@@ -77,14 +141,14 @@ public final class BatchWorkbench {
     }
 
     private void waiting(){
-        asking=false;
+        question=null;
+        rememberChecked=false;
         dismiss();
-        message="正在核对选中图片…";
         main.postDelayed(showProgress,300);
     }
 
     private void respond(boolean yes,boolean remember){
-        if(!asking)return;
+        if(question==null||!alive()||stopped)return;
         waiting();
         BatchRunner.lane.execute(()->step(new QuickStack.Answer(yes,remember)));
     }
@@ -111,82 +175,130 @@ public final class BatchWorkbench {
             remember.setTextSize(14);remember.setTextColor(ui.ink);
             remember.setButtonTintList(android.content.res.ColorStateList.valueOf(ui.accent));
             remember.setMinHeight(ui.dp(48));
+            remember.setChecked(rememberChecked);
+            remember.setOnCheckedChangeListener((button,checked)->rememberChecked=checked);
             column.addView(remember);
         }
         ScrollView scroll=new ScrollView(a);scroll.addView(column);
         var result=new AlertDialog.Builder(a)
                 .setTitle(copies?"发现完全相同的图片":"跨目录堆叠").setView(scroll)
-                .setNegativeButton(copies?"仅堆叠":"跳过本组",(d,i)->respond(false,remember.isChecked()))
-                .setPositiveButton(copies?"合并并回收":"移动并堆叠",(d,i)->respond(true,remember.isChecked()))
+                .setNegativeButton(copies?"仅堆叠":"跳过本组",(d,i)->{if(d==dialog)respond(false,remember.isChecked());})
+                .setPositiveButton(copies?"合并并回收":"移动并堆叠",(d,i)->{if(d==dialog)respond(true,remember.isChecked());})
                 .setOnCancelListener(d->stop()).show();
         ui.dialog(result);
+        if(bulk)result.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         return result;
     }
 
-    private volatile String latest;
+    private volatile QuickStack.Progress latest;
     private final Runnable updateProgress=()->{
-        if(!busy||asking||stopped)return;
-        message=latest;
-        if(dialog!=null)dialog.setMessage(message);
+        if(!busy||question!=null||!alive())return;
+        if(panel!=null)panel.render(latest,stopped);
+        else if(dialog!=null&&!stopped)dialog.setMessage(singleMessage());
     };
-    private void progress(String value){
+
+    private String singleMessage(){
+        var p=latest;
+        return p==null||p.detail().isEmpty()?"正在核对选中图片…":p.detail();
+    }
+
+    private void progress(QuickStack.Progress value){
         latest=value;
         if(!main.hasCallbacks(updateProgress))main.postDelayed(updateProgress,100);
     }
 
     private void progressDialog(){
-        if(!busy||asking||!alive())return;
-        dialog=new AlertDialog.Builder(a).setTitle("按组堆叠").setMessage(message)
-                .setNegativeButton("停止",(d,i)->stop()).setOnCancelListener(d->stop()).show();
+        if(!busy||question!=null||!alive()||dialog!=null)return;
+        var builder=new AlertDialog.Builder(a).setTitle(bulk?"批量堆叠":"按组堆叠");
+        if(bulk){
+            panel=new BatchProgressView(ui);
+            panel.render(latest,stopped);
+            var scroll=new ScrollView(a);
+            scroll.addView(panel.root);
+            builder.setView(scroll);
+        }else builder.setMessage(singleMessage());
+        dialog=builder.setNegativeButton("停止",null).setOnCancelListener(d->stop()).show();
+        dialog.setCanceledOnTouchOutside(false);
         ui.dialog(dialog);
+        var button=dialog.getButton(-2);
+        button.setEnabled(!stopped);
+        button.setOnClickListener(v->stop());
+        if(bulk&&!stopped)dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    public boolean stopForeground(){
+        if(!busy||!bulk)return false;
+        stop();
+        return true;
     }
 
     private void stop(){
         stopped=true;
+        keepScreen(false);
         if(work!=null)work.stop=true;
-        if(asking){
-            asking=false;
+        if(question!=null){
+            question=null;
+            dismiss();
             BatchRunner.lane.execute(()->step(null));
+        }else if(dialog!=null){
+            var window=dialog.getWindow();
+            if(window!=null)window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            var button=dialog.getButton(-2);
+            if(button!=null)button.setEnabled(false);
+            if(panel!=null)panel.render(latest,true);
         }
     }
 
     private void dismiss(){
         main.removeCallbacks(showProgress);
         main.removeCallbacks(updateProgress);
-        if(dialog!=null){dialog.dismiss();dialog=null;}
+        panel=null;
+        if(dialog!=null){
+            dialog.setOnCancelListener(null);
+            dialog.dismiss();
+            dialog=null;
+        }
     }
 
     private void complete(String text){
         main.post(()->{
             dismiss();
+            keepScreen(false);
             QuickStack q=work;
-            busy=false;work=null;
-            if(!alive())return;
-            checkRecovery();
-            if(q==null||q.stacked+q.trashed+q.moved>0||q.error!=null)refresh.run();
-            if(q!=null&&q.undo!=null){
-                var undo=q.undo;
-                ActionSnackbar.show(a,text,"撤销",3000,()->TaskUi.worker.execute(()->{
-                    try{
-                        new SimilarReview(a).undoStack(undo.stack(),undo.members(),source);
-                        main.post(()->{if(alive())refresh.run();});
-                    }catch(Exception e){main.post(()->{if(alive())Ui.toast(a,SidecarManager.message(e));});}
-                }));
-            }else Ui.toast(a,text);
+            busy=false;work=null;bulk=false;question=null;
+            if(closed)return;
+            result=new Result(text,q==null?null:q.undo,q==null||q.stacked+q.trashed+q.moved>0||q.error!=null);
+            if(alive())showResult();
         });
+    }
+
+    private void showResult(){
+        var done=result;
+        result=null;
+        checkRecovery();
+        if(done.changed())refresh.run();
+        var undo=done.undo();
+        if(undo==null)Ui.toast(a,done.message());
+        else ActionSnackbar.show(a,done.message(),"撤销",3000,()->TaskUi.worker.execute(()->{
+            try{
+                new SimilarReview(app).undoStack(undo.stack(),undo.members(),source);
+                main.post(()->{if(alive())refresh.run();});
+            }catch(Exception e){main.post(()->{if(alive())Ui.toast(a,SidecarManager.message(e));});}
+        }));
     }
 
     public void close(){
         closed=true;
         stop();
-        dismiss();
+        detach(false);
+        result=null;
     }
 
     // Only confirmed groups can be resumed. Untouched NEW rows and legacy drafts are not executable.
     public void checkRecovery(){
         BatchRunner.lane.execute(()->{
             var list=new ArrayList<Pending>();
-            var s=new BatchStore(a);
+            var s=new BatchStore(app);
             try(Cursor c=s.sql.rawQuery("SELECT b.id,b.created,COUNT(*),SUM(g.trash),SUM(g.moves) FROM review_batch b "
                     +"JOIN review_group g ON b.id=g.batch WHERE b.epoch=? AND b.state IN ('RUNNING','PARTIAL','PAUSED') "
                     +"AND g.state IN ('READY','CLAIMED','FAILED','QUEUED','RUNNING') GROUP BY b.id ORDER BY b.created DESC",
@@ -216,7 +328,7 @@ public final class BatchWorkbench {
                     busy=true;
                     BatchRunner.lane.execute(()->{
                         try{
-                            BatchStore s=new BatchStore(a);
+                            BatchStore s=new BatchStore(app);
                             var runner=new BatchRunner(s,record.id(),v->{});
                             runner.execute(s.get(record.id()));
                             complete("DONE".equals(s.get(record.id()).state())?"文件任务已完成":"部分任务未完成，请核对文件");

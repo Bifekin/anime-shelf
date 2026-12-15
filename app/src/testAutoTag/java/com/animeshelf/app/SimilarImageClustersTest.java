@@ -169,6 +169,15 @@ public class SimilarImageClustersTest {
             assertEquals(left.getWidth(),count.getRight());
             assertFalse(header.isClickable());
             assertTrue(header.isLongClickable());
+            assertTrue(header.performLongClick());
+            drain(activity);
+            PagedGrid normal=ReflectionHelpers.getField(activity,"pager");
+            assertEquals(java.util.Set.of(a,b),normal.adapter.getSelected());
+            GalleryInteractionTest.layout(grid,360,540);
+            assertTrue(grid.getChildAt(0).performLongClick());
+            drain(activity);
+            assertFalse(normal.adapter.isSelectionMode());
+            GalleryInteractionTest.layout(grid,360,540);
             View tile=firstTile(grid);
             assertEquals(View.GONE,tile.findViewById(R.id.mediaFilename).getVisibility());
             assertTrue(tile.performClick());

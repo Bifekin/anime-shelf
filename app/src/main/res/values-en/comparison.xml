@@ -33,4 +33,6 @@
     <string name="similar_unstack">Remove from stack</string>
     <string name="similar_removed">Removed from stack (%1$d)</string>
     <string name="similar_break_stack">Removing this selection (%1$d of %2$d) will dissolve the stack. All files will be kept.</string>
+    <string name="stack_dissolve">Dissolve stacks</string>
+    <string name="stack_dissolve_confirm">Stacks to dissolve (%1$d) · Total images (%2$d), including members outside this view. Other selections and all files will be kept.</string>
 </resources>

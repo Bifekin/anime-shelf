@@ -351,9 +351,20 @@ public final class SimilarReview {
         return added;
     }
 
-    /** Build only full-group signatures. A filtered thumbnail or an incomplete pick cannot ignore its siblings. */
     public Map<String,Long> ignoreSelection(List<Long> leaders,List<Long> selected,LibraryQuery scope,
                                              String run,long epoch)throws IOException{
+        return updateIgnored(leaders,selected,scope,run,epoch,false);
+    }
+
+    public int unignoreSelection(List<Long> leaders,List<Long> selected,LibraryQuery scope,
+                                 String run,long epoch)throws IOException{
+        if(scope.similarState!=3)throw BatchStore.changed();
+        return updateIgnored(leaders,selected,scope,run,epoch,true).size();
+    }
+
+    /** A filtered thumbnail or an incomplete pick cannot change its siblings' status. */
+    private Map<String,Long> updateIgnored(List<Long> leaders,List<Long> selected,LibraryQuery scope,
+                                            String run,long epoch,boolean restore)throws IOException{
         if(leaders.isEmpty()||selected!=null&&selected.isEmpty())return Map.of();
         var sql=db.getWritableDatabase();
         long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
@@ -363,38 +374,76 @@ public final class SimilarReview {
         // Only one aggregate for a large selection. Build the signature in the same order
         // as the pending query, and reject partial hits before writing any ignore record.
         var subset=leaders.size()<=StackRepository.PAGE?leaders:List.<Long>of();
-        String query="SELECT leader,group_concat(member) FROM (SELECT g.leader,m.id member,clusters.visible_count total FROM "
-                +scope.from(subset,false)+" WHERE ("+filter.where+") ORDER BY g.leader,m.id LIMIT -1)"
-                +" GROUP BY leader HAVING COUNT(*)=MAX(total) AND COUNT(*)>=2";
+        // With no individual media filter, the group query already has the full ordered
+        // signature. Do not join and aggregate every member a second time.
+        boolean wholeGroups=scope.similarClusters()&&"all".equals(scope.filter)&&scope.volume.isEmpty()
+                &&scope.filename.isEmpty()&&scope.text.isEmpty()&&scope.matchedStack==0
+                &&(scope.similarState==1||scope.similarState==3);
+        String query;
+        if(wholeGroups){
+            query="SELECT leader,signature FROM ("+clusterSql(scope.filter,subset,true,scope.groupFilters(),false)
+                    +") WHERE "+(scope.similarState==1?"pending":"ignored")+"=1";
+        }else{
+            query="SELECT leader,group_concat(member) signature FROM (SELECT g.leader,m.id member,clusters.visible_count total FROM "
+                    +scope.from(subset,false)+" WHERE ("+filter.where+") ORDER BY g.leader,m.id LIMIT -1)"
+                    +" GROUP BY leader HAVING COUNT(*)=MAX(total) AND COUNT(*)>=2";
+        }
+        if(restore)query="SELECT hits.leader,hits.signature,ig.created_at FROM ("+query
+                +") hits JOIN similar_ignored_groups ig ON ig.signature=hits.signature";
+        var stamps=new ArrayList<Long>();
         var signatures=new ArrayList<String>();
         try(Cursor cursor=sql.rawQuery(query,filter.args.toArray(new String[0]))){
             while(cursor.moveToNext()){
                 if(!wanted.contains(cursor.getLong(0)))continue;
                 String signature=cursor.getString(1);
-                if(picks==null||fullySelected(signature,picks))signatures.add(signature);
+                if(picks==null||fullySelected(signature,picks)){
+                    signatures.add(signature);
+                    if(restore)stamps.add(cursor.getLong(2));
+                }
             }
         }
         var added=new LinkedHashMap<String,Long>();
         long time=System.currentTimeMillis();
-        try(var add=sql.compileStatement("INSERT OR IGNORE INTO similar_ignored_groups(signature,created_at) VALUES(?,?)")){
-            add.bindLong(2,time);
-            for(int start=0;start<signatures.size();start+=StackRepository.PAGE){
-                sql.beginTransactionNonExclusive();
-                try{
-                    if(epoch!=FileJobs.epoch(context)||!java.util.Objects.equals(run,BatchStore.run(sql))
-                            ||visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()){
-                        if(added.isEmpty())throw BatchStore.changed();
-                        break;
+        for(int start=0;start<signatures.size();start+=StackRepository.PAGE){
+            sql.beginTransactionNonExclusive();
+            try{
+                if(epoch!=FileJobs.epoch(context)||!java.util.Objects.equals(run,BatchStore.run(sql))
+                        ||visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()){
+                    if(added.isEmpty())throw BatchStore.changed();
+                    break;
+                }
+                int end=Math.min(signatures.size(),start+StackRepository.PAGE);
+                if(restore){
+                    try(var remove=sql.compileStatement("DELETE FROM similar_ignored_groups WHERE signature=? AND created_at=?")){
+                        for(int i=start;i<end;i++){
+                            String signature=signatures.get(i);
+                            remove.bindString(1,signature);
+                            remove.bindLong(2,stamps.get(i));
+                            if(remove.executeUpdateDelete()==1)added.put(signature,time);
+                        }
                     }
-                    int end=Math.min(signatures.size(),start+StackRepository.PAGE);
-                    for(int i=start;i<end;i++){
-                        String signature=signatures.get(i);
-                        add.bindString(1,signature);
-                        if(add.executeInsert()!=-1)added.put(signature,time);
+                }else{
+                    // The writer transaction covers both the presence check and insert.
+                    // This receipt never includes previously ignored groups.
+                    var fresh=new java.util.LinkedHashSet<>(signatures.subList(start,end));
+                    try(var existing=sql.rawQuery("SELECT signature FROM similar_ignored_groups WHERE signature IN ("
+                            +StackRepository.marks(fresh.size())+")",fresh.toArray(new String[0]))){
+                        while(existing.moveToNext())fresh.remove(existing.getString(0));
                     }
-                    sql.setTransactionSuccessful();
-                }finally{sql.endTransaction();}
-            }
+                    if(!fresh.isEmpty()){
+                        String values=String.join(",",java.util.Collections.nCopies(fresh.size(),"(?,?)"));
+                        Object[] args=new Object[2*fresh.size()];
+                        int bind=0;
+                        for(String signature:fresh){
+                            args[bind++]=signature;
+                            args[bind++]=time;
+                        }
+                        sql.execSQL("INSERT INTO similar_ignored_groups(signature,created_at) VALUES "+values,args);
+                        for(String signature:fresh)added.put(signature,time);
+                    }
+                }
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
         }
         return added;
     }

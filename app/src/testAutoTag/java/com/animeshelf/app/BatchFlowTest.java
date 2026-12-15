@@ -241,6 +241,25 @@ public class BatchFlowTest {
         query.similarState=3;assertEquals(Set.of(x.id,y.id),new HashSet<>(query.ids(db)));
         query.similarState=1;assertEquals(Set.of(keep.id,b.id,copy.id),new HashSet<>(query.ids(db)));
     }
+    @Test public void busyPageIncludesBothOpenItemsAndPostActionMembers()throws Exception{
+        String task=jobs.create("TRASH",List.of(copy.id),null);
+        var files=jobs.getWritableDatabase();
+        var page=new java.util.ArrayList<Long>();
+        for(long i=10000;i<10399;i++)page.add(i);
+        page.add(copy.id);
+        assertTrue(jobs.busy(page,epoch));
+        assertFalse(jobs.busy(page,epoch+1));
+        files.execSQL("UPDATE items SET status='DONE' WHERE task_id=?",new Object[]{task});
+        assertFalse(jobs.busy(page,epoch));
+        page.set(page.size()-1,keep.id);
+        files.execSQL("INSERT OR IGNORE INTO task_members(task,media) VALUES(?,?)",new Object[]{task,keep.id});
+        files.execSQL("UPDATE tasks SET post_action='{}' WHERE id=?",new Object[]{task});
+        assertTrue(jobs.busy(page,epoch));
+        assertFalse(jobs.busy(List.of(copy.id+1000),epoch));
+        files.execSQL("UPDATE tasks SET post_action=NULL WHERE id=?",new Object[]{task});
+        assertFalse(jobs.busy(page,epoch));
+    }
+
     @Test public void resumeAfterPhysicalCommitReusesTheOriginalRequest()throws Exception{
         var r=draft(null,true);
         String request=prepared(r);

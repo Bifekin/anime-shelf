@@ -14,11 +14,12 @@ final class QuickStack {
     record Prompt(Kind kind,int sets,int count,String directory,boolean remember) {}
     record Answer(boolean yes,boolean remember) {}
     record Undo(long stack,List<Long> members) {}
+    record Progress(int completed,int total,int stacked,int skipped,int moved,int trashed,String detail) {}
 
     private final BatchStore store;
     private final StackRepository stacks;
     private final BatchRunner runner;
-    private final Consumer<String> progress;
+    private final Consumer<Progress> progress;
     private final String run;
     private final long visibility;
     private final int total;
@@ -35,25 +36,34 @@ final class QuickStack {
     private Boolean mergeDefault,merge;
     private boolean moveDefault,move;
     private Prompt question;
-    private int visited;
+    private int completed;
     volatile boolean stop;
     int stacked,moved,trashed,skipped;
     String error;
     Undo undo;
 
     QuickStack(BatchStore s,LibraryQuery query,String run,Long leader,List<Long> selection,
-               Consumer<String> progress)throws Exception{
+               Consumer<Progress> progress)throws Exception{
         this.store=s;
         this.stacks=new StackRepository(s.db);
         this.progress=progress;
         this.run=run;
         visibility=visibilityRevision();
         String id=s.freeze(query,selection,leader,run,false);
-        runner=new BatchRunner(s,id,progress);
+        runner=new BatchRunner(s,id,this::report);
         total=(int)DatabaseUtils.longForQuery(s.sql,"SELECT COUNT(*) FROM review_group WHERE batch=?",new String[]{id});
         multiple=leader==null&&total>1;
         s.sql.execSQL("UPDATE review_batch SET state='RUNNING',rule=? WHERE id=?",
                 new Object[]{"{\"quick\":true}",id});
+    }
+
+    private void report(String detail){
+        progress.accept(new Progress(completed,total,stacked,skipped,moved,trashed,detail));
+    }
+
+    private void settled(int count){
+        completed+=count;
+        report("");
     }
 
     // Resolve only equal-size candidates. A cached digest is a hint, never authority to recycle.
@@ -116,8 +126,7 @@ final class QuickStack {
                 if(count>0){
                     for(int i=0;i<count;i++)last=page.removeFirst();
                     stacked+=count;
-                    visited+=count;
-                    progress.accept("正在整理 "+visited+" / "+total+" 组");
+                    settled(count);
                     if(page.isEmpty())continue;
                 }
             }
@@ -134,84 +143,83 @@ final class QuickStack {
         synchronized(SidecarManager.LOCK){
             var sql=store.sql;
             sql.beginTransactionNonExclusive();
-            List<List<Models.MediaItem>> ready=new ArrayList<>();
+            List<StackRepository.FreshGroup> ready=new ArrayList<>();
             long lastStack;
             try{
                 checkLibrary();
-                var groups=new LinkedHashMap<Long,List<Models.MediaItem>>();
-                var expected=new HashMap<Long,Integer>();
-                String query="SELECT s.leader,g.count,m.id,m.stack_id,m.volume,m.relative_path,m.document_parent,"
-                        +"m.path,m.mime,m.size,m.width,m.height,m.date_modified FROM review_scope s "
-                        +"JOIN review_group g ON g.batch=s.batch AND g.leader=s.leader "
+                // Fetch one ordered row per group instead of hydrating every thumbnail.
+                // Any missing member, mixed folder, WebP or existing stack stays on the
+                // regular path. Root paths and document providers need the full key check.
+                String query="SELECT leader,group_concat(id),group_concat(bytes),MIN(folder) FROM ("
+                        +"SELECT s.leader,g.count expected,m.id,COALESCE(m.size,0) bytes,"
+                        +"COALESCE(m.relative_path,'') folder,COALESCE(m.volume,'') storage "
+                        +"FROM review_scope s JOIN review_group g ON g.batch=s.batch AND g.leader=s.leader "
                         +"JOIN similar_image_members p ON p.run=s.run AND p.leader=s.leader AND p.media_id=s.media "
                         +"JOIN media m ON m.id=s.media WHERE s.batch=? AND s.run=? AND s.leader BETWEEN ? AND ? "
-                        +"AND m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0"
+                        +"AND m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0 "
+                        +"AND m.stack_id=0 AND lower(COALESCE(m.mime,''))<>'image/webp'"
                         +com.animeshelf.app.hidden.HiddenSql.notPending("m")
                         +" AND NOT EXISTS(SELECT 1 FROM review_claim WHERE resource='media:'||s.media)"
-                        +" ORDER BY s.leader,s.media";
+                        +" ORDER BY s.leader,"+StackSchema.DEFAULT_ORDER.replace("si.role","''")
+                                .replace("lower(m.mime)","lower(COALESCE(m.mime,''))")
+                        +" LIMIT -1) GROUP BY leader HAVING COUNT(*)=MAX(expected) AND COUNT(*)>=2"
+                        +" AND MIN(storage)=MAX(storage) AND MIN(folder)=MAX(folder)";
+                var groups=new HashMap<Long,StackRepository.FreshGroup>();
+                var candidates=new LinkedHashSet<Long>();
                 try(var c=sql.rawQuery(query,new String[]{runner.batch,run,""+page.getFirst(),""+page.getLast()})){
                     while(c.moveToNext()){
                         long leader=c.getLong(0);
-                        expected.put(leader,c.getInt(1));
-                        // Existing stacks and WebP role detection use the established per-group path.
-                        if(c.getLong(3)!=0||"image/webp".equalsIgnoreCase(c.getString(8))){
-                            fallback.add(leader);
-                            continue;
-                        }
-                        var m=new Models.MediaItem();
-                        m.id=c.getLong(2);m.volume=c.getString(4);m.relativePath=c.getString(5);
-                        m.documentParent=c.getString(6);m.path=c.getString(7);m.mime=c.getString(8);
-                        m.size=c.getLong(9);m.width=c.getInt(10);m.height=c.getInt(11);m.dateModified=c.getLong(12);
-                        groups.computeIfAbsent(leader,x->new ArrayList<>()).add(m);
-                    }
-                }
-                boolean keepAll=Boolean.FALSE.equals(mergeDefault);
-                var candidates=new LinkedHashSet<Long>();
-                for(long leader:page){
-                    var members=groups.get(leader);
-                    if(members==null||members.size()!=expected.get(leader)||!stacks.canGroup(members)){
-                        fallback.add(leader);
-                    }else if(!keepAll&&!fallback.contains(leader)){
+                        String folder=FolderUtils.normalize(c.getString(3));
+                        if(folder.isEmpty()||"未分类".equals(folder))continue;
+                        String[] numbers=c.getString(1).split(",");
+                        String[] sizes=c.getString(2).split(",");
+                        if(numbers.length!=sizes.length)continue;
+                        List<Long> group=new ArrayList<>(numbers.length);
                         var bySize=new HashMap<Long,Long>();
-                        for(var item:members){
-                            if(item.size<=0)continue;
-                            Long first=bySize.putIfAbsent(item.size,item.id);
+                        for(int i=0;i<numbers.length;i++){
+                            long id=Long.parseLong(numbers[i]);
+                            group.add(id);
+                            long bytes=Long.parseLong(sizes[i]);
+                            if(bytes<=0||Boolean.FALSE.equals(mergeDefault))continue;
+                            Long first=bySize.putIfAbsent(bytes,id);
                             if(first!=null){
                                 candidates.add(first);
-                                candidates.add(item.id);
+                                candidates.add(id);
                             }
                         }
+                        long cover=group.get(0);
+                        groups.put(leader,new StackRepository.FreshGroup(leader,cover,group));
                     }
                 }
+                for(long leader:page)if(!groups.containsKey(leader))fallback.add(leader);
                 if(!candidates.isEmpty()){
                     var hashes=SimilarReview.indexedDigests(sql,new ArrayList<>(candidates));
                     for(var entry:groups.entrySet()){
                         var seen=new HashSet<String>();
-                        for(var m:entry.getValue()){
-                            if(!candidates.contains(m.id))continue;
-                            String hash=hashes.get(m.id);
+                        for(long id:entry.getValue().members()){
+                            if(!candidates.contains(id))continue;
+                            String hash=hashes.get(id);
                             if(hash==null||!seen.add(hash)){fallback.add(entry.getKey());break;}
                         }
                     }
                 }
                 var members=new ArrayList<Long>();
                 for(long leader:page){
-                    if(fallback.contains(leader))break;
                     var group=groups.get(leader);
+                    if(group==null||fallback.contains(leader))break;
                     ready.add(group);
-                    for(var m:group)members.add(m.id);
+                    members.addAll(group.members());
                 }
                 if(ready.isEmpty()||stop)return 0;
                 if(store.jobs.busy(members,store.epoch)){
                     fallback.addAll(page);
                     return 0;
                 }
-                lastStack=stacks.insertFresh(ready);
+                lastStack=stacks.insertFresh(runner.batch,ready);
                 checkLibrary();
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
-            if(total==1)undo=new Undo(lastStack,ready.get(0).stream()
-                    .map(m->m.id).collect(java.util.stream.Collectors.toList()));
+            if(total==1)undo=new Undo(lastStack,List.copyOf(ready.get(0).members()));
             return ready.size();
         }
     }
@@ -243,17 +251,19 @@ final class QuickStack {
                 if(question.remember()&&answer.remember())moveDefault=true;
             }else{
                 skipped++;
+                settled(1);
                 current=null;
             }
             question=null;
         }else check(answer==null);
+        if(completed==0&&current==null)report("");
         while(!stop){
             boolean fresh=current==null;
             if(!fresh||page.isEmpty())checkLibrary();
             if(fresh&&!next())break;
             try{
                 if(fresh){
-                    if(++visited%10==1||visited==total)progress.accept("正在整理 "+visited+" / "+total+" 组");
+                    report("正在核对图片");
                     load();
                 }
                 if(stop)break;
@@ -262,7 +272,7 @@ final class QuickStack {
                     return question=new Prompt(Kind.COPIES,sets,copies.size()-sets,"",multiple);
                 }
                 if(!merge&&stacks.canGroup(rows)){
-                    stackLocal();
+                    if(!stackLocal())break;
                 }else{
                     if(plan==null)plan=BatchPlan.inspect(store,current,store.get(runner.batch),merge?copies:Map.of());
                     if(plan.moves>0&&!move){
@@ -272,16 +282,21 @@ final class QuickStack {
                     if(stop)break;
                     checkLibrary();
                     store.save(current,plan,"READY","");
-                    runner.executeGroup(store.group(runner.batch,last));
+                    if(!runner.executeGroup(store.group(runner.batch,last),()->stop)){
+                        countPartialFiles();
+                        break;
+                    }
                     stacked+=plan.stacks;
                     moved+=plan.moves;
                     trashed+=plan.trash;
                 }
             }catch(Exception failure){
+                if(stop&&plan==null)break;
                 skipped++;
                 if(error==null)error=SidecarManager.message(failure);
                 if(plan!=null)countPartialFiles();
             }
+            settled(1);
             current=null;
         }
         return null;
@@ -300,9 +315,9 @@ final class QuickStack {
         }
     }
 
-    private void stackLocal()throws Exception{
+    private boolean stackLocal()throws Exception{
         synchronized(SidecarManager.LOCK){
-            if(stop)return;
+            if(stop)return false;
             checkLibrary();
             store.checkScope(current,ids);
             if(store.jobs.busy(ids,store.epoch))throw new IOException("已有文件任务占用");
@@ -310,6 +325,7 @@ final class QuickStack {
             long stack=stacks.groupSimilar(ids,current.leader());
             if(total==1&&fresh)undo=new Undo(stack,List.copyOf(ids));
             stacked++;
+            return true;
         }
     }
 

@@ -59,16 +59,17 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     boolean busy(Collection<Long> ids,long epoch){
         if(ids.isEmpty())return false;
-        String slots=BulkMetadataEdit.marks(ids.size());
-        SQLiteDatabase db=getReadableDatabase();
-        String[] args=StackRepository.args(new ArrayList<>(ids));
-        try(Cursor c=db.rawQuery("SELECT 1 FROM items i JOIN tasks t ON t.id=i.task_id WHERE t.epoch="+epoch
-                +" AND i.media_id IN ("+slots+") AND i.status NOT IN ('DONE','SKIPPED')"
-                +" AND t.status IN ('PENDING','RUNNING','PAUSED','PARTIAL') LIMIT 1",args)){
-            if(c.moveToFirst())return true;
+        // Reuse the same bound selection for both task checks in one database snapshot.
+        String picked="WITH picked(media) AS (VALUES "
+                +String.join(",",java.util.Collections.nCopies(ids.size(),"(?)"))+") ";
+        String query=picked+"SELECT 1 FROM items i JOIN tasks t ON t.id=i.task_id WHERE t.epoch="+epoch
+                +" AND i.media_id IN (SELECT media FROM picked) AND i.status NOT IN ('DONE','SKIPPED')"
+                +" AND t.status IN ('PENDING','RUNNING','PAUSED','PARTIAL')"
+                +" UNION ALL SELECT 1 FROM task_members m JOIN tasks t ON t.id=m.task WHERE t.epoch="+epoch
+                +" AND m.media IN (SELECT media FROM picked) AND t.post_action IS NOT NULL LIMIT 1";
+        try(Cursor c=getReadableDatabase().rawQuery(query,StackRepository.args(new ArrayList<>(ids)))){
+            return c.moveToFirst();
         }
-        try(Cursor c=db.rawQuery("SELECT 1 FROM task_members m JOIN tasks t ON t.id=m.task WHERE t.epoch="+epoch
-                +" AND m.media IN ("+slots+") AND t.post_action IS NOT NULL LIMIT 1",args)){return c.moveToFirst();}
     }
 
     // Bind the request and payload in the same transaction as the queue entries.

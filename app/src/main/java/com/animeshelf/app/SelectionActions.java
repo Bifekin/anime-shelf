@@ -9,21 +9,22 @@ import java.util.*;
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     private record Options(int archived,boolean canHide,boolean canRestore,boolean sameDirectory,
-                           int images,StackRepository.SimilarTarget target) {}
+                           int images,StackRepository.MemberTarget target) {}
 
     private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q){
         boolean smart="smart".equals(q.mode),similar=q.similarClusters();
         long stack=0,leader=0;
         String run=null;
-        boolean removable=similar&&!ids.isEmpty();
+        boolean removable=!ids.isEmpty()&&StackUi.targets(ids)==null&&!"stack".equals(q.mode)
+                &&!"trash".equals(q.filter)&&!"offline".equals(q.filter);
         boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1;
         String directory=null;
         int validImages=0,archived=0;
         for(int start=0;start<ids.size();start+=400){
             String[] args=ids.subList(start,Math.min(ids.size(),start+400)).stream().map(String::valueOf).toArray(String[]::new);
             try(Cursor rows=library.getReadableDatabase().rawQuery(
-                    "SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path,deleted,offline"
-                    +(similar?",m.stack_id,p.leader,p.run FROM media m LEFT JOIN similar_image_members p"
+                    "SELECT hidden,is_video,excluded,volume,relative_path,document_parent,path,deleted,offline,m.stack_id"
+                    +(similar?",p.leader,p.run FROM media m LEFT JOIN similar_image_members p"
                             +" ON p.media_id=m.id AND p.run="+ImageSearchIndex.SIMILAR_RUN:" FROM media m")
                     +" WHERE m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
@@ -35,10 +36,11 @@ final class SelectionActions {
                     if(rows.getInt(1)!=0)continue;
                     if(removable){
                         if(validImages==0){
-                            stack=rows.getLong(9);leader=rows.getLong(10);run=rows.getString(11);
+                            stack=rows.getLong(9);
+                            if(similar){leader=rows.getLong(10);run=rows.getString(11);}
                         }
-                        removable=stack>0&&leader>0&&run!=null&&stack==rows.getLong(9)
-                                &&leader==rows.getLong(10)&&run.equals(rows.getString(11));
+                        removable=stack>0&&stack==rows.getLong(9)&&(!similar||leader>0&&run!=null
+                                &&leader==rows.getLong(10)&&run.equals(rows.getString(11)));
                     }
                     validImages++;
                     if(sameDirectory){
@@ -50,10 +52,10 @@ final class SelectionActions {
                 }
             }
         }
-        StackRepository.SimilarTarget target=null;
+        StackRepository.MemberTarget target=null;
         if(removable&&validImages==ids.size()){
             int size=StackRepository.memberCount(library.getReadableDatabase(),stack);
-            if(size>=ids.size()&&size>=2)target=new StackRepository.SimilarTarget(stack,leader,run,size,
+            if(size>=ids.size()&&size>=2)target=new StackRepository.MemberTarget(stack,leader,run,size,
                     FileJobs.epoch(library.context()),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
         }
         return new Options(archived,canHide,canRestore,sameDirectory,validImages,target);
@@ -139,19 +141,19 @@ final class SelectionActions {
             }
             if(stacks!=null&&!q.similarClusters()){
                 menu.add(5,42,42,"逐组快选主图");
-                menu.add(5,43,43,"取消堆叠");
+                menu.add(5,43,43,R.string.stack_dissolve);
             }
         }
         long openStack=viewedStack;
         popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
             switch(n){
-                case 50:StackUi.removeSimilar(a,ids,q,options.target,done);break;
+                case 50:StackUi.removeMembers(a,ids,q,options.target,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
                 case 47:StackUi.withScope(a,ids,q,chosen->StackConflictWorkbenchDialog.showSingle(a,chosen,q,done));break;
                 case 41:StackUi.openStackGrid(a,openStack,q);break;
                 case 42:if(stacks!=null)StackCoverQuickPicker.show(a,stacks.stacks,q);break;
-                case 43:if(stacks!=null)StackUi.dissolve(a,stacks.stacks,done);break;
+                case 43:if(stacks!=null)StackUi.confirmDissolve(a,stacks,q,done);break;
                 case 45:StackUi.cover(a,stackGrid?q.id:openStack,ids.get(0),q,done);break;
                 case 46:StackUi.remove(a,ids,q,done);break;
                 case 2:CustomOrder.show(a,q,ids,done);break;

@@ -380,6 +380,28 @@ public class SimilarSessionTest {
         assertTrue(q.ids(db).isEmpty());
     }
 
+    @Test public void restoreIgnoredOnlyTouchesCompleteVisibleGroups()throws Exception{
+        for(int i=1;i<=6;i++)add(i,i%2==1?i:i-1,"A",i+".jpg",i,null);
+        var store=new SimilarReview(db.context());
+        var scope=SimilarImageClusters.gridQuery();
+        long epoch=FileJobs.epoch(db.context());
+        var leaders=List.of(1L,3L,5L);
+        var receipt=store.ignoreSelection(leaders,null,scope,"order",epoch);
+        assertEquals(3,receipt.size());
+        scope.similarState=3;
+        assertEquals(2,store.unignoreSelection(leaders,List.of(1L,2L,3L,5L,6L),scope,"order",epoch));
+        assertEquals(List.of(3L,4L),scope.ids(db));
+        scope.filename="3.jpg";
+        assertEquals(0,store.unignoreSelection(List.of(3L),null,scope,"order",epoch));
+        scope.filename="";
+        assertThrows(java.io.IOException.class,()->store.unignoreSelection(leaders,null,scope,"stale",epoch));
+        assertEquals(1,store.unignoreSelection(List.of(3L),null,scope,"order",epoch));
+        assertTrue(scope.ids(db).isEmpty());
+        assertEquals(0,store.ignoredCount());
+        scope.similarState=1;
+        assertEquals(6,scope.count(db));
+    }
+
     @Test public void sharedStateSurvivesSwitchAndRotationButNotFreshEntry()throws Exception{
         for(int i=1;i<=3;i++)add(i,1,"A",i+".jpg",i,null);
         new StackRepository(db).groupSimilar(List.of(1L,2L),1);

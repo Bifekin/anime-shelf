@@ -63,7 +63,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     // Only a change already applied by this activity's review callback may skip the grid reload.
     private static final AtomicLong NEXT_STACK_SOURCE = new AtomicLong();
-    private final long stackChangeSource = NEXT_STACK_SOURCE.incrementAndGet();
+    private long stackChangeSource = NEXT_STACK_SOURCE.incrementAndGet();
 
     long stackChangeSource() { return stackChangeSource; }
 
@@ -123,7 +123,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         }
         clusters = new SimilarImageClusters(this);
         review = new SimilarReviewUi(this);
-        batches=new BatchWorkbench(this,stackChangeSource,()->refreshReview(true));
+        if(getLastNonConfigurationInstance() instanceof BatchWorkbench retained){
+            batches=retained;
+            stackChangeSource=batches.source();
+        }else batches=new BatchWorkbench(this,stackChangeSource,this::batchFinished);
         if(savedState!=null)reviewState=savedState.getInt("reviewState",1);
         if(savedState!=null){
             similarReviewMode=savedState.getBoolean("similarReviewMode");
@@ -209,8 +212,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         grid.setOnGroupLongClickListener((groupKey, headerView) -> {
             if (pager == null || !pager.ready()) return;
             Haptics.perform(headerView, HapticFeedbackConstants.LONG_PRESS);
-            if(similarReviewMode)selectGroup(groupKey);
-            else review.headerMenu(groupKey,headerView);
+            selectGroup(groupKey);
         });
         drag = new SelectionDrag(grid, adapter, this::updateSelection);
         ((PullScanLayout) grid.getParent()).bind(this, grid, adapter::isSelectionMode);
@@ -339,6 +341,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onStart();
         if (clusters == null) return;
         active = true;
+        batches.attach(this,this::batchFinished);
         batches.checkRecovery();
         IntentFilter filter = new IntentFilter(getPackageName() + CHANGED);
         filter.addAction(getPackageName() + ModelTasks.CHANGED);
@@ -363,6 +366,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     protected void onStop() {
         if (active) {
             active = false;
+            batches.detach(isChangingConfigurations());
             request++;
             filterToken++;
             if(filterDialog!=null)filterDialog.dismiss();
@@ -374,9 +378,16 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
 
+    @Override public Object onRetainNonConfigurationInstance(){return batches;}
+
+    private void batchFinished(){
+        refreshFileBanner();
+        refreshReview(true);
+    }
+
     @Override
     protected void onDestroy() {
-        if(batches!=null)batches.close();
+        if(batches!=null&&!isChangingConfigurations())batches.close();
         if(review!=null)review.close();
         if (pager != null) pager.close();
         reader.shutdownNow();
@@ -585,9 +596,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         stackSelected.setText(counts.size()>1?"按组堆叠":"堆叠");
         stackSelected.setContentDescription(stackSelected.getText()+"，"+stackable+" 组");
         stackSelected.setEnabled(stackable>0);
-        ignoreSelected.setContentDescription("忽略所选 "+counts.size()+" 组");
+        boolean restore=reviewState==3;
+        ignoreSelected.setText(restore?"取消忽略":"忽略");
+        ignoreSelected.setContentDescription(ignoreSelected.getText()+"所选 "+counts.size()+" 组");
         ignoreSelected.setEnabled(!counts.isEmpty());
-        grid.recyclerAdapter().setGroupReview(similarReviewMode?review:null,mode,counts);
+        grid.recyclerAdapter().setGroupReview(similarReviewMode?review:null,mode,counts,restore);
         bindFilters();
         findViewById(R.id.btnSort).setVisibility(mode?View.GONE:View.VISIBLE);
         selectBtn.setVisibility(mode&&!similarReviewMode ? View.GONE : View.VISIBLE);
@@ -598,6 +611,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override
     public void onBackPressed() {
+        if(batches!=null&&batches.stopForeground())return;
         if (adapter != null && adapter.isSelectionMode()) {
             adapter.setSelectionMode(false);
             updateSelection();

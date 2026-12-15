@@ -33,4 +33,6 @@
     <string name="similar_unstack">取消堆叠</string>
     <string name="similar_removed">已移出 %1$d 张图片</string>
     <string name="similar_break_stack">选中 %1$d 张，当前堆叠共 %2$d 张。移出后将解散此堆叠，保留全部文件。</string>
+    <string name="stack_dissolve">解散堆叠</string>
+    <string name="stack_dissolve_confirm">将解散所选折叠卡片对应的 %1$d 个堆叠，共 %2$d 张图片，包含当前范围外的成员。其他选中项不受影响，保留所有文件。</string>
 </resources>

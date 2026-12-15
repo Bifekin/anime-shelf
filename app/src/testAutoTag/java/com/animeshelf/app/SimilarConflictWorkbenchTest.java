@@ -287,11 +287,11 @@ public class SimilarConflictWorkbenchTest {
             var m=SelectionActions.show(owner,anchor,List.of(a,x),q,()->{});
             assertNull(m.getMenu().findItem(50));m.dismiss();
         }
-        var target=new StackRepository.SimilarTarget(stack,a,"demo",4,FileJobs.epoch(context),
+        var target=new StackRepository.MemberTarget(stack,a,"demo",4,FileJobs.epoch(context),
                 com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
-        assertThrows(java.io.IOException.class,()->repo.removeSimilar(List.of(a,x),q,target));
+        assertThrows(java.io.IOException.class,()->repo.removeMembers(List.of(a,x),q,target));
         sql.execSQL("UPDATE similar_image_state SET active_run='changed'");
-        assertThrows(java.io.IOException.class,()->repo.removeSimilar(List.of(b),q,target));
+        assertThrows(java.io.IOException.class,()->repo.removeMembers(List.of(b),q,target));
         assertEquals(4,StackRepository.memberCount(sql,stack));
     }
 
@@ -321,11 +321,29 @@ public class SimilarConflictWorkbenchTest {
         }
         QuickStack[] q=new QuickStack[1];
         q[0]=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"demo",null,null,
-                progress->{if(progress.contains("64 / 65"))q[0].stop=true;});
+                progress->{if(progress.completed()==64&&progress.total()==65)q[0].stop=true;});
         assertNull(q[0].advance(null));
         q[0].finish(0);
         assertEquals(64,q[0].stacked);
         assertEquals(0,db.getMedia(last).stackId);
+    }
+
+    @Test public void freshPanelsKeepCoverTieBreakAndSeparateStackMembership()throws Exception{
+        long a=add("First","first.jpg",1,0),b=add("First","tie.png",2,a);
+        long c=add("Second","old.jpg",3,0),d=add("Second","recent.jpg",4,c);
+        sql.execSQL("UPDATE media SET mime='image/png',date_modified=(SELECT date_modified FROM media WHERE id=?) WHERE id=?",new Object[]{a,b});
+        sql.execSQL("UPDATE image_search_features SET modified=(SELECT date_modified FROM media WHERE id=?) WHERE media_id=?",new Object[]{a,b});
+        var quick=start(null,null);
+        assertNull(quick.advance(null));quick.finish(0);
+        assertEquals(2,quick.stacked);
+        long first=db.getMedia(a).stackId,second=db.getMedia(c).stackId;
+        assertNotEquals(first,second);
+        assertEquals(first,db.getMedia(b).stackId);
+        assertEquals(second,db.getMedia(d).stackId);
+        var repo=new StackRepository(db);
+        assertEquals(b,repo.groups(List.of(first),null).get(0).cover());
+        assertEquals(c,repo.groups(List.of(second),null).get(0).cover());
+        assertEquals(0,taskCount());
     }
 
     @Test public void sameFolderLargeSelectionKeepsQuickPath()throws Exception{
@@ -354,6 +372,164 @@ public class SimilarConflictWorkbenchTest {
         q=new QuickStack(new BatchStore(context),query,"demo",a,null,v->{});
         assertNull(q.advance(null));q.finish(0);
         assertEquals(1,q.skipped);assertEquals(0,db.getMedia(b).stackId);
+    }
+
+    @Test public void ignoredFilterRestoresFromHeaderAndSelectionBar()throws Exception{
+        long a=add("One","a.jpg",1,0);add("One","b.jpg",2,a);
+        long b=add("Two","a.jpg",3,0);add("Two","b.jpg",4,b);
+        var store=new SimilarReview(context);
+        var q=SimilarImageClusters.gridQuery();
+        assertEquals(2,store.ignoreSelection(List.of(a,b),null,q,"demo",FileJobs.epoch(context)).size());
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();idle(owner);
+            var menu=owner.showMenu();
+            assertTrue(menu.getMenu().performIdentifierAction(40,0));menu.dismiss();idle(owner);
+            Button filter=ReflectionHelpers.getField(owner,"crossFilter");
+            press(filter);
+            var sheet=ShadowAlertDialog.getLatestAlertDialog();
+            press(find(sheet,"已忽略"));press(sheet.getButton(-1));idle(owner);
+            com.animeshelf.app.grid.MediaRecyclerView grid=ReflectionHelpers.getField(owner,"grid");
+            GalleryInteractionTest.layout(grid,360,540);
+            var header=grid.getChildAt(0);
+            press(ActivitySmokeTest.text(header,"取消忽略"));idle(owner);
+            assertEquals(1,store.ignoredCount());
+            GalleryInteractionTest.layout(grid,360,540);
+            assertTrue(grid.getChildAt(0).performLongClick());idle(owner);
+            Button button=ReflectionHelpers.getField(owner,"ignoreSelected");
+            assertEquals("取消忽略",button.getText().toString());
+            press(button);idle(owner);
+            assertEquals(0,store.ignoredCount());
+            PagedGrid pager=ReflectionHelpers.getField(owner,"pager");
+            assertEquals(0,pager.total);
+            assertTrue(filter.performLongClick());idle(owner);
+            assertEquals(4,pager.total);
+            assertEquals("忽略",button.getText().toString());
+        }
+    }
+
+    @Test public void stopDuringExactMergeLeavesNextUnitUntouchedAndCanFinishOnce()throws Exception{
+        long a=add("Pairs","a.jpg",1,0),aa=add("Pairs","aCopy.jpg",1,a);
+        long b=add("Pairs","b.jpg",2,a),bb=add("Pairs","bCopy.jpg",2,a);
+        long diff=add("Pairs","diff.jpg",3,a);
+        var store=new BatchStore(context);
+        var current=new QuickStack[1];
+        current[0]=new QuickStack(store,SimilarImageClusters.gridQuery(),"demo",null,null,p->{
+            if(p.detail().contains(" / "))current[0].stop=true;
+        });
+        var q=current[0];
+        assertEquals(QuickStack.Kind.COPIES,q.advance(null).kind());
+        assertNull(q.advance(yes(true)));q.finish(0);
+        assertTrue(q.stop);assertNull(q.error);
+        assertEquals(1,q.trashed);assertEquals(0,q.stacked);
+        assertEquals(1,db.mediaState(aa)+db.mediaState(bb));
+        assertEquals(0,db.mediaState(diff));
+        assertEquals(1,taskCount());
+        String id=DatabaseUtils.stringForQuery(sql,"SELECT id FROM review_batch WHERE state='PARTIAL'",null);
+        new BatchRunner(store,id,t->{}).execute(store.get(id));
+        assertEquals(2,taskCount());
+        assertEquals(1,db.mediaState(aa));assertEquals(1,db.mediaState(bb));
+        long stack=db.getMedia(a).stackId;
+        assertTrue(stack>0);assertEquals(stack,db.getMedia(b).stackId);assertEquals(stack,db.getMedia(diff).stackId);
+    }
+
+    @Test public void progressCountsSettledGroupsNotPromptsOrStartedWork()throws Exception{
+        long a=add("A","one.jpg",1,0);add("A","two.jpg",2,a);
+        long b=add("B","one.jpg",3,0);add("B","two.jpg",3,b);
+        long c=add("C","one.jpg",4,0);add("D","two.jpg",5,c);
+        var history=new ArrayList<QuickStack.Progress>();
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"demo",null,null,history::add);
+        assertEquals(QuickStack.Kind.COPIES,q.advance(null).kind());
+        assertEquals(1,history.get(history.size()-1).completed());
+        assertEquals(QuickStack.Kind.MOVE,q.advance(no(false)).kind());
+        assertEquals(2,history.get(history.size()-1).completed());
+        assertNull(q.advance(no(false)));q.finish(0);
+        int count=0;
+        for(var point:history){
+            assertEquals(3,point.total());
+            assertTrue(point.completed()>=count&&point.completed()<=3);
+            count=point.completed();
+        }
+        var last=history.get(history.size()-1);
+        assertEquals(3,count);assertEquals(2,last.stacked());assertEquals(1,last.skipped());
+        assertEquals(0,taskCount());
+    }
+
+    @Test public void rotationRetainsBatchAndUnansweredChoiceWithoutRecycling()throws Exception{
+        long a=add("One","a.jpg",1,0);add("One","b.jpg",1,a);
+        long b=add("Two","a.jpg",2,0);add("Two","b.jpg",2,b);
+        int keep=android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var old=host.get();
+            var prompt=submitAll(old);
+            BatchWorkbench job=ReflectionHelpers.getField(old,"batches");
+            String label="本批后续完全同图使用相同选择";
+            var checked=(android.widget.CheckBox)find(prompt,label);
+            checked.performClick();
+            assertTrue(checked.isChecked());
+            assertTrue(job.busy());
+            assertNotEquals(0,old.getWindow().getAttributes().flags&keep);
+            host.recreate();
+            var current=host.get();idle(current);
+            assertSame(job,ReflectionHelpers.getField(current,"batches"));
+            assertFalse(prompt.isShowing());
+            var next=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(((android.widget.CheckBox)find(next,label)).isChecked());
+            assertNotEquals(0,current.getWindow().getAttributes().flags&keep);
+            assertEquals(0,taskCount());
+            press(next.getButton(-2));idle(current);
+            assertFalse(job.busy());
+            assertEquals(0,current.getWindow().getAttributes().flags&keep);
+            assertEquals(0,taskCount());
+            assertTrue(db.getMedia(a).stackId>0&&db.getMedia(b).stackId>0);
+        }
+    }
+
+    @Test public void leavingAtPromptStopsWithoutAcceptingOrStartingNextGroup()throws Exception{
+        long a=add("One","a.jpg",1,0);add("One","b.jpg",1,a);
+        long b=add("Two","a.jpg",2,0);add("Two","b.jpg",3,b);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();
+            var prompt=submitAll(owner);
+            var box=(android.widget.CheckBox)find(prompt,"本批后续完全同图使用相同选择");
+            box.performClick();
+            assertTrue(box.isChecked());
+            BatchWorkbench job=ReflectionHelpers.getField(owner,"batches");
+            host.pause().stop();
+            idle(owner);
+            assertFalse(prompt.isShowing());
+            assertFalse(job.busy());
+            assertEquals(0,owner.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            host.restart().start().resume().visible();idle(owner);
+            assertEquals(0,db.getMedia(a).stackId);
+            assertEquals(0,db.getMedia(b).stackId);
+            assertEquals(0,taskCount());
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_batch",null));
+        }
+    }
+
+    @Test public void foregroundPanelAppearsAfterDelayAndStopReleasesScreen()throws Exception{
+        long a=add("A","a.jpg",1,0),b=add("A","b.jpg",2,a);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();idle(owner);
+            BatchWorkbench job=ReflectionHelpers.getField(owner,"batches");
+            var release=new java.util.concurrent.CountDownLatch(1);
+            BatchRunner.lane.execute(()->{
+                try{release.await(10,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            });
+            try{
+                job.start(SimilarImageClusters.gridQuery(),"demo",null,List.of(a,b));
+                var main=Shadows.shadowOf(Looper.getMainLooper());
+                main.idleFor(310,TimeUnit.MILLISECONDS);
+                var panel=ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(find(panel,"正在核对整理范围…"));
+                assertNotNull(find(panel,"停止"));
+                press(panel.getButton(-2));
+                assertEquals(0,owner.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                assertFalse(panel.getButton(-2).isEnabled());
+            }finally{release.countDown();}
+            idle(owner);
+            assertFalse(job.busy());assertEquals(0,db.getMedia(a).stackId);assertEquals(0,taskCount());
+        }
     }
 
     @Test public void filterAllRequiresConfirmationAndCheckedChoiceAppliesToNextGroup()throws Exception{

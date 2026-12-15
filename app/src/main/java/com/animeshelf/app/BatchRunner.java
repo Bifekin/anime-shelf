@@ -107,12 +107,22 @@ final class BatchRunner {
     }
     // Replay and fresh decisions use the same claims, receipts and file requests.
     void executeGroup(Group g)throws Exception{
+        executeGroup(g,()->false);
+    }
+
+    // Foreground batches finish the current file unit. Never start another after leaving.
+    boolean executeGroup(Group g,java.util.function.BooleanSupplier leaving)throws Exception{
         try{
             BatchPlan p=new BatchPlan(g.plan());
             if(g.state().equals("READY"))p.preflight(s,g);
+            if(leaving.getAsBoolean())return false;
             s.claim(g,p);
             List<String> errors=new ArrayList<>();
             for(int i=0;i<p.units.size()&&!stop;i++){
+                if(i>0&&leaving.getAsBoolean()){
+                    if(errors.isEmpty())return false;
+                    break;
+                }
                 try{
                     String id=request(g,i);
                     if(payload(id)==null)BatchMerge.prepare(s,g,p,i,id);
@@ -121,12 +131,14 @@ final class BatchRunner {
                     errors.add("单元 "+(i+1)+" · "+SidecarManager.message(e));
                 }
             }
-            if(stop)return;
+            if(stop)return false;
             if(!errors.isEmpty())throw new IOException(String.join("\n",errors));
+            if(!p.units.isEmpty()&&p.stacks>0&&leaving.getAsBoolean())return false;
             if(p.stacks>0)stack(g,p);
-            if(stop)return;
+            if(stop)return false;
             s.state(g,"DONE",p.trash>0?"已融合并回收 "+p.trash+" 张":"已保留文件");
             s.release(g);
+            return true;
         }catch(Exception failure){
             s.state(g,"FAILED",SidecarManager.message(failure));
             if(DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_action WHERE batch=? AND leader=?",

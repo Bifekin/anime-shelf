@@ -20,6 +20,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.ThumbnailLoader;
 import com.animeshelf.app.Ui;
@@ -375,6 +376,7 @@ public final class MediaRecyclerView extends RecyclerView {
         prefixVisible = query.filename == null || query.filename.isEmpty();
         namePrefixChars = query.namePrefixChars;
         grouping = query.grouping;
+        recyclerAdapter.groupTitleSelects = MediaSections.SIMILAR_GROUPS.equals(grouping);
         sort = query.sort;
         totals = counts == null ? Collections.emptyMap() : counts;
     }

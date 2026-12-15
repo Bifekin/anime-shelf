@@ -1,8 +1,6 @@
 package com.animeshelf.app.imagesearch;
 
 import android.app.AlertDialog;
-import android.view.View;
-import android.widget.PopupMenu;
 import com.animeshelf.app.ActionSnackbar;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.SidecarManager;
@@ -32,24 +30,6 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     @Override public void stack(String key){groupAction(Long.parseLong(key),true);}
     @Override public void ignore(String key){groupAction(Long.parseLong(key),false);}
 
-    void headerMenu(String key,View anchor){
-        long leader=Long.parseLong(key);
-        LibraryQuery scope=activity.currentQuery();
-        run(()->store.forLeaders(List.of(leader),scope),groups->{
-            if(groups.isEmpty()||!anchor.isAttachedToWindow())return;
-            SimilarReview.Group group=groups.get(0);
-            PopupMenu menu=new PopupMenu(activity,anchor);
-            menu.getMenu().add("堆叠本组命中项").setOnMenuItemClickListener(item->{activity.batch(leader,null);return true;});
-            menu.getMenu().add("选中本组命中项").setOnMenuItemClickListener(item->{select(key);return true;});
-            menu.getMenu().add(group.ignored()?"取消忽略":"忽略此相似组（非差分）").setOnMenuItemClickListener(item->{
-                if(group.ignored())run(()->{store.unignore(group);return true;},ignored->activity.refreshReview(false));
-                else groupAction(leader,false);
-                return true;
-            });
-            menu.show();
-        });
-    }
-
     void resetIgnored(int count){
         if(count==0)return;
         new AlertDialog.Builder(activity).setTitle("重置已忽略的相似组")
@@ -63,7 +43,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     private void groupAction(long leader,boolean stack){
         if(stack){activity.batch(leader,null);return;}
         if(!activity.currentQuery().filename.isEmpty()){
-            Ui.toast(activity,"忽略整组前请先清除文件名筛选");
+            Ui.toast(activity,"请先清除文件名筛选，再调整整组忽略状态");
             return;
         }
         LibraryQuery scope=activity.currentQuery();
@@ -83,6 +63,16 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
         inFlightClusters.addAll(leaders);
         long epoch=FileJobs.epoch(activity);
         String run=activity.similarRun();
+        if(scope.similarState==3){
+            run(()->store.unignoreSelection(leaders,selected,scope,run,epoch),count->{
+                inFlightClusters.removeAll(leaders);
+                if(count==0){Ui.toast(activity,"请选择完整的已忽略组");return;}
+                activity.refreshReview(selected!=null);
+                int skipped=leaders.size()-count;
+                Ui.toast(activity,"已取消忽略 "+count+" 组"+(skipped>0?"，跳过 "+skipped+" 组":""));
+            },()->inFlightClusters.removeAll(leaders));
+            return;
+        }
         run(()->store.ignoreSelection(leaders,selected,scope,run,epoch),added->{
             inFlightClusters.removeAll(leaders);
             if(added.isEmpty()){
