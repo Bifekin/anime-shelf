@@ -115,6 +115,44 @@ public class SimilarConflictWorkbenchTest {
     private static QuickStack.Answer yes(boolean remember){return new QuickStack.Answer(true,remember);}
     private static QuickStack.Answer no(boolean remember){return new QuickStack.Answer(false,remember);}
 
+    private void indexCopy(long id)throws Exception{
+        var media=db.getMedia(id);
+        byte[] dino=new byte[6*ImageSearchIndex.DINO_DIMS];
+        dino[0]=100;
+        String digest=StorageAccess.hash(Files.readAllBytes(new File(media.path).toPath()));
+        assertTrue(new ImageSearchIndex(db).save(media,new ImageSearchIndex.Features(digest,
+                new byte[com.animeshelf.app.imagesearch.SimilarImageMatcher.HEADER],new byte[0],dino,
+                new byte[ImageSearchIndex.SSCD_DIMS])));
+    }
+
+    @Test public void crossFolderMergePurgeThenCopyAgainFindsOnlyNewPair()throws Exception{
+        long keeper=add("Original","image.jpg",1,0),copy=add("Copies","image.jpg",1,keeper);
+        indexCopy(keeper);
+        indexCopy(copy);
+        var clusters=new SimilarImageClusters(context);
+        clusters.refresh(()->false,p->{});
+        String run=android.database.DatabaseUtils.stringForQuery(sql,
+                "SELECT active_run FROM similar_image_state WHERE id=1",null);
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),run,keeper,null,p->{});
+        assertEquals(QuickStack.Kind.COPIES,q.advance(null).kind());
+        assertNull(q.advance(yes(false)));
+        q.finish(0);
+        assertEquals(1,q.trashed);
+        assertEquals(0,db.mediaState(keeper));
+        assertEquals(1,db.mediaState(copy));
+        jobs.run(jobs.create("PURGE",List.of(copy),null),x->{});
+        assertNull(db.getMedia(copy));
+        com.animeshelf.app.imagesearch.ImageSearchVectorCache.resetInMemoryForTest();
+        long replacement=add("Copies","image.jpg",1,keeper);
+        indexCopy(replacement);
+        assertNotEquals(copy,replacement);
+        clusters.refresh(()->false,p->{});
+        assertEquals(2,clusters.status().compared());
+        assertEquals(List.of(keeper,replacement),SimilarImageClusters.groupQuery(keeper).ids(db).stream().sorted().toList());
+        assertEquals(1,SimilarReview.pendingGroupCount(db));
+        assertEquals(0,db.mediaState(replacement));
+    }
+
     @Test public void mergeLocalCopiesWithDifferentNamesOnlyAfterConfirmation()throws Exception{
         long a=add("Local","first.jpg",1,0),b=add("Local","second.jpg",1,a);
         db.addTagToMedia(a,"甲","MANUAL",1);

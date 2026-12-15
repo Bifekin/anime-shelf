@@ -97,35 +97,61 @@ public final class SimilarImageClusters {
     }
 
     public void refresh(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap)throws Exception{
-        long epoch=FileJobs.epoch(context),ceiling=index.ceiling();
+        long epoch=FileJobs.epoch(context);
+        for(int attempt=0;attempt<2;attempt++){
+            check(stopped,epoch);
+            removeInactive(stopped,epoch);
+            long revision=index.revisionNumber();
+            try{
+                buildRun(stopped,progress,allowMmap&&attempt==0,epoch,revision);
+                return;
+            }catch(IndexChanged changed){
+                // Discard all partially staged groups and rebuild once from the current database.
+                check(stopped,epoch);
+                if(attempt!=0)throw changed;
+            }
+        }
+    }
+
+    private static final class IndexChanged extends java.io.IOException {
+        IndexChanged(){this(null);}
+        IndexChanged(Throwable cause){super("图库索引正在变化，请在扫描或补建完成后重新查找",cause);}
+    }
+
+    private void buildRun(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap,
+                          long epoch,long revision)throws Exception{
+        long ceiling=index.ceiling();
         RunProgress counts=new RunProgress(index.hiddenSearchIds(),index.coverage(scope).ready());
         progress.accept(counts.snapshot(false));
         String run=UUID.randomUUID().toString();
         check(stopped,epoch);
-        removeInactive(stopped,epoch);
-
         ImageSearchVectorCache.CacheSnapshot snapshot=allowMmap
                 ?ImageSearchVectorCache.openSnapshot(context,index,stopped)
                 :null;
-
         File spool=new File(context.getCacheDir(),"similar-groups-"+UUID.randomUUID()+".bin");
         try{
             if(snapshot!=null&&snapshot.mapped!=null){
-                refreshFromSnapshot(snapshot,run,ceiling,counts,stopped,epoch,progress,spool);
+                refreshFromSnapshot(snapshot,run,ceiling,counts,stopped,epoch,revision,progress,spool);
             }else{
-                refreshFromSqlite(run,ceiling,counts,stopped,epoch,progress,spool);
+                refreshFromSqlite(run,ceiling,counts,stopped,epoch,revision,progress,spool);
             }
             progress.accept(counts.snapshot(true));
             synchronized(SidecarManager.LOCK){
                 check(stopped,epoch);
-                db().execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
-                        new Object[]{run,counts.compared});
+                SQLiteDatabase sql=db();
+                sql.beginTransactionNonExclusive();
+                try{
+                    if(index.revisionNumber()!=revision)throw new IndexChanged();
+                    sql.execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
+                            new Object[]{run,counts.compared});
+                    sql.setTransactionSuccessful();
+                }finally{sql.endTransaction();}
             }
         }finally{spool.delete();}
     }
 
     private void refreshFromSnapshot(ImageSearchVectorCache.CacheSnapshot snapshot,String run,
-                                    long ceiling,RunProgress counts,BooleanSupplier stopped,long epoch,
+                                    long ceiling,RunProgress counts,BooleanSupplier stopped,long epoch,long revision,
                                     Consumer<Progress> progress,File spool)throws Exception{
         ByteBuffer slice=snapshot.mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int mainCount=snapshot.mainCount;
@@ -217,14 +243,20 @@ public final class SimilarImageClusters {
                     stagedBatch.add(new Membership(item.id,leader.id()));
                     counts.record(item.id);
                 }
-                stage(run,stagedBatch,stopped,epoch);
+                try{
+                    stage(run,stagedBatch,stopped,epoch,revision);
+                }catch(android.database.sqlite.SQLiteConstraintException stale){
+                    // Drop the entire mapped result. The SQLite retry must pass both foreign keys.
+                    ImageSearchVectorCache.markDirty();
+                    throw new IndexChanged(stale);
+                }
                 progress.accept(counts.snapshot(false));
             }
         }
     }
 
     private void refreshFromSqlite(String run,long ceiling,RunProgress counts,BooleanSupplier stopped,
-                                  long epoch,Consumer<Progress> progress,File spool)throws Exception{
+                                  long epoch,long revision,Consumer<Progress> progress,File spool)throws Exception{
         long after=0;
         List<SimilarImageMatcher.Image> rawBatch=new ArrayList<>(BATCH);
         List<Membership> stagedBatch=new ArrayList<>(BATCH);
@@ -256,7 +288,7 @@ public final class SimilarImageClusters {
                     stagedBatch.add(new Membership(item.id,leader.id()));
                     counts.record(item.id);
                 }
-                stage(run,stagedBatch,stopped,epoch);
+                stage(run,stagedBatch,stopped,epoch,revision);
                 progress.accept(counts.snapshot(false));
             }
         }
@@ -304,13 +336,14 @@ public final class SimilarImageClusters {
             throw new InterruptedException();
     }
 
-    private void stage(String run,List<Membership> batch,BooleanSupplier stopped,long epoch)throws InterruptedException{
+    private void stage(String run,List<Membership> batch,BooleanSupplier stopped,long epoch,long revision)throws InterruptedException,IndexChanged{
         check(stopped,epoch);
         if(batch.isEmpty())return;
         SQLiteDatabase db=db();
         db.beginTransactionNonExclusive();
         try(SQLiteStatement insert=db.compileStatement(
                 "INSERT INTO similar_image_members(run,media_id,leader) VALUES(?,?,?)")){
+            if(index.revisionNumber()!=revision)throw new IndexChanged();
             for(Membership member:batch){
                 insert.bindString(1,run);
                 insert.bindLong(2,member.mediaId);

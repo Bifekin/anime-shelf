@@ -46,7 +46,10 @@ public class Feedback52RenderTest {
    View taskRow=(View)metadata.getParent();
    assertTrue(taskRow.getTop()>((View)scan.getParent()).getBottom());
    assertTrue(settings.getTop()>taskRow.getBottom());
-   assertSame(drawer.findViewById(R.id.navigationSearch).getParent(),scan.getParent());
+   View stacks=drawer.findViewById(R.id.navigationImageStacks);
+   assertEquals(BuildConfig.IMAGE_SEARCH,stacks!=null);
+   if(stacks!=null)assertSame(stacks.getParent(),drawer.findViewById(R.id.navigationImageSearch).getParent());
+   assertSame(drawer.findViewById(R.id.navigationSearch).getParent(),stacks!=null?stacks.getParent():scan.getParent());
    scan.performClick();
    assertEquals(NavigationMenu.IMPORT,opened[0]);
    assertFalse(drawer.isShowing());

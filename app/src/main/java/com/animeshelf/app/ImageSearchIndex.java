@@ -50,18 +50,38 @@ public final class ImageSearchIndex {
                 +"version INTEGER NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,"
                 +"width INTEGER NOT NULL,height INTEGER NOT NULL,digest TEXT,summary BLOB,dino_global BLOB,sscd BLOB,dino BLOB,local BLOB)");
         if (!hasTable(db, "library_settings")) return;
-        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+REV_KEY+"','0')");
-        db.execSQL("INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+DB_ID_KEY+"',?)",
-                new Object[]{java.util.UUID.randomUUID().toString()});
-        String bump = "INSERT OR IGNORE INTO library_settings(key,value) VALUES('"+REV_KEY+"','0');"
-                +"UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='"+REV_KEY+"';";
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ai AFTER INSERT ON image_search_features BEGIN "+bump+" END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_au AFTER UPDATE ON image_search_features BEGIN "+bump+" END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ad AFTER DELETE ON image_search_features BEGIN "+bump+" END");
-        if (hasTable(db, "media")) {
-            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_ad AFTER DELETE ON media WHEN OLD.is_video=0 BEGIN "+bump+" END");
-            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_au AFTER UPDATE OF uri,size,date_modified,width,height,deleted,excluded,offline,is_video ON media"
-                    +" WHEN (OLD.is_video=0 OR NEW.is_video=0) AND EXISTS(SELECT 1 FROM image_search_features WHERE media_id=OLD.id) BEGIN "+bump+" END");
+        // The former triggers let the outer INSERT OR REPLACE replace the revision row
+        // itself, repeatedly setting it to 1. Retire those triggers and their disk cache
+        // together. Existing feature vectors and published similarity groups stay intact.
+        db.beginTransactionNonExclusive();
+        try {
+            String[] oldTriggers={"img_feat_rev_ai","img_feat_rev_au","img_feat_rev_ad","img_media_rev_ad","img_media_rev_au"};
+            boolean legacy;
+            try (Cursor triggers=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='trigger'"
+                    +" AND name IN (?,?,?,?,?) LIMIT 1",oldTriggers)) {
+                legacy=triggers.moveToFirst();
+            }
+            if (legacy) {
+                for (String trigger : oldTriggers) {
+                    db.execSQL("DROP TRIGGER IF EXISTS "+trigger);
+                }
+                db.delete("library_settings","[key]=?",new String[]{DB_ID_KEY});
+            }
+            db.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('"+REV_KEY+"','0')");
+            db.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('"+DB_ID_KEY+"',?)",
+                    new Object[]{java.util.UUID.randomUUID().toString()});
+            String bump="UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE [key]='"+REV_KEY+"';";
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ai_v2 AFTER INSERT ON image_search_features BEGIN "+bump+" END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_au_v2 AFTER UPDATE ON image_search_features BEGIN "+bump+" END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS img_feat_rev_ad_v2 AFTER DELETE ON image_search_features BEGIN "+bump+" END");
+            if (hasTable(db, "media")) {
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_ad_v2 AFTER DELETE ON media WHEN OLD.is_video=0 BEGIN "+bump+" END");
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS img_media_rev_au_v2 AFTER UPDATE OF uri,size,date_modified,width,height,deleted,excluded,offline,is_video ON media"
+                        +" WHEN (OLD.is_video=0 OR NEW.is_video=0) AND EXISTS(SELECT 1 FROM image_search_features WHERE media_id=OLD.id) BEGIN "+bump+" END");
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
     }
 
@@ -456,7 +476,7 @@ public final class ImageSearchIndex {
 
     static long revisionNumber(SQLiteDatabase sql) {
         try (Cursor rows = sql.rawQuery(
-                "SELECT value FROM library_settings WHERE key=?", new String[]{REV_KEY})) {
+                "SELECT value FROM library_settings WHERE [key]=?", new String[]{REV_KEY})) {
             if (rows.moveToFirst()) {
                 String val = rows.getString(0);
                 if (val != null) return Long.parseLong(val);
@@ -471,7 +491,7 @@ public final class ImageSearchIndex {
 
     private static String databaseId(SQLiteDatabase sql) {
         try (Cursor rows = sql.rawQuery(
-                "SELECT value FROM library_settings WHERE key=?", new String[]{DB_ID_KEY})) {
+                "SELECT value FROM library_settings WHERE [key]=?", new String[]{DB_ID_KEY})) {
             if (rows.moveToFirst()) return rows.getString(0);
         } catch (Exception ignored) {}
         return null;

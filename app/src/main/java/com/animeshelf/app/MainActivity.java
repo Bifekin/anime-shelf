@@ -775,6 +775,10 @@ public class MainActivity extends BaseGalleryActivity {
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}
         if(index==NavigationMenu.FILE_TASKS){startActivity(new Intent(this,FileJobsActivity.class));return;}
         if(BuildConfig.IMAGE_SEARCH&&index==NavigationMenu.IMAGE_SEARCH){startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity"));return;}
+        if(BuildConfig.IMAGE_SEARCH&&index==NavigationMenu.IMAGE_STACKS){
+            startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity"));
+            return;
+        }
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_TASKS){startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelTasksActivity"));return;}
         if(BuildConfig.AUTO_TAG&&index==NavigationMenu.MODEL_RECOMMENDATIONS){showSection(6);return;}
         if(index==NavigationMenu.HIDDEN){

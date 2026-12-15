@@ -14,6 +14,15 @@ import java.util.Set;
 
 /** Similar groups are identified by their sorted member IDs across index generations. */
 public final class SimilarReview {
+    public static final String CHANGED=".SIMILAR_IMAGES_CHANGED";
+
+    /** One row per visible pending group, independent of the last in-page filter. */
+    static int pendingGroupCount(AppDatabase db){
+        String groups=clusterSql("all",List.of(),true);
+        return (int)android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM ("+groups+") WHERE pending=1",null);
+    }
+
     public record Group(long leader,String signature,List<Long> members,List<Long> selected,boolean ignored,
                         boolean crossDirectory,boolean identical,boolean sameName){
         public Group(long leader,String signature,List<Long> members,List<Long> selected,boolean ignored){

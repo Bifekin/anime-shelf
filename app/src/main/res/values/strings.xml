@@ -86,6 +86,8 @@
     <string name="nav_dest_model_tasks">模型任务</string>
     <string name="nav_dest_model_recommendations">模型推荐标签</string>
     <string name="nav_dest_image_search">以图搜图</string>
+    <string name="nav_dest_image_stacks">图片堆叠</string>
+    <string name="nav_desc_pending_groups">%1$s，待处理 %2$s 组</string>
     <string name="nav_dest_hidden">隐藏媒体</string>
     <string name="nav_desc_count">%1$s，%2$s</string>
     <string name="nav_desc_pending_tasks">%1$s，%2$s 项未完成</string>

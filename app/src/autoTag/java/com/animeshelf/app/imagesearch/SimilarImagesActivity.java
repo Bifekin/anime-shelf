@@ -39,6 +39,7 @@ import com.animeshelf.app.R;
 import com.animeshelf.app.SelectionDrag;
 import com.animeshelf.app.SelectionUi;
 import com.animeshelf.app.SimilarFilterSheet;
+import com.animeshelf.app.SimilarReview;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.SlideChrome;
 import com.animeshelf.app.TitleCountLayout;
@@ -55,8 +56,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Shows the published similar-image groups with unified media browsing and multi-selection. */
 public final class SimilarImagesActivity extends BaseGalleryActivity {
     private static final int IMPORT_DINO = 701, IMPORT_SSCD = 702;
-    private static final String CHANGED = ".SIMILAR_IMAGES_CHANGED", PATHS = "showSimilarPaths";
-    private static final String TITLE = "查找相似图像";
+    private static final String CHANGED = SimilarReview.CHANGED, PATHS = "showSimilarPaths";
     private static final ExecutorService searchWorker = Executors.newSingleThreadExecutor();
     private static volatile boolean running, stopping;
     private static volatile String message;
@@ -143,7 +143,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         backBtn.setOnClickListener(v -> onBackPressed());
 
         TextView title = findViewById(R.id.title);
-        title.setText(TITLE);
+        title.setText(R.string.nav_dest_image_stacks);
         MarqueeTitleUi.enable(title);
 
         status = Ui.muted(this, "正在载入分组…");
@@ -567,8 +567,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             MarqueeTitleUi.disable(heading);
             SelectionUi.count(heading, adapter.getSelected().size(), pager == null ? 0 : pager.total);
         } else {
-            boolean changed = !TITLE.contentEquals(heading.getText());
-            if (changed) heading.setText(TITLE);
+            String title=getString(R.string.nav_dest_image_stacks);
+            boolean changed = !title.contentEquals(heading.getText());
+            if (changed) heading.setText(title);
             if (changed || !MarqueeTitleUi.isEnabled(heading)) MarqueeTitleUi.reset(heading);
             else MarqueeTitleUi.enable(heading);
             heading.setContentDescription(null);
@@ -733,7 +734,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     private static void notifyChanged(Context context) {
-        context.sendBroadcast(new Intent(context.getPackageName() + CHANGED).setPackage(context.getPackageName()));
+        context.sendBroadcast(new Intent(context.getPackageName() + CHANGED)
+                .putExtra("running",running).setPackage(context.getPackageName()));
     }
 
     private void openImage(Models.MediaItem media) {

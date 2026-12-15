@@ -53,6 +53,100 @@ public class SimilarImageClustersTest {
         ReflectionHelpers.setStaticField(SimilarImagesActivity.class,"message",null);
     }
 
+    @Test public void purgeAndReindexSamePathCannotReviveOldMemberships()throws Exception{
+        long keep=add(1,100,0),old=add(2,100,0);
+        scan();
+        assertEquals(List.of(keep,old),group(keep));
+        long before=index.revisionNumber();
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{old});
+        sql.delete("media","id=?",new String[]{Long.toString(old)});
+        ImageSearchVectorCache.resetInMemoryForTest();
+        long copy=add(2,100,0);
+        assertNotEquals(old,copy);
+        assertEquals(2,index.coverage(new LibraryQuery()).ready());
+        scan();
+        assertEquals(List.of(keep,copy),group(keep));
+        assertTrue(index.revisionNumber()>before);
+        try(var check=sql.rawQuery("PRAGMA foreign_key_check",null)){
+            assertFalse(check.moveToFirst());
+        }
+    }
+
+    @Test public void replaceAndDeltaWritesAlwaysAdvanceTheIndexRevision(){
+        long first=add(1,100,0);
+        long initial=index.revisionNumber();
+        add(2,100,0);
+        long next=index.revisionNumber();
+        assertTrue("before="+initial+" after="+next,next>initial);
+        assertTrue(index.save(db.getMedia(first),index.cached(first)));
+        assertTrue(index.revisionNumber()>next);
+    }
+
+    @Test public void upgradeRetiresOldCacheOnceWithoutDroppingIndexedPictures()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0);
+        scan();
+        var sql=db.getWritableDatabase();
+        String oldId=index.databaseId();
+        String previous=ImageSearchVectorCache.currentBuiltPathForTest();
+        sql.execSQL("DROP TRIGGER img_feat_rev_ai_v2");
+        sql.execSQL("CREATE TRIGGER img_feat_rev_ai AFTER INSERT ON image_search_features BEGIN "
+                +"INSERT OR IGNORE INTO library_settings(key,value) VALUES('image_search_rev','0');"
+                +"UPDATE library_settings SET value=value+1 WHERE key='image_search_rev'; END");
+        ImageSearchVectorCache.resetInMemoryForTest();
+        ImageSearchIndex.install(sql);
+        String migrated=index.databaseId();
+        assertNotEquals(oldId,migrated);
+        assertEquals(2,index.coverage(new LibraryQuery()).ready());
+        assertEquals(List.of(a,b),group(a));
+        ImageSearchIndex.install(sql);
+        assertEquals(migrated,index.databaseId());
+        scan();
+        assertNotEquals(previous,ImageSearchVectorCache.currentBuiltPathForTest());
+        long before=index.revisionNumber();
+        add(3,100,0);
+        assertTrue(index.revisionNumber()>before);
+    }
+
+    @Test public void deletedLeaderDuringPublishRetriesFromLiveRows()throws Exception{
+        long old=add(1,100,0),b=add(2,100,0),c=add(3,100,0);
+        AtomicBoolean once=new AtomicBoolean();
+        clusters.refresh(()->false,p->{
+            if(p.saving()&&once.compareAndSet(false,true))
+                db.getWritableDatabase().delete("media","id=?",new String[]{Long.toString(old)});
+        });
+        assertTrue(once.get());
+        assertEquals(List.of(b,c),group(b));
+        assertEquals(2,clusters.status().compared());
+    }
+
+    @Test public void repeatedChangesDoNotPublishPartialResultsOrRetryForever()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0);
+        scan();
+        int[] attempts={0};
+        assertThrows(java.io.IOException.class,()->clusters.refresh(()->false,p->{
+            if(p.saving())add(3+attempts[0]++,100,0);
+        }));
+        assertEquals(2,attempts[0]);
+        assertEquals(List.of(a,b),group(a));
+        scan();
+        assertEquals(4,group(a).size());
+    }
+
+    @Test public void staleMappedLeaderCannotSuppressSurvivingGroup()throws Exception{
+        long old=add(1,100,0),b=add(2,100,0),c=add(3,100,0);
+        scan();
+        long staleRevision=index.revisionNumber();
+        var sql=db.getWritableDatabase();
+        sql.delete("media","id=?",new String[]{Long.toString(old)});
+        // Simulate a legacy snapshot with the same revision as the current database.
+        sql.execSQL("UPDATE library_settings SET value=? WHERE key='image_search_rev'",new Object[]{staleRevision});
+        ImageSearchVectorCache.resetInMemoryForTest();
+        scan();
+        assertEquals(List.of(b,c),group(b));
+        assertEquals(2,clusters.status().compared());
+    }
+
     @Test public void anImageJoinsItsClosestGroupAndSingletonsAreHidden()throws Exception{
         long a=add(1,100,0),b=add(2,50,87),closestToB=add(3,83,56),closestToA=add(4,95,31);
         add(5,0,0);

@@ -31,6 +31,16 @@ public final class ToolbarIcons {
             else if("back".equals(type)){canvas.drawLine(20,12,4,12,p);canvas.drawLine(4,12,11,5,p);canvas.drawLine(4,12,11,19,p);}
             else if("play".equals(type)){canvas.drawRect(3,3,21,21,p);Path path=new Path();path.moveTo(10,7);path.lineTo(17,12);path.lineTo(10,17);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("search".equals(type)){canvas.drawCircle(10,10,6,p);canvas.drawLine(14.5f,14.5f,21,21,p);}
+            else if("imageStacks".equals(type)){
+                canvas.drawLine(7,2,17,2,p);
+                canvas.drawLine(4.5f,5,19.5f,5,p);
+                canvas.drawRoundRect(2,8,22,22,2,2,p);
+                canvas.drawCircle(7,12.5f,1,p);
+                Path hills=new Path();
+                hills.moveTo(4.5f,19);hills.lineTo(9,15.5f);hills.lineTo(12,18);
+                hills.lineTo(16,13.5f);hills.lineTo(20,18.5f);
+                canvas.drawPath(hills,p);
+            }
             else if("imageSearch".equals(type)){
                 Path frame=new Path();frame.moveTo(10,18);frame.lineTo(3,18);frame.lineTo(3,4);
                 frame.lineTo(20,4);frame.lineTo(20,9);canvas.drawPath(frame,p);
