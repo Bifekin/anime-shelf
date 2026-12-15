@@ -63,7 +63,7 @@ public final class BatchTagEditor {
             ScrollView scroll=new ScrollView(a);LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(a,20),Ui.dp(a,12),Ui.dp(a,20),Ui.dp(a,8));scroll.addView(body);
             body.addView(Ui.muted(a,summary));
             EditText adds=input(a,body,"添加到全部所选图片"),removes=input(a,body,"从全部所选图片移除");body.addView(Ui.muted(a,"未填写的标签保持原样。已有标签可以按标签组查找；也可以直接输入新标签。"));
-            AlertDialog dialog=new AlertDialog.Builder(a).setTitle("批量标签 · "+ids.size()+" 张").setView(scroll).setPositiveButton("预览更改",null).setNeutralButton("选择已有标签",null).setNegativeButton("取消",null).create();
+            AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("批量标签 · "+ids.size()+" 张").setView(scroll).setPositiveButton("预览更改",null).setNeutralButton("选择已有标签",null).setNegativeButton("取消",null).create();
             dialog.setOnShowListener(ignored->{
                 dialog.getButton(-3).setOnClickListener(v->TagPicker.choose(a,name->{if(adds.length()>0)adds.append("\n");adds.append(name);}));
                 dialog.getButton(-1).setOnClickListener(v->{

@@ -642,7 +642,7 @@ final class CategoryCovers {
         },media,done);
     }
     static void menu(Activity a,String title,LibraryQuery query,Save save,Runnable done){
-        new AlertDialog.Builder(a).setTitle(title+" · 缩略图").setItems(new String[]{"更换缩略图","恢复默认缩略图"},(d,n)->{
+        new GalleryDialogBuilder(a).setTitle(title+" · 缩略图").setItems(new String[]{"更换缩略图","恢复默认缩略图"},(d,n)->{
             if(n==0)MediaPicker.chooseCover(a,query,m->apply(a,save,m.id,done));
             else apply(a,save,0,done);
         }).setNegativeButton("取消",null).show();

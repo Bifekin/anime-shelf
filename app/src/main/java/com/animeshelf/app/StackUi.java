@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -15,6 +14,7 @@ public final class StackUi {
     static CheckBox copyOption(Activity activity) {
         CheckBox toggle = new CheckBox(activity);
         toggle.setText("与原图组成版本堆叠");
+        ActionStyle.toggle(toggle);
         toggle.setChecked(activity.getSharedPreferences("display",0).getBoolean("stackEditedCopy",false));
         return toggle;
     }
@@ -42,10 +42,11 @@ public final class StackUi {
         TaskUi.loadRead(a,"查找同名多格式图片",repository::sameNameCandidates, groups -> {
             CheckBox automatic = new CheckBox(a);
             automatic.setText("扫描图库时自动配对");
+            ActionStyle.toggle(automatic);
             var prefs = a.getSharedPreferences("display",0);
             automatic.setChecked(prefs.getBoolean("autoStackSameName",false));
             automatic.setOnCheckedChangeListener((b,checked)->prefs.edit().putBoolean("autoStackSameName",checked).apply());
-            new AlertDialog.Builder(a).setTitle("同名多格式自动堆叠").setMessage("找到 "+groups.size()+" 组同目录同名图片。")
+            new GalleryDialogBuilder(a).setTitle("同名多格式自动堆叠").setMessage("找到 "+groups.size()+" 组同目录同名图片。")
                     .setView(automatic).setNegativeButton("关闭",null).setPositiveButton("全部堆叠",(d,which)->{
                         if(groups.isEmpty()) return;
                         TaskUi.notice(a,"建立版本堆叠",progress->{

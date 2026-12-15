@@ -20,9 +20,13 @@ public class Restore58RenderTest {
    TagDraftTest.drain();
    TagEditorActivity editor=host.get();
    editor.stage("测试草稿");
+   TagDraftTest.drain();
+   org.junit.Assert.assertTrue(editor.draft.dirty());
    editor.onBackPressed();
    AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-   org.junit.Assert.assertEquals(editor.getColor(R.color.dialog_action),confirm.getButton(-1).getCurrentTextColor());
+   SettingsLayoutTest.settle();
+   org.junit.Assert.assertEquals("放弃",confirm.getButton(-1).getText().toString());
+   org.junit.Assert.assertEquals(GalleryPalette.foreground(SettingsUi.dangerColor(editor)),confirm.getButton(-1).getCurrentTextColor());
    draw(confirm.getWindow().getDecorView(),"03-tag-discard",316,420);
    confirm.dismiss();
    TagUi.Chooser chooser=new TagUi.Chooser(editor,"所属标签组","按名称查找，可选择多个标签组",

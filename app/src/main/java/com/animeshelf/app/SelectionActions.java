@@ -243,6 +243,6 @@ final class SelectionActions {
     }
     static void details(Activity a,List<Long> ids){if(ids.size()==1){MediaDetails.show(a,ids.get(0));return;}TaskUi.load(a,"详情",()->{AppDatabase db=AppDatabase.get(a);List<Models.MediaItem> rows=new ArrayList<>();for(long id:ids){Models.MediaItem m=db.getMedia(id);if(m!=null)rows.add(m);}return rows;},rows->{
         long size=0;for(Models.MediaItem m:rows)size+=m.size;String message="所选图片："+rows.size()+" 张\n总大小："+Ui.size(size);if(rows.size()==1){Models.MediaItem m=rows.get(0);message="文件："+m.name+"\n尺寸："+m.width+" × "+m.height+"\n大小："+Ui.size(m.size)+"\n修改时间："+Ui.date(m.dateModified)+"\n路径："+m.path+"\n评分："+m.rating+" · 收藏："+(m.favorite?"是":"否");}
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("详情").setMessage(message).setPositiveButton("关闭",null).show();TextView text=dialog.findViewById(android.R.id.message);if(text!=null){text.setLineSpacing(Ui.dp(a,3),1.08f);text.setTextIsSelectable(true);}
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("详情").setMessage(message).setPositiveButton("关闭",null).show();TextView text=dialog.findViewById(android.R.id.message);if(text!=null){text.setLineSpacing(Ui.dp(a,3),1.08f);text.setTextIsSelectable(true);}
     });}
 }

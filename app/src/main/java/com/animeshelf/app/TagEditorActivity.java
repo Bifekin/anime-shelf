@@ -45,7 +45,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         previous=getIntent().getLongExtra("previous",0);removeOnly=getIntent().getBooleanExtra("remove",false);restored=saved==null?null:saved.getString("draft");group=saved==null?displayPrefs.getLong("tagEditorGroup",0):saved.getLong("group",0);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setFitsSystemWindows(true);root.setBackgroundColor(getColor(R.color.ink));
         LinearLayout toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setBackgroundColor(GalleryPalette.toolbar(this));root.addView(toolbar,new LinearLayout.LayoutParams(-1,Ui.dp(this,56)));
-        Button back=Ui.button(this,"←");back.setId(R.id.btnBack);back.setTextColor(android.graphics.Color.WHITE);back.setTextSize(24);back.setContentDescription("返回");toolbar.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-1));back.setOnClickListener(v->onBackPressed());
+        Button back=Ui.button(this,"←");back.setId(R.id.btnBack);Ui.setVectorIcon(back,R.drawable.ic_nav_back);back.setContentDescription("返回");toolbar.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-1));back.setOnClickListener(v->onBackPressed());
         search=new EditText(this);search.setId(R.id.tagEditorSearch);search.setSingleLine(true);search.setTextSize(14);search.setTextColor(android.graphics.Color.WHITE);search.setHintTextColor(0xffdce2ff);search.setHint(removeOnly?"查找已有标签":"查找或添加标签");search.setContentDescription(removeOnly?"查找已有标签":"查找或添加标签");search.setPadding(Ui.dp(this,4),0,Ui.dp(this,4),0);search.setMinimumWidth(0);search.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffdce2ff));search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);android.graphics.drawable.Drawable icon=new ToolbarIcons.Icon("search",android.graphics.Color.WHITE);icon.setBounds(0,0,Ui.dp(this,18),Ui.dp(this,18));search.setCompoundDrawables(icon,null,null,null);search.setCompoundDrawablePadding(Ui.dp(this,6));toolbar.addView(search,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
         search.setOnEditorActionListener((v,action,event)->{android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(imm!=null)imm.hideSoftInputFromWindow(search.getWindowToken(),0);search.clearFocus();return true;});
         clear=ToolbarIcons.button(this,"close","清空标签搜索",()->search.setText(""));clear.setId(R.id.btnClearTagSearch);clear.setImageDrawable(new ToolbarIcons.Icon("close",android.graphics.Color.WHITE));toolbar.addView(clear,new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,48)));clear.setVisibility(View.GONE);
@@ -400,7 +400,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
             if(n==50)return false;
             if(groups&&n==0)TagGroupEditor.open(this,0,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
             if(groups&&n==1)TagGroupEditor.open(this,group,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
-            if(groups&&n==2){long deleting=group;TagUi.confirm(this,"删除此组","是否删除“"+activeGroupName+"”？标签与图片标注保留。",()->TaskUi.notice(this,"删除标签组",p->{new TagGroups(AppDatabase.get(this)).delete(deleting);return "已删除标签组";},()->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(0);}));}return true;
+            if(groups&&n==2){long deleting=group;Ui.confirmDanger(this,"删除此组","是否删除“"+activeGroupName+"”？标签与图片标注保留。",()->TaskUi.notice(this,"删除标签组",p->{new TagGroups(AppDatabase.get(this)).delete(deleting);return "已删除标签组";},()->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(0);}));}return true;
         });menu.show();return menu;
     }
     void create(){if(draft==null||saving)return;if(removeOnly){Ui.toast(this,"移除模式只处理已有标签");return;}String name=search.getText().toString().trim();if(name.isEmpty())TagUi.input(this,"新建标签","标签名称","",this::stage);else stage(name);}
@@ -454,13 +454,13 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
     void commit(){
         if(draft==null||!draft.dirty()||saving)return;saving=true;save.setEnabled(false);cancelPendingSearch();
-        ProgressDialog dialog=new ProgressDialog(this);dialog.setTitle("保存标签");dialog.setMessage("正在保存到图库…");dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,n)->{});dialog.show();TaskUi.Progress progress=new TaskUi.Progress(this,dialog);dialog.getButton(-2).setOnClickListener(v->{progress.cancelled=true;dialog.setMessage("正在取消，尚未提交的更改将撤回…");});
+        ProgressDialog dialog=new ProgressDialog(this);dialog.setTitle("保存标签");dialog.setMessage("正在保存到图库…");dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,n)->{});dialog.show();ActionStyle.dialog(dialog,false);TaskUi.Progress progress=new TaskUi.Progress(this,dialog);dialog.getButton(-2).setOnClickListener(v->{progress.cancelled=true;dialog.setMessage("正在取消，尚未提交的更改将撤回…");});
         TaskUi.worker.execute(()->{try{draft.commit(this,progress);MetadataQueue.changed(this);runOnUiThread(()->{if(alive()){dialog.dismiss();setResult(RESULT_OK);Ui.toast(this,"元数据已保存");finish();}});}catch(Exception error){runOnUiThread(()->{if(alive()){dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");}});}});
     }
     @Override public void onBackPressed(){
         if(saving)return;
         if(draft==null||!draft.dirty()){super.onBackPressed();return;}
-        new AlertDialog.Builder(this).setTitle("放弃本次标签更改？")
+        new GalleryDialogBuilder(this,true).setTitle("放弃本次标签更改？")
                 .setMessage("未保存的图片标注将放弃；已经新建的标签会保留在图库。")
                 .setNegativeButton("继续编辑",null)
                 .setPositiveButton("放弃",(dialog,which)->finish()).show();

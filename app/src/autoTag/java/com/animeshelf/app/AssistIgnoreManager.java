@@ -15,7 +15,7 @@ final class AssistIgnoreManager {
             if(!navigation.active())return;
             LinearLayout body=TagUi.column(activity);ListView list=new ListView(activity);body.addView(list);
             list.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,new String[]{"已忽略（"+saved.size()+"）","添加图库标签","添加模型特征"}));
-            AlertDialog root=new AlertDialog.Builder(activity).setTitle("全局忽略标签管理").setView(body).setNegativeButton("关闭",null).create();
+            AlertDialog root=new GalleryDialogBuilder(activity).setTitle("全局忽略标签管理").setView(body).setNegativeButton("关闭",null).create();
             list.setOnItemClickListener((p,v,pos,id)->{
                 if(pos==0)AssistDialogs.search(activity,navigation,"全局忽略标签","选择要恢复推荐的全局忽略项。",saved,AssistStore.Ignore::title,rule->confirm(rule,false));
                 else if(pos==1)TaskUi.load(activity,"读取图库标签",()->{
@@ -31,7 +31,7 @@ final class AssistIgnoreManager {
         });
     }
     private void confirm(AssistStore.Ignore rule,boolean ignore){
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle((ignore?"全局忽略":"恢复推荐")+"「"+rule.label()+"」？")
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle((ignore?"全局忽略":"恢复推荐")+"「"+rule.label()+"」？")
                 .setMessage(ignore?"以后隐藏这项推荐，识别缓存和正式标签保留。":"符合条件的图片会再次出现在推荐里。")
                 .setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->TaskUi.load(activity,"保存忽略规则",()->{store.ignore(rule,ignore);return true;},done->{changed.run();show();})).create();
         navigation.push(dialog);

@@ -452,7 +452,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         }
         if (labels.isEmpty()) return;
 
-        new AlertDialog.Builder(this)
+        new GalleryDialogBuilder(this)
                 .setTitle(slot.title)
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> {
                     if (which >= 0 && which < actions.size()) actions.get(which).run();
@@ -516,6 +516,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         dialog.setCancelable(false);
         dialog.setButton(AlertDialog.BUTTON_NEGATIVE, "取消", (d, w) -> {});
         dialog.show();
+        ActionStyle.dialog(dialog,false);
         if (dialog.getButton(AlertDialog.BUTTON_NEGATIVE) != null) {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
                 cancelled.set(true);
@@ -561,7 +562,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
                     if (cancelled.get()) {
                         Ui.toast(this, "已取消");
                     } else {
-                        new AlertDialog.Builder(this)
+                        new GalleryDialogBuilder(this)
                                 .setTitle(slot.title + (importUri != null ? " 导入失败" : " 下载失败"))
                                 .setMessage(SidecarManager.message(error))
                                 .setPositiveButton("知道了", null)
@@ -597,7 +598,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         }
         File target = slot.file(this);
         long bytes = target != null && target.isFile() ? target.length() : slot.expectedBytes;
-        new AlertDialog.Builder(this)
+        new GalleryDialogBuilder(this,true)
                 .setTitle("删除 " + slot.title + "？")
                 .setMessage("仅删除本地 .onnx 模型文件（约 " + formatMiB(bytes)
                         + "）以释放空间，图库中已生成的推荐标签与搜图索引数据会被保留。")

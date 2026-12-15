@@ -12,7 +12,7 @@ final class MediaPicker {
         LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);EditText input=new EditText(a);input.setHint("搜索文件名或标签");body.addView(input);
         ListView list=new ListView(a);body.addView(list,new LinearLayout.LayoutParams(-1,Ui.dp(a,360)));
         List<Models.MediaItem> items=new ArrayList<>();List<String> names=new ArrayList<>();ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_list_item_1,names);list.setAdapter(adapter);
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("选择图片").setView(body).setNegativeButton("取消",null).create();
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("选择图片").setView(body).setNegativeButton("取消",null).create();
         Handler handler=new Handler(a.getMainLooper());int[] seq={0};Runnable search=()->{
             int token=++seq[0];LibraryQuery q=LibraryQuery.parse(base.json());q.text=input.getText().toString();
             TaskUi.worker.execute(()->{

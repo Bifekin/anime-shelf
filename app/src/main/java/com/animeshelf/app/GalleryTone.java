@@ -171,7 +171,7 @@ final class GalleryTone {
         refresh.run();
         ScrollView scroll = new ScrollView(a);
         scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(a).setTitle("背景色调").setView(scroll)
+        AlertDialog dialog = new GalleryDialogBuilder(a).setTitle("背景色调").setView(scroll)
                 .setNegativeButton("取消", null).setPositiveButton("应用", null).show();
         ui.dialog(dialog);
         dialog.getButton(-1).setOnClickListener(v -> {

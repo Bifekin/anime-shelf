@@ -103,16 +103,13 @@ public class TagBrowserUiTest {
             });
             try{
                 PopupWindow sort=browser.sort();
-                LinearLayout body=(LinearLayout)sort.getContentView();
-                LinearLayout fields=(LinearLayout)body.getChildAt(0),direction=(LinearLayout)body.getChildAt(1);
-                fields.getChildAt(1).performClick();
-                direction.getChildAt(1).performClick();
+                ActivitySmokeTest.text(sort.getContentView(),"媒体文件数量").performClick();
+                ActivitySmokeTest.text(sort.getContentView(),"降序").performClick();
                 assertOrder(browser,g,b,a);
                 sort=browser.sort();
-                fields=(LinearLayout)((LinearLayout)sort.getContentView()).getChildAt(0);
-                fields.getChildAt(2).performClick();
+                ActivitySmokeTest.text(sort.getContentView(),"创建时间").performClick();
                 assertOrder(browser,b,a,g);
-                fields.getChildAt(3).performClick();
+                ActivitySmokeTest.text(sort.getContentView(),"自定义排序").performClick();
                 assertOrder(browser,g,a,b);
                 sort.dismiss();
             }finally{release.countDown();}
@@ -187,16 +184,18 @@ public class TagBrowserUiTest {
             MainActivity a=host.get();
             RatingBrowser rating=(RatingBrowser)field(a,"ratingBrowser");
             PopupWindow popup=rating.sort();
-            LinearLayout body=(LinearLayout)popup.getContentView();
-            LinearLayout fields=(LinearLayout)body.getChildAt(0),directions=(LinearLayout)body.getChildAt(1);
-            assertFalse(fields.getChildAt(0) instanceof CompoundButton);
-            assertTrue(fields.getChildAt(0).isSelected());
-            assertTrue(directions.getChildAt(1).isSelected());
-            assertEquals(14,((TextView)directions.getChildAt(0)).getTextSize(),0.01);
-            assertTrue(directions.getChildAt(0).getBackground() instanceof android.graphics.drawable.RippleDrawable);
-            fields.getChildAt(1).performClick();
-            assertTrue(fields.getChildAt(1).isSelected());
-            directions.getChildAt(0).performClick();
+            View body=popup.getContentView();
+            View ratingField=ActivitySmokeTest.text(body,"星级");
+            View count=ActivitySmokeTest.text(body,"媒体数量");
+            TextView ascending=(TextView)ActivitySmokeTest.text(body,"升序");
+            assertFalse(ratingField instanceof CompoundButton);
+            assertTrue(ratingField.isSelected());
+            assertTrue(ActivitySmokeTest.text(body,"降序").isSelected());
+            assertEquals(14,ascending.getTextSize(),0.01);
+            assertTrue(ascending.getBackground() instanceof android.graphics.drawable.RippleDrawable);
+            count.performClick();
+            assertTrue(count.isSelected());
+            ascending.performClick();
             assertTrue(a.getSharedPreferences("display",0).getBoolean("ratingAscending",false));
             assertFalse(popup.isShowing());
         }catch(Exception e){throw new AssertionError(e);}

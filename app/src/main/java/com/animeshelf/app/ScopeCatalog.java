@@ -114,7 +114,7 @@ final class ScopeCatalog {
         list.setAdapter(adapter);
         list.setOnItemLongClickListener((p,v,i,id)->{
             var item=rows.get(i).item;
-            new AlertDialog.Builder(host).setTitle(item.name).setMessage(item.path).setPositiveButton("知道了",null).show();
+            new GalleryDialogBuilder(host).setTitle(item.name).setMessage(item.path).setPositiveButton("知道了",null).show();
             return true;
         });
         list.setOnItemClickListener((p,v,i,id)->{

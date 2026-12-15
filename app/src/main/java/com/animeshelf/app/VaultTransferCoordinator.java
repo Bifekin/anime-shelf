@@ -140,7 +140,7 @@ final class VaultTransferCoordinator {
         }, recovered -> {
             if (recovered.report == null) { accept(uri, recovered.repository); return; }
             boolean[] accepted = {false};
-            AlertDialog report = dialogs.show(new AlertDialog.Builder(activity).setTitle("恢复核对")
+            AlertDialog report = dialogs.show(new GalleryDialogBuilder(activity).setTitle("恢复核对")
                     .setMessage(recovered.report).setPositiveButton("打开", (d, n) -> {
                         accepted[0] = true;
                         accept(uri, recovered.repository);

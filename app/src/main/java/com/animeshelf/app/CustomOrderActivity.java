@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.PointF;
 import android.graphics.drawable.ColorDrawable;
@@ -682,7 +681,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
     void reset(){
         if(busy||dragging)return;
         String order="tag".equals(category)?"标签创建时间":"最后修改日期";
-        DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("恢复默认排序？")
+        DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("恢复默认排序？")
                 .setMessage("当前自定义排序将丢失，恢复按"+order+"从新到旧排列。点击 √ 后保存。")
                 .setPositiveButton("重置",(dialog,which)->{draft.reset(defaults);refresh(0,null,Collections.emptySet());status();})
                 .setNegativeButton("取消",null).show());
@@ -713,7 +712,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
     @Override public void onBackPressed(){
         if(dragging){finishDrag(false);return;}
         if(busy){Ui.toast(this,"正在处理，请稍候");return;}
-        if(draft!=null&&draft.dirty)DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("放弃未保存的排序？")
+        if(draft!=null&&draft.dirty)DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("放弃未保存的排序？")
                 .setPositiveButton("放弃",(dialog,which)->finish()).setNegativeButton("继续编辑",null).show());
         else super.onBackPressed();
     }

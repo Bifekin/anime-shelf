@@ -6,7 +6,7 @@ import android.widget.*;
 
 public final class ToolbarIcons {
     public static ImageButton button(Activity a,String icon,String label,Runnable action){
-        ImageButton b=new ImageButton(a);b.setImageDrawable(new Icon(icon,a.getColor(R.color.text)));b.setBackgroundColor(Color.TRANSPARENT);b.setContentDescription(label);b.setTooltipText(label);b.setPadding(Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12));b.setOnClickListener(v->action.run());b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));return b;
+        ImageButton b=new ImageButton(a);b.setImageDrawable(new Icon(icon,a.getColor(R.color.text)));ActionStyle.icon(b);b.setContentDescription(label);b.setTooltipText(label);b.setPadding(Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12));b.setOnClickListener(v->action.run());b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));return b;
     }
     static void searchToggle(ImageButton button,boolean expanded,String subject){
         button.setImageDrawable(new Icon(expanded?"close":"search",Color.WHITE));
@@ -17,7 +17,12 @@ public final class ToolbarIcons {
     public static final class Icon extends Drawable {
         final String type;final Paint p=new Paint(3);public Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}
         @Override public void draw(Canvas canvas){int save=canvas.save();float size=Math.min(getBounds().width(),getBounds().height());canvas.translate(getBounds().exactCenterX()-size/2,getBounds().exactCenterY()-size/2);canvas.scale(size/24f,size/24f);p.setStyle(Paint.Style.STROKE);
-            if("metadataUpdate".equals(type)){
+            if("ascending".equals(type)||"descending".equals(type)){
+                if("descending".equals(type))canvas.rotate(180,12,12);
+                canvas.drawLine(12,4,12,20,p);
+                canvas.drawLine(5,11,12,4,p);
+                canvas.drawLine(19,11,12,4,p);
+            }else if("metadataUpdate".equals(type)){
                 canvas.drawArc(3.5f,3.5f,20.5f,20.5f,200,140,false,p);
                 canvas.drawLine(20,9,20,4.5f,p);canvas.drawLine(20,9,15.5f,9,p);
                 canvas.drawArc(3.5f,3.5f,20.5f,20.5f,20,140,false,p);

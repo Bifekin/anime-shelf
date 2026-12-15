@@ -111,7 +111,7 @@ final class AssistMappingManager {
         body.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
         Models.Tag[] tag = {null};
         AssistRank.Feature[] feature = {null};
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body)
+        AlertDialog dialog = new GalleryDialogBuilder(activity).setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("确认", null).create();
         Runnable update = () -> {
             tagName.setText(tag[0] == null ? "" : tag[0].name);
@@ -200,7 +200,7 @@ final class AssistMappingManager {
         Button remove = AssistDialogs.button(activity, "删除映射");
         footer.addView(change, new LinearLayout.LayoutParams(0, -2, 1));
         footer.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body).create();
+        AlertDialog dialog = new GalleryDialogBuilder(activity).setView(body).create();
         change.setOnClickListener(v -> {
             if (selected.isEmpty()) {
                 Ui.toast(activity, "请先勾选要修改的映射");
@@ -220,7 +220,7 @@ final class AssistMappingManager {
                 return;
             }
             Set<String> features = new LinkedHashSet<>(selected);
-            AlertDialog confirmation = new AlertDialog.Builder(activity)
+            AlertDialog confirmation = new GalleryDialogBuilder(activity)
                     .setTitle("删除 " + features.size() + " 项映射")
                     .setMessage("图库标签及已有图片标注会保留。")
                     .setNegativeButton("取消", null)
@@ -239,7 +239,7 @@ final class AssistMappingManager {
         }
         Set<String> features = new LinkedHashSet<>();
         for (Group group : targets) features.addAll(group.features());
-        AlertDialog confirmation = new AlertDialog.Builder(activity)
+        AlertDialog confirmation = new GalleryDialogBuilder(activity)
                 .setTitle("删除 " + targets.size() + " 组映射（共 " + features.size() + " 个模型特征）")
                 .setMessage("图库标签及已有图片标注会保留。")
                 .setNegativeButton("取消", null)
@@ -316,7 +316,7 @@ final class AssistMappingManager {
             }
         });
         choices.addResults(body);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(body).setNegativeButton("取消", null).create();
+        AlertDialog dialog = new GalleryDialogBuilder(activity).setView(body).setNegativeButton("取消", null).create();
         nav.push(dialog);
         body.requestFocus();
         fitChoices(dialog, choices.list);

@@ -422,19 +422,19 @@ final class TagBatchRenameDialog {
         flags.setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 4));
         ignoreCase = new CheckBox(activity);
         ignoreCase.setText("忽略大小写");
-        ignoreCase.setTextColor(activity.getColor(R.color.text));
+        ActionStyle.toggle(ignoreCase);
         ignoreCase.setTextSize(13);
         flags.addView(ignoreCase, new LinearLayout.LayoutParams(0, -2, 1));
         cleanSpaces = new CheckBox(activity);
         cleanSpaces.setText("清理空格");
-        cleanSpaces.setTextColor(activity.getColor(R.color.text));
+        ActionStyle.toggle(cleanSpaces);
         cleanSpaces.setTextSize(13);
         flags.addView(cleanSpaces, new LinearLayout.LayoutParams(0, -2, 1));
         body.addView(flags);
 
         keepOldAlias = new CheckBox(activity);
         keepOldAlias.setText("保留旧名为别名");
-        keepOldAlias.setTextColor(activity.getColor(R.color.text));
+        ActionStyle.toggle(keepOldAlias);
         keepOldAlias.setTextSize(13);
         keepOldAlias.setChecked(true);
         body.addView(keepOldAlias, new LinearLayout.LayoutParams(-1, -2));
@@ -453,7 +453,7 @@ final class TagBatchRenameDialog {
                 activity.getResources().getConfiguration().screenHeightDp - 420)));
         body.addView(previewList, new LinearLayout.LayoutParams(-1, listHeight));
 
-        dialog = new AlertDialog.Builder(activity)
+        dialog = new GalleryDialogBuilder(activity)
                 .setTitle("批量重命名（" + targets.size() + " 个标签）")
                 .setView(body)
                 .setNegativeButton("取消", null)

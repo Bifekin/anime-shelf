@@ -344,7 +344,7 @@ final class MediaDetails {
         body.addView(tabs);
         body.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         showPage.accept(0);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(name).setView(body)
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle(name).setView(body)
                 .setNeutralButton("复制",null).setPositiveButton(activity.getString(R.string.common_close),null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
@@ -555,15 +555,7 @@ final class MediaDetails {
                 folderChip.setTag("folder_chip");
                 String folderChipText="\uD83D\uDCC1 "+folderLabel;
                 folderChip.setText(folderChipText);
-                folderChip.setTextSize(12);
-                folderChip.setTextColor(activity.getColor(R.color.text));
-                folderChip.setPadding(Ui.dp(activity,10),Ui.dp(activity,5),Ui.dp(activity,10),Ui.dp(activity,5));
-                GradientDrawable folderBg=new GradientDrawable();
-                int accent=GalleryPalette.accent(activity);
-                folderBg.setColor((accent&0x00FFFFFF)|0x24000000);
-                folderBg.setStroke(Ui.dp(activity,1),(accent&0x00FFFFFF)|0x99000000);
-                folderBg.setCornerRadius(Ui.dp(activity,14));
-                folderChip.setBackground(folderBg);
+                ActionStyle.secondary(folderChip);
                 folderChip.setClickable(true);
                 folderChip.setFocusable(true);
                 folderChip.setOnClickListener(v->{

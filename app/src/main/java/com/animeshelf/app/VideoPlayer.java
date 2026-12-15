@@ -5,12 +5,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.RippleDrawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -190,7 +187,7 @@ final class VideoPlayer {
         loopControl = controlChip(activity);
         loopControl.setOnClickListener(v -> setLooping(!looping));
         updateLoopControl();
-        controls.addView(loopControl, new LinearLayout.LayoutParams(Ui.dp(activity, 44), Ui.dp(activity, 48)));
+        controls.addView(loopControl, new LinearLayout.LayoutParams(Ui.dp(activity, 48), Ui.dp(activity, 48)));
 
         stage.addView(controls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         stage.pageWith(page, controls);
@@ -234,12 +231,11 @@ final class VideoPlayer {
 
     private static TextView controlChip(Activity activity) {
         TextView view = new TextView(activity);
-        view.setGravity(Gravity.CENTER);
-        view.setTextSize(13);
-        view.setTextColor(Color.WHITE);
+        ActionStyle.toolbar(view);
+        view.setPadding(0,0,0,0);
+        view.setSingleLine();
+        view.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         view.setFocusable(true);
-        view.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(0x40ffffff), null, new ColorDrawable(Color.WHITE)));
         return view;
     }
 
@@ -446,7 +442,9 @@ final class VideoPlayer {
 
     private void updateLoopControl() {
         loopControl.setText("循环");
-        loopControl.setAlpha(looping ? 1f : 0.5f);
+        if(looping)ActionStyle.primary(loopControl);else ActionStyle.toolbar(loopControl);
+        loopControl.setPadding(0,0,0,0);
+        loopControl.setSelected(looping);
         loopControl.setContentDescription(looping ? "单曲循环播放：已开启" : "单曲循环播放：已关闭");
     }
 

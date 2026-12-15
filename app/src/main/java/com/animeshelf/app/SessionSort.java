@@ -60,7 +60,7 @@ final class SessionSort {
                 v.setVisibility(normal);body.getChildAt(body.indexOfChild(v)-1).setVisibility(normal);
             }
         });
-        var dialog=new AlertDialog.Builder(host).setTitle("管理排序").setView(scroll).setNegativeButton("取消",null)
+        var dialog=new GalleryDialogBuilder(host).setTitle("管理排序").setView(scroll).setNegativeButton("取消",null)
                 .setPositiveButton("应用",(d,n)->apply.accept(view)).create();
         var edit=ui.action(sorts,"自定义排序",()->{dialog.dismiss();custom.run();});
         bindings.add(()->ui.tool(edit,null,"custom".equals(view.sort)));

@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.util.Base64;
@@ -143,7 +142,7 @@ final class MergeArchive {
             text.setTextIsSelectable(true);
             int p=Ui.dp(a,16);text.setPadding(p,p,p,p);
             ScrollView scroll=new ScrollView(a);scroll.addView(text);
-            var dialog=new AlertDialog.Builder(a).setTitle("合并来源 "+(offset+1)+" / "+count).setView(scroll).setPositiveButton("关闭",null);
+            var dialog=new GalleryDialogBuilder(a).setTitle("合并来源 "+(offset+1)+" / "+count).setView(scroll).setPositiveButton("关闭",null);
             if(offset+1<count)dialog.setNeutralButton("下一份",(d,i)->detail(a,id,offset+1,count));
             if(offset>0)dialog.setNegativeButton("上一份",(d,i)->detail(a,id,offset-1,count));
             dialog.show();

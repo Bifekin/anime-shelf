@@ -168,7 +168,7 @@ public class BatchVisualTest {
             var wb=new BatchWorkbench(host.get(),0,()->{});
             var progress=new BatchProgressView(new SearchStyle(host.get()));
             progress.render(new QuickStack.Progress(6200,10000,6180,20,126,18,""),false);
-            var progressDialog=new android.app.AlertDialog.Builder(host.get()).setTitle("批量堆叠")
+            var progressDialog=new GalleryDialogBuilder(host.get()).setTitle("批量堆叠")
                     .setView(progress.root).setNegativeButton("停止",null).show();
             new SearchStyle(host.get()).dialog(progressDialog);
             draw(key+"-progress",progressDialog.getWindow().getDecorView(),w,h);

@@ -169,7 +169,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         batch=Ui.button(this,"批量堆叠");
         batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);batch.setMinHeight(dp(48));
         batch.setPadding(dp(6),0,dp(6),0);
-        batch.setTextColor(com.animeshelf.app.GalleryPalette.accent(this));
+        com.animeshelf.app.ActionStyle.primary(batch);
         batch.setOnClickListener(v->{
             if(adapter.isSelectionMode()){
                 if(adapter.getSelected().isEmpty()){Ui.toast(this,"请先选择图片");return;}
@@ -327,11 +327,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         button.setMinimumHeight(dp(48));
         button.setPadding(dp(8),0,dp(8),0);
         button.setTextSize(13);
-        button.setTextColor(Color.WHITE);
-        var colors=com.animeshelf.app.GalleryPalette.of(this);
-        boolean primary="堆叠".equals(label);
-        button.setTextColor(primary?colors.onFill:Color.WHITE);
-        Ui.bg(button,primary?colors.fill:0x33ffffff,4);
+        if("堆叠".equals(label))com.animeshelf.app.ActionStyle.primary(button);
+        else com.animeshelf.app.ActionStyle.toolbar(button);
         button.setOnClickListener(v->action.run());
         return button;
     }
@@ -482,7 +479,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String text=getString(R.string.group_filter)+badge;
         if(!text.contentEquals(crossFilter.getText()))crossFilter.setText(text);
         crossFilter.setSelected(count>0);
-        crossFilter.setTextColor(count>0?com.animeshelf.app.GalleryPalette.accent(this):getColor(R.color.muted));
+        com.animeshelf.app.ActionStyle.choice(crossFilter,count>0);
         StringBuilder label=new StringBuilder(text).append(" · ").append(SimilarFilterSheet.state(this,reviewState));
         if((groupFilters&LibraryQuery.CROSS)!=0)label.append(" · ").append(getString(R.string.group_cross));
         if((groupFilters&LibraryQuery.SAME)!=0)label.append(" · ").append(getString(R.string.group_same));
@@ -525,7 +522,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                     commitFilters(draft,state);
                 };
                 if(lost==0)accept.run();
-                else new android.app.AlertDialog.Builder(this).setMessage(getString(R.string.group_remove,lost))
+                else new com.animeshelf.app.GalleryDialogBuilder(this).setMessage(getString(R.string.group_remove,lost))
                         .setNegativeButton(android.R.string.cancel,null)
                         .setPositiveButton(R.string.group_apply,(d,w)->accept.run()).show();
             });

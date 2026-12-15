@@ -181,7 +181,7 @@ public final class ImageSearchScopePicker {
 
         TreeAdapter adapter = new TreeAdapter();
         list.setAdapter(adapter);
-        AlertDialog dialog = new AlertDialog.Builder(owner)
+        AlertDialog dialog = new GalleryDialogBuilder(owner)
                 .setTitle(folders ? R.string.image_search_scope_pick_folder : R.string.image_search_scope_pick_album)
                 .setView(body).setNegativeButton(android.R.string.cancel, null).create();
         list.setOnItemClickListener((parent, view, position, id) -> {

@@ -88,12 +88,12 @@ final class VaultDialogHelper {
 
     void message(String heading, String text) {
         if (!activity.isFinishing() && !activity.isDestroyed()) {
-            show(new AlertDialog.Builder(activity).setTitle(heading).setMessage(text).setPositiveButton("关闭", null));
+            show(new GalleryDialogBuilder(activity).setTitle(heading).setMessage(text).setPositiveButton("关闭", null));
         }
     }
 
     void explain(String title, String text, String button, Runnable proceed) {
-        show(new AlertDialog.Builder(activity).setTitle(title).setMessage(text)
+        show(new GalleryDialogBuilder(activity).setTitle(title).setMessage(text)
                 .setNegativeButton("取消", null).setPositiveButton(button, (d, n) -> proceed.run()));
     }
 
@@ -163,7 +163,7 @@ final class VaultDialogHelper {
     }
 
     void askFolderImport() {
-        show(new AlertDialog.Builder(activity).setTitle("从文件夹批量导入")
+        show(new GalleryDialogBuilder(activity).setTitle("从文件夹批量导入")
                 .setMessage("选择一个文件夹。保险箱会检查该文件夹及其子文件夹，并导入支持的媒体及对应元数据。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("选择文件夹", (d, n) -> transfer.tree(VaultTransferCoordinator.FOLDER, true)));
@@ -175,7 +175,7 @@ final class VaultDialogHelper {
     }
 
     void askExport(List<JSONObject> assets) {
-        show(new AlertDialog.Builder(activity).setTitle("另存明文副本")
+        show(new GalleryDialogBuilder(activity).setTitle("另存明文副本")
                 .setMessage("导出为未加密状态的媒体。重名时，媒体和对应的元数据文件会一起编号。保险箱中的原媒体仍会保留。")
                 .setPositiveButton("导出到文件夹", (d, n) -> {
                     state.exporting = new ArrayList<>(assets);
@@ -188,7 +188,7 @@ final class VaultDialogHelper {
         VaultRepository vault = activity.currentVault();
         if (assets.isEmpty() || vault == null || vault.fallback()) return;
         boolean allHaveOrigin=assets.stream().noneMatch(asset->asset.optString("originalDirectory","").isEmpty());
-        AlertDialog.Builder confirm=new AlertDialog.Builder(activity).setTitle("移出到普通图库")
+        AlertDialog.Builder confirm=new GalleryDialogBuilder(activity).setTitle("移出到普通图库")
                 .setMessage("恢复原件与随行元数据。核对成功后从保险箱移除，对应图片会重新进入普通图库。")
                 .setNegativeButton("取消",null)
                 .setNeutralButton("选择目标文件夹",(dialog,which)->{
@@ -211,7 +211,7 @@ final class VaultDialogHelper {
         EditText confirm = field(body, "粘贴或输入恢复码", false);
         EditText password = field(body, "恢复密码（至少 12 个字符）", true);
         EditText repeated = field(body, "再次输入恢复密码", true);
-        AlertDialog confirmDialog = show(new AlertDialog.Builder(activity).setTitle("创建加密保险箱")
+        AlertDialog confirmDialog = show(new GalleryDialogBuilder(activity).setTitle("创建加密保险箱")
                 .setView(scroller(body)).setPositiveButton("创建", null).setNegativeButton("取消", null));
         confirmDialog.getButton(-1).setOnClickListener(v -> {
             if (!code.equals(confirm.getText().toString().trim())) { confirm.setError("恢复码不一致"); return; }
@@ -246,7 +246,7 @@ final class VaultDialogHelper {
         code.setText("使用随机恢复码");
         body.addView(code);
         EditText password = field(body, "恢复密码或恢复码", true);
-        AlertDialog prompt = show(new AlertDialog.Builder(activity).setTitle(title)
+        AlertDialog prompt = show(new GalleryDialogBuilder(activity).setTitle(title)
                 .setView(body).setPositiveButton("验证", null).setNegativeButton("取消", null));
         prompt.getButton(-1).setOnClickListener(v -> {
             if (password.length() == 0 || password.length() > 256) { password.setError("请输入有效凭证"); return; }
@@ -265,7 +265,7 @@ final class VaultDialogHelper {
                 choices.add(candidate.name + (review.images.stream().anyMatch(other -> other != row && other.selected == candidate)
                         ? "（已关联其他图片）" : ""));
             choices.add("仅导入图片，将未关联的 XMP 单独保管");
-            show(new AlertDialog.Builder(activity).setTitle("确认 XMP 归属 · " + row.name)
+            show(new GalleryDialogBuilder(activity).setTitle("确认 XMP 归属 · " + row.name)
                     .setItems(choices.toArray(new String[0]), (d, n) -> {
                         if (n < row.choices.size()) {
                             VaultSources.Candidate choice = row.choices.get(n);
@@ -341,7 +341,7 @@ final class VaultDialogHelper {
                 : "复制会保留原文件。");
         note.setPadding(0, Ui.dp(activity, 8), 0, 0);
         body.addView(note);
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("导入预览").setView(body)
+        AlertDialog.Builder builder = new GalleryDialogBuilder(activity).setTitle("导入预览").setView(body)
                 .setNegativeButton("取消", null);
         if (move) builder.setPositiveButton("移入保险箱", (d, n) -> transfer.moveSources(sources))
                 .setNeutralButton("仅复制", (d, n) -> transfer.copySources(sources));
@@ -352,7 +352,7 @@ final class VaultDialogHelper {
     void confirmCleanup() {
         VaultRepository current = activity.currentVault();
         List<VaultRepository.Source> sources = new ArrayList<>(state.cleanupSources);
-        show(new AlertDialog.Builder(activity).setTitle("永久清理源文件")
+        show(new GalleryDialogBuilder(activity).setTitle("永久清理源文件")
                 .setMessage("将再次用恢复凭证独立打开保险箱，并核对这些源文件的原始内容。只有校验通过且关联明确的 "
                         + sources.size() + " 张图片及随行 XMP 才会从源目录删除。此操作不清除其他设备或云端的副本。")
                 .setPositiveButton("验证并清理", (d, which) -> credentials("验证恢复凭证",
@@ -370,8 +370,8 @@ final class VaultDialogHelper {
         TextView status=SettingsUi.note(activity,"");
         body.addView(status);
         LinearLayout navigation=new LinearLayout(activity);
-        Button prev=new Button(activity);prev.setText("上一张");
-        Button next=new Button(activity);next.setText("下一张");
+        Button prev=Ui.button(activity,"上一张");
+        Button next=Ui.button(activity,"下一张");
         navigation.addView(prev,new LinearLayout.LayoutParams(0,-2,1));
         navigation.addView(next,new LinearLayout.LayoutParams(0,-2,1));
         body.addView(navigation);
@@ -388,7 +388,7 @@ final class VaultDialogHelper {
             if(activeDialog!=null)activeDialog.dismiss();
             edit(snapshot.get(selected[0]));
         });
-        AlertDialog dialog=show(new AlertDialog.Builder(activity).setView(scroller(body)).setPositiveButton("关闭",null));
+        AlertDialog dialog=show(new GalleryDialogBuilder(activity).setView(scroller(body)).setPositiveButton("关闭",null));
 
         class Preview {
             final java.util.Map<Integer,Bitmap> cache=new java.util.HashMap<>();
@@ -501,7 +501,7 @@ final class VaultDialogHelper {
         favorite.setEnabled(writable);
         if (!writable) body.addView(SettingsUi.note(activity, "XMP 无法编辑，原始字节会保留。仍可重命名或原样导出。"));
         VaultRepository current = activity.currentVault();
-        AlertDialog editDialog = show(new AlertDialog.Builder(activity).setTitle("编辑元数据").setView(scroller(body))
+        AlertDialog editDialog = show(new GalleryDialogBuilder(activity).setTitle("编辑元数据").setView(scroller(body))
                 .setPositiveButton("保存", null).setNegativeButton("取消", null));
         editDialog.getButton(-1).setOnClickListener(v -> {
             try {

@@ -162,7 +162,7 @@ final class TagGroupEditor {
             }
         });
 
-        dialog = new AlertDialog.Builder(a)
+        dialog = new GalleryDialogBuilder(a)
                 .setTitle(id == 0 ? "创建新组" : "编辑此组")
                 .setView(body)
                 .setPositiveButton("保存", null)

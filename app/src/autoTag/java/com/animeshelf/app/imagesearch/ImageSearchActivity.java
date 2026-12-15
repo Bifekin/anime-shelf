@@ -173,7 +173,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryRow.addView(actions,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout primaryActions=new LinearLayout(this);
         Button pickButton=addButton(primaryActions,"选图",this::pick);
-        styleButton(pickButton,R.color.accent,R.color.ink);
+        com.animeshelf.app.ActionStyle.primary(pickButton);
         scopeButton=addButton(primaryActions,"",this::chooseScope);
         scopeButton.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         updateScopeButton();
@@ -244,17 +244,11 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         button.setTextSize(14);
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
-        styleButton(button,R.color.surface2,R.color.text);
         button.setOnClickListener(view->action.run());
         return button;
     }
 
-    private void styleButton(Button button,int background,int foreground) {
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(getColor(foreground),38)),
-                Ui.roundRect(getColor(background),dp(10)),null));
-        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},
-                new int[]{getColor(R.color.muted),getColor(foreground)}));
-    }
+
 
     private Button addButton(LinearLayout row,String label,Runnable action) {
         Button button=button(label,action);
@@ -478,7 +472,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         scopeButton.setText(global?getString(R.string.image_search_scope_all):label+" ▾");
         String title=getString(R.string.image_search_scope_title);
         scopeButton.setContentDescription(title.equals(label)?title:title+" · "+label);
-        styleButton(scopeButton,global?R.color.surface2:R.color.nav_pill_active,global?R.color.text:R.color.dialog_action);
+        com.animeshelf.app.ActionStyle.choice(scopeButton,!global);
         showScopeStatus("");
     }
 
@@ -520,7 +514,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         actions.add(()->chooseScopeItem(true));
         labels.add(getString(R.string.image_search_scope_pick_album));
         actions.add(()->chooseScopeItem(false));
-        trackScopeDialog(new AlertDialog.Builder(this).setTitle(scopeButton.getContentDescription())
+        trackScopeDialog(new com.animeshelf.app.GalleryDialogBuilder(this).setTitle(scopeButton.getContentDescription())
                 .setItems(labels.toArray(new String[0]),(dialog,position)->actions.get(position).run())
                 .setNegativeButton(android.R.string.cancel,null).show());
     }
@@ -654,7 +648,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         LinearLayout.LayoutParams imageParams=new LinearLayout.LayoutParams(-2,-2);
         imageParams.gravity=Gravity.CENTER_HORIZONTAL;
         content.addView(selector,imageParams);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("框选区域").setView(content)
+        AlertDialog dialog=new com.animeshelf.app.GalleryDialogBuilder(this).setTitle("框选区域").setView(content)
                 .setNeutralButton(R.string.image_crop_redraw,null)
                 .setNegativeButton("取消",null).setPositiveButton("搜索此区域",null).create();
         dialog.setOnShowListener(ignored->{
@@ -778,7 +772,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void chooseSimilarity() {
         ImageSearchEngine.SimilarityLevel[] levels=ImageSearchEngine.SimilarityLevel.values();
-        new AlertDialog.Builder(this).setTitle(R.string.image_search_similarity)
+        new com.animeshelf.app.GalleryDialogBuilder(this).setTitle(R.string.image_search_similarity)
                 .setSingleChoiceItems(R.array.image_search_similarity_levels,similarity.ordinal(),(dialog,which)->{
                     dialog.dismiss();
                     if (similarity==levels[which]) return;
@@ -806,7 +800,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             ImageSearchService.launch(activity,scope,null,null);
             return;
         }
-        AlertDialog.Builder prompt=new AlertDialog.Builder(activity).setTitle("准备图像搜索模型")
+        AlertDialog.Builder prompt=new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle("准备图像搜索模型")
                 .setNegativeButton("取消",null);
         if (missing==ImageSearchModel.Kind.SSCD) {
             String next=ImageSearchModel.Kind.DINO.installed(activity)?"导入后即可离线扫描和搜索。":
@@ -893,8 +887,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         copiesButton.setText(getString(R.string.image_search_copies,copies));
         similarButton.setSelected(!onlyCopies);
         copiesButton.setSelected(onlyCopies);
-        styleButton(similarButton,onlyCopies?R.color.surface2:R.color.accent,onlyCopies?R.color.text:R.color.ink);
-        styleButton(copiesButton,onlyCopies?R.color.accent:R.color.surface2,onlyCopies?R.color.ink:R.color.text);
+        com.animeshelf.app.ActionStyle.choice(similarButton,!onlyCopies);
+        com.animeshelf.app.ActionStyle.choice(copiesButton,onlyCopies);
         tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
         grid.images.setBadgeLabels(badges);
         if(grid.images.isSelectionMode()){
@@ -1061,7 +1055,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
         ScrollView body=new ScrollView(this);
         body.addView(content);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(hit.evidence()).setView(body).create();
+        AlertDialog dialog=new com.animeshelf.app.GalleryDialogBuilder(this).setTitle(hit.evidence()).setView(body).create();
         dialog.setCanceledOnTouchOutside(true);
         comparisonDialog=dialog;
         comparisonId=media.id;

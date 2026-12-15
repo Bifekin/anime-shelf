@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.RectF;
@@ -68,7 +67,7 @@ public class EditorActivity extends BaseGalleryActivity {
         for (int i = 0; i < RATIOS.length; i++) {
             int index = i;
             Button button = Ui.button(this, RATIOS[i]);
-            ratios.addView(button, new LinearLayout.LayoutParams(-2, Ui.dp(this, 44)));
+            ratios.addView(button, new LinearLayout.LayoutParams(-2, Ui.dp(this, 48)));
             ratioButtons[index] = button;
             button.setOnClickListener(v -> selectRatio(index));
         }
@@ -128,8 +127,7 @@ public class EditorActivity extends BaseGalleryActivity {
     private void styleRatios() {
         for (int i = 0; i < ratioButtons.length; i++) {
             boolean active = selectedRatio == i;
-            ratioButtons[i].setSelected(active);
-            ratioButtons[i].setTextColor(active ? 0xffa8d4ff : 0xfff1f4fb);
+            ActionStyle.choice(ratioButtons[i],active,GalleryPalette.of(this),3);
             ratioButtons[i].setContentDescription(RATIOS[i] + (active && swappedRatio ? "，已交换横竖比例" : ""));
         }
     }
@@ -167,6 +165,7 @@ public class EditorActivity extends BaseGalleryActivity {
         options.addView(format);
         CheckBox privateCopy = new CheckBox(this);
         privateCopy.setText("副本保持隐藏");
+        ActionStyle.toggle(privateCopy);
         privateCopy.setChecked(true);
         options.addView(privateCopy);
         CheckBox stackCopy = StackUi.copyOption(this);
@@ -189,12 +188,12 @@ public class EditorActivity extends BaseGalleryActivity {
         format.setOnItemSelectedListener(listener);
         labels.run();
 
-        new AlertDialog.Builder(this).setTitle("保存裁剪").setView(options).setNegativeButton("取消", null)
+        new GalleryDialogBuilder(this).setTitle("保存裁剪").setView(options).setNegativeButton("取消", null)
                 .setPositiveButton("保存", (dialog, which) -> {
                     boolean overwrite = mode.getSelectedItemPosition() == 1;
                     ImageTransformEngine.Format target = format(original,format.getSelectedItemPosition());
                     if (overwrite) {
-                        Ui.confirm(this, "覆盖原图", "将用当前裁剪结果替换原图，保留原修改时间和图库标注。",
+                        Ui.confirmDanger(this, "覆盖原图", "将用当前裁剪结果替换原图，保留原修改时间和图库标注。",
                                 () -> save(selection, transform, original, true, false, false));
                     } else {
                         save(selection, transform, target, false, privateCopy.isChecked(), StackUi.copyPreference(this, stackCopy));

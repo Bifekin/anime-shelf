@@ -64,7 +64,7 @@ final class AssistImageSheet {
         grid.setItemAnimator(null);
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);body.addView(actions);
-        dialog=new AlertDialog.Builder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
+        dialog=new GalleryDialogBuilder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
         thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->checked!=null&&checked.contains(id),
                 id->existing.contains(id),id->scores.get(id),(position,longPress)->{
             long id=thumbnailsId(position);

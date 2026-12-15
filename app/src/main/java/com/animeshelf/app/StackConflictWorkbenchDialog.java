@@ -280,7 +280,7 @@ public final class StackConflictWorkbenchDialog {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(10),dp(6),dp(10),dp(4));
         Ui.bg(body,owner.getColor(R.color.dialog_panel),18);
-        dialog=new AlertDialog.Builder(owner).setView(body).create();
+        dialog=new GalleryDialogBuilder(owner).setView(body).create();
         dialog.setOnDismissListener(d->{
             if(disposed)return;
             queue.showing=false;
@@ -337,7 +337,7 @@ public final class StackConflictWorkbenchDialog {
         });
         move=action(owner.getString(R.string.stack_move),this::converge);
         if(queue.mergeOnly)move.setVisibility(View.GONE);
-        Ui.bg(merge,Ui.alpha(owner.getColor(R.color.dialog_action),36),12);
+        ActionStyle.primary(merge);
         actions.addView(merge,new LinearLayout.LayoutParams(0,dp(48),1.2f));
         actions.addView(move,new LinearLayout.LayoutParams(0,dp(48),1));
         compact=action(owner.getString(R.string.stack_actions),this::allActions);
@@ -450,7 +450,7 @@ public final class StackConflictWorkbenchDialog {
                 return row;
             }
         };
-        confirmation=new AlertDialog.Builder(owner).setTitle(R.string.stack_actions).setAdapter(rows,(d,n)->{
+        confirmation=new GalleryDialogBuilder(owner).setTitle(R.string.stack_actions).setAdapter(rows,(d,n)->{
             Button b=available.get(n);
             d.dismiss();
             if(live()&&b.isEnabled()&&!queue.submitting)b.performClick();
@@ -719,7 +719,7 @@ public final class StackConflictWorkbenchDialog {
         if(!valid()||!canMerge)return;
         MediaItem keep=candidates.stream().map(Candidate::image).filter(m->m.id==chosen).findFirst().orElseThrow();
         Group group=current();
-        confirmation=new AlertDialog.Builder(owner).setTitle(queue.mergeOnly?"确认合并 1 组":"合并元数据并去重")
+        confirmation=new GalleryDialogBuilder(owner,true).setTitle(queue.mergeOnly?"确认合并 1 组":"合并元数据并去重")
                 .setMessage("保留 "+keep.relativePath+keep.name+"\n合并标签、普通相册、收藏和最高评分。核对文件内容一致后，将其余 "
                         +(candidates.size()-1)+" 张移入回收站，保留图的 XMP 将标为待保存。"+queue.report())
                 .setNegativeButton("取消",null).setPositiveButton(R.string.stack_merge,(d,w)->
@@ -747,13 +747,13 @@ public final class StackConflictWorkbenchDialog {
             RadioButton button=new RadioButton(owner);
             button.setId(View.generateViewId());
             button.setText(localOnly&&policy==StackKeepPolicy.LATEST_FOLDER?"图片最近修改":policy.label());
-            button.setMinHeight(dp(48));
+            ActionStyle.toggle(button);
             choices.addView(button);
         }
         choices.check(choices.getChildAt(1).getId());
         android.widget.ScrollView scroll=new android.widget.ScrollView(owner);
         scroll.addView(choices);
-        confirmation=new AlertDialog.Builder(owner).setTitle(queue.mergeOnly?"确认合并 "+groups.size()+" 组":"一键去重同图").setView(scroll)
+        confirmation=new GalleryDialogBuilder(owner,true).setTitle(queue.mergeOnly?"确认合并 "+groups.size()+" 组":"一键去重同图").setView(scroll)
                 .setNegativeButton("取消",null).setPositiveButton("确认去重",(d,w)->{
                     int which=choices.indexOfChild(choices.findViewById(choices.getCheckedRadioButtonId()))-1;
                     if(which>=0)submit(groups,policies[which]);

@@ -102,7 +102,7 @@ public final class AppLockSettings {
         if(newPin!=null){form.addView(newPin);form.addView(repeat);}
         TextView feedback=Ui.muted(activity,"");
         form.addView(feedback);
-        AlertDialog dialog=DisplayOptions.plain(new AlertDialog.Builder(activity).setTitle(title).setView(form)
+        AlertDialog dialog=DisplayOptions.plain(new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle(title).setView(form)
                 .setPositiveButton(disable?"关闭":"保存",null).setNegativeButton("取消",null).show());
         pinDialog=dialog;
         android.widget.Button submit=dialog.getButton(AlertDialog.BUTTON_POSITIVE);

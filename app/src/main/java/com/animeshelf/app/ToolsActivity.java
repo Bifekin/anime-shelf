@@ -111,7 +111,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         displayToggle(getString(R.string.settings_haptic_feedback),getString(R.string.settings_haptic_feedback_hint),Haptics.PREF_ENABLED,true);
         String theme=getSharedPreferences("display",0).getString("theme","dark");
         String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
-        button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new AlertDialog.Builder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
+        button(getString(R.string.settings_theme),"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new GalleryDialogBuilder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("主题色",GalleryPalette.of(this).label,()->GalleryPalette.choose(this));
         button("背景色调",GalleryTone.of(this).label,()->GalleryTone.choose(this));
         String currentLang=LocaleFormat.selectedLanguage(this);
@@ -121,7 +121,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 getString(R.string.settings_language_en),
                 getString(R.string.settings_language_ja)
         };
-        button(getString(R.string.settings_language),LocaleFormat.languageLabel(this,currentLang),()->new AlertDialog.Builder(this)
+        button(getString(R.string.settings_language),LocaleFormat.languageLabel(this,currentLang),()->new GalleryDialogBuilder(this)
                 .setTitle(getString(R.string.settings_language))
                 .setItems(langLabels,(d,n)->{
                     LocaleFormat.saveLanguage(this,LocaleFormat.LANGUAGE_CODES[n]);
@@ -318,7 +318,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 actionRow.addView(exportBtn,exportLp);
                 view.addView(actionRow,rowLp);
 
-                AlertDialog.Builder dialog=new AlertDialog.Builder(this)
+                AlertDialog.Builder dialog=new GalleryDialogBuilder(this)
                         .setTitle(getString(R.string.settings_diagnostics))
                         .setView(view);
                 if(hasLogs){
@@ -338,12 +338,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setGravity(Gravity.CENTER);
         b.setTextSize(13);
-        b.setTextColor(accent?GalleryPalette.accent(this):getColor(R.color.text));
-        GradientDrawable bg=new GradientDrawable();
-        bg.setColor(GalleryTone.of(this).raised);
-        bg.setCornerRadius(Ui.dp(this,8));
-        bg.setStroke(Ui.dp(this,1),accent?GalleryPalette.accent(this):GalleryTone.of(this).edge);
-        b.setBackground(bg);
+        if(accent)ActionStyle.primary(b);
         return b;
     }
     private static final class MaxHeightScrollView extends ScrollView {
@@ -400,7 +395,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         cacheLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,12));
         body.addView(cacheCard,cacheLp);
 
-        section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->TaskUi.run(this,"准备文件夹",p->FolderMigration.prepare(this,p),null)).setNegativeButton("取消",null).show()));
+        section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->TaskUi.run(this,"准备文件夹",p->FolderMigration.prepare(this,p),null)).setNegativeButton("取消",null).show()));
         section("还原");button("还原","自动还原备份中的数据，可使用目录记录加快匹配",()->showRestore());setContentView(page);SettingsUi.chrome(this,page);
 
         TaskUi.worker.execute(()->{
@@ -451,7 +446,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         CheckBox index=new CheckBox(this);
         index.setText(BuildConfig.IMAGE_SEARCH?"备份以图搜图索引（计算中…）":"备份以图搜图索引（"+getString(R.string.backup_cache_disabled)+"）");
         index.setChecked(backupIndex);index.setEnabled(BuildConfig.IMAGE_SEARCH);form.addView(index);
-        AlertDialog dialog=DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("备份")
+        AlertDialog dialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("备份")
                 .setMessage("图库数据和设置会随包保存。"+(BuildConfig.AUTO_TAG
                         ?"图库-模型标签映射、全局忽略和不符合记录也会备份。":"")
                         +"勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
@@ -482,7 +477,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         if(restoreDialog!=null&&restoreDialog.isShowing())return;restoreOpen=true;
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(Ui.dp(this,24),Ui.dp(this,8),Ui.dp(this,24),0);restoreFileButton=Ui.button(this,restoreUri==null?"选择备份文件":restoreName);restoreFileButton.setBackgroundColor(GalleryTone.of(this).raised);restoreFileButton.setTextColor(GalleryPalette.accent(this));restoreFileButton.setAllCaps(false);restoreFileButton.setSingleLine(false);restoreFileButton.setOnClickListener(v->pick(4,"application/zip",false));form.addView(restoreFileButton,new LinearLayout.LayoutParams(-1,-2));
         CheckBox migrate=new CheckBox(this);migrate.setPadding(0,0,0,0);migrate.setMinHeight(0);migrate.setMinimumHeight(0);migrate.setButtonDrawable(new android.graphics.drawable.InsetDrawable(migrate.getButtonDrawable(),-Ui.dp(this,7),0,0,0));migrate.setText("执行文件夹迁移");migrate.setChecked(restoreMigrate);migrate.setOnCheckedChangeListener((button,value)->restoreMigrate=value);form.addView(migrate,new LinearLayout.LayoutParams(-1,Ui.dp(this,36)));TextView hint=Ui.muted(this,"还原会替换当前图库，并先自动备份当前数据。备份中已有的缩略图、模型推荐标签和搜图索引会自动处理。复制了隐藏目录记录时可勾选迁移。");hint.setTextSize(12);hint.setPadding(0,Ui.dp(this,8),0,0);form.addView(hint);
-        restoreDialog=DisplayOptions.plain(new AlertDialog.Builder(this).setTitle("还原").setView(form)
+        restoreDialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("还原").setView(form)
                 .setPositiveButton("确定",null).setNegativeButton("取消",null).create());
         restoreDialog.setOnDismissListener(dialog->restoreOpen=false);
         restoreDialog.show();
@@ -518,7 +513,7 @@ public class ToolsActivity extends BaseGalleryActivity {
             else if(backup.optBoolean("imageSearchIndexIncluded"))result+="\n当前版本需要重新建立搜图索引。";
             if(backup.optInt("thumbnailCount")>0)result+="\n已还原 "+backup.optInt("restoredThumbnailCount")+" 张缩略图。";
             if(backup.has("thumbnailWarning"))result+="\n"+backup.optString("thumbnailWarning");
-            new AlertDialog.Builder(this).setTitle("还原完成").setMessage(result).setPositiveButton("关闭",null).show();
+            new GalleryDialogBuilder(this).setTitle("还原完成").setMessage(result).setPositiveButton("关闭",null).show();
             sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
         });
     }

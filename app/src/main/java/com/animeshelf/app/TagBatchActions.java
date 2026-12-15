@@ -39,12 +39,13 @@ final class TagBatchActions {
         keepOldAlias.setText("保留旧名为别名");
         keepOldAlias.setTextColor(activity.getColor(R.color.text));
         keepOldAlias.setTextSize(14);
+        ActionStyle.toggle(keepOldAlias);
         keepOldAlias.setChecked(true);
         LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(-1, -2);
         cbLp.topMargin = Ui.dp(activity, 6);
         body.addView(keepOldAlias, cbLp);
 
-        AlertDialog dialog = new AlertDialog.Builder(activity)
+        AlertDialog dialog = new GalleryDialogBuilder(activity)
                 .setTitle("重命名标签")
                 .setView(body)
                 .setPositiveButton("保存", null)
@@ -115,7 +116,7 @@ final class TagBatchActions {
         boolean[] loading = {true};
         boolean[] busy = {false};
 
-        AlertDialog dialog = new AlertDialog.Builder(activity)
+        AlertDialog dialog = new GalleryDialogBuilder(activity)
                 .setTitle("管理别名 · " + (tagName == null ? "" : tagName))
                 .setView(body)
                 .setPositiveButton("完成", null)
@@ -179,6 +180,7 @@ final class TagBatchActions {
 
                 TextView removeBtn = new TextView(activity);
                 removeBtn.setText("×");
+                ActionStyle.icon(removeBtn);
                 removeBtn.setTextSize(15);
                 removeBtn.setTextColor(activity.getColor(R.color.muted));
                 removeBtn.setGravity(Gravity.CENTER);
@@ -337,7 +339,7 @@ final class TagBatchActions {
         if (ids == null || ids.isEmpty()) return;
         List<Long> list = new ArrayList<>(ids);
         String title = list.size() == 1 ? "删除标签" : "批量删除标签";
-        TagUi.confirm(activity, title,
+        Ui.confirmDanger(activity, title,
                 "删除选中的 " + list.size() + " 个标签？会从所有图片和标签组移除，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",
                 () -> TaskUi.notice(activity, title, p -> {
                     int count = new TagGroups(db).deleteTags(list);

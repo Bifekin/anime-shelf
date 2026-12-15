@@ -4,7 +4,6 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -181,7 +180,7 @@ final class BookmarkPanel {
 
     private void menu(Bookmarks.Row row){
         String[] choices={"删除该书签","重命名该书签","自定义排序"};
-        DisplayOptions.plain(new AlertDialog.Builder(activity).setTitle("书签").setItems(choices,(d,n)->{
+        DisplayOptions.plain(new GalleryDialogBuilder(activity).setTitle("书签").setItems(choices,(d,n)->{
             AppDatabase db=AppDatabase.get(activity);
             if(n==0)TaskUi.load(activity,"删除书签",()->{Bookmarks.remove(db,row);return true;},ok->reload());
             else if(n==1)TagUi.input(activity,"重命名该书签","书签名称",row.name(),name->{

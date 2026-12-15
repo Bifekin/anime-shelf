@@ -74,7 +74,7 @@ public class StackCoverQuickPickerTest {
             assertTrue(preview.getClipToOutline());
             TextView star=(TextView)preview.getChildAt(1);
             assertEquals("★",star.getText().toString());
-            assertEquals(0xffffe082,star.getCurrentTextColor());
+            assertEquals(0xffffe08c,star.getCurrentTextColor());
             TextView filename=(TextView)right.getChildAt(1);
             assertEquals(second.name,filename.getText().toString());
             assertEquals(TextUtils.TruncateAt.MIDDLE,filename.getEllipsize());
@@ -86,7 +86,8 @@ public class StackCoverQuickPickerTest {
             assertEquals(.4f,previous.getAlpha(),.001f);
             for(Button button:List.of(previous,skip,save)){
                 assertEquals(1f,((LinearLayout.LayoutParams)button.getLayoutParams()).weight,.001f);
-                assertEquals(activity.getColor(R.color.dialog_action),button.getCurrentTextColor());
+                assertEquals(button==save?GalleryPalette.of(activity).onFill:GalleryPalette.action(activity),button.getCurrentTextColor());
+                assertTrue(button.getBackground() instanceof android.graphics.drawable.RippleDrawable);
             }
             assertEquals((float)previous.getWidth(),save.getWidth(),1f);
 

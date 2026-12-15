@@ -31,7 +31,7 @@ final class OriginSettings {
         body.setPadding(pad,0,pad,pad);
         ScrollView scroll=new ScrollView(a);
         scroll.addView(body);
-        sheet=new AlertDialog.Builder(a).setTitle(R.string.origin_title).setView(scroll)
+        sheet=new GalleryDialogBuilder(a).setTitle(R.string.origin_title).setView(scroll)
                 .setNegativeButton(R.string.common_close,null).create();
     }
     private void show(){
@@ -95,12 +95,12 @@ final class OriginSettings {
             String title=type+" · "+pattern+(rule.children()?" / …":"")+" → "+config.label(a,rule.key());
             if(!rule.automatic())title+=" · "+a.getString(R.string.origin_hint,config.label(a,rule.key()));
             String label=title;
-            button(label,()->new AlertDialog.Builder(a).setTitle(label).setNegativeButton(android.R.string.cancel,null)
+            button(label,()->new GalleryDialogBuilder(a,true).setTitle(label).setNegativeButton(android.R.string.cancel,null)
                     .setPositiveButton(R.string.origin_remove,(d,w)->change(o->o.getJSONArray("rules").remove(index))).show());
         }
         button(a.getString(R.string.origin_history),()->{
             if(!config.enabled){Ui.toast(a,a.getString(R.string.origin_inactive));return;}
-            new AlertDialog.Builder(a).setTitle(R.string.origin_history)
+            new GalleryDialogBuilder(a).setTitle(R.string.origin_history)
                     .setItems(R.array.origin_scope,(d,which)->{
                         if(which==0)folder((path,children)->preview(path,children,false));
                         else preview("",true,which==2);
@@ -139,7 +139,7 @@ final class OriginSettings {
         boolean disabled=config.disabled.contains(key);
         String[] actions={a.getString(R.string.origin_rename),a.getString(disabled?R.string.origin_enable:R.string.origin_disable),
                 a.getString(R.string.origin_remove)};
-        new AlertDialog.Builder(a).setTitle(config.label(a,key)).setItems(actions,(d,i)->{
+        new GalleryDialogBuilder(a).setTitle(config.label(a,key)).setItems(actions,(d,i)->{
             if(i==0)name(a,store,config,key,(c,k)->refresh());
             else if(i==1)change(o->{
                 JSONObject flags=o.optJSONObject("disabled");
@@ -147,7 +147,7 @@ final class OriginSettings {
                 o.put("disabled",flags.put(key,!disabled));
             });
             else async(a,()->store.references(key,config),count->{
-                AlertDialog.Builder confirm=new AlertDialog.Builder(a).setTitle(config.label(a,key))
+                AlertDialog.Builder confirm=new GalleryDialogBuilder(a,count==0).setTitle(config.label(a,key))
                         .setMessage(a.getString(R.string.origin_references,count)).setNegativeButton(android.R.string.cancel,null);
                 if(count==0)confirm.setPositiveButton(R.string.origin_remove,(v,w)->change(o->{
                     o.getJSONObject("custom").remove(key);
@@ -164,7 +164,7 @@ final class OriginSettings {
                 CheckBox nested=new CheckBox(a);
                 nested.setText(R.string.origin_children);
                 nested.setChecked(true);
-                new AlertDialog.Builder(a).setTitle(SmartValues.folderLabel(scope.folder)).setView(nested)
+                new GalleryDialogBuilder(a).setTitle(SmartValues.folderLabel(scope.folder)).setView(nested)
                         .setPositiveButton(android.R.string.ok,(d,i)->selected.accept(scope.folder,nested.isChecked()))
                         .setNegativeButton(android.R.string.cancel,null).show();
             });
@@ -172,7 +172,7 @@ final class OriginSettings {
     }
 
     private void addRule(){
-        new AlertDialog.Builder(a).setTitle(R.string.origin_add_rule).setItems(R.array.origin_rule_types,(d,type)->{
+        new GalleryDialogBuilder(a).setTitle(R.string.origin_add_rule).setItems(R.array.origin_rule_types,(d,type)->{
             if(type==0)folder((key,children)->target("folder",key,children));
             else Ui.input(a,a.getResources().getStringArray(R.array.origin_rule_types)[type],
                     a.getString(R.string.origin_pattern),"",value->target(TYPES.get(type),value,false));
@@ -194,7 +194,7 @@ final class OriginSettings {
         automatic.setText(R.string.origin_direct);
         content.addView(automatic);
         String title=type.equals("folder")?SmartValues.folderLabel(value):value;
-        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(title).setView(content)
+        AlertDialog dialog = new GalleryDialogBuilder(a).setTitle(title).setView(content)
                 .setPositiveButton(a.getString(R.string.origin_sample,OriginStore.PAGE),(d,i)->{
                     String key=keys.get(platform.getSelectedItemPosition());
                     OriginRules before=config;
@@ -227,7 +227,7 @@ final class OriginSettings {
         if(!sheet.isShowing())return;
         if(OriginHistory.running.get()){Ui.toast(a,a.getString(R.string.origin_busy));return;}
         AtomicBoolean cancelled=new AtomicBoolean();
-        AlertDialog progress=new AlertDialog.Builder(a)
+        AlertDialog progress=new GalleryDialogBuilder(a)
                 .setTitle(apply?R.string.origin_history:R.string.origin_preview)
                 .setMessage(a.getString(R.string.origin_working,0))
                 .setNegativeButton(apply?R.string.origin_stop:android.R.string.cancel,(d,w)->cancelled.set(true)).create();
@@ -284,7 +284,7 @@ final class OriginSettings {
                             })));
                 }
                 scroll.addView(results);
-                AlertDialog.Builder confirm=new AlertDialog.Builder(a).setTitle(draft==null?
+                AlertDialog.Builder confirm=new GalleryDialogBuilder(a).setTitle(draft==null?
                         a.getString(R.string.origin_preview):a.getString(R.string.origin_sample,OriginStore.PAGE))
                         .setView(scroll).setNegativeButton(android.R.string.cancel,null);
                 if(save!=null)confirm.setPositiveButton(R.string.origin_save_rule,(d,w)->save.run());

@@ -13,7 +13,7 @@ public final class FileActionUi extends Fragment {
     private StackConvergeDialog.SelectionVersion convergeVersion;
     public FileActionUi(){}
     static FileActionUi get(Activity a){Fragment old=a.getFragmentManager().findFragmentByTag(TAG);if(old instanceof FileActionUi)return (FileActionUi)old;FileActionUi next=new FileActionUi();a.getFragmentManager().beginTransaction().add(next,TAG).commitNow();return next;}
-    static void show(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("文件操作").setItems(new String[]{"复制到其他目录","移动到其他目录","批量重命名","新建文件夹"},(d,n)->perform(a,ids,new String[]{"copy","move","rename","directory"}[n])).setNegativeButton("取消",null).show());}
+    static void show(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);DisplayOptions.plain(new GalleryDialogBuilder(a).setTitle("文件操作").setItems(new String[]{"复制到其他目录","移动到其他目录","批量重命名","新建文件夹"},(d,n)->perform(a,ids,new String[]{"copy","move","rename","directory"}[n])).setNegativeButton("取消",null).show());}
     static void perform(Activity a,List<Long> selection,String action){
         List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()&&!"directory".equals(action)){Ui.toast(a,"请先选择图片");return;}
         if("rename".equals(action)){RenameDialog.show(a,ids);return;}

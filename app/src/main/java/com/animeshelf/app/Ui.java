@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -42,11 +41,7 @@ public final class Ui {
     public static TextView chip(Context c, String text, boolean selected) {
         TextView tv = new TextView(c);
         tv.setText(text);
-        tv.setTextSize(12);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(c, 12), dp(c, 7), dp(c, 12), dp(c, 7));
-        tv.setTextColor(c.getColor(selected ? R.color.ink : R.color.text));
-        tv.setBackgroundResource(selected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+        ActionStyle.choice(tv,selected);
         tv.setSingleLine(true);
         return tv;
     }
@@ -71,39 +66,29 @@ public final class Ui {
     public static Button button(Context c, String text) {
         Button b = new Button(c);
         b.setText(text);
-        b.setAllCaps(false);
-        b.setTextSize(13);
-        b.setTextColor(c.getColor(R.color.text));
-        android.util.TypedValue ripple=new android.util.TypedValue();c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);b.setBackgroundResource(ripple.resourceId);
-        b.setMinHeight(0);
-        b.setMinWidth(0);b.setMinimumWidth(0);b.setMinimumHeight(0);
-        b.setPadding(dp(c, 12), 0, dp(c, 12), 0);
+        if(text==null||text.isEmpty())ActionStyle.icon(b);
+        else ActionStyle.secondary(b);
         return b;
     }
 
     public static Button dialogActionButton(Context context,String label){
         Button button=new Button(context,null,android.R.attr.buttonBarButtonStyle);
         button.setText(label);
-        button.setAllCaps(false);
+        ActionStyle.secondary(button);
         button.setTextColor(GalleryPalette.action(context));
-        button.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
         button.setSingleLine(true);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        int height=dp(context,52);
-        button.setMinHeight(height);
-        button.setMinimumHeight(height);
-        int padding=dp(context,6);
-        button.setPadding(padding,0,padding,0);
+        button.setMinHeight(dp(context,52));
+        button.setMinimumHeight(dp(context,52));
+        button.setPadding(dp(context,6),0,dp(context,6),0);
         button.setAutoSizeTextTypeUniformWithConfiguration(12,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         return button;
     }
 
     public static LinearLayout toolbar(Activity a,String text,String action,Runnable callback){
         LinearLayout bar=new LinearLayout(a);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(GalleryPalette.toolbar(a));bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(a,56)));
-        Button back=button(a,"");back.setBackgroundColor(Color.TRANSPARENT);back.setContentDescription(a.getString(R.string.common_back));back.setLayoutParams(new LinearLayout.LayoutParams(dp(a,48),dp(a,48)));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back);
+        Button back=button(a,"");back.setContentDescription(a.getString(R.string.common_back));back.setLayoutParams(new LinearLayout.LayoutParams(dp(a,48),dp(a,48)));setVectorIcon(back,R.drawable.ic_nav_back);back.setOnClickListener(v->a.finish());bar.addView(back);
         TextView title=new TextView(a);title.setText(text);title.setTextSize(20);title.setTextColor(Color.WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        if(action!=null){Button end=button(a,action);end.setBackgroundColor(Color.TRANSPARENT);end.setTextColor(Color.WHITE);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
+        if(action!=null){Button end=button(a,action);ActionStyle.toolbar(end);end.setOnClickListener(v->callback.run());bar.addView(end,new LinearLayout.LayoutParams(-2,-1));}return bar;
     }
 
     public static void setVectorIcon(TextView view,int drawableRes){
@@ -119,6 +104,7 @@ public final class Ui {
             icon.setTint(tintColor);
             icon.setBounds(0,0,size,size);
         }
+        ActionStyle.icon(view);
         view.setText("");
         view.setTextSize(0f);
         view.setIncludeFontPadding(false);
@@ -282,7 +268,15 @@ public final class Ui {
     }
 
     public static void confirm(Activity a, String title, String message, Runnable yes) {
-        new AlertDialog.Builder(a)
+        confirm(a,title,message,yes,false);
+    }
+
+    public static void confirmDanger(Activity a,String title,String message,Runnable yes){
+        confirm(a,title,message,yes,true);
+    }
+
+    private static void confirm(Activity a,String title,String message,Runnable yes,boolean danger){
+        new GalleryDialogBuilder(a,danger)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton(a.getString(R.string.common_ok), (d, w) -> yes.run())
@@ -300,7 +294,7 @@ public final class Ui {
         et.setHintTextColor(a.getColor(R.color.muted));
         int pad = dp(a, 20);
         et.setPadding(pad, dp(a, 8), pad, dp(a, 8));
-        new AlertDialog.Builder(a)
+        new GalleryDialogBuilder(a)
                 .setTitle(title)
                 .setView(et)
                 .setPositiveButton(a.getString(R.string.common_ok), (d, w) -> cb.onInput(et.getText().toString().trim()))

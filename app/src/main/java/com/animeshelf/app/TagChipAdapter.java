@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.text.TextUtils;
 import android.view.*;
@@ -61,7 +60,7 @@ final class TagChipAdapter extends BaseAdapter {
                 FrameLayout heading=new FrameLayout(context);holder.root.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
                 heading.addView(holder.label,new FrameLayout.LayoutParams(-2,-2));
                 holder.label.setCompoundDrawablePadding(Ui.dp(context,4));
-                holder.more=new ImageButton(context);holder.more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",context.getColor(R.color.text)));holder.more.setPadding(Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10));holder.more.setBackgroundColor(Color.TRANSPARENT);holder.root.addView(holder.more,new LinearLayout.LayoutParams(Ui.dp(context,40),Ui.dp(context,40)));}
+                holder.more=new ImageButton(context);holder.more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",context.getColor(R.color.text)));holder.more.setPadding(Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10));ActionStyle.icon(holder.more);holder.root.addView(holder.more,new LinearLayout.LayoutParams(Ui.dp(context,40),Ui.dp(context,40)));}
             boolean selectable=row.groupSelector&&chooseGroup!=null;
             ToolbarIcons.Icon arrow=selectable?new ToolbarIcons.Icon("down",context.getColor(R.color.muted)):null;
             if(arrow!=null)arrow.setBounds(0,0,Ui.dp(context,18),Ui.dp(context,18));

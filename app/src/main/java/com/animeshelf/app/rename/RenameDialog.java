@@ -50,7 +50,7 @@ public final class RenameDialog {
             body.setPadding(Ui.dp(a, 20), Ui.dp(a, 8), Ui.dp(a, 20), 0);
             EditText name = field(a, body, "新文件名（保留原扩展名）", SidecarManager.baseName(m.name), false);
             name.selectAll();
-            AlertDialog d = DisplayOptions.plain(new AlertDialog.Builder(a)
+            AlertDialog d = DisplayOptions.plain(new com.animeshelf.app.GalleryDialogBuilder(a)
                     .setTitle("重命名")
                     .setView(body)
                     .setPositiveButton("确定", null)

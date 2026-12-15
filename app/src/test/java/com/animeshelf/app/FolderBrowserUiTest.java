@@ -60,7 +60,21 @@ public class FolderBrowserUiTest {
     @Test public void compactMenusApplyViewsAndSortWithoutRedundantActions()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",3)).setup()){
             MainActivity a=host.get();drain();FolderBrowser b=browser(a);PopupWindow menu=b.presentation();ActivitySmokeTest.text(menu.getContentView(),"列表视图").performClick();drain();assertEquals(1,b.columnCount());assertEquals(1,b.adapter.mode);
-            PopupWindow sort=ToolbarChoices.sort(a,a.findViewById(R.id.btnSort),"folder",new String[]{"name","modified","count"},new String[]{"名称","修改时间","媒体文件数量"},true,b::reload);LinearLayout body=(LinearLayout)sort.getContentView();LinearLayout fields=(LinearLayout)body.getChildAt(0);assertFalse(fields.getChildAt(0) instanceof RadioButton);assertTrue(sort.getWidth()>=192);assertTrue((((TextView)fields.getChildAt(0)).getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG)!=0);fields.getChildAt(1).performClick();assertEquals("modified",c.getSharedPreferences("display",0).getString("folderSort",""));assertTrue((((TextView)fields.getChildAt(1)).getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG)!=0);((LinearLayout)body.getChildAt(1)).getChildAt(1).performClick();assertFalse(sort.isShowing());assertFalse(c.getSharedPreferences("display",0).getBoolean("folderAscending",true));
+            PopupWindow sort=ToolbarChoices.sort(a,a.findViewById(R.id.btnSort),"folder",new String[]{"name","modified","count"},new String[]{"名称","修改时间","媒体文件数量"},true,b::reload);
+            View body=sort.getContentView();
+            TextView name=(TextView)ActivitySmokeTest.text(body,"名称");
+            TextView modified=(TextView)ActivitySmokeTest.text(body,"修改时间");
+            assertFalse(name instanceof RadioButton);
+            assertTrue(sort.getWidth()>=192);
+            assertTrue(name.isSelected());
+            assertEquals(0,name.getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG);
+            modified.performClick();
+            assertEquals("modified",c.getSharedPreferences("display",0).getString("folderSort",""));
+            assertTrue(modified.isSelected());
+            assertFalse(name.isSelected());
+            assertEquals(0,modified.getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG);
+            ActivitySmokeTest.text(body,"降序").performClick();
+            assertFalse(sort.isShowing());assertFalse(c.getSharedPreferences("display",0).getBoolean("folderAscending",true));
             assertEquals(View.VISIBLE,a.findViewById(R.id.topBadge).getVisibility());
             assertEquals(View.GONE,a.findViewById(R.id.btnView).getVisibility());
             PopupWindow actions=b.more();

@@ -150,7 +150,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         groupBtn.setPadding(0, 0, 0, 0);
         groupBtn.setSingleLine(true);
         groupBtn.setEllipsize(TextUtils.TruncateAt.END);
-        groupBtn.setBackgroundColor(Color.TRANSPARENT);
+        ActionStyle.icon(groupBtn);
         ToolbarIcons.Icon downArrow = new ToolbarIcons.Icon("down", Color.WHITE);
         int arrowSize = Ui.dp(this, 14);
         downArrow.setBounds(0, 0, arrowSize, arrowSize);
@@ -600,7 +600,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     private void batchDeleteGroups() {
         List<Long> ids = new ArrayList<>(selected);
         if (ids.isEmpty()) return;
-        TagUi.confirm(this, "批量删除标签组",
+        Ui.confirmDanger(this, "批量删除标签组",
                 "删除选中的 " + ids.size() + " 个标签组？仅删除分组关系，保留标签和图片标注。",
                 () -> TaskUi.notice(this, "批量删除标签组", p -> {
                     int count = new TagGroups(db).deleteGroups(ids);
@@ -1012,7 +1012,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     }
 
     void remove(Row row) {
-        TagUi.confirm(this, groups ? "删除标签组" : "删除标签",
+        Ui.confirmDanger(this, groups ? "删除标签组" : "删除标签",
                 groups ? "删除“" + row.name + "”的分组关系，保留标签和图片标注。"
                         : "从所有图片和标签组移除“" + row.name + "”，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",
                 () -> TaskUi.notice(this, groups ? "删除标签组" : "删除标签", p -> {

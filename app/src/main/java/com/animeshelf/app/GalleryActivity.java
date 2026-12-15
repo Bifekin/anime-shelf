@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -142,13 +141,13 @@ public class GalleryActivity extends BaseGalleryActivity {
             if(managing()){
                 if(pager==null||!pager.ready()){Ui.toast(this,"正在准备管理结果");return;}
                 new SessionSort(this,pager.activeQuery(),this::sortSession,this::editCustomOrder);
-            }else DisplayOptions.show(this,v,browseQuery(),()->{
+            }else DisplayOptions.show(this,v,browseQuery(),pager!=null&&pager.ready()?pager.activeQuery():null,()->{
                 if("smart".equals(mode)){
                     sessionView=browseQuery();DisplayOptions.applyMedia(this,sessionView);
                     sessionView.foldStacks=true;overrideView=true;
                 }
                 load();
-            });
+            },this::load);
         });getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
@@ -261,7 +260,16 @@ public class GalleryActivity extends BaseGalleryActivity {
             if(managing()){
                 LibraryQuery view=LibraryQuery.parse(pager.activeQuery().json());
                 view.sort="custom";view.ascending=true;view.grouping="none";sortSession(view);
-            }else{adapter.setSelectionMode(false);load();}
+            }else{
+                if("smart".equals(mode)){
+                    sessionView=browseQuery();
+                    DisplayOptions.applyMedia(this,sessionView);
+                    sessionView.foldStacks=true;
+                    overrideView=true;
+                }
+                adapter.setSelectionMode(false);
+                load();
+            }
         }else if(request==BatchRenameActivity.REQUEST)completeFileSelection();
     }
     private void editCustomOrder(){
@@ -674,7 +682,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         boolean mode = adapter.isSelectionMode();if(browseUi!=null)browseUi.selecting(mode);
         if(mode){
             Ui.clearVectorIcon(selectBtn);
-            selectBtn.setText("完成");selectBtn.setTextSize(14);
+            ActionStyle.toolbar(selectBtn);selectBtn.setText("完成");selectBtn.setTextSize(14);
         }else{
             Ui.setVectorIcon(selectBtn,R.drawable.ic_nav_more);
         }

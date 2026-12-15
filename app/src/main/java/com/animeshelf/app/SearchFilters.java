@@ -130,8 +130,7 @@ final class SearchFilters {
         ui.line(root,0);
         LinearLayout bottom=ui.row();bottom.setPadding(ui.side,ui.dp(12),ui.side,0);root.addView(bottom);
         Button cancel=ui.action(bottom,ui.str(R.string.live_search_cancel),sheet::dismiss);
-        cancel.setTag("cancel");cancel.setTextSize(15);cancel.setMinimumHeight(ui.dp(48));
-        cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);ui.surface(cancel,ui.tone,4,ui.outline,4);
+        cancel.setTag("cancel");ActionStyle.secondary(cancel);cancel.setTextSize(14);
         var lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=ui.dp(10);cancel.setLayoutParams(lp);
         apply=ui.action(bottom,"",()->{
             if(!draft.valid())return;
@@ -140,9 +139,7 @@ final class SearchFilters {
             sheet.dismiss();
             if(changed)host.apply(draft.spec);
         });
-        apply.setTag("apply");apply.setTextColor(ui.onFill);
-        apply.setTextSize(15);apply.setMinimumHeight(ui.dp(48));apply.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        ui.surface(apply,ui.fill,4,0,4);
+        apply.setTag("apply");ActionStyle.primary(apply);apply.setTextSize(14);
         apply.setLayoutParams(new LinearLayout.LayoutParams(0,-2,2));
         sheet.setContentView(viewport);sheet.setCanceledOnTouchOutside(true);
         Window w=sheet.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -282,7 +279,7 @@ final class SearchFilters {
             h.bar.setContentDescription(ui.title(key)+" · "+label+" · "+ui.str(open?R.string.sf_expanded:R.string.sf_collapsed));
         }
         boolean valid=draft.valid();
-        apply.setEnabled(valid);apply.setAlpha(valid?1f:.45f);
+        apply.setEnabled(valid);
         String caption=display?ui.str(R.string.sf_confirm):ui.str(R.string.live_search_apply)+(count>0?" · "+count:"");
         if(!caption.contentEquals(apply.getText()))apply.setText(caption);
     }

@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.RectF;
@@ -66,6 +65,7 @@ final class RotateSheet {
 
         copy = new CheckBox(activity);
         copy.setText(source.item().hidden ? "另存隐藏副本" : "另存副本");
+        ActionStyle.toggle(copy);
         copy.setChecked(!source.canOverwrite(source.format()));
         copy.setEnabled(source.canOverwrite(source.format()));
         copy.setOnCheckedChangeListener((button, checked) -> refreshStatus());
@@ -74,6 +74,7 @@ final class RotateSheet {
         sheet.addView(stackCopy);
         compatible = new CheckBox(activity);
         compatible.setText("兼容模式：重写像素");
+        ActionStyle.toggle(compatible);
         compatible.setOnCheckedChangeListener((button, checked) -> refreshStatus());
         if (source.jpeg()) {
             sheet.addView(compatible);
@@ -104,7 +105,7 @@ final class RotateSheet {
 
     private void add(LinearLayout row, String label, Runnable action) {
         Button button = Ui.button(activity, label);
-        row.addView(button, new LinearLayout.LayoutParams(0, Ui.dp(activity, 46), 1));
+        row.addView(button, new LinearLayout.LayoutParams(0, Ui.dp(activity, 48), 1));
         button.setOnClickListener(v -> action.run());
     }
 
@@ -183,7 +184,7 @@ final class RotateSheet {
     static void batch(Activity activity, List<Long> ids, Runnable updated) {
         String[] labels = {"向左旋转 90°", "向右旋转 90°", "旋转 180°"};
         ImageOrientation[] actions = {ImageOrientation.LEFT, ImageOrientation.RIGHT, ImageOrientation.HALF};
-        new AlertDialog.Builder(activity).setTitle("旋转所选图片（覆盖原图）")
+        new GalleryDialogBuilder(activity).setTitle("旋转所选图片（覆盖原图）")
                 .setItems(labels, (dialog, which) -> rotateBatch(activity, ids, actions[which], updated))
                 .setNegativeButton("取消", null).show();
     }

@@ -27,7 +27,7 @@ final class CoverPicker {
                 return CoverCards.bind(a,old,parent,0,m.name,detail,m.uri);}};
         grid.setAdapter(adapter);int height=Math.max(120,Math.min(360,a.getResources().getConfiguration().screenHeightDp-300));body.addView(grid,new LinearLayout.LayoutParams(-1,Ui.dp(a,height)));
         LinearLayout pages=new LinearLayout(a);pages.setGravity(Gravity.CENTER);previous=Ui.button(a,"上一页");next=Ui.button(a,"下一页");pages.addView(previous,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));pages.addView(next,new LinearLayout.LayoutParams(0,Ui.dp(a,48),1));body.addView(pages);
-        dialog=new AlertDialog.Builder(a).setTitle("选择缩略图").setView(body).setNegativeButton("取消",null).create();
+        dialog=new GalleryDialogBuilder(a).setTitle("选择缩略图").setView(body).setNegativeButton("取消",null).create();
         dialog.setOnDismissListener(d->{closed=true;generation++;handler.removeCallbacks(searchChanged);});
         previous.setOnClickListener(v->{if(!loading&&page>0)load(page-1);});next.setOnClickListener(v->{if(!loading&&hasNext)load(page+1);});
         grid.setOnItemClickListener((p,v,n,id)->{if(loading||n>=items.size())return;Models.MediaItem m=items.get(n);selected.accept(m);dialog.dismiss();});

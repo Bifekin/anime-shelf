@@ -227,7 +227,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         cbLp.topMargin=Ui.dp(this,12);
         content.addView(clearDeleted,cbLp);
 
-        new AlertDialog.Builder(this)
+        new GalleryDialogBuilder(this)
                 .setTitle("批量采用外部 XMP")
                 .setView(content)
                 .setNegativeButton("取消",null)
@@ -263,7 +263,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
                     if(preview.skippedPendingOrSibling>0)none.append(preview.skippedPendingOrSibling).append(" 个存在共享伙伴或待保存改动的 XMP");
                     none.append("。");
                 }
-                new AlertDialog.Builder(this).setTitle("清理空 XMP").setMessage(none.toString())
+                new GalleryDialogBuilder(this).setTitle("清理空 XMP").setMessage(none.toString())
                         .setPositiveButton("知道了",null).show();
                 return;
             }
@@ -658,7 +658,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
 
     private void openRowDialog(long id,String name,String status,String error){
         String state=stateLabel(status);
-        new AlertDialog.Builder(this).setTitle(name).setMessage(state+"\n\n"+error)
+        new GalleryDialogBuilder(this).setTitle(name).setMessage(state+"\n\n"+error)
                 .setPositiveButton("比较并处理",(d,n)->MetadataConflict.show(this,id,name,this::reload))
                 .setNegativeButton("关闭",null).show();
     }

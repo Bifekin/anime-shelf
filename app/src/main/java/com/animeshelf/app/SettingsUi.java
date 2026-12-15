@@ -1,12 +1,10 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
@@ -34,7 +32,7 @@ public final class SettingsUi {
         more.setOnClickListener(v->{
             PopupMenu menu=new PopupMenu(a,more);
             menu.getMenu().add(0,1,0,"删除所有完成任务记录").setOnMenuItemClickListener(item->{
-                new AlertDialog.Builder(a).setTitle("删除所有完成任务记录？")
+                new GalleryDialogBuilder(a,true).setTitle("删除所有完成任务记录？")
                         .setMessage("此操作会清空本页已完成的任务记录。未完成任务、媒体和处理结果会保留。")
                         .setNegativeButton("取消",null).setPositiveButton("删除",(dialog,which)->clearCompleted.run()).show();
                 return true;
@@ -49,7 +47,7 @@ public final class SettingsUi {
     }
 
     public static void showHelp(Activity a,String title,String message){
-        new AlertDialog.Builder(a).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show();
+        new GalleryDialogBuilder(a).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show();
     }
 
     public static TextView section(Context c,String text){TextView title=Ui.muted(c,text);title.setTextSize(13);title.setTextColor(GalleryPalette.action(c));title.setPadding(Ui.dp(c,16),Ui.dp(c,14),Ui.dp(c,16),Ui.dp(c,6));return title;}
@@ -104,26 +102,10 @@ public final class SettingsUi {
     public static TextView capsuleChip(Context c,String label,boolean active,int accentColor,boolean emphasize,Runnable action){
         TextView chip=new TextView(c);
         chip.setText(label);
-        chip.setTextSize(13);
         chip.setSingleLine(true);
-        chip.setTypeface(null,active||emphasize?Typeface.BOLD:Typeface.NORMAL);
-        int accent=accentColor!=0?accentColor:GalleryPalette.action(c);
-        int textColor=active
-                ?(emphasize?GalleryPalette.foreground(accent):accent)
-                :(emphasize?accent:c.getColor(R.color.text));
-        chip.setTextColor(textColor);
-        chip.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));
-
-        GradientDrawable bg=new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(c,16));
-        if(active){
-            bg.setColor(emphasize?accent:GalleryTone.of(c).raised);
-            bg.setStroke(Ui.dp(c,1),accent);
-        }else{
-            bg.setColor(GalleryTone.of(c).card);
-            bg.setStroke(Ui.dp(c,1),emphasize?accent:GalleryTone.of(c).edge);
-        }
-        chip.setBackground(bg);
+        int accent=accentColor!=0?accentColor:GalleryPalette.of(c).fill;
+        ActionStyle.tinted(chip,accent,active,emphasize);
+        chip.setSelected(active);
         chip.setClickable(true);
         chip.setFocusable(true);
         if(action!=null)chip.setOnClickListener(v->action.run());
@@ -136,18 +118,9 @@ public final class SettingsUi {
     public static TextView actionPill(Context c,String label,int accentColor,boolean filled,Runnable action){
         TextView pill=new TextView(c);
         pill.setText(label);
-        pill.setTextSize(13);
         pill.setSingleLine(true);
-        pill.setTypeface(null,Typeface.BOLD);
-        int accent=accentColor!=0?accentColor:GalleryPalette.action(c);
-        pill.setTextColor(filled?GalleryPalette.foreground(accent):accent);
-        pill.setPadding(Ui.dp(c,14),Ui.dp(c,7),Ui.dp(c,14),Ui.dp(c,7));
-
-        GradientDrawable bg=new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(c,16));
-        bg.setColor(filled?accent:GalleryTone.of(c).card);
-        bg.setStroke(Ui.dp(c,1),accent);
-        pill.setBackground(bg);
+        int accent=accentColor!=0?accentColor:GalleryPalette.of(c).fill;
+        ActionStyle.tinted(pill,accent,filled,true);
         pill.setClickable(true);
         pill.setFocusable(true);
         if(action!=null)pill.setOnClickListener(v->action.run());

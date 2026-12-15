@@ -36,7 +36,9 @@ public class CategoryViewTest {
                 assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"更改视图"));
                 TextView tiles=(TextView)ActivitySmokeTest.text(modes.getContentView(),"网格视图");
                 assertNotNull(tiles.getCompoundDrawablesRelative()[2]);
-                assertEquals(16,tiles.getTextSize(),0.01);
+                assertEquals(14,tiles.getTextSize(),0.01);
+                assertTrue(tiles.getBackground() instanceof android.graphics.drawable.RippleDrawable);
+                assertEquals(0,tiles.getPaintFlags()&android.graphics.Paint.UNDERLINE_TEXT_FLAG);
                 assertTrue(modes.getWidth()>=192);
                 TextView list=(TextView)ActivitySmokeTest.text(modes.getContentView(),section==2?"增强列表视图":"列表视图");
                 assertNotNull(list);

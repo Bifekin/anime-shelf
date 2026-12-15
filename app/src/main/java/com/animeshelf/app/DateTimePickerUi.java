@@ -46,7 +46,7 @@ final class DateTimePickerUi {
         LinearLayout body=RuleControls.dialogForm(activity);
         Button day=RuleControls.addAction(activity,body,"日期 · "+date[0]);
         Button clock=RuleControls.addAction(activity,body,"时间 · "+CLOCK.format(time[0]));
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("修改最近修改时间").setMessage(name)
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle("修改最近修改时间").setMessage(name)
                 .setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();
         day.setOnClickListener(v->calendar(activity,date[0],dialog::isShowing,value->{
             date[0]=value;
@@ -97,7 +97,7 @@ final class DateTimePickerUi {
         body.addView(detail);
         ScrollView scroll=new ScrollView(activity);
         scroll.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("选择时间").setView(scroll)
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle("选择时间").setView(scroll)
                 .setPositiveButton("应用",(d,which)->{
                     clock.clearFocus();
                     seconds.clearFocus();
@@ -108,7 +108,6 @@ final class DateTimePickerUi {
 
     static void style(AlertDialog dialog,Activity activity){
         DisplayOptions.plain(dialog);
-        for(int action:new int[]{DialogInterface.BUTTON_POSITIVE,DialogInterface.BUTTON_NEGATIVE})
-            dialog.getButton(action).setTextColor(activity.getColor(R.color.dialog_action));
+        if(dialog instanceof DatePickerDialog)ActionStyle.dialog(dialog,false);
     }
 }

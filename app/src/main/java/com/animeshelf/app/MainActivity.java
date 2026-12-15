@@ -2,7 +2,6 @@ package com.animeshelf.app;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -316,7 +315,7 @@ public class MainActivity extends BaseGalleryActivity {
                 if(!foreground||isFinishing()||isDestroyed()||jobs.interruptionNoticeShown)return;
                 jobs.interruptionNoticeShown=true;
                 if(interrupted==0)return;
-                new android.app.AlertDialog.Builder(this).setTitle("有未完成的文件任务")
+                new GalleryDialogBuilder(this).setTitle("有未完成的文件任务")
                         .setMessage("上次退出时有 "+interrupted+" 个文件任务尚未完成。可以在文件任务中查看结果或继续。")
                         .setNegativeButton("稍后",null)
                         .setPositiveButton("查看任务",(dialog,which)->startActivity(
@@ -371,7 +370,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(search==null)return;boolean show=search.getVisibility()!=View.VISIBLE;search.setVisibility(show?View.VISIBLE:View.GONE);android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if(show){search.requestFocus();search.post(()->keyboard.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));}else{keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);search.setText("");}
     }
-    private void sortCurrent(){if(modelRecommendations!=null)modelRecommendations.sort();else if(ratingBrowser!=null)ratingBrowser.sort();else if(tab==0)DisplayOptions.show(this,findViewById(R.id.btnSort),photosQuery(),this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
+    private void sortCurrent(){if(modelRecommendations!=null)modelRecommendations.sort();else if(ratingBrowser!=null)ratingBrowser.sort();else if(tab==0)DisplayOptions.show(this,findViewById(R.id.btnSort),photosQuery(),photosPager!=null&&photosPager.ready()?photosPager.activeQuery():null,this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
     private void viewCurrent(){if(modelRecommendations!=null)modelRecommendations.presentation();else if(ratingBrowser!=null)ratingBrowser.presentation();else if(tab==0)DisplayOptions.views(this,findViewById(R.id.btnView),photosGrid::refreshPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
     private void moreCurrent(){
         if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,photosGrid::refreshPresentation,()->{
@@ -661,7 +660,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void addSelectionButton(String text, Runnable action) {
         Button b = Ui.button(this, text);
-        b.setTextSize(11);
+        b.setTextSize(13);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 48));
         lp.leftMargin = Ui.dp(this, 4);
@@ -792,7 +791,7 @@ public class MainActivity extends BaseGalleryActivity {
     private void showRatings(){ratingBrowser=new RatingBrowser(this);PullScanLayout refresh=new PullScanLayout(this);refresh.addView(ratingBrowser,new FrameLayout.LayoutParams(-1,-1));refresh.bind(this,ratingBrowser,ratingBrowser.selection::active);content.addView(refresh);}
 
     private void showAbout() {
-        new AlertDialog.Builder(this)
+        new GalleryDialogBuilder(this)
                 .setTitle("关于次元相册")
                 .setMessage("这是一个本地优先的动漫图库管理器：\n\n" +
                         "· 照片/视频、树形相册、标签组、评分/收藏、智能相册\n" +

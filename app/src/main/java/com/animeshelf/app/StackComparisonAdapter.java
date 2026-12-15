@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import android.app.AlertDialog;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -143,7 +142,7 @@ final class StackComparisonAdapter extends RecyclerView.Adapter<StackComparisonA
             more.setMinHeight(dp(48));
             more.setGravity(Gravity.CENTER_VERTICAL);
             more.setOnClickListener(v->{
-                if(enabled)new AlertDialog.Builder(owner).setTitle(R.string.stack_detail)
+                if(enabled)new GalleryDialogBuilder(owner).setTitle(R.string.stack_detail)
                         .setMessage(card.path.getText()+"\n"+image.name+"\n"+String.join("\n",additions))
                         .setPositiveButton(android.R.string.ok,null).show();
             });

@@ -13,8 +13,8 @@
             <TextView android:id="@+id/titleCount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#D9FFFFFF" android:textSize="14sp" android:singleLine="true"/>
         </com.animeshelf.app.TitleCountLayout>
         <TextView android:id="@+id/subtitle" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"/>
-        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_search_filename"/>
-        <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="@android:color/transparent" android:contentDescription="@string/action_sort"/>
+        <ImageButton android:id="@+id/btnSearch" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="?android:attr/selectableItemBackground" android:contentDescription="@string/action_search_filename"/>
+        <ImageButton android:id="@+id/btnSort" android:layout_width="48dp" android:layout_height="48dp" android:padding="12dp" android:background="?android:attr/selectableItemBackground" android:contentDescription="@string/action_sort"/>
         <Button android:id="@+id/btnSelect" style="@style/PillButton" android:layout_width="48dp" android:layout_height="48dp" android:padding="0dp" android:minWidth="0dp" android:minHeight="0dp" android:background="@android:color/transparent" android:textColor="#FFFFFF" android:textSize="24sp" android:text="@string/symbol_more" android:contentDescription="@string/common_more_actions"/>
     </com.animeshelf.app.SelectionToolbar>
 

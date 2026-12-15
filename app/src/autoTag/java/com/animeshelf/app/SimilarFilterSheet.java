@@ -91,7 +91,7 @@ public final class SimilarFilterSheet {
     public static AlertDialog show(Activity a,ScrollView scroll,int state,int mask,BiConsumer<Integer,Integer> apply){
         var panel=new SimilarFilterSheet(a,state,mask);
         scroll.addView(panel.body);
-        var dialog=new AlertDialog.Builder(a).setTitle(R.string.group_filter_title)
+        var dialog=new GalleryDialogBuilder(a).setTitle(R.string.group_filter_title)
                 .setView(scroll).setNeutralButton(R.string.group_reset,null)
                 .setPositiveButton(R.string.group_apply,(d,w)->apply.accept(checked(panel.directories)
                         |(panel.named.isChecked()?LibraryQuery.NAMED:0)

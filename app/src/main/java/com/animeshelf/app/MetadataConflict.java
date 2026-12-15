@@ -195,7 +195,7 @@ final class MetadataConflict {
 
         void start() {
             LinearLayout root = buildView();
-            dialog = new AlertDialog.Builder(activity)
+            dialog = new GalleryDialogBuilder(activity)
                     .setView(root)
                     .setCancelable(true)
                     .create();
@@ -350,17 +350,7 @@ final class MetadataConflict {
         private Button quickButton(String text, String tag, boolean primary, Runnable onClick) {
             Button btn = Ui.button(activity, text);
             btn.setTag(tag);
-            btn.setTextSize(13);
-            btn.setMinHeight(Ui.dp(activity, 42));
-            btn.setMinimumHeight(Ui.dp(activity, 42));
-            if (primary) {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setCornerRadius(Ui.dp(activity, 8));
-                bg.setColor(isDark() ? 0xFF15803D : 0xFF16A34A);
-                btn.setBackground(bg);
-                btn.setTextColor(Color.WHITE);
-                btn.setTypeface(null, Typeface.BOLD);
-            }
+            if(primary)ActionStyle.primary(btn);
             btn.setOnClickListener(v -> onClick.run());
             return btn;
         }
@@ -651,7 +641,7 @@ final class MetadataConflict {
                 Ui.toast(activity, "两份外部 XMP 均无法解析，请使用「用图库」重建");
                 return;
             }
-            new AlertDialog.Builder(activity)
+            new GalleryDialogBuilder(activity)
                     .setTitle("选择要保留的外部 XMP")
                     .setItems(labels.toArray(new String[0]), (d, which) ->
                             executeAction(snap, "dual_external", useLegacyChoices.get(which)))

@@ -106,20 +106,20 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             return true;
         });
         m.getMenu().add("使用说明").setOnMenuItemClickListener(item->{
-            new AlertDialog.Builder(this).setTitle("自动补标 · 试验").setMessage("用已有标签图片或手选示例寻找相似图片。点击缩略图勾选，长按查看原图。批量应用只更新试验图库，之后可自行保存元数据。不符合会为当前标签排除，跳过仅暂时隐藏。")
+            new GalleryDialogBuilder(this).setTitle("自动补标 · 试验").setMessage("用已有标签图片或手选示例寻找相似图片。点击缩略图勾选，长按查看原图。批量应用只更新试验图库，之后可自行保存元数据。不符合会为当前标签排除，跳过仅暂时隐藏。")
                     .setPositiveButton("知道了",null).show();return true;
         });
         m.show();
     }
     private void chooseScope(boolean picker){
         if(busy)return;
-        new AlertDialog.Builder(this).setTitle(picker?"从哪里挑示例":"搜索范围")
+        new GalleryDialogBuilder(this).setTitle(picker?"从哪里挑示例":"搜索范围")
                 .setItems(new String[]{"全库","文件夹","相册"},(dialog,n)->{
                     if(n==0)selectScope(new LibraryQuery(),picker);
                     else if(n==1)SmartValues.chooseFolders(this,"",false,this::alive,text->{
                         Set<String> folders=SmartValues.paths(text);if(folders.size()!=1){Ui.toast(this,"请选择一个文件夹");return;}
                         LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder=folders.iterator().next();
-                        new AlertDialog.Builder(this).setTitle("文件夹范围").setItems(new String[]{"仅当前文件夹","包括子目录"},(d,which)->{
+                        new GalleryDialogBuilder(this).setTitle("文件夹范围").setItems(new String[]{"仅当前文件夹","包括子目录"},(d,which)->{
                             q.descendants=which==1;selectScope(q,picker);
                         }).setNegativeButton("取消",null).show();
                     },dialogToTrack->{});
@@ -136,7 +136,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void pickExamples(){chooseScope(true);}
     private void filterExamples(){
         EditText input=TagUi.field(this,"输入文件名的一部分");input.setText(pickerFilename);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("筛选示例图片").setView(input)
+        AlertDialog dialog=new GalleryDialogBuilder(this).setTitle("筛选示例图片").setView(input)
                 .setPositiveButton("筛选",(d,w)->setExampleFilter(input.getText().toString().trim()))
                 .setNeutralButton("清除",(d,w)->setExampleFilter("")).setNegativeButton("取消",null).create();
         input.requestFocus();
@@ -169,7 +169,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请单独维护");
             return AssistRank.artistTags(assist,draft).contains(tag)?null:assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
         },enabled->{
-            AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("模型关联与示例推荐")
+            AlertDialog.Builder dialog=new GalleryDialogBuilder(this).setTitle("模型关联与示例推荐")
                     .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
                     .setNegativeButton("取消",null);
             if(enabled==null)dialog.setMessage("画师候选使用当前模型的画师词表，需要 Haruka 或 PixAI。解除手动关联不会修改已经确认的画师标签。");
@@ -210,14 +210,14 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             worker.execute(store::requestPause);return;
         }
         if(!AutoTagModel.installed(this)){
-            new AlertDialog.Builder(this).setTitle("准备本地视觉模型").setMessage("首次扫描需下载约 89 MB 的 CLIP 模型，也可从本地文件导入。图片和索引保存在设备上。")
+            new GalleryDialogBuilder(this).setTitle("准备本地视觉模型").setMessage("首次扫描需下载约 89 MB 的 CLIP 模型，也可从本地文件导入。图片和索引保存在设备上。")
                     .setPositiveButton("下载并扫描",(d,w)->launch(null,request()))
                     .setNeutralButton("导入文件",(d,w)->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),IMPORT))
                     .setNegativeButton("取消",null).show();
         }else{
             work(store::scan,saved->{
                 if(saved!=null&&("PAUSED".equals(saved.state)||"ERROR".equals(saved.state)||saved.active())&&!saved.scope.equals(request())){
-                    new AlertDialog.Builder(this).setTitle("继续扫描").setMessage("有一项暂停或未完成的扫描。已建立的索引会保留。")
+                    new GalleryDialogBuilder(this).setTitle("继续扫描").setMessage("有一项暂停或未完成的扫描。已建立的索引会保留。")
                             .setPositiveButton("继续原任务",(d,w)->launch(null,saved.scope))
                             .setNeutralButton("扫描当前范围",(d,w)->launch(null,request())).setNegativeButton("取消",null).show();
                 }else launch(null,request());

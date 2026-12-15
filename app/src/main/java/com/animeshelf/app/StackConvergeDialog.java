@@ -97,6 +97,7 @@ public final class StackConvergeDialog {
         long total=totalBytes;
         CheckBox numbering=new CheckBox(activity);
         numbering.setText("同名文件或 XMP 自动编号，保留原文件");
+        ActionStyle.toggle(numbering);
         numbering.setChecked(true);
         options.addFooterView(numbering,null,false);
         TextView other=ToolbarChoices.row(activity,"选择其他目录…");
@@ -109,6 +110,7 @@ public final class StackConvergeDialog {
                 RadioButton row=recycled instanceof RadioButton old?old:new RadioButton(activity);
                 var dir=choices.get(i);
                 long bytes=total-bytesByDirectory.getOrDefault(dir.key(),0L);
+                if(recycled==null)ActionStyle.toggle(row);
                 row.setChecked(selectedIndex[0]==i);
                 row.setMinHeight(Ui.dp(activity,56));
                 row.setText(dir.label()+(i==0&&chosen==null?" · 推荐 · 最新":"")+"\n已有 "+dir.images().size()
@@ -118,7 +120,7 @@ public final class StackConvergeDialog {
                 return row;
             }
         });
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(StackConvergeCoordinator.TITLE)
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle(StackConvergeCoordinator.TITLE)
                 .setView(options).setNegativeButton(android.R.string.cancel,null).setPositiveButton("移动并堆叠",null).create();
         boolean[] choosingOther={false};
         dialog.setOnDismissListener(d->{if(!choosingOther[0]&&closed!=null)closed.run();});

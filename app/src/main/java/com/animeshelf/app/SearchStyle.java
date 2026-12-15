@@ -53,28 +53,10 @@ final class SearchStyle {
     }
     // Keep a 48 dp touch target around the compact 32 dp tag face.
     void choice(TextView b,boolean active){
-        if(b instanceof CompoundButton box){box.setButtonDrawable(null);box.setChecked(active);}
-        b.setSelected(active);b.setMinimumWidth(dp(48));b.setMinimumHeight(dp(48));
-        b.setTextSize(13);b.setGravity(Gravity.CENTER);b.setIncludeFontPadding(false);
-        b.setBackgroundTintList(null);
-        surface(b,active?fill:bg,2,active?fill:outline,8);
-        b.setTextColor(active?onFill:ink);
-        b.setTypeface(TagChipStyle.TYPEFACE);b.setAlpha(b.isEnabled()?1f:.5f);
-        b.setPadding(dp(9),dp(9),dp(9),dp(9));
+        ActionStyle.choice(b,active);
     }
     void dialog(android.app.AlertDialog dialog){
         dialog.getWindow().setBackgroundDrawable(new InsetDrawable(shape(bg,12,0),dp(16)));
-        for(int which:new int[]{-2,-1}){
-            Button b=dialog.getButton(which);if(b==null)continue;
-            boolean primary=which==-1;
-            b.setAllCaps(false);b.setStateListAnimator(null);b.setLetterSpacing(0);
-            b.setTextSize(14);b.setMinimumHeight(dp(48));b.setMinHeight(dp(48));
-            surface(b,primary?fill:tone,4,0,6);
-            b.setTextColor(primary?onFill:ink);b.setPadding(dp(16),0,dp(16),0);
-            if(!primary&&b.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp){
-                lp.setMarginEnd(dp(8));b.setLayoutParams(lp);
-            }
-        }
     }
     LinearLayout row(){
         LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -132,7 +114,7 @@ final class SearchStyle {
         icon.setImageDrawable(drawable(key,color));icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int p=dp(width-size)/2;
         icon.setPadding(p,0,p,0);
-        surface(icon,Color.TRANSPARENT,20,0,0);
+        ActionStyle.icon(icon);
         row.addView(icon,new LinearLayout.LayoutParams(dp(width),dp(44)));return icon;
     }
     ImageView glyph(String key,int color){return glyph(key,color,18,36);}
@@ -185,7 +167,7 @@ final class SearchStyle {
     }
     Button action(LinearLayout parent,String title,Runnable click){
         Button b=Ui.button(a,title);b.setStateListAnimator(null);b.setLetterSpacing(0);
-        b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
         b.setIncludeFontPadding(false);b.setTextColor(ink);b.setTextSize(14);
         b.setPadding(dp(7),0,dp(7),0);
         b.setOnClickListener(v->click.run());parent.addView(b);return b;

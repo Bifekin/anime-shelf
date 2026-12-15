@@ -52,7 +52,7 @@ final class StackCoverQuickPicker {
         LinearLayout body=TagUi.column(owner);
         int padding=Ui.dp(owner,12);
         body.setPadding(padding,Ui.dp(owner,8),padding,Ui.dp(owner,8));
-        dialog=new AlertDialog.Builder(owner).setView(body).create();
+        dialog=new GalleryDialogBuilder(owner).setView(body).create();
 
         LinearLayout titleRow=new LinearLayout(owner);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -90,6 +90,8 @@ final class StackCoverQuickPicker {
             next();
         });
         saveButton=Ui.dialogActionButton(owner,"完成并保存");
+        ActionStyle.primary(saveButton);
+        saveButton.setPadding(Ui.dp(owner,6),0,Ui.dp(owner,6),0);
         saveButton.setOnClickListener(v->save());
         for(Button action:List.of(previous,skip,saveButton))
             actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));

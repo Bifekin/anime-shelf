@@ -140,11 +140,11 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         flagsRow.setGravity(Gravity.CENTER_VERTICAL);
         useRegex = new CheckBox(this);
         useRegex.setText("使用正则表达式");
-        useRegex.setTextColor(getColor(R.color.text));
+        com.animeshelf.app.ActionStyle.toggle(useRegex);
         useRegex.setChecked(state != null && state.getBoolean("useRegex", false));
         ignoreCase = new CheckBox(this);
         ignoreCase.setText("忽略大小写");
-        ignoreCase.setTextColor(getColor(R.color.text));
+        com.animeshelf.app.ActionStyle.toggle(ignoreCase);
         ignoreCase.setChecked(state != null && state.getBoolean("ignoreCase", false));
         flagsRow.addView(useRegex, new LinearLayout.LayoutParams(0, -2, 1));
         flagsRow.addView(ignoreCase, new LinearLayout.LayoutParams(0, -2, 1));
@@ -159,15 +159,10 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
 
         // Primary bottom action button
         previewButton = Ui.button(this, getString(R.string.rename_preview_action));
-        previewButton.setTextColor(Color.WHITE);
-        previewButton.setTextSize(15);
-        previewButton.setTypeface(previewButton.getTypeface(), Typeface.BOLD);
-        GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setColor(getColor(R.color.toolbar));
-        btnBg.setCornerRadius(Ui.dp(this, 10));
-        previewButton.setBackground(btnBg);
+        com.animeshelf.app.ActionStyle.primary(previewButton);
+        previewButton.setTextSize(14);
         previewButton.setOnClickListener(v -> preview());
-        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 46));
+        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48));
         ctaLp.topMargin = Ui.dp(this, 4);
         body.addView(previewButton, ctaLp);
 
@@ -471,7 +466,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         // Default to showing items that will actually change.
         selectFilter.accept(PREVIEW_FILTER_CHANGED);
 
-        AlertDialog dialog = DisplayOptions.plain(new AlertDialog.Builder(this)
+        AlertDialog dialog = DisplayOptions.plain(new com.animeshelf.app.GalleryDialogBuilder(this)
                 .setTitle("重命名预览 · " + plan.entries.size() + " 张")
                 .setView(container)
                 .setPositiveButton("确认重命名", (d, n) -> FileWorkUi.submit(this, "重命名",
@@ -506,15 +501,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     }
 
     private void stylePreviewChip(TextView chip, boolean selected) {
-        chip.setSelected(selected);
-        chip.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
-        if (selected) {
-            chip.setTextColor(getColor(R.color.ink));
-            Ui.bg(chip, getColor(R.color.accent), 8);
-        } else {
-            chip.setTextColor(getColor(R.color.text));
-            Ui.bg(chip, getColor(R.color.surface2), 8);
-        }
+        com.animeshelf.app.ActionStyle.choice(chip,selected);
     }
 
     public static CharSequence highlightFilenameDiff(

@@ -251,7 +251,7 @@ final class AssistReviewController {
         long tag = byFeature ? 0 : row.tag;
         String feature = row.feature == null ? null : row.feature.key();
         AssistStore currentStore = activity.currentStore();
-        AlertDialog confirm = new AlertDialog.Builder(activity).setTitle("记为不符合？")
+        AlertDialog confirm = new GalleryDialogBuilder(activity).setTitle("记为不符合？")
                 .setMessage("这 " + rejected.size() + " 张不会再推荐此标签，可在底部“不符合标签”中查看和恢复。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确定", (d, w) -> activity.work(() -> { currentStore.reject(feature, tag, rejected, false); return true; }, done -> {
@@ -297,7 +297,7 @@ final class AssistReviewController {
         body.addView(query);
         ListView list = new ListView(a);
         body.addView(list, new LinearLayout.LayoutParams(-1, Ui.dp(a, 350)));
-        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(title).setView(body).setNegativeButton("取消", null).create();
+        AlertDialog dialog = new GalleryDialogBuilder(a).setTitle(title).setView(body).setNegativeButton("取消", null).create();
         List<T> visible = new ArrayList<>();
         AtomicInteger generation = new AtomicInteger();
         Runnable filter = () -> {

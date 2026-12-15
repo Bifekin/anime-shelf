@@ -1,6 +1,5 @@
 package com.animeshelf.app.imagesearch;
 
-import android.app.AlertDialog;
 import com.animeshelf.app.ActionSnackbar;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.SidecarManager;
@@ -32,7 +31,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
 
     void resetIgnored(int count){
         if(count==0)return;
-        new AlertDialog.Builder(activity).setTitle("重置已忽略的相似组")
+        new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle("重置已忽略的相似组")
                 .setMessage("清除 "+count+" 组忽略记录，相关相似组将重新参与待处理筛选。")
                 .setNegativeButton("取消",null).setPositiveButton("重置",(dialog,which)->
                         run(()->{store.resetIgnored();return true;},done->activity.refreshReview(false))).show();

@@ -362,6 +362,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 if(tab<=1&&ready)anchor=pager.position();
                 tab=target;changed();dispatch();
             });
+            ActionStyle.icon(b);
             b.setPadding(ui.dp(2),0,ui.dp(2),0);b.setTextSize(ui.narrow?13:14);
             b.setMinHeight(ui.dp(45));b.setMinimumHeight(ui.dp(45));b.setMinWidth(ui.dp(48));
             b.setSingleLine();
@@ -524,7 +525,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             List<String> next=new ArrayList<>(history.quick);
             boolean[] checked=new boolean[SearchHistory.shortcuts.size()];
             for(int i=0;i<checked.length;i++)checked[i]=next.contains(SearchHistory.shortcuts.get(i));
-            new AlertDialog.Builder(this).setTitle(R.string.sf_order).setMultiChoiceItems(SearchHistory.shortcuts.stream().map(this::shortcutLabel).toArray(String[]::new),checked,
+            new GalleryDialogBuilder(this).setTitle(R.string.sf_order).setMultiChoiceItems(SearchHistory.shortcuts.stream().map(this::shortcutLabel).toArray(String[]::new),checked,
                     (d,i,on)->{String key=SearchHistory.shortcuts.get(i);if(on)next.add(key);else next.remove(key);})
                     .setPositiveButton(R.string.live_search_apply,(d,i)->{history.quick.clear();history.quick.addAll(next);history.persist();home();})
                     .setNegativeButton(getString(R.string.live_search_cancel),null).show();
@@ -566,7 +567,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             glyph.setOnClickListener(v->info.performClick());
             row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
             ui.icon(row,"moreHorizontal",getString(R.string.live_search_manage)+" "+entry.name(),ui.ink,19,40,
-                    ()->new AlertDialog.Builder(this).setItems(new String[]{"改名","编辑",entry.pinned()?"取消置顶":"置顶","删除"},(d,i)->{
+                    ()->new GalleryDialogBuilder(this).setItems(new String[]{"改名","编辑",entry.pinned()?"取消置顶":"置顶","删除"},(d,i)->{
                 if(i==0){name(entry.name(),value->{history.saved.set(history.saved.indexOf(entry),entry.update(value,entry.query(),entry.pinned()));history.persist();home();});return;}
                 if(i==1){editing=entry;openSaved(entry);return;}
                 if(i==2)history.saved.set(history.saved.indexOf(entry),entry.update(entry.name(),entry.query(),!entry.pinned()));
@@ -577,7 +578,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void name(String initial,Consumer<String> save){
         EditText text=new EditText(this);text.setSingleLine();text.setText(initial);text.setHint("名称");
-        new AlertDialog.Builder(this).setView(text).setPositiveButton("保存",(d,i)->{
+        new GalleryDialogBuilder(this).setView(text).setPositiveButton("保存",(d,i)->{
             String name=text.getText().toString().trim();
             if(!name.isEmpty())save.accept(name);else Ui.toast(this,"请填写名称");
         }).setNegativeButton(getString(R.string.live_search_cancel),null).show();
@@ -586,7 +587,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         try{apply(SearchSpec.parse(entry.query()));}
         catch(RuntimeException invalid){
             EditText raw=new EditText(this);raw.setText(entry.query());raw.setMaxLines(8);
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修复旧搜索").setView(raw)
+            AlertDialog dialog=new GalleryDialogBuilder(this).setTitle("修复旧搜索").setView(raw)
                     .setNegativeButton("取消",null).setPositiveButton("验证并打开",null).show();
             dialog.getButton(-1).setOnClickListener(v->{
                 try{SearchSpec repaired=SearchSpec.parse(raw.getText().toString());editing=entry;apply(repaired);dialog.dismiss();}
@@ -635,7 +636,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!spec.active()||HiddenPrefs.showHiddenInApp()){Ui.toast(this,"请先选择可保存的条件");return;}
         if(returnDraft){writeQuery("",spec.parent);return;}
         if(owner==0){saveAs();return;}
-        new AlertDialog.Builder(this).setTitle(ownerName).setItems(new String[]{"更新当前智能相册","另存为智能相册","放弃更改"},
+        new GalleryDialogBuilder(this).setTitle(ownerName).setItems(new String[]{"更新当前智能相册","另存为智能相册","放弃更改"},
                 (d,i)->{if(i==0)writeQuery(ownerName,spec.parent);else if(i==1)saveAs();else finish();}).show();
     }
     private void saveAs(){saveAs(null);}
@@ -644,7 +645,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         albumForm=new AlbumForm(this,db,spec,initial,restored,(id,name)->{
             record();setResult(RESULT_CANCELED);
             sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
-            new AlertDialog.Builder(this).setTitle("已创建「"+name+"」").setNegativeButton("继续搜索",null)
+            new GalleryDialogBuilder(this).setTitle("已创建「"+name+"」").setNegativeButton("继续搜索",null)
                     .setPositiveButton("打开相册",(dialog,index)->startActivity(new Intent(this,GalleryActivity.class)
                             .putExtra("mode","smart").putExtra("id",id).putExtra("title",name))).show();
         });
@@ -683,11 +684,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             }
         };
         for(MenuEntry entry:actions)menu.add(entry.label());
-        new AlertDialog.Builder(this).setAdapter(menu,(d,i)->{if(menu.isEnabled(i))actions.get(i).action().run();}).show();
+        new GalleryDialogBuilder(this).setAdapter(menu,(d,i)->{if(menu.isEnabled(i))actions.get(i).action().run();}).show();
     }
     private void stackMenu(){
         if(!ready||!pager.stackActionsReady())return;
-        new AlertDialog.Builder(this).setTitle("堆叠显示")
+        new GalleryDialogBuilder(this).setTitle("堆叠显示")
                 .setSingleChoiceItems(new String[]{"收起所有堆叠","原地展开所有堆叠","按原位置平铺堆叠"},pager.stackMode(),(d,i)->{
                     d.dismiss();
                     if(!ready||!pager.stackActionsReady())return;
@@ -717,7 +718,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(!one.advanced.isEmpty())labels.add("组合条件");
             SearchDraft details=new SearchDraft(one);
             for(String item:SearchDraft.items(one))if(!item.equals(SearchDraft.FIELDS))labels.add(ui.label(details,item));
-            return ()->new AlertDialog.Builder(this).setTitle("匹配依据").setMessage(labels.toString()).setPositiveButton("关闭",null).show();
+            return ()->new GalleryDialogBuilder(this).setTitle("匹配依据").setMessage(labels.toString()).setPositiveButton("关闭",null).show();
         });
     }
     private interface Action { Runnable prepare(CancellationSignal cancel); }

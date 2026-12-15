@@ -177,7 +177,7 @@ final class TagColors {
                 updating[0] = false;
             }
         });
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("标签颜色").setView(panel)
+        AlertDialog dialog = new GalleryDialogBuilder(activity).setTitle("标签颜色").setView(panel)
                 .setNeutralButton("随机换色", null)
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
         dialog.setOnShowListener(ignored -> {

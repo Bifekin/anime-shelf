@@ -12,7 +12,7 @@ public final class TagAndAlbumTools {
     static void chooseAlbum(Activity a,long except,Consumer<Models.Album> selected){
         List<Models.Album> albums=new ArrayList<>();for(Models.Album x:Models.flattenAlbums(AppDatabase.get(a).getAlbumDefinitions(false)))if(!x.smart&&x.id!=except)albums.add(x);
         String[] names=new String[albums.size()+1];names[0]="顶层（没有父相册）";for(int i=0;i<albums.size();i++)names[i+1]=indent(albums.get(i).depth)+albums.get(i).name;
-        new AlertDialog.Builder(a).setTitle("选择相册").setItems(names,(d,n)->selected.accept(n==0?null:albums.get(n-1))).show();
+        new GalleryDialogBuilder(a).setTitle("选择相册").setItems(names,(d,n)->selected.accept(n==0?null:albums.get(n-1))).show();
     }
     static boolean descendant(AppDatabase db,long node,long ancestor){
         Set<Long> seen=new HashSet<>();Long current=node;while(current!=null){

@@ -41,7 +41,7 @@ public final class TagGroupUi {
             int n=item.getItemId();
             if(n==0)TagUi.input(a,"重命名标签","新名称",tag.name,name->{if(!db.renameTag(tag.id,name))throw new IllegalArgumentException("名称重复或修改失败");changed.run();});
             if(n==1)membership(a,tag.id,changed);
-            if(n==2)TagUi.confirm(a,"删除标签","会从所有图片和标签组中移除此标签，图片保留。",()->TaskUi.notice(a,"删除标签",p->{db.deleteTag(tag.id);MetadataQueue.changed(a);return "已删除标签";},changed));
+            if(n==2)Ui.confirmDanger(a,"删除标签","会从所有图片和标签组中移除此标签，图片保留。",()->TaskUi.notice(a,"删除标签",p->{db.deleteTag(tag.id);MetadataQueue.changed(a);return "已删除标签";},changed));
             return true;
         });
         menu.show();
@@ -63,7 +63,7 @@ public final class TagGroupUi {
     }
     public static void deleteTags(Activity a,Collection<Long> tags,Runnable changed){
         List<Long> ids=new ArrayList<>(tags);if(ids.isEmpty()){Ui.toast(a,"请先选择标签");return;}
-        DisplayOptions.plain(new AlertDialog.Builder(a).setTitle("删除标签").setMessage("删除选中的 "+ids.size()+" 个标签？会从所有图片和标签组中移除，图片保留。").setPositiveButton("删除",(d,n)->TaskUi.notice(a,"删除标签",p->{int count=store(a).deleteTags(ids);MetadataQueue.changed(a);return "已删除 "+count+" 个标签";},changed)).setNegativeButton("取消",null).show());
+        DisplayOptions.plain(new GalleryDialogBuilder(a,true).setTitle("删除标签").setMessage("删除选中的 "+ids.size()+" 个标签？会从所有图片和标签组中移除，图片保留。").setPositiveButton("删除",(d,n)->TaskUi.notice(a,"删除标签",p->{int count=store(a).deleteTags(ids);MetadataQueue.changed(a);return "已删除 "+count+" 个标签";},changed)).setNegativeButton("取消",null).show());
     }
     public static void manage(Activity a,Runnable changed){TagManagementActivity.open(a,true);}
 }

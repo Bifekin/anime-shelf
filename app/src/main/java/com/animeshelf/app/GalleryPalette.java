@@ -137,7 +137,7 @@ public final class GalleryPalette {
             }
         });
         render.run();
-        var dialog=new AlertDialog.Builder(a).setTitle("主题色").setView(scroll)
+        var dialog=new GalleryDialogBuilder(a).setTitle("主题色").setView(scroll)
                 .setNegativeButton("取消",null).setPositiveButton("应用",null).show();
         ui.dialog(dialog);
         dialog.getButton(-1).setOnClickListener(v->{

@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -169,6 +168,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         LinearLayout introduction = TagUi.column(this);
         introduction.addView(statusRow);
         scan = Ui.button(this, "识别这批图片");
+        ActionStyle.primary(scan);
         scan.setVisibility(View.GONE);
         LinearLayout.LayoutParams scanSize = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48));
         scanSize.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 8));
@@ -591,7 +591,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         }
         if (busy) return;
         if (state == null || state.staged.isEmpty()) { super.onBackPressed(); return; }
-        new AlertDialog.Builder(this).setTitle("放弃尚未应用的推荐？")
+        new GalleryDialogBuilder(this).setTitle("放弃尚未应用的推荐？")
                 .setNegativeButton("继续核对", null)
                 .setPositiveButton("放弃", (d, w) -> {
                     persistReviewDraft(Map.of());

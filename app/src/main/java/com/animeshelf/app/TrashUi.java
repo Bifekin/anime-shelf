@@ -36,7 +36,7 @@ public final class TrashUi {
         int offline=state.offline,trashed=state.trashed;
         if(offline>0&&offline<ids.size()){Ui.toast(activity,"请分别处理离线记录和可用媒体");return;}
         if(offline==ids.size()){
-            Ui.confirm(activity,"删除离线记录","仅移除所选离线记录及其图库关联，不删除磁盘文件或已恢复的图片。",()->
+            Ui.confirmDanger(activity,"删除离线记录","仅移除所选离线记录及其图库关联，不删除磁盘文件或已恢复的图片。",()->
                     TaskUi.notice(activity,"移除离线记录",p->{
                         for(int offset=0;offset<ids.size();offset+=SELECTION_PAGE){
                             p.check();String[] args=selectionPage(ids,offset);
@@ -50,7 +50,7 @@ public final class TrashUi {
         if(trashed==ids.size()){purge(activity,ids);return;}
         if(trashed>0){Ui.toast(activity,"请分别选择图库图片或回收站图片");return;}
         String description=whole==null?"":StackUi.scopeSummary(activity,whole,ids.size())+"\n";
-        Ui.confirm(activity,"移入回收站",description+"将移动 "+ids.size()+" 张图片及其标注文件，可从回收站恢复。未保存的标签和评分仍保留。",()->{
+        Ui.confirmDanger(activity,"移入回收站",description+"将移动 "+ids.size()+" 张图片及其标注文件，可从回收站恢复。未保存的标签和评分仍保留。",()->{
             if(whole!=null&&!StackUi.sameScope(activity,whole))return;
             submitDelete(activity,ids,"TRASH");
         });
@@ -79,7 +79,7 @@ public final class TrashUi {
     public static void restore(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);if(ids.isEmpty())return;Ui.confirm(a,"恢复所选图片","将恢复 "+ids.size()+" 张图片及其 XMP 到原文件夹，同名冲突不会覆盖。",()->FileWorkUi.submit(a,"恢复",()->FileJobs.get(a).create("RESTORE",ids,null),()->BaseGalleryActivity.clearSubmittedSelection(a,ids)));}
     public static void purge(Activity activity,List<Long> selection){
         List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"回收站为空");return;}
-        Ui.confirm(activity,"永久删除 "+ids.size()+" 张图片","将永久删除所选回收站图片、XMP 及其图库关联，无法撤销。失败的项目会保留记录以便重试。",()->{
+        Ui.confirmDanger(activity,"永久删除 "+ids.size()+" 张图片","将永久删除所选回收站图片、XMP 及其图库关联，无法撤销。失败的项目会保留记录以便重试。",()->{
             submitDelete(activity,ids,"PURGE");
         });
     }

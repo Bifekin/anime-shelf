@@ -119,7 +119,7 @@ final class OriginUi {
         }
         labels.add(a.getString(R.string.origin_reset));
         labels.add(a.getString(R.string.origin_new));
-        AlertDialog.Builder builder=new AlertDialog.Builder(a).setTitle(R.string.origin_set);
+        AlertDialog.Builder builder=new GalleryDialogBuilder(a).setTitle(R.string.origin_set);
         if(!clue.isEmpty()){
             LinearLayout header=TagUi.column(a);
             int pad=Ui.dp(a,20);
@@ -163,7 +163,7 @@ final class OriginUi {
                 if(selection.rows.isEmpty()){Ui.toast(a,a.getString(R.string.origin_nop));return;}
                 choose(a,selection.store,selection.config,null,(config,key)->{
                     String value=key==null?a.getString(R.string.origin_reset):config.label(a,key);
-                    new AlertDialog.Builder(a).setTitle(R.string.origin_set)
+                    new GalleryDialogBuilder(a).setTitle(R.string.origin_set)
                             .setMessage(a.getString(R.string.origin_change,selection.rows.size(),value,
                                     selection.protectedCount-selection.manualCounts.getOrDefault(key,0),
                                     selection.videos,selection.unavailable))
@@ -200,7 +200,7 @@ final class OriginUi {
                 labels[i]=config.label(a,keys.get(i));
                 checked[i]=selected.contains(keys.get(i));
             }
-            AlertDialog dialog=new AlertDialog.Builder(a).setTitle(R.string.origin_choose)
+            AlertDialog dialog=new GalleryDialogBuilder(a).setTitle(R.string.origin_choose)
                     .setMultiChoiceItems(labels,checked,(d,i,on)->{if(on)selected.add(keys.get(i));else selected.remove(keys.get(i));})
                     .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,null).show();
             watch.accept(dialog);

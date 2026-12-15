@@ -239,7 +239,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 importTask=task.id;startActivityForResult(AssistActivity.importIntent(),IMPORT);
             };
             if(assist)AssistActivity.modelDialog(this,engine,download,alternate,pick);
-            else new android.app.AlertDialog.Builder(this).setTitle("准备视觉模型").setMessage("需先下载约 89 MB 的本地视觉模型，也可以导入模型文件。")
+            else new GalleryDialogBuilder(this).setTitle("准备视觉模型").setMessage("需先下载约 89 MB 的本地视觉模型，也可以导入模型文件。")
                     .setPositiveButton("下载模型",(d,w)->download.run()).setNeutralButton("使用镜像",(d,w)->alternate.run())
                     .setNegativeButton("导入文件",(d,w)->pick.run()).show();
             return;
@@ -263,7 +263,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 code==IMPORT_DINO?ImageSearchModel.Kind.DINO:ImageSearchModel.Kind.SSCD,data.getData());
     }
     private void delete(AutoTagStore.Scan task){
-        TagUi.confirm(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{
+        Ui.confirmDanger(this,"删除模型任务？","移除这条任务记录，已识别的结果、索引和正式标签会保留。",()->TaskUi.worker.execute(()->{
             try{
                 boolean deleted=store.delete(task,liveToken(task));
                 if(deleted)SelectionStore.releaseUnusedModelTask(this,store::usesSelection,selection(task));

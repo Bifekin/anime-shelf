@@ -1,7 +1,6 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
@@ -149,7 +148,7 @@ final class AssistBatchPresenter {
     }
 
     static void modelDialog(Activity a, AssistEngine engine, Runnable official, Runnable mirror, Runnable local) {
-        new AlertDialog.Builder(a).setTitle("准备 " + engine.title)
+        new GalleryDialogBuilder(a).setTitle("准备 " + engine.title)
                 .setMessage("首次使用需要下载约 " + Math.round(AssistModel.size(engine) / 1000000f) + " MB 的模型。"
                         + (engine == AssistEngine.PIXAI ? "此模型识别较慢，建议先试一小批。" : "")
                         + " 图片只在本机处理，也可以导入同一版本的模型文件。")
@@ -530,7 +529,7 @@ final class AssistBatchPresenter {
             return;
         }
         AssistEngine currentEngine = activity.currentEngine();
-        new AlertDialog.Builder(activity).setTitle("识别模型")
+        new GalleryDialogBuilder(activity).setTitle("识别模型")
                 .setSingleChoiceItems(Arrays.stream(AssistEngine.values()).map(model -> model.title).toArray(String[]::new),
                         currentEngine.ordinal(), (d, i) -> {
                             d.dismiss();

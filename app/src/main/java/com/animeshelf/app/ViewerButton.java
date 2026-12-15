@@ -8,7 +8,7 @@ import android.widget.Button;
 /** Fixed optical icon size with a full native button touch/ripple target. */
 public final class ViewerButton extends Button {
     Drawable icon;String kind="more";
-    public ViewerButton(Context c){this(c,null);}public ViewerButton(Context c,AttributeSet attrs){super(c,attrs);setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x40ffffff),null,new android.graphics.drawable.ColorDrawable(Color.WHITE)));}
+    public ViewerButton(Context c){this(c,null);}public ViewerButton(Context c,AttributeSet attrs){super(c,attrs);setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);ActionStyle.icon(this);}
     void glyph(String type,boolean selected){kind=type;icon=new Glyph(type,selected);invalidate();}
     @Override protected void onDraw(Canvas canvas){if(icon==null)icon=new Glyph(kind,false);int side=Ui.dp(getContext(),kind.startsWith("quick")?30:(kind.equals("favoriteAction")?22:24)),x=(getWidth()-side)/2,y=(getHeight()-side)/2;icon.setBounds(x,y,x+side,y+side);icon.setAlpha(isEnabled()?255:90);icon.draw(canvas);}
     static final class Glyph extends Drawable {

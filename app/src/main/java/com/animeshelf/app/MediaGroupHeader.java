@@ -96,30 +96,19 @@ public class MediaGroupHeader extends LinearLayout {
     }
 
     private TextView action(Context c,String label,boolean primary){
-        var colors=GalleryPalette.of(c);
+
         TextView button=new TextView(c){
             @Override public CharSequence getAccessibilityClassName(){return android.widget.Button.class.getName();}
         };
         button.setText(label);
+        if(primary)ActionStyle.primary(button);else ActionStyle.toolbar(button);
         button.setTextSize(14);
         button.setMaxLines(1);
-        button.setIncludeFontPadding(false);
-        button.setTextColor(primary?colors.onFill:Color.WHITE);
-        button.setGravity(Gravity.CENTER);
         button.setFocusable(true);
         button.setMinWidth(Ui.dp(c,68));
-        int pad=Ui.dp(c,8);
-        // Full-height hit area with a compact inset face.
-        android.graphics.drawable.GradientDrawable face=new android.graphics.drawable.GradientDrawable();
-        face.setColor(primary?colors.fill:GalleryPalette.opaqueBlend(colors.bar,Color.WHITE,.17f));
-        face.setCornerRadius(Ui.dp(c,4));
-        int inset=Ui.dp(c,7);
-        button.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x44ffffff),
-                new android.graphics.drawable.InsetDrawable(face,0,inset,0,inset),null));
-        button.setPadding(pad,0,pad,0);
+        button.setPadding(Ui.dp(c,8),0,Ui.dp(c,8),0);
         LayoutParams lp=new LayoutParams(-2,-1);
-        if(!primary)lp.setMarginStart(pad);
+        if(!primary)lp.setMarginStart(Ui.dp(c,8));
         rightActions.addView(button,lp);
         return button;
     }

@@ -13,7 +13,7 @@ import java.util.function.Consumer;
 public final class TagUi {
     public static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
     static AlertDialog.Builder dialog(Activity a,String title,String subtitle){
-        return new AlertDialog.Builder(a).setTitle(title).setMessage(subtitle);
+        return new GalleryDialogBuilder(a).setTitle(title).setMessage(subtitle);
     }
     static EditText field(Activity a,String hint){
         EditText text=new EditText(a);
@@ -32,7 +32,7 @@ public final class TagUi {
     static AlertDialog input(Activity a,String title,String hint,String initial,String note,Consumer<String> saved){
         LinearLayout body=column(a);body.setPadding(Ui.dp(a,20),Ui.dp(a,4),Ui.dp(a,20),Ui.dp(a,8));EditText text=field(a,hint);text.setText(initial);body.addView(text);
         if(note!=null){TextView explanation=Ui.muted(a,note);explanation.setPadding(0,Ui.dp(a,8),0,0);body.addView(explanation);}
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle(title).setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();dialog.show();
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle(title).setView(body).setPositiveButton("保存",null).setNegativeButton("取消",null).create();dialog.show();
         dialog.getButton(-1).setOnClickListener(v->{String value=text.getText().toString().trim();if(value.isEmpty()){text.setError("请输入内容");return;}try{saved.accept(value);dialog.dismiss();}catch(Exception e){text.setError(SidecarManager.message(e));}});
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);return dialog;
     }

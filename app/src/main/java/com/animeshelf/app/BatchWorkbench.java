@@ -94,7 +94,7 @@ public final class BatchWorkbench {
 
     private void confirmAll(){
         var expected=confirmation;
-        dialog=new AlertDialog.Builder(a).setTitle("堆叠当前筛选结果")
+        dialog=new GalleryDialogBuilder(a).setTitle("堆叠当前筛选结果")
                 .setMessage("按相似组整理全部命中图片。同目录直接堆叠，遇到完全同图或需要移动文件时再确认。")
                 .setOnCancelListener(d->confirmation=null)
                 .setNegativeButton("取消",(d,i)->confirmation=null)
@@ -172,15 +172,13 @@ public final class BatchWorkbench {
         CheckBox remember=new CheckBox(a);
         if(p.remember()){
             remember.setText(copies?"本批后续完全同图使用相同选择":"本批后续跨目录组使用相同规则");
-            remember.setTextSize(14);remember.setTextColor(ui.ink);
-            remember.setButtonTintList(android.content.res.ColorStateList.valueOf(ui.accent));
-            remember.setMinHeight(ui.dp(48));
+            ActionStyle.toggle(remember);
             remember.setChecked(rememberChecked);
             remember.setOnCheckedChangeListener((button,checked)->rememberChecked=checked);
             column.addView(remember);
         }
         ScrollView scroll=new ScrollView(a);scroll.addView(column);
-        var result=new AlertDialog.Builder(a)
+        var result=new GalleryDialogBuilder(a,copies)
                 .setTitle(copies?"发现完全相同的图片":"跨目录堆叠").setView(scroll)
                 .setNegativeButton(copies?"仅堆叠":"跳过本组",(d,i)->{if(d==dialog)respond(false,remember.isChecked());})
                 .setPositiveButton(copies?"合并并回收":"移动并堆叠",(d,i)->{if(d==dialog)respond(true,remember.isChecked());})
@@ -209,7 +207,7 @@ public final class BatchWorkbench {
 
     private void progressDialog(){
         if(!busy||question!=null||!alive()||dialog!=null)return;
-        var builder=new AlertDialog.Builder(a).setTitle(bulk?"批量堆叠":"按组堆叠");
+        var builder=new GalleryDialogBuilder(a).setTitle(bulk?"批量堆叠":"按组堆叠");
         if(bulk){
             panel=new BatchProgressView(ui);
             panel.render(latest,stopped);
@@ -315,13 +313,13 @@ public final class BatchWorkbench {
     public void recover(){
         if(!canRecover())return;
         var records=pending;
-        dialog=new AlertDialog.Builder(a).setTitle("继续未完成的文件任务")
+        dialog=new GalleryDialogBuilder(a).setTitle("继续未完成的文件任务")
                 .setItems(records.stream().map(Pending::label).toArray(String[]::new),(d,i)->confirm(records.get(i)))
                 .setNegativeButton("取消",null).show();
     }
 
     private void confirm(Pending record){
-        dialog=new AlertDialog.Builder(a).setTitle("继续已确认的操作？")
+        dialog=new GalleryDialogBuilder(a).setTitle("继续已确认的操作？")
                 .setMessage(record.label()+"\n仅继续之前已确认的文件任务，旧版任务可能包含手动确认的不同画质副本。")
                 .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{
                     if(busy)return;

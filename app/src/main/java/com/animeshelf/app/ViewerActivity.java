@@ -63,7 +63,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(isFinishing()||isDestroyed()){clearPendingFull();return;}
         if(stopped)return;
         if(pager.interacting()){slideHandler.postDelayed(this,40);return;}
-        android.graphics.drawable.Drawable result=pendingFull;pendingFull=null;progress.setVisibility(View.GONE);fullLoaded=true;previewUpgraded=true;replaceImage(result,true);
+        android.graphics.drawable.Drawable result=pendingFull;pendingFull=null;
+        // A late decode of the displayed image does not own the pending comparison's spinner.
+        if(awaiting==null)progress.setVisibility(View.GONE);
+        fullLoaded=true;previewUpgraded=true;replaceImage(result,true);
         if(result instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)result).start();
     }};
     private final android.os.Handler slideHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -567,7 +570,13 @@ public class ViewerActivity extends BaseGalleryActivity {
                 final android.graphics.drawable.Drawable result=drawable;
                 runOnUiThread(()->{
                     if(token!=loadGeneration||isFinishing()||isDestroyed()){if(result instanceof TiledDrawable)((TiledDrawable)result).close();if(result instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)result).stop();return;}
-                    if(result==null){progress.setVisibility(View.GONE);Ui.toast(ViewerActivity.this,"无法读取图片，请检查格式和目录权限");return;}
+                    if(result==null){
+                        if(awaiting==null){
+                            progress.setVisibility(View.GONE);
+                            Ui.toast(ViewerActivity.this,"无法读取图片，请检查格式和目录权限");
+                        }
+                        return;
+                    }
                     pendingFull=result;upgrade.run();
                 });
             });

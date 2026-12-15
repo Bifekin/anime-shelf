@@ -3,7 +3,6 @@ package com.animeshelf.app;
 import android.app.*;
 import android.content.*;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.view.Gravity;
 import android.view.View;
@@ -395,7 +394,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                 String reason=preview.protectedCount>0
                                         ?"当前范围内 "+preview.protectedCount+" 个冲突项均为未入库外部文件或不支持安全覆盖的 SAF 目录，已自动保护。\n\n请改用「编号重试」或「跳过并结束」。"
                                         :"当前没有可安全覆盖的重名冲突项。";
-                                new AlertDialog.Builder(this).setTitle("无法执行安全覆盖").setMessage(reason)
+                                new GalleryDialogBuilder(this).setTitle("无法执行安全覆盖").setMessage(reason)
                                         .setPositiveButton("知道了",null).show();
                                 return;
                             }
@@ -406,7 +405,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                 msg.append("\n\n另有 ").append(preview.protectedCount)
                                         .append(" 个未入库外部文件或 SAF 目标将被自动保护并跳过，绝不直接裸删。");
                             }
-                            Ui.confirm(this,"批量安全覆盖（旧文件入回收站）",msg.toString(),
+                            Ui.confirmDanger(this,"批量安全覆盖（旧文件入回收站）",msg.toString(),
                                     ()->TaskUi.notice(this,"安全覆盖",p->{
                                         TransferConflictResolver.Outcome out=TransferConflictResolver.safeOverwrite(this,id,scopeIds,p);
                                         StringBuilder res=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
@@ -582,7 +581,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
 
     private void confirmRecovery(){
-        new AlertDialog.Builder(this).setTitle(RECOVERY_TITLE)
+        new GalleryDialogBuilder(this).setTitle(RECOVERY_TITLE)
                 .setMessage("检查中断的复制、移动、重命名及回收站操作。对尚未提交的操作，尝试恢复原位置或清理可确认的临时副本。对已提交的操作，先核验目标文件，再清理可确认的源文件。文件已变化或无法核实时，会保留文件供核对。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("开始恢复",(dialog,button)->startRecovery()).show();
@@ -644,7 +643,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         EditText input=new EditText(this);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         input.setHint("1–"+total);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("跳转页码").setView(input)
+        AlertDialog dialog=new GalleryDialogBuilder(this).setTitle("跳转页码").setView(input)
                 .setPositiveButton("跳转",null).setNegativeButton("取消",null).show();
         dialog.getButton(-1).setOnClickListener(v->{
             try{
@@ -693,7 +692,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             });
             menu.show();
         });
-        footer.addView(size,new LinearLayout.LayoutParams(-2,Ui.dp(this,44)));
+        footer.addView(size,new LinearLayout.LayoutParams(-2,Ui.dp(this,48)));
         scroller.post(()->{
             for(int i=0;i<pages.getChildCount();i++){
                 View child=pages.getChildAt(i);
@@ -706,16 +705,13 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         TextView button=new TextView(this);
         button.setText(text);button.setGravity(Gravity.CENTER);button.setTextSize(14);
         button.setContentDescription(current?description+"，当前页":description);
-        button.setSelected(current);button.setEnabled(enabled);
-        button.setTextColor(getColor(enabled?R.color.text:R.color.muted));
-        if(current){
-            GradientDrawable box=new GradientDrawable();
-            box.setColor(getColor(R.color.surface2));box.setStroke(Ui.dp(this,1),getColor(R.color.dialog_action));
-            button.setBackground(box);
-        }
+        if("‹".equals(text)||"›".equals(text))ActionStyle.icon(button);
+        else ActionStyle.choice(button,current,GalleryPalette.of(this),3);
+        button.setEnabled(enabled);
+        button.setPadding(Ui.dp(this,6),0,Ui.dp(this,6),0);
         if(enabled)button.setOnClickListener(v->action.run());
-        int width=Math.max(36,12+text.length()*9);
-        parent.addView(button,new LinearLayout.LayoutParams(Ui.dp(this,width),Ui.dp(this,40)));
+        int width=Math.max(48,16+text.length()*9);
+        parent.addView(button,new LinearLayout.LayoutParams(Ui.dp(this,width),Ui.dp(this,48)));
     }
 
     private void go(int page){listPage=page;render();}
@@ -724,7 +720,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         EditText input=new EditText(this);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         input.setHint("1–"+total);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("跳转页码").setView(input)
+        AlertDialog dialog=new GalleryDialogBuilder(this).setTitle("跳转页码").setView(input)
                 .setPositiveButton("跳转",null).setNegativeButton("取消",null).show();
         dialog.getButton(-1).setOnClickListener(v->{
             try{
@@ -742,7 +738,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             String message="来源位置\n"+source
                     +(target==null?"":"\n\n目标位置\n"+target)
                     +"\n\n未完成原因\n"+reason+"\n\n处理建议\n"+itemAdvice(task,item);
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle(item.name).setMessage(message)
+            AlertDialog dialog=new GalleryDialogBuilder(this).setTitle(item.name).setMessage(message)
                     .setPositiveButton("关闭",null).show();
             TextView detail=dialog.findViewById(android.R.id.message);
             if(detail!=null)detail.setTextIsSelectable(true);
@@ -771,7 +767,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         String message=unfinishedTask
                 ?"放弃剩余操作并删除任务？任务会从列表移除，主菜单的未完成计数会更新。已完成的文件操作会保留。"
                 :"从列表删除这项任务？已完成的文件操作会保留。";
-        new AlertDialog.Builder(this).setTitle("删除任务").setMessage(message)
+        new GalleryDialogBuilder(this,true).setTitle("删除任务").setMessage(message)
                 .setNegativeButton("取消",null).setPositiveButton("删除任务",(dialog,button)->TaskUi.notice(this,"删除任务",p->{
                     FileJobs store=FileJobs.get(this);
                     if(!store.deleteTask(id)&&store.summary(id)!=null)

@@ -248,7 +248,7 @@ final class SmartValues {
         }catch(Exception ignored){}
         LinearLayout form=RuleControls.dialogForm(a);
         String[] labels={"开始日期 · ","结束日期 · "};
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("日期范围（包含首尾两天）").setView(form)
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("日期范围（包含首尾两天）").setView(form)
                 .setPositiveButton("应用",null).setNegativeButton("取消",null).create();
         for(int n=0;n<range.length;n++){
             int index=n;
@@ -274,7 +274,7 @@ final class SmartValues {
         RuleChoice units=new RuleChoice(ui,labels);
         form.addView(units,new LinearLayout.LayoutParams(-1,-2));
         try{if(range){JSONArray values=new JSONArray(original);low.setText(values.getString(0));high.setText(values.getString(1));}else low.setText(original);}catch(Exception ignored){}
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle(SmartRule.fieldLabel(field)+" · "+SmartRule.opLabel(op)).setView(form).setPositiveButton("应用",null).setNegativeButton("取消",null).create();dialog.show();ui.dialog(dialog);dialog.getButton(-1).setOnClickListener(v->{try{selected.accept(numericValue(low.getText().toString(),high.getText().toString(),factors[units.getSelectedItemPosition()],range));dialog.dismiss();}catch(Exception e){low.setError(e.getMessage());}});
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle(SmartRule.fieldLabel(field)+" · "+SmartRule.opLabel(op)).setView(form).setPositiveButton("应用",null).setNegativeButton("取消",null).create();dialog.show();ui.dialog(dialog);dialog.getButton(-1).setOnClickListener(v->{try{selected.accept(numericValue(low.getText().toString(),high.getText().toString(),factors[units.getSelectedItemPosition()],range));dialog.dismiss();}catch(Exception e){low.setError(e.getMessage());}});
     }
     static void chooseFormats(Activity a,String original,java.util.function.BooleanSupplier active,Consumer<String> selected){
         chooseFormats(a,original,active,selected,dialog->{});

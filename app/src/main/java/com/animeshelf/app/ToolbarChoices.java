@@ -2,12 +2,8 @@ package com.animeshelf.app;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -15,7 +11,7 @@ import android.view.View;
 import android.widget.*;
 import java.util.function.IntConsumer;
 
-/** Anchored choices with an underline for the active value. */
+/** Anchored menus and immediate category ordering. */
 final class ToolbarChoices {
     private static final int TEXT_SP=16, PADDING_DP=14, ROW_DP=48, ARROW_DP=14;
     private static final int MENU_DP=192, SUBMENU_DP=144;
@@ -32,39 +28,23 @@ final class ToolbarChoices {
                             boolean defaultAscending,Runnable changed){
         SharedPreferences prefs=a.getSharedPreferences("display",0);
         String fieldKey=category+"Sort",directionKey=category+"Ascending";
-        LinearLayout body=TagUi.column(a),fields=TagUi.column(a);
-        body.addView(fields);
-        PopupWindow popup=panel(a,body,Math.max(Ui.dp(a,MENU_DP),width(a,labels,-1)));
-        TextView[] rows=new TextView[labels.length];
+        SortPanel[] holder=new SortPanel[1];
         Runnable render=()->{
             String current=prefs.getString(fieldKey,keys[0]);
             if("album".equals(category)&&"modified".equals(current))current="created";
-            for(int i=0;i<keys.length;i++)underline(rows[i],keys[i].equals(current));
+            if(!java.util.Arrays.asList(keys).contains(current))current=keys[0];
+            holder[0].render(current,prefs.getBoolean(directionKey,defaultAscending),false);
         };
-        for(int i=0;i<labels.length;i++){
-            final String key=keys[i];
-            TextView row=rows[i]=row(a,labels[i]);
-            fields.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(a,ROW_DP)));
-            row.setOnClickListener(v->{prefs.edit().putString(fieldKey,key).apply();render.run();changed.run();});
-        }
+        SortPanel panel=holder[0]=new SortPanel(a,anchor,"排序方式",keys,labels,key->{
+            prefs.edit().putString(fieldKey,key).apply();
+            render.run();
+            changed.run();
+        },ascending->{
+            prefs.edit().putBoolean(directionKey,ascending).apply();
+            changed.run();
+        });
         render.run();
-        LinearLayout directions=new LinearLayout(a);
-        directions.setPadding(Ui.dp(a,8),Ui.dp(a,4),Ui.dp(a,8),Ui.dp(a,8));
-        body.addView(directions);
-        boolean asc=prefs.getBoolean(directionKey,defaultAscending);
-        for(boolean ascending:new boolean[]{true,false}){
-            TextView direction=row(a,ascending?"升序":"降序");
-            direction.setTextSize(14);
-            direction.setGravity(Gravity.CENTER);
-            underline(direction,asc==ascending);
-            styleDirection(a,direction,asc==ascending);
-            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,Ui.dp(a,40),1);
-            if(ascending)size.rightMargin=Ui.dp(a,6);
-            directions.addView(direction,size);
-            direction.setOnClickListener(v->{prefs.edit().putBoolean(directionKey,ascending).apply();changed.run();popup.dismiss();});
-        }
-        popup.showAsDropDown(anchor,0,0,Gravity.END);
-        return popup;
+        return panel.show(anchor);
     }
 
     static PopupWindow choose(Activity a,View anchor,String[] labels,int current,IntConsumer selected){
@@ -125,14 +105,20 @@ final class ToolbarChoices {
         for(int i=0;i<labels.length;i++){
             final int index=i;
             TextView row=row(a,labels[i]);
-            underline(row,current==i);
+            if(current>=0||title!=null){
+                ActionStyle.choice(row,current==i,GalleryPalette.of(a),6);
+                row.setSingleLine(false);
+                row.setHorizontallyScrolling(false);
+                row.setEllipsize(null);
+                row.setTextSize(14);
+            }
             if(i==expandable){
-                ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("submenu",a.getColor(R.color.text));
+                ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("submenu",row.getCurrentTextColor());
                 int size=Ui.dp(a,ARROW_DP);arrow.setBounds(0,0,size,size);
                 row.setCompoundDrawablesRelative(null,null,arrow,null);
                 row.setCompoundDrawablePadding(Ui.dp(a,4));
             }
-            rows.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(a,ROW_DP)));
+            rows.addView(row,new LinearLayout.LayoutParams(-1,current>=0||title!=null?-2:Ui.dp(a,ROW_DP)));
             row.setOnClickListener(v->clicked.click(popup,index,row));
         }
         return popup;
@@ -192,7 +178,7 @@ final class ToolbarChoices {
     static PopupWindow panel(Activity a,View body,int width){
         width=Math.min(width,a.getResources().getDisplayMetrics().widthPixels-Ui.dp(a,16));
         PopupWindow popup=new PopupWindow(body,width,-2,true);
-        popup.setBackgroundDrawable(new ColorDrawable(a.getColor(R.color.popup_panel)));
+        popup.setBackgroundDrawable(Ui.roundRect(GalleryTone.of(a).card,Ui.dp(a,8)));
         popup.setOutsideTouchable(true);
         popup.setElevation(Ui.dp(a,8));
         return popup;
@@ -214,21 +200,7 @@ final class ToolbarChoices {
         return view;
     }
 
-    static void styleDirection(Activity a,TextView view,boolean active){
-        view.setTextSize(14);
-        view.setGravity(Gravity.CENTER);
-        underline(view,active);
-        GradientDrawable fill=new GradientDrawable();
-        fill.setColor(a.getColor(R.color.surface2));
-        fill.setCornerRadius(Ui.dp(a,3));
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(a.getColor(R.color.line)),fill,null));
-    }
 
-    static void underline(TextView view,boolean active){
-        view.setPaintFlags(active?view.getPaintFlags()|Paint.UNDERLINE_TEXT_FLAG
-                :view.getPaintFlags()&~Paint.UNDERLINE_TEXT_FLAG);
-        view.setSelected(active);
-    }
 
     private ToolbarChoices(){}
 }

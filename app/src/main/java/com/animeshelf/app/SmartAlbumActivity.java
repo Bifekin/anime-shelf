@@ -67,7 +67,15 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         view=r.view;
         if(!treeEditor)nameCheck=new AlbumForm.NameCheck(this,db,name,albumId,()->parentId);
         showActions();
-        parentOnly=new CheckBox(this);parentOnly.setText("仅使用上级相册的图片");parentOnly.setTextSize(14);parentOnly.setMinimumHeight(Ui.dp(this,48));parentOnly.setTextColor(getColor(R.color.text));parentOnly.setChecked(r.parentOnly);parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);parentOnly.setOnCheckedChangeListener((button,checked)->changed());body.addView(parentOnly);
+        parentOnly=new CheckBox(this);
+        parentOnly.setText("仅使用上级相册的图片");
+        ActionStyle.choice(parentOnly,r.parentOnly);
+        parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);
+        parentOnly.setOnCheckedChangeListener((button,checked)->{
+            ActionStyle.choice(button,checked);
+            changed();
+        });
+        body.addView(parentOnly);
 
         SmartRule.Group g=new SmartRule.Group();g.match=r.match;g.not=r.not;g.conditions.addAll(r.conditions);g.groups.addAll(r.groups);
         editor=new GroupEditor(g,0,null);body.addView(editor.root);
@@ -83,7 +91,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         Button previewButton=style.action(actions,"预览结果",this::preview);style.mark(previewButton,false);previewButton.setTextColor(style.accent);
         previewButton.setLayoutParams(style.equalAction());
         Button submit=style.action(actions,treeEditor?"应用":"保存",this::save);
-        style.surface(submit,style.fill,3,0,6);submit.setTextColor(style.onFill);
+        ActionStyle.primary(submit);
         submit.setLayoutParams(style.equalAction());
         for(int i=0;i<actions.getChildCount();i++){
             if(actions.getChildAt(i) instanceof Button action){
@@ -137,7 +145,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         form.addView(descendants);
         TextView hint=style.text("关闭时只匹配所选目录直属的媒体。开启后可使用通配路径。",13,style.muted,false);
         hint.setPadding(style.dp(5),style.dp(6),style.dp(5),0);form.addView(hint);
-        style.dialog(new AlertDialog.Builder(this).setTitle("文件夹范围").setView(form).setNegativeButton("取消",null)
+        style.dialog(new GalleryDialogBuilder(this).setTitle("文件夹范围").setView(form).setNegativeButton("取消",null)
                 .setPositiveButton("选择文件夹",(d,i)->openCondition(group,null,new SmartRule.Condition(
                         descendants.isChecked()?"nestedFolder":"folder","in",""))).show());
     }
@@ -238,7 +246,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         changed();
         EditText text=new EditText(this);text.setTextColor(getColor(R.color.text));text.setMinLines(8);
         try{text.setText(invalidOriginal==null?draft().toJson():invalidOriginal);}catch(Exception e){text.setText("");}
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("规则文本").setView(text).setPositiveButton("应用",null).setNegativeButton("取消",null).create();
+        AlertDialog d=new GalleryDialogBuilder(this).setTitle("规则文本").setView(text).setPositiveButton("应用",null).setNegativeButton("取消",null).create();
         d.setOnShowListener(v->d.getButton(-1).setOnClickListener(x->{
             SmartRule r=SmartRule.fromJson(text.getText().toString());try{r.validate();}catch(Exception e){text.setError(e.getMessage());return;}
             SmartRule.Group g=new SmartRule.Group();g.match=r.match;g.not=r.not;g.conditions.addAll(r.conditions);g.groups.addAll(r.groups);
@@ -424,17 +432,17 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                     EditText word=new EditText(SmartAlbumActivity.this);word.setHint("输入关键词");word.setSingleLine();word.setText(s.term);box.addView(word);
                     for(var f:new SearchSpec().fields){
                         if(Set.of(GlobalSearch.Category.ALBUMS,GlobalSearch.Category.SMART_ALBUMS,GlobalSearch.Category.GROUPS).contains(f))continue;
-                        CheckBox b=new CheckBox(SmartAlbumActivity.this);b.setText(f.label);b.setChecked(s.fields.contains(f));
-                        b.setOnCheckedChangeListener((v1,on)->{if(on)s.fields.add(f);else s.fields.remove(f);});box.addView(b);
+                        CheckBox b=new CheckBox(SmartAlbumActivity.this);b.setText(f.label);ActionStyle.choice(b,s.fields.contains(f));
+                        b.setOnCheckedChangeListener((v1,on)->{ActionStyle.choice(b,on);if(on)s.fields.add(f);else s.fields.remove(f);});box.addView(b);
                     }
                     ScrollView scroll=new ScrollView(SmartAlbumActivity.this);scroll.addView(box);
-                    watchDialog(new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("媒体文字").setView(scroll)
+                    watchDialog(new GalleryDialogBuilder(SmartAlbumActivity.this).setTitle("媒体文字").setView(scroll)
                             .setPositiveButton("确定",(d,i)->apply.accept(QueryDefinition.text(word.getText().toString().trim(),s.fields)))
                             .setNegativeButton("取消",null).show());return;
                 }
                 if("origin".equals(key)){OriginUi.pick(SmartAlbumActivity.this,db,value.getText().toString(),active,apply,this::watchDialog);return;}
                 if(SmartValues.isFolder(key)){FolderRulePicker.show(SmartAlbumActivity.this,value.getText().toString(),"nestedFolder".equals(key),active,apply,this::watchDialog);return;}
-                if("hasGps".equals(key)){new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("GPS 信息").setItems(new String[]{"带有 GPS 信息","不带 GPS 信息","尚未确认"},(d,n)->{if(!active.getAsBoolean())return;if(n==2){value.setText("");selectOp("isEmpty");}else{value.setText(n==0?"1":"0");if(Arrays.asList("isEmpty","isNotEmpty").contains(operator))selectOp("eq");}}).show();return;}
+                if("hasGps".equals(key)){new GalleryDialogBuilder(SmartAlbumActivity.this).setTitle("GPS 信息").setItems(new String[]{"带有 GPS 信息","不带 GPS 信息","尚未确认"},(d,n)->{if(!active.getAsBoolean())return;if(n==2){value.setText("");selectOp("isEmpty");}else{value.setText(n==0?"1":"0");if(Arrays.asList("isEmpty","isNotEmpty").contains(operator))selectOp("eq");}}).show();return;}
                 if(key.startsWith("date")){SmartValues.chooseDate(SmartAlbumActivity.this,operator,value.getText().toString(),active,apply,this::watchDialog);return;}
                 if("rating".equals(key)&&"between".equals(operator)){SmartValues.chooseNumber(SmartAlbumActivity.this,key,operator,value.getText().toString(),apply);return;}
                 if(Arrays.asList("size","duration","megapixels","width","height","tagCount","aspectRatio","iso","aperture","exposure","focalLength").contains(key)&&!Arrays.asList("in","notIn").contains(operator)){SmartValues.chooseNumber(SmartAlbumActivity.this,key,operator,value.getText().toString(),apply);return;}
@@ -444,7 +452,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                         (mode,names)->{selectOp(mode);value.setText(SmartTagRules.value(names.keySet()));},this::watchDialog);else TagPicker.choose(SmartAlbumActivity.this,apply);return;}
                 if("tagId".equals(key)){TagPicker.choose(SmartAlbumActivity.this,tag->{if(!active.getAsBoolean())return;try(android.database.Cursor cursor=db.getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{tag})){if(cursor.moveToFirst())value.setText(""+cursor.getLong(0));}});return;}
                 if("albumId".equals(key)||"albumRef".equals(key)){SmartAlbumReferences.choose(SmartAlbumActivity.this,db,"albumId".equals(key),albumId,value.getText().toString(),active,apply,this::watchDialog);return;}
-                String[] names,values;if(java.util.Arrays.asList("favorite","video","offline").contains(key)){names="video".equals(key)?new String[]{"视频","图片"}:new String[]{"是","否"};values=new String[]{"1","0"};}else if("orientation".equals(key)){names=new String[]{"竖图","横图","方图"};values=new String[]{"portrait","landscape","square"};}else{value.requestFocus();return;}new AlertDialog.Builder(SmartAlbumActivity.this).setTitle("选择条件值").setItems(names,(x,n)->apply.accept(values[n])).show();
+                String[] names,values;if(java.util.Arrays.asList("favorite","video","offline").contains(key)){names="video".equals(key)?new String[]{"视频","图片"}:new String[]{"是","否"};values=new String[]{"1","0"};}else if("orientation".equals(key)){names=new String[]{"竖图","横图","方图"};values=new String[]{"portrait","landscape","square"};}else{value.requestFocus();return;}new GalleryDialogBuilder(SmartAlbumActivity.this).setTitle("选择条件值").setItems(names,(x,n)->apply.accept(values[n])).show();
             });
             value.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){refreshValue();}public void afterTextChanged(android.text.Editable e){}});
             op.onChange(index->refreshValue());

@@ -85,7 +85,7 @@ final class AlbumForm {
         error=ui.text("",13,0xffcf4545,false);box.addView(error);
         box.addView(ui.text("随图库更新，保留排序、分组和折叠方式",13,ui.muted,false));
         check=new NameCheck(host,db,name,0,()->parent);
-        dialog=new AlertDialog.Builder(host).setTitle("保存为智能相册").setView(scroll)
+        dialog=new GalleryDialogBuilder(host).setTitle("保存为智能相册").setView(scroll)
                 .setNegativeButton("取消",null).setPositiveButton("保存",null).show();
         ui.dialog(dialog);
         dialog.setOnDismissListener(d->{signal.cancel();check.cancel();if(picker!=null)picker.dismiss();});

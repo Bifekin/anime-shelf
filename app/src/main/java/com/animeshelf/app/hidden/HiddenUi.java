@@ -37,7 +37,7 @@ public final class HiddenUi {
         String message = hide
                 ? "仅处理同卷可直访的图片和视频。隐藏后可从主菜单的「隐藏媒体」找回，图库标注会保留。"
                 : "媒体将回到记录的目标文件夹并重新出现在系统相册。遇到同名文件时会另用编号名称。";
-        new AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+        new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle(title).setMessage(message)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认", (dialog, button) -> confirmed.run()).show();
     }
@@ -105,7 +105,7 @@ public final class HiddenUi {
             List<HiddenRules.Rule> rules = HiddenRules.rules(db);
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) return;
-                AlertDialog dialog = new AlertDialog.Builder(a).setTitle("按规则隐藏")
+                AlertDialog dialog = new com.animeshelf.app.GalleryDialogBuilder(a).setTitle("按规则隐藏")
                         .setItems(rules.stream().map(HiddenRules.Rule::name).toArray(String[]::new),
                                 (d, n) -> preview(a, db, rules.get(n)))
                         .setNeutralButton("添加标签规则", (d, n) -> chooseTag(a, db))
@@ -124,7 +124,7 @@ public final class HiddenUi {
     }
 
     private static void confirmDeleteRule(Activity a, AppDatabase db, AlertDialog list, HiddenRules.Rule rule) {
-        new AlertDialog.Builder(a).setTitle("删除标签规则")
+        new com.animeshelf.app.GalleryDialogBuilder(a,true).setTitle("删除标签规则")
                 .setMessage("删除「" + rule.name() + "」？此操作只移除规则，已隐藏的媒体仍保留。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (d, n) -> TaskUi.worker.execute(() -> {
@@ -142,7 +142,7 @@ public final class HiddenUi {
             List<Models.Tag> tags = db.getTags();
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) return;
-                new AlertDialog.Builder(a).setTitle("选择图库标签")
+                new com.animeshelf.app.GalleryDialogBuilder(a).setTitle("选择图库标签")
                         .setItems(tags.stream().map(t -> t.name).toArray(String[]::new), (d, n) -> {
                             Models.Tag tag = tags.get(n);
                             TaskUi.worker.execute(() -> preview(a, db,
@@ -157,7 +157,7 @@ public final class HiddenUi {
             HiddenRules.Match matches = HiddenRules.matchingMedia(db, rule.id());
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) return;
-                AlertDialog dialog = new AlertDialog.Builder(a).setTitle(rule.name())
+                AlertDialog dialog = new com.animeshelf.app.GalleryDialogBuilder(a).setTitle(rule.name())
                         .setMessage("将隐藏 " + matches.images() + " 张图片、" + matches.videos()
                                 + " 个视频。仅处理可直接访问且支持同卷移动的媒体。")
                         .setNegativeButton("取消", null)

@@ -20,7 +20,7 @@ final class FilePermissionUi {
         }
     }
     static void explain(Activity activity){
-        AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("统一文件授权")
+        AlertDialog.Builder dialog=new GalleryDialogBuilder(activity).setTitle("统一文件授权")
             .setMessage("开启后可管理本机共享存储中的图片和 XMP，删除、移动和保存标注无需逐个文件夹授权。请在系统页面开启“允许管理所有文件”。");
         if(Build.VERSION.SDK_INT>=30)dialog.setPositiveButton(StorageAccess.allFilesAccess()?"查看系统授权":"一次授权本机文件",(d,n)->open(activity));
         dialog.setNegativeButton("取消",null).show();

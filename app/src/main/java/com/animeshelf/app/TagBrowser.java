@@ -101,7 +101,7 @@ public final class TagBrowser extends LinearLayout {
         groupButton.setPadding(0, 0, 0, 0);
         groupButton.setSingleLine(true);
         groupButton.setEllipsize(TextUtils.TruncateAt.END);
-        groupButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        ActionStyle.icon(groupButton);
         ToolbarIcons.Icon arrow = new ToolbarIcons.Icon("down", android.graphics.Color.WHITE);
         int arrowSize = Ui.dp(a, 14);
         arrow.setBounds(0, 0, arrowSize, arrowSize);
