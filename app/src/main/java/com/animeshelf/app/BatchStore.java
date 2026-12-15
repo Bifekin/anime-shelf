@@ -86,16 +86,29 @@ final class BatchStore {
             check(!current.isEmpty()&&current.equals(expectedRun)&&epoch==FileJobs.epoch(context));
             sql.execSQL("INSERT INTO review_batch(id,epoch,created,[query],state,merge_files,rule,visible) VALUES(?,?,?,?,'SCAN',?,'{}',?)",
                     new Object[]{batch,epoch,System.currentTimeMillis(),scope.json(),merge?1:0,visibility});
+            List<Long> leaders=leader==null?new ArrayList<>():List.of(leader);
             if(selection!=null){
                 sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS batch_picks(id INTEGER PRIMARY KEY)");
                 sql.execSQL("DELETE FROM batch_picks");
                 try(SQLiteStatement st=sql.compileStatement("INSERT OR IGNORE INTO batch_picks VALUES(?)")){
                     for(long id:selection){cancelPoint();st.bindLong(1,id);st.executeInsert();}
                 }
+                // Restrict the inner aggregate to the selected groups, but apply picks only
+                // to the outer rows. Group filters and pending state still see complete groups.
+                if(leader==null){
+                    try(Cursor groups=sql.rawQuery("SELECT DISTINCT p.leader FROM batch_picks b "
+                            +"CROSS JOIN similar_image_members p ON p.media_id=b.id AND p.run=? LIMIT "
+                            +(StackRepository.PAGE+1),new String[]{current})){
+                        while(groups.moveToNext())leaders.add(groups.getLong(0));
+                    }
+                    if(leaders.isEmpty())throw new IOException("所选图片已不在相似组中");
+                    // Keep the SQL bounded for full-library selections.
+                    if(leaders.size()>StackRepository.PAGE)leaders.clear();
+                }
                 restrict+=" AND m.id IN (SELECT id FROM batch_picks)";
             }
             sql.execSQL("INSERT INTO review_scope SELECT ?,g.leader,m.id,g.run,clusters.visible_count FROM "
-                    +scope.from(leader==null?List.of():List.of(leader))+" WHERE ("+w.where+")"+restrict,args.toArray());
+                    +scope.from(leaders,false)+" WHERE ("+w.where+")"+restrict,args.toArray());
             if(selection!=null)sql.execSQL("DELETE FROM batch_picks");
             sql.execSQL("INSERT INTO review_group(batch,leader,count,visible) SELECT batch,leader,COUNT(*),MAX(visible) FROM review_scope WHERE batch=? GROUP BY leader",new Object[]{batch});
             if(DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_group WHERE batch=?",new String[]{batch})==0)
@@ -122,7 +135,11 @@ final class BatchStore {
         }
     }
     List<Long> members(Group g)throws Exception{
-        if(g.count>128)throw new IOException("超过单组 128 张的安全预算，请分段选择");
+        // File jobs bind the members of a single group in one Android SQLite IN clause.
+        if(g.count>128){
+            int limit=get(g.batch).rule.optBoolean("quick")?999:128;
+            if(g.count>limit)throw new IOException("单组超过 "+limit+" 张，请分段选择");
+        }
         List<Long> ids=new ArrayList<>();
         try(Cursor c=sql.rawQuery("SELECT media FROM review_scope WHERE batch=? AND leader=? ORDER BY media",new String[]{g.batch,""+g.leader})){
             while(c.moveToNext())ids.add(c.getLong(0));
@@ -147,7 +164,9 @@ final class BatchStore {
         sql.beginTransactionNonExclusive();
         try{
             Batch b=get(g.batch);
-            check(b.state.equals("SCAN")||b.state.equals("DRAFT"));
+            check(b.state.equals("SCAN")||b.state.equals("DRAFT")
+                    ||b.state.equals("RUNNING")&&b.rule.optBoolean("quick")&&plan.doc.optBoolean("quick")
+                    &&"NEW".equals(g.state)&&"READY".equals(state));
             sql.delete("review_resource","batch=? AND leader=?",new String[]{g.batch,""+g.leader});
             if(state.equals("READY")){
                 try(SQLiteStatement add=sql.compileStatement("INSERT OR IGNORE INTO review_resource VALUES(?,?,?)")){

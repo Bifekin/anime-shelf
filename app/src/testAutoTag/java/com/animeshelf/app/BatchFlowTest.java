@@ -83,6 +83,111 @@ public class BatchFlowTest {
     }
 
 
+    private QuickStack quickAll()throws Exception{
+        return new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,null,v->{});
+    }
+    private void time(Models.MediaItem m,long value)throws Exception{
+        assertTrue(new File(m.path).setLastModified(value));
+        sql.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{value,m.id});
+        sql.execSQL("UPDATE image_search_features SET modified=? WHERE media_id=?",new Object[]{value,m.id});
+    }
+
+    @Test public void quickRememberIsIndependentAndDirectoryIsPerGroup()throws Exception{
+        var diff=image("third","same.jpg",2,keep.id);
+        var first=image("fourth","new.jpg",3,0);
+        var older=image("fifth","new.jpg",3,first.id);
+        var second=image("sixth","new.jpg",4,first.id);
+        time(keep,1600000000000L);time(older,1600000000000L);
+        db.addTagToMedia(first.id,"另一个组","MANUAL",1);
+        var q=quickAll();
+        var question=q.advance(null);
+        assertNotNull(q.summary(),question);
+        assertEquals(QuickStack.Kind.COPIES,question.kind());
+        var move=q.advance(new QuickStack.Answer(true,true));
+        assertEquals(QuickStack.Kind.MOVE,move.kind());
+        assertTrue(move.directory().endsWith("first"));
+        assertTrue(move.remember());
+        assertEquals(0,db.mediaState(copy.id));
+        assertNull(q.advance(new QuickStack.Answer(true,true)));q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(2,q.trashed);assertEquals(2,q.moved);assertEquals(2,q.stacked);
+        assertEquals(1,db.mediaState(copy.id));assertEquals(1,db.mediaState(first.id));
+        assertEquals(1,db.getTagsForMedia(older.id).size());
+        assertEquals(new File(root,"first/same (1).jpg"),new File(db.getMedia(diff.id).path));
+        assertEquals(new File(root,"fifth/new (1).jpg"),new File(db.getMedia(second.id).path));
+        assertEquals(db.getMedia(older.id).stackId,db.getMedia(second.id).stackId);
+    }
+
+    @Test public void crossDirectoryKeepAllNumbersConflictsAndPreservesCover()throws Exception{
+        var local=image("first","cover.jpg",4,keep.id);
+        time(keep,1600000000000L);
+        var repo=new StackRepository(db);
+        long stack=repo.group(List.of(keep.id,local.id),null);
+        repo.covers(java.util.Map.of(stack,local.id),null);
+        var occupied=new File(root,"first/same (1).jpg");
+        Files.write(occupied.toPath(),new byte[]{9});
+        var q=quickAll();
+        var question=q.advance(null);
+        assertNotNull(q.summary(),question);
+        assertEquals(QuickStack.Kind.COPIES,question.kind());
+        var p=q.advance(new QuickStack.Answer(false,false));
+        assertEquals(QuickStack.Kind.MOVE,p.kind());
+        assertFalse(p.remember());
+        assertNull(q.advance(new QuickStack.Answer(true,false)));q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(0,q.trashed);assertEquals(1,q.stacked);
+        assertEquals("same (2).jpg",db.getMedia(copy.id).name);
+        assertArrayEquals(new byte[]{9},Files.readAllBytes(occupied.toPath()));
+        long current=db.getMedia(keep.id).stackId;
+        assertEquals(local.id,repo.groups(List.of(current),null).get(0).cover());
+    }
+
+    @Test public void rememberingOnlyMovesDoesNotAuthorizeRecycling()throws Exception{
+        time(keep,1600000000000L);
+        var a=image("extra","a.jpg",7,0);
+        var b=image("remote","b.jpg",7,a.id);
+        var q=quickAll();
+        assertEquals(QuickStack.Kind.COPIES,q.advance(null).kind());
+        assertEquals(QuickStack.Kind.MOVE,q.advance(new QuickStack.Answer(false,false)).kind());
+        assertEquals(QuickStack.Kind.COPIES,q.advance(new QuickStack.Answer(true,true)).kind());
+        assertEquals(0,db.mediaState(b.id));
+        assertNull(q.advance(new QuickStack.Answer(false,false)));
+        q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(2,q.stacked);assertEquals(2,q.moved);assertEquals(0,q.trashed);
+        assertEquals(0,db.mediaState(copy.id));assertEquals(0,db.mediaState(b.id));
+    }
+
+    @Test public void quickOldestTiesIgnoreInvalidTimesAndRespectId()throws Exception{
+        var doc=new JSONObject().put("quick",true).put("stack",true).put("merge",true)
+                .put("offers",new org.json.JSONArray());
+        var images=new org.json.JSONArray();
+        for(long id:new long[]{6,4,1,9}){
+            var item=new JSONObject().put("id",id).put("dir","dir"+id)
+                    .put("modified",id==1?0:12);
+            if(id!=9)item.put("sha","same");
+            images.put(item);
+        }
+        var p=new BatchPlan(doc.put("images",images));
+        assertEquals(4,p.units.get(0).getLong("keep"));assertEquals(4,p.target);
+        assertEquals(1,p.moves);
+        for(int i=0;i<images.length();i++)images.getJSONObject(i).put("modified",0);
+        p.calculate();
+        assertEquals(1,p.units.get(0).getLong("keep"));assertEquals(1,p.target);
+    }
+
+    @Test public void allCopiesInDifferentFoldersNeedNoMoveWhenMerged()throws Exception{
+        time(copy,1600000000000L);
+        var q=quickAll();
+        var question=q.advance(null);
+        assertNotNull(q.summary(),question);
+        assertEquals(QuickStack.Kind.COPIES,question.kind());
+        assertNull(q.advance(new QuickStack.Answer(true,false)));q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(1,q.trashed);assertEquals(0,q.moved);assertEquals(0,q.stacked);
+        assertEquals(0,db.mediaState(copy.id));assertEquals(1,db.mediaState(keep.id));
+    }
+
     private BatchRunner draft(List<Long> ids,boolean merge)throws Exception{
         BatchStore s=new BatchStore(context);
         String id=s.freeze(SimilarImageClusters.gridQuery(),ids,null,"scan",merge);
@@ -347,6 +452,27 @@ public class BatchFlowTest {
         assertEquals(0,db.mediaState(copy.id));
         assertTrue(db.getMedia(keep.id).stackId>0);
     }
+    @Test public void selectedGroupsAreFilteredBeforeRestrictingToPickedFiles()throws Exception{
+        var diff=image("first","expression.jpg",7,keep.id);
+        var other=image("unselected","same.jpg",1,0);
+        image("unselected2","same.jpg",1,other.id);
+        BatchStore s=new BatchStore(context);
+        var query=SimilarImageClusters.gridQuery();
+        query.groupFilters(LibraryQuery.EXACT);
+        // A and its copy are identical, but their complete group also contains a variation.
+        assertThrows(IOException.class,()->s.freeze(query,List.of(keep.id,copy.id),null,"scan",false));
+        query.groupFilters(LibraryQuery.CROSS|LibraryQuery.NAMED);
+        // The two picks have different names and are local. The complete group qualifies.
+        var q=new QuickStack(s,query,"scan",null,List.of(keep.id,diff.id),v->{});
+        assertNull(q.advance(null));
+        q.finish(0);
+        assertEquals(q.summary(),1,q.stacked);
+        assertEquals(db.getMedia(keep.id).stackId,db.getMedia(diff.id).stackId);
+        assertEquals(0,db.getMedia(copy.id).stackId);
+        assertEquals(0,db.getMedia(other.id).stackId);
+        assertEquals(0,db.mediaState(copy.id));
+    }
+
     @Test public void filenameAndSelectionDoNotExpandToParentOrOldStack()throws Exception{
         var third=image("first","extra.jpg",1,keep.id);
         BatchStore store=new BatchStore(context);

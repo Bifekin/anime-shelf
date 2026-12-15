@@ -14,7 +14,7 @@ import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
 import org.robolectric.annotation.*;
-import org.robolectric.shadows.ShadowDialog;
+
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -95,7 +95,8 @@ public class BatchVisualTest {
             p.calculate();assertEquals(List.of(ids[0]),p.survivors);
             store.save(g,p,"READY","");
         }
-        assertEquals(2,BatchWorkbench.read(store,runner.batch,0,0).chosen());
+        assertEquals(2,android.database.DatabaseUtils.longForQuery(store.sql,
+                "SELECT SUM(chosen) FROM review_group WHERE batch=?",new String[]{runner.batch}));
         runner.execute(store.get(runner.batch));
         for(var ids:List.of(a,b)){
             var g=store.group(runner.batch,ids[0]);
@@ -139,7 +140,8 @@ public class BatchVisualTest {
     }
     private static void draw(String key,View view,int w,int h)throws Exception{
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+        view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,view instanceof MediaGroupHeader?View.MeasureSpec.EXACTLY:View.MeasureSpec.AT_MOST));
+        h=view.getMeasuredHeight();
         view.layout(0,0,w,h);
         view.getViewTreeObserver().dispatchOnPreDraw();
         String path=System.getProperty("batchScreens");
@@ -149,25 +151,34 @@ public class BatchVisualTest {
         try(var out=new FileOutputStream(file)){assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,out));}
         b.recycle();
     }
-    private static void settle()throws Exception{
-        for(int i=0;i<4;i++){ActivitySmokeTest.drain();Shadows.shadowOf(Looper.getMainLooper()).idle();}
-    }
+    @Test @Config(qualifiers="zh-rCN-w360dp-h720dp-night-mdpi")
+    public void previewDark()throws Exception{preview(360,720,"dark");}
+
     private void preview(int w,int h,String key)throws Exception{
-        pair("春日",true);pair("夏日",false);
-        BatchRunner runner=scan();
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            var wb=new BatchWorkbench(host.get(),()->{});wb.open(runner.batch);settle();
-            RulePage page=(RulePage)ShadowDialog.getLatestDialog();
-            draw(key+"-batch",page.root,w,h);
-            View confirm=ActivitySmokeTest.text(page.root,"确认执行");
-            assertNotNull(confirm);assertTrue(confirm.getWidth()>0);assertTrue(confirm.getHeight()>=48);
-            View pairs=ActivitySmokeTest.text(page.root,"成对比图");
-            assertNotNull(pairs);pairs.performClick();settle();
-            Dialog d=ShadowDialog.getLatestDialog();
-            assertNotSame(page,d);draw(key+"-pairs",d.getWindow().getDecorView(),w,h);
-            d.cancel();
-            assertEquals(0,BatchWorkbench.read(store,runner.batch,0,0).chosen());
-            page.dismiss();
+            var wb=new BatchWorkbench(host.get(),0,()->{});
+            for(var kind:QuickStack.Kind.values()){
+                var dialog=wb.ask(new QuickStack.Prompt(kind,2,3,"Pictures/Illustration/作品集",true));
+                var root=dialog.getWindow().getDecorView();
+                draw(key+"-"+kind,root,w,h);
+                var button=dialog.getButton(-1);
+                assertTrue(button.getWidth()>0);
+                assertTrue(button.getHeight()>=48);
+                assertNotNull(ActivitySmokeTest.text(root,kind==QuickStack.Kind.COPIES?"仅堆叠":"跳过本组"));
+                dialog.dismiss();
+            }
+            var header=new MediaGroupHeader(host.get());
+            header.bind("第 128 组",6,"",7);
+            header.review(true,false,0,6,null,v->{},v->{});
+            draw(key+"-header",header,w,48);
+            var stack=ActivitySmokeTest.text(header,"堆叠");
+            var ignore=ActivitySmokeTest.text(header,"忽略");
+            assertTrue(stack.getWidth()>=68&&stack.getHeight()==48);
+            assertTrue(ignore.getLeft()-stack.getRight()>=8);
+            assertTrue(((View)ignore.getParent()).getRight()<=w);
+            header.review(false,false,0,0,null,null,null);
+            assertEquals(34,header.getLayoutParams().height);
+            wb.close();
         }
     }
 }

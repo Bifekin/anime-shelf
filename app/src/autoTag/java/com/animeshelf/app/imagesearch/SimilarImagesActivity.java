@@ -89,7 +89,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     private volatile int filterToken;
     private android.app.AlertDialog filterDialog;
     private LinearLayout reviewActions;
-    private Button stackSelected,mergeSelected,ignoreSelected;
+    private Button stackSelected,ignoreSelected,batch;
     private int reviewState=1;
     private BatchWorkbench batches;
     private static final String[] STATES={"全部","待处理","已堆叠","已忽略"};
@@ -124,12 +124,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         }
         clusters = new SimilarImageClusters(this);
         review = new SimilarReviewUi(this);
-        batches=new BatchWorkbench(this,()->refreshReview(true));
-        if(savedState!=null){
-            reviewState=savedState.getInt("reviewState",1);
-            String id=savedState.getString("reviewBatch");
-            if(id!=null)getWindow().getDecorView().post(()->batches.open(id));
-        }
+        batches=new BatchWorkbench(this,stackChangeSource,()->refreshReview(true));
+        if(savedState!=null)reviewState=savedState.getInt("reviewState",1);
         if(savedState!=null){
             similarReviewMode=savedState.getBoolean("similarReviewMode");
             groupFilters=savedState.getInt("groupFilters",savedState.getBoolean("onlyCrossDirectory")?LibraryQuery.CROSS:0);
@@ -169,11 +165,16 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             applyFilters(0);
             return true;
         });
-        Button batch=Ui.button(this,"批次整理");
+        batch=Ui.button(this,"批量堆叠");
         batch.setMinWidth(0);batch.setMinimumWidth(0);batch.setTextSize(13);batch.setMinHeight(dp(48));
         batch.setPadding(dp(6),0,dp(6),0);
         batch.setTextColor(com.animeshelf.app.GalleryPalette.accent(this));
-        batch.setOnClickListener(v->batch(null));
+        batch.setOnClickListener(v->{
+            if(adapter.isSelectionMode()){
+                if(adapter.getSelected().isEmpty()){Ui.toast(this,"请先选择图片");return;}
+                batch(null,java.util.List.copyOf(adapter.getSelectedList()));
+            }else batch(null,null);
+        });
         summary.addView(batch,new LinearLayout.LayoutParams(-2,-2));
         summary.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
@@ -233,12 +234,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         reviewActions=new LinearLayout(this);
         reviewActions.setGravity(android.view.Gravity.CENTER);
-        Ui.bg(reviewActions,getColor(R.color.toolbar),26);
+        Ui.bg(reviewActions,com.animeshelf.app.GalleryPalette.toolbar(this),7);
         stackSelected=reviewButton("堆叠",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),true));
         ignoreSelected=reviewButton("忽略",()->review.selectionAction(pager.selectedSimilarGroups(),adapter.getSelectedList(),false));
-        mergeSelected=reviewButton(getString(R.string.stack_dedup_action),()->review.mergeSelected(pager.selectedSimilarGroups(),adapter.getSelectedList()));
         reviewActions.setPadding(dp(5),dp(4),dp(5),dp(4));
-        for(Button action:java.util.List.of(stackSelected,mergeSelected,ignoreSelected)){
+        for(Button action:java.util.List.of(stackSelected,ignoreSelected)){
             var layout=new LinearLayout.LayoutParams(-2,-2);
             if(action!=stackSelected)layout.setMarginStart(dp(7));
             reviewActions.addView(action,layout);
@@ -311,11 +311,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         refreshReview(true);
     }
 
-    void batch(Long leader){batch(leader,false);}
-    void batch(Long leader,boolean stackOnly){
+    void batch(Long leader,java.util.List<Long> selected){
         if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return;}
-        batches.start(LibraryQuery.parse(pager.query.json()),pager.similarRun(),leader,
-                leader==null?adapter.getSelectedList():java.util.List.of(),stackOnly);
+        if(selected!=null&&selected.isEmpty()){Ui.toast(this,"请先选择图片");return;}
+        batches.start(LibraryQuery.parse(pager.query.json()),pager.similarRun(),leader,selected);
     }
 
     void selectGroup(String key){
@@ -328,18 +327,18 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         reload(true);
     }
 
-    boolean sameSelection(Set<Long> selected,LibraryQuery scope){
-        return reviewing()&&pager.ready()&&selected.equals(adapter.getSelected())&&scope.json().equals(currentQuery().json());
-    }
 
     private Button reviewButton(String label,Runnable action){
         Button button=Ui.button(this,label);
-        button.setMinWidth(dp(48));
+        button.setMinWidth(dp(84));
         button.setMinimumHeight(dp(48));
         button.setPadding(dp(8),0,dp(8),0);
         button.setTextSize(13);
         button.setTextColor(Color.WHITE);
-        Ui.bg(button,0x33ffffff,18);
+        var colors=com.animeshelf.app.GalleryPalette.of(this);
+        boolean primary="堆叠".equals(label);
+        button.setTextColor(primary?colors.onFill:Color.WHITE);
+        Ui.bg(button,primary?colors.fill:0x33ffffff,4);
         button.setOnClickListener(v->action.run());
         return button;
     }
@@ -349,7 +348,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onStart();
         if (clusters == null) return;
         active = true;
-        review.resume();
+        batches.checkRecovery();
         IntentFilter filter = new IntentFilter(getPackageName() + CHANGED);
         filter.addAction(getPackageName() + ModelTasks.CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(changes, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -383,13 +382,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onStop();
     }
 
-    @Override
-    public Object onRetainNonConfigurationInstance(){
-        return review==null?null:review.retain();
-    }
 
     @Override
     protected void onDestroy() {
+        if(batches!=null)batches.close();
         if(review!=null)review.close();
         if (pager != null) pager.close();
         reader.shutdownNow();
@@ -404,7 +400,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     @Override
     protected void onFilesChanged(long stackSource) {
         refreshFileBanner();
-        if (stackSource != stackChangeSource) reload(true);
+        if (stackSource != stackChangeSource && !batches.busy()) reload(true);
     }
 
     private void reload(boolean results) {
@@ -630,9 +626,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         var counts=similarReviewMode&&pager!=null?pager.selectedSimilarGroups():java.util.Map.<Long,Integer>of();
         int stackable=0;
         for(int count:counts.values())if(count>=2)stackable++;
+        batch.setText(mode?"堆叠所选":"批量堆叠");
+        batch.setVisibility(mode&&similarReviewMode?View.GONE:View.VISIBLE);
         stackSelected.setText(counts.size()>1?"按组堆叠":"堆叠");
         stackSelected.setContentDescription(stackSelected.getText()+"，"+stackable+" 组");
-        mergeSelected.setEnabled(!counts.isEmpty());
         stackSelected.setEnabled(stackable>0);
         ignoreSelected.setContentDescription("忽略所选 "+counts.size()+" 组");
         ignoreSelected.setEnabled(!counts.isEmpty());
@@ -674,10 +671,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                     dialog.dismiss();reviewState=n;refreshReview(true);
                 }).show();return true;
             });
-            items.add(3,54,26,"批次记录与继续处理").setOnMenuItemClickListener(item->{batches.history(0);return true;});
-            int remaining=review.pendingCount();
-            if(similarReviewMode&&remaining>0)items.add(3,43,24,"继续跨目录处理（"+remaining+" 组）")
-                    .setOnMenuItemClickListener(item->{review.openPending();return true;});
+            if(batches.canRecover())items.add(3,54,26,"继续未完成的文件任务")
+                    .setOnMenuItemClickListener(item->{batches.recover();return true;});
             int ignored=review.ignoredCount();
             items.add(3,42,24,"重置已忽略的相似组（"+ignored+"）").setEnabled(ignored>0)
                     .setOnMenuItemClickListener(item->{review.resetIgnored(ignored);return true;});
@@ -802,7 +797,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         if(pager!=null)pager.saveSimilarAnchor(out);
         out.putBoolean("similarReviewMode",similarReviewMode);
         out.putInt("reviewState",reviewState);
-        if(batches!=null)out.putString("reviewBatch",batches.openId());
         out.putInt("groupFilters",groupFilters);
         out.putBoolean("prevOnlyPending",prevOnlyPending);
         out.putString("filename", filename);

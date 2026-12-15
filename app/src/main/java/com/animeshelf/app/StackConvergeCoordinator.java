@@ -231,7 +231,8 @@ final class StackConvergeCoordinator {
         sql.beginTransactionNonExclusive();
         try{
             stack=leader>0?repository.groupSimilar(readyIds,leader):repository.group(readyIds,null);
-            if(primary>0)repository.covers(Map.of(stack,primary),null);
+            // The quick review anchor proves the destination only. Older jobs explicitly chose a cover.
+            if(primary>0&&!action.optBoolean("directoryOnly"))repository.covers(Map.of(stack,primary),null);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         StackRepository.changed(context);

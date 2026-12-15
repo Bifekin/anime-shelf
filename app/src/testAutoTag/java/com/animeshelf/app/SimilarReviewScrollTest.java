@@ -63,6 +63,7 @@ public class SimilarReviewScrollTest {
 
     private void settle() throws Exception {
         for (int pass = 0; pass < 3; pass++) {
+            BatchRunner.lane.submit(() -> {}).get(15, TimeUnit.SECONDS);
             TaskUi.worker.submit(() -> {}).get(15, TimeUnit.SECONDS);
             reader.submit(() -> {}).get(15, TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();

@@ -11,7 +11,8 @@ import java.util.Locale;
 
 /** Full-width section heading used by media thumbnail grids. */
 public class MediaGroupHeader extends LinearLayout {
-    public static final int HEIGHT_DP=34;
+    public static final int HEIGHT_DP=34, REVIEW_HEIGHT_DP=48;
+    private int badges;
     private final TextView title,count;
     private final LinearLayout leftArea;
     private LinearLayout rightActions;
@@ -42,6 +43,12 @@ public class MediaGroupHeader extends LinearLayout {
 
     public void review(boolean active,boolean selecting,int picked,int total,
                        OnClickListener select,OnClickListener stack,OnClickListener ignore){
+        var params=getLayoutParams();
+        int height=Ui.dp(getContext(),active?REVIEW_HEIGHT_DP:HEIGHT_DP);
+        if(params!=null&&params.height!=height){
+            params.height=height;
+            setLayoutParams(params);
+        }
         setOnClickListener(active&&selecting?select:null);
         setClickable(active&&selecting);
         leftArea.setOnClickListener(active&&!selecting?select:null);
@@ -67,26 +74,62 @@ public class MediaGroupHeader extends LinearLayout {
         LayoutParams params=new LayoutParams(-2,-1);
         params.setMarginStart(Ui.dp(c,8));
         addView(rightActions,params);
-        btnStack=action(c,"堆叠");
-        btnIgnore=action(c,"忽略");
+        btnStack=action(c,"堆叠",true);
+        btnIgnore=action(c,"忽略",false);
         check=new TextView(c);
         check.setTextSize(18);
         check.setTextColor(Color.WHITE);
         rightActions.addView(check);
     }
 
-    private TextView action(Context c,String label){
-        TextView button=new TextView(c);
+    private TextView action(Context c,String label,boolean primary){
+        var colors=GalleryPalette.of(c);
+        TextView button=new TextView(c){
+            @Override public CharSequence getAccessibilityClassName(){return android.widget.Button.class.getName();}
+        };
         button.setText(label);
-        button.setTextSize(12);
-        button.setTextColor(Color.WHITE);
+        button.setTextSize(14);
+        button.setMaxLines(1);
+        button.setIncludeFontPadding(false);
+        button.setTextColor(primary?colors.onFill:Color.WHITE);
         button.setGravity(Gravity.CENTER);
-        button.setMinWidth(Ui.dp(c,44));
-        Ui.bg(button,0x33ffffff,13);
-        LayoutParams lp=new LayoutParams(-2,Ui.dp(c,26));
-        lp.setMarginStart(Ui.dp(c,4));
+        button.setFocusable(true);
+        button.setMinWidth(Ui.dp(c,68));
+        int pad=Ui.dp(c,8);
+        button.setPadding(pad,0,pad,0);
+        // Full-height hit area with a compact inset face.
+        android.graphics.drawable.GradientDrawable face=new android.graphics.drawable.GradientDrawable();
+        face.setColor(primary?colors.fill:GalleryPalette.opaqueBlend(colors.bar,Color.WHITE,.17f));
+        face.setCornerRadius(Ui.dp(c,4));
+        int inset=Ui.dp(c,7);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x44ffffff),
+                new android.graphics.drawable.InsetDrawable(face,0,inset,0,inset),null));
+        LayoutParams lp=new LayoutParams(-2,-1);
+        if(!primary)lp.setMarginStart(pad);
         rightActions.addView(button,lp);
         return button;
+    }
+
+    @Override protected void onMeasure(int widthSpec,int heightSpec){
+        if(crossDirectory!=null&&MeasureSpec.getMode(widthSpec)!=MeasureSpec.UNSPECIFIED){
+            int free=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight()-Ui.dp(getContext(),78);
+            if(rightActions!=null&&rightActions.getVisibility()==VISIBLE){
+                rightActions.measure(MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED),heightSpec);
+                free-=rightActions.getMeasuredWidth()+Ui.dp(getContext(),8);
+            }
+            free=fit(identical,Models.MediaItem.IDENTICAL,free);
+            free=fit(crossDirectory,Models.MediaItem.CROSS_DIRECTORY,free);
+            fit(sameName,Models.MediaItem.SAME_NAME,free);
+        }
+        super.onMeasure(widthSpec,heightSpec);
+    }
+
+    private int fit(TextView badge,int flag,int free){
+        int width=(int)Math.ceil(badge.getPaint().measureText(badge.getText().toString()))+Ui.dp(getContext(),12);
+        boolean show=(badges&flag)!=0&&width<=free;
+        badge.setVisibility(show?VISIBLE:GONE);
+        return show?free-width:free;
     }
 
     public void bind(String heading,int total,String action){
@@ -96,6 +139,7 @@ public class MediaGroupHeader extends LinearLayout {
     public void bind(String heading,int total,String action,int flags){
         title.setText(heading);
         count.setText(String.format(Locale.getDefault(),"%d",total));
+        badges=flags;
         boolean cross=(flags&Models.MediaItem.CROSS_DIRECTORY)!=0;
         boolean exact=(flags&Models.MediaItem.IDENTICAL)!=0;
         boolean duplicateName=(flags&Models.MediaItem.SAME_NAME)!=0;
@@ -117,7 +161,7 @@ public class MediaGroupHeader extends LinearLayout {
         Context context=getContext();
         TextView badge=new TextView(context);
         badge.setText(label);
-        badge.setSingleLine();
+        badge.setMaxLines(1);
         badge.setIncludeFontPadding(false);
         badge.setGravity(Gravity.CENTER);
         badge.setTextSize(12);

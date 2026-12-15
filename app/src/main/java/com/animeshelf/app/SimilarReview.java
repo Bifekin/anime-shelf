@@ -40,6 +40,18 @@ public final class SimilarReview {
             +" WHEN NULLIF(e.digest,'') IS NULL OR m.hash=e.digest COLLATE NOCASE THEN m.hash END";
     private static final String INDEXED=" JOIN image_search_features e ON e.media_id=m.id AND "
             +ImageSearchIndex.MATCH+" AND e.summary IS NOT NULL";
+    static Map<Long,String> indexedDigests(SQLiteDatabase sql,List<Long> ids){
+        Map<Long,String> result=new LinkedHashMap<>();
+        for(int first=0;first<ids.size();first+=400){
+            var page=ids.subList(first,Math.min(ids.size(),first+400));
+            try(Cursor c=sql.rawQuery("SELECT m.id,lower("+DIGEST+") FROM media m"+INDEXED
+                    +" WHERE m.hidden=0 AND m.id IN ("+StackRepository.marks(page.size())+")",StackRepository.args(page))){
+                while(c.moveToNext())if(BackupMedia.validDigest(c.getString(1)))result.put(c.getLong(0),c.getString(1));
+            }
+        }
+        return result;
+    }
+
     private static String visible(String filter){
         return AutoTagStore.LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m",filter)
                 +com.animeshelf.app.hidden.HiddenSql.pendingExclusion("m");
@@ -380,12 +392,16 @@ public final class SimilarReview {
     public void undoStack(StackResult result){undoStack(result,0L);}
 
     public void undoStack(StackResult result,long source){
+        undoStack(result.newStack(),result.group().selected(),source);
+    }
+
+    void undoStack(long id,List<Long> members,long source){
         synchronized(SidecarManager.LOCK){
             StackRepository repo=new StackRepository(db);
-            var groups=repo.groups(List.of(result.newStack()),null);
-            if(groups.size()==1&&new HashSet<>(result.group().selected()).equals(
+            var groups=repo.groups(List.of(id),null);
+            if(groups.size()==1&&new HashSet<>(members).equals(
                     new HashSet<>(groups.get(0).images().stream().map(m->m.id).collect(java.util.stream.Collectors.toList()))))
-                repo.dissolve(List.of(result.newStack()));
+                repo.dissolve(List.of(id));
         }
         stacksChanged(source);
     }

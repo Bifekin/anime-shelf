@@ -36,10 +36,34 @@ public class BatchScaleTest {
             long elapsed=(System.nanoTime()-start)/1000000;
             long groups=DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_group WHERE batch=?",new String[]{batch});
             assertEquals(n/10,groups);
-            assertEquals(32,BatchWorkbench.read(store,batch,0,0).rows().size());
             assertEquals(10,store.members(store.group(batch,1)).size());
-            System.out.println("PLAN57 scope rows="+n+" groups="+groups+" ms="+elapsed);
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_group WHERE batch=? AND [plan] IS NOT NULL",new String[]{batch}));
+            var quick=new QuickStack(store,SimilarImageClusters.gridQuery(),"scale",null,null,t->{});
+            long frozen=System.nanoTime();
+            quick.stop=true;
+            assertNull(quick.advance(null));
+            quick.finish(0);
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stacks",null));
+            System.out.println("QUICK111 rows="+n+" groups="+groups+" scope_ms="+elapsed+" cancel_ms="+((System.nanoTime()-frozen)/1000000));
         }
+        // Regular runs cover several pages. Release validation processes all 10,000 groups.
+        int limit=Boolean.getBoolean("quickFullScale")?100000:1500;
+        java.util.List<Long> picked=limit==100000?null:new java.util.ArrayList<>();
+        if(picked!=null)for(long id=1;id<=limit;id++)picked.add(id);
+        Runtime vm=Runtime.getRuntime();
+        long baseline=vm.totalMemory()-vm.freeMemory();
+        long[] peak={baseline};
+        long started=System.nanoTime();
+        var execution=new QuickStack(store,SimilarImageClusters.gridQuery(),"scale",null,picked,
+                line->peak[0]=Math.max(peak[0],vm.totalMemory()-vm.freeMemory()));
+        assertNull(execution.advance(null));
+        execution.finish(0);
+        assertEquals(execution.summary(),limit/10,execution.stacked);
+        assertEquals(0,execution.skipped);
+        assertEquals(limit,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items",null));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_action",null));
+        System.out.println("QUICK111 local_rows="+limit+" stacks="+execution.stacked+" elapsed_ms="+(System.nanoTime()-started)/1000000
+                +" heap_start_MiB="+(baseline>>20)+" heap_sample_max_MiB="+(peak[0]>>20));
         sql.execSQL("UPDATE similar_image_members SET leader=1 WHERE run='scale'");
         String big=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale",true);
         var runner=new BatchRunner(store,big,t->{});

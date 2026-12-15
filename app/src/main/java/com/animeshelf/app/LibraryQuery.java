@@ -400,7 +400,7 @@ public final class LibraryQuery {
     Browse indexBrowse(SmartRule.Sql scope,boolean folded){
         return similarClusters()?new Browse(from(List.of(),false),scope.where,scope.args,false):browse(scope,folded);
     }
-    private String from(Collection<Long> similarLeaders,boolean badges){
+    String from(Collection<Long> similarLeaders,boolean badges){
         String base;
         if("duplicates".equals(mode))base=DuplicateFiles.FROM;
         else if(similarClusters())base="media m JOIN similar_image_members g ON g.media_id=m.id AND g.run="+ImageSearchIndex.SIMILAR_RUN

@@ -28,6 +28,12 @@ final class BatchPlan {
         return new LinkedHashSet<>(ids(doc.getJSONArray("excluded")));
     }
     static BatchPlan inspect(BatchStore store,Group group,Batch batch)throws Exception{
+        return inspect(store,group,batch,null);
+    }
+
+    // A non-null map is the exact, consented subset in quick review. Never request frame analysis.
+    static BatchPlan inspect(BatchStore store,Group group,Batch batch,Map<Long,String> copies)throws Exception{
+        boolean quick=copies!=null;
         if(group.count()<2)throw new IOException("仅命中 1 张，保留原件");
         List<Long> list=store.members(group);
         store.checkScope(group,list);
@@ -36,7 +42,8 @@ final class BatchPlan {
         check(rows.size()==list.size());
         rows.sort(Comparator.comparingLong(m->m.id));
         FileOperations files=new FileOperations(store.context);
-        JSONObject doc=new JSONObject().put("merge",batch.merge()).put("stack",true)
+        JSONObject doc=new JSONObject().put("merge",quick?!copies.isEmpty():batch.merge()).put("stack",true)
+                .put("quick",quick)
                 .put("excluded",new JSONArray()).put("offers",new JSONArray()).put("manual",new JSONObject());
         JSONArray images=new JSONArray();doc.put("images",images);
         Set<String> owners=new HashSet<>();
@@ -59,7 +66,7 @@ final class BatchPlan {
                     .put("width",m.width).put("height",m.height).put("mime",m.mime)
                     .put("size",m.size).put("modified",m.dateModified).put("oldStack",m.stackId);
             images.put(data);
-            if(batch.merge()){
+            if(quick?copies.containsKey(m.id):batch.merge()){
                 var ref=MediaMetadataMerger.checkXmp(files,m);
                 if(ref!=null) {
                     var state=files.fileState(ref);
@@ -79,10 +86,11 @@ final class BatchPlan {
                 String sha=files.proof(file).getString("sha256");
                 FileOperations.compareProof(snap,files.sourceSnapshot(m));
                 data.put("sha",sha);
-                unique.putIfAbsent(sha,m);
+                if(quick)check(sha.equalsIgnoreCase(copies.get(m.id)));
+                else unique.putIfAbsent(sha,m);
             }
         }
-        if(batch.merge()&&unique.size()>1){
+        if(!quick&&batch.merge()&&unique.size()>1){
             if(unique.size()<=FrameReview.MAX_IMAGES){
                 List<FrameReview.Sample> samples=new ArrayList<>();
                 for(var m:unique.values()){
@@ -167,7 +175,14 @@ final class BatchPlan {
         for(long id:list)if(id!=keep)survivors.remove(Long.valueOf(id));
         trash+=list.size()-1;
     }
+    private long oldest(List<Long> list){
+        return list.stream().min(Comparator.<Long>comparingLong(id->{
+            long time=members.get(id).optLong("modified");
+            return time>0?time:Long.MAX_VALUE;
+        }).thenComparingLong(Long::longValue)).orElseThrow();
+    }
     private long prefer(List<Long> list){
+        if(doc.optBoolean("quick"))return oldest(list);
         return list.stream().max(Comparator.<Long>comparingLong(id->doc.optBoolean("newest")?members.get(id).optLong("modified"):0)
                 .thenComparingLong(id->members.get(id).optLong("oldStack")>0?1:0).thenComparingLong(id->-id)).orElseThrow();
     }
@@ -183,7 +198,8 @@ final class BatchPlan {
                 unit(list,manual.getLong("keep"),manual.getString("reason"),true);
                 taken.addAll(list);
             }
-            for(long id:members.keySet())if(!taken.contains(id))bins.computeIfAbsent(members.get(id).getString("sha"),h->new ArrayList<>()).add(id);
+            for(long id:members.keySet())if(!taken.contains(id)&&(!doc.optBoolean("quick")||members.get(id).has("sha")))
+                bins.computeIfAbsent(members.get(id).getString("sha"),h->new ArrayList<>()).add(id);
             JSONArray suggestions=doc.getJSONArray("offers");
             offers=suggestions.length();
             Map<Long,List<Long>> picked=new LinkedHashMap<>();
@@ -208,7 +224,7 @@ final class BatchPlan {
             stacks=1;
             Map<String,Integer> counts=new HashMap<>();
             for(long id:survivors)counts.merge(members.get(id).getString("dir"),1,Integer::sum);
-            target=survivors.stream().max(Comparator.<Long>comparingInt(id->doc.optBoolean("fewest")?counts.get(members.get(id).optString("dir")):0)
+            target=doc.optBoolean("quick")?oldest(survivors):survivors.stream().max(Comparator.<Long>comparingInt(id->doc.optBoolean("fewest")?counts.get(members.get(id).optString("dir")):0)
                     .thenComparingLong(id->members.get(id).optLong("modified")).thenComparingLong(id->-id)).orElseThrow();
             moves=survivors.size()-counts.get(members.get(target).getString("dir"));
         }

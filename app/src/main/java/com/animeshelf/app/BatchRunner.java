@@ -97,31 +97,7 @@ final class BatchRunner {
             long last=0;
             while(!stop&&(last=next(last,"'READY','CLAIMED','FAILED','QUEUED','RUNNING'"))>0){
                 Group g=s.group(batch,last);
-                try{
-                    BatchPlan p=new BatchPlan(g.plan());
-                    if(g.state().equals("READY"))p.preflight(s,g);
-                    s.claim(g,p);
-                    List<String> errors=new ArrayList<>();
-                    for(int i=0;i<p.units.size()&&!stop;i++){
-                        try{
-                            String id=request(g,i);
-                            if(payload(id)==null)BatchMerge.prepare(s,g,p,i,id);
-                            dispatch(g,id);
-                        }catch(Exception e){
-                            errors.add("单元 "+(i+1)+" · "+SidecarManager.message(e));
-                        }
-                    }
-                    if(stop)break;
-                    if(!errors.isEmpty())throw new IOException(String.join("\n",errors));
-                    if(p.stacks>0)stack(g,p);
-                    if(stop)break;
-                    s.state(g,"DONE",p.trash>0?"已融合并回收 "+p.trash+" 张":"已保留文件");
-                    s.release(g);
-                }catch(Exception failure){
-                    s.state(g,"FAILED",SidecarManager.message(failure));
-                    if(DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_action WHERE batch=? AND leader=?",
-                            new String[]{batch,""+g.leader()})==0)s.release(g);
-                }
+                try{executeGroup(g);}catch(Exception failure){progress.accept(SidecarManager.message(failure));}
             }
             transition(stop?"PAUSED":next(0,"'FAILED','BLOCKED'")!=0?"PARTIAL":"DONE");
         }finally{
@@ -129,6 +105,36 @@ final class BatchRunner {
             StackRepository.changed(s.context);
         }
     }
+    // Replay and fresh decisions use the same claims, receipts and file requests.
+    void executeGroup(Group g)throws Exception{
+        try{
+            BatchPlan p=new BatchPlan(g.plan());
+            if(g.state().equals("READY"))p.preflight(s,g);
+            s.claim(g,p);
+            List<String> errors=new ArrayList<>();
+            for(int i=0;i<p.units.size()&&!stop;i++){
+                try{
+                    String id=request(g,i);
+                    if(payload(id)==null)BatchMerge.prepare(s,g,p,i,id);
+                    dispatch(g,id);
+                }catch(Exception e){
+                    errors.add("单元 "+(i+1)+" · "+SidecarManager.message(e));
+                }
+            }
+            if(stop)return;
+            if(!errors.isEmpty())throw new IOException(String.join("\n",errors));
+            if(p.stacks>0)stack(g,p);
+            if(stop)return;
+            s.state(g,"DONE",p.trash>0?"已融合并回收 "+p.trash+" 张":"已保留文件");
+            s.release(g);
+        }catch(Exception failure){
+            s.state(g,"FAILED",SidecarManager.message(failure));
+            if(DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_action WHERE batch=? AND leader=?",
+                    new String[]{batch,""+g.leader()})==0)s.release(g);
+            throw failure;
+        }
+    }
+
     static String request(Group g,int index){
         return UUID.nameUUIDFromBytes((g.batch()+":"+g.leader()+":"+g.revision()+":"+index).getBytes(StandardCharsets.UTF_8)).toString();
     }
@@ -228,7 +234,7 @@ final class BatchRunner {
                 s.sql.beginTransactionNonExclusive();
                 try{
                     long stack=repo.groupSimilar(p.survivors,g.leader());
-                    repo.covers(Map.of(stack,p.target),null);
+                    if(!p.doc.optBoolean("quick"))repo.covers(Map.of(stack,p.target),null);
                     s.state(g,"DONE","堆叠已完成");s.release(g);
                     s.sql.setTransactionSuccessful();
                 }finally{s.sql.endTransaction();}
@@ -237,7 +243,8 @@ final class BatchRunner {
             var dest=StackConvergeCoordinator.writable(files.storage,files.storage.fromToken(primary.getString("token")));
             JSONObject post=new JSONObject().put("action","CONVERGE_STACK").put("batchUnit",request)
                     .put("ids",new JSONArray(p.survivors)).put("directory",dest.token()).put("similarLeader",g.leader())
-                    .put("primaryId",p.target).put("primaryProof",primary.getJSONObject("snapshot")).put("numberConflicts",true);
+                    .put("primaryId",p.target).put("primaryProof",primary.getJSONObject("snapshot"))
+                    .put("directoryOnly",p.doc.optBoolean("quick")).put("numberConflicts",true);
             BatchMerge.enqueue(s.sql,g,request,new JSONObject().put("operation","MOVE").put("epoch",s.epoch)
                     .put("moving",new JSONArray(move)).put("post",post).toString());
         }
