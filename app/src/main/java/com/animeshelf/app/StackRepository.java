@@ -41,7 +41,7 @@ final class StackRepository {
         }
     }
 
-    record DissolveTarget(List<Long> stacks,List<Long> cards,int total,long epoch,String revision){}
+    record DissolveTarget(List<Long> stacks,List<Long> cards,int total,int outside,long epoch,String revision){}
 
     // Only folded cards participate. Album and search scopes can hide some of their members.
     DissolveTarget previewDissolve(StackSelection.Targets selection,LibraryQuery query)throws IOException{
@@ -75,7 +75,13 @@ final class StackRepository {
             }
         }
         if(epoch!=FileJobs.epoch(db.context())||!revision.equals(BrowseIndexCache.revision(db)))throw BatchStore.changed();
-        return new DissolveTarget(selection.stacks,List.copyOf(cards),total,epoch,revision);
+        int outside=0;
+        if("globalSearch".equals(query.mode)){
+            var linked=previewMerge(cards,query);
+            if(linked.membership.size()!=total)throw BatchStore.changed();
+            outside=linked.outside;
+        }
+        return new DissolveTarget(selection.stacks,List.copyOf(cards),total,outside,epoch,revision);
     }
 
     void dissolveConfirmed(DissolveTarget target)throws IOException{
@@ -185,14 +191,57 @@ final class StackRepository {
     }
 
     long group(Collection<Long> ids, LibraryQuery query) throws Exception {
-        return group(ids,query,0);
+        return group(ids,query,0,null);
     }
 
     long groupSimilar(Collection<Long> ids,long leader)throws Exception{
-        return group(ids,null,leader);
+        return group(ids,null,leader,null);
     }
 
-    private long group(Collection<Long> ids,LibraryQuery query,long leader)throws Exception{
+    // A stack is a single relationship even when the result page shows only some members.
+    record MergeScope(Map<Long,Long> membership,int outside,long epoch,long visibility){}
+
+    MergeScope previewMerge(Collection<Long> ids,LibraryQuery query)throws IOException{
+        var rows=selected(ids,query);
+        if(rows.size()!=ids.size())throw BatchStore.changed();
+        return mergeScope(rows,query);
+    }
+
+    private MergeScope mergeScope(List<Models.MediaItem> picked,LibraryQuery query)throws IOException{
+        Map<Long,Long> members=new LinkedHashMap<>();
+        Set<Long> stacks=new LinkedHashSet<>();
+        for(var row:picked){
+            members.put(row.id,row.stackId);
+            if(row.stackId>0)stacks.add(row.stackId);
+        }
+        var ordered=new ArrayList<>(stacks);
+        int outside=0;
+        SmartRule.Sql visible=scope(null),result=scope(query);
+        for(int start=0;start<ordered.size();start+=PAGE){
+            var part=ordered.subList(start,Math.min(start+PAGE,ordered.size()));
+            List<String> params=new ArrayList<>(visible.args);
+            params.addAll(result.args);
+            params.addAll(List.of(args(part)));
+            try(Cursor c=db.getReadableDatabase().rawQuery("SELECT si.media_id,si.stack_id,("+visible.where
+                    +"),("+result.where+"),EXISTS(SELECT 1 FROM review_claim WHERE resource='stack:'||si.stack_id)"
+                    +" FROM "+MEMBERS+" WHERE si.stack_id IN ("+marks(part.size())+") AND m.deleted=0",
+                    params.toArray(new String[0]))){
+                while(c.moveToNext()){
+                    if(c.getInt(2)==0||c.getInt(4)!=0)throw BatchStore.changed();
+                    members.put(c.getLong(0),c.getLong(1));
+                    if(c.getInt(3)==0)outside++;
+                }
+            }
+        }
+        return new MergeScope(members,outside,FileJobs.epoch(db.context()),
+                com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+    }
+
+    long groupConfirmed(Collection<Long> ids,LibraryQuery query,MergeScope confirmed)throws Exception{
+        return group(ids,query,0,confirmed);
+    }
+
+    private long group(Collection<Long> ids,LibraryQuery query,long leader,MergeScope confirmed)throws Exception{
         synchronized (SidecarManager.LOCK) {
             SQLiteDatabase sql = db.getWritableDatabase();
             sql.beginTransactionNonExclusive();
@@ -200,6 +249,17 @@ final class StackRepository {
                 List<Models.MediaItem> picked = selected(ids, query);
                 if (picked.size() != new LinkedHashSet<>(ids).size() || !canGroup(picked))
                     throw new IOException("仅支持同目录内堆叠有效图片");
+                if(confirmed!=null){
+                    if(!confirmed.equals(mergeScope(picked,query)))throw BatchStore.changed();
+                    long epoch=FileJobs.epoch(db.context());
+                    var jobs=FileJobs.get(db.context());
+                    var members=new ArrayList<>(confirmed.membership.keySet());
+                    for(int i=0;i<members.size();i+=PAGE){
+                        var part=members.subList(i,Math.min(i+PAGE,members.size()));
+                        if(jobs.busy(part,epoch))throw new IOException("成员已有文件任务");
+                    }
+                    for(long stack:confirmed.membership.values())if(MOVING.containsKey(stack))throw BatchStore.changed();
+                }
                 if(leader>0)verifySimilarBoundary(sql,picked,leader);
                 long stack = merge(sql, picked);
                 LibrarySchema.bumpStackRevision(sql);
@@ -496,30 +556,43 @@ final class StackRepository {
         SmartRule.Sql cards = query.whereForIds(db);
         List<Long> wanted = new ArrayList<>(chosen);
         Set<Long> eligible = new LinkedHashSet<>();
+        Map<Long,StackSelection.Card> expected=chosen instanceof StackSelection.Targets s
+                &&!stacks.isEmpty()&&"globalSearch".equals(query.mode)?s.representatives:Map.of();
+        Map<Long,Integer> counts=expected.isEmpty()?null:new HashMap<>();
         int cardPage = Math.min(PAGE, Math.max(1, 999 - cards.args.size()));
         for (int offset = 0; offset < wanted.size(); offset += cardPage) {
             List<Long> part = wanted.subList(offset, Math.min(offset + cardPage, wanted.size()));
             List<String> args = new ArrayList<>(cards.args);
             args.addAll(List.of(args(part)));
-            try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT m.id FROM media m WHERE ("
+            try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT m.id,m.stack_id FROM media m WHERE ("
                     + cards.where + ") AND m.deleted=0 AND m.offline=0 AND m.id IN (" + marks(part.size()) + ")",
                     args.toArray(new String[0]))) {
-                while (rows.moveToNext()) eligible.add(rows.getLong(0));
+                while(rows.moveToNext()){
+                    long id=rows.getLong(0);
+                    var card=expected.get(id);
+                    if(card!=null&&card.stack()!=rows.getLong(1))return List.of();
+                    eligible.add(id);
+                }
             }
         }
+        if(!expected.isEmpty()&&!eligible.containsAll(expected.keySet()))return List.of();
         for (long id : wanted) if (eligible.contains(id)) result.add(id);
         int page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
         for (int offset = 0; offset < stackIds.size(); offset += page) {
             List<Long> part = stackIds.subList(offset, Math.min(stackIds.size(), offset + page));
             List<String> args = new ArrayList<>(scope.args);
             args.addAll(List.of(args(part)));
-            try (Cursor ids = db.getReadableDatabase().rawQuery("SELECT m.id FROM " + MEMBERS
+            try (Cursor ids = db.getReadableDatabase().rawQuery("SELECT m.id,si.stack_id FROM " + MEMBERS
                     + " WHERE (" + scope.where + ")"
                     + " AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=si.stack_id) AND si.stack_id IN ("
                     + marks(part.size()) + ") ORDER BY si.stack_id,si.sort_order,m.id", args.toArray(new String[0]))) {
-                while (ids.moveToNext()) result.add(ids.getLong(0));
+                while(ids.moveToNext()){
+                    result.add(ids.getLong(0));
+                    if(counts!=null)counts.merge(ids.getLong(1),1,Integer::sum);
+                }
             }
         }
+        for(var card:expected.values())if(counts.getOrDefault(card.stack(),0)!=card.count())return List.of();
         return new ArrayList<>(result);
     }
 

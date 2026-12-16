@@ -127,7 +127,8 @@ public class SearchFilterUiTest {
                         assertTrue(card.getLeft()>0&&card.getRight()<root.getWidth());
                         assertTrue(card.getTop()>0&&card.getBottom()<height);
                         View action=find(p,"apply");
-                        assertTrue(action.getHeight()>=Ui.dp(a,48));
+                        assertTrue(action.getHeight()>=Ui.dp(a,36));
+                        if(((Button)action).getLineCount()==1)assertEquals(Math.max(Ui.dp(a,36),((Button)action).getLineHeight()+Ui.dp(a,6)),action.getHeight());
                         assertTrue(((View)action.getParent()).getBottom()<=card.getHeight());
                         assertTrue(action.getRight()<=card.getWidth());
                     }
@@ -147,8 +148,8 @@ public class SearchFilterUiTest {
             View item=flow.getChildAt(i);
             if(item.getVisibility()==View.GONE)continue;
             assertTrue(item.getRight()<=flow.getWidth());
-            assertTrue(item.getHeight()>=Ui.dp(item.getContext(),48));
-            if(item.getTop()==lastTop)assertTrue(item.getLeft()>lastRight);
+            assertTrue(item.getHeight()>=Ui.dp(item.getContext(),30));
+            if(item.getTop()==lastTop)assertTrue(item.getLeft()-lastRight>=Ui.dp(item.getContext(),6));
             lastTop=item.getTop();lastRight=item.getRight();
         }
     }

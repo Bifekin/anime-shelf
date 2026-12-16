@@ -33,8 +33,13 @@ public final class StackConvergeDialog {
         LibraryQuery restricted=scope==null?new LibraryQuery():LibraryQuery.parse(scope.json());
         // An ordinary selection still needs its original album, tag or smart rule ID.
         if(group.leader()>0)restricted.id=group.leader();
-        FileWorkUi.submit(activity,"移动并堆叠",true,
-                ()->StackConvergeCoordinator.submit(app,group,restricted,primaryId,epoch),accepted,failed);
+        confirmLinked(activity,group.selected(),restricted,confirmed->
+                FileWorkUi.submit(activity,"移动并堆叠",true,()->{
+                    synchronized(SidecarManager.LOCK){
+                        verify(app,group.selected(),restricted,confirmed);
+                        return StackConvergeCoordinator.submit(app,group,restricted,primaryId,epoch);
+                    }
+                },accepted,failed),failed);
     }
 
     public static void show(Activity activity,List<Long> ids,LibraryQuery scope,Runnable closed){
@@ -150,15 +155,54 @@ public final class StackConvergeDialog {
             boolean numberConflicts=numbering.isChecked();
             Context app=activity.getApplicationContext();
             dialog.dismiss();
-            FileWorkUi.submit(activity,"移动并堆叠",numberConflicts,
+            confirmLinked(activity,plan.ids(),scope,confirmed->FileWorkUi.submit(activity,"移动并堆叠",numberConflicts,
                     ()->{
                         synchronized(SidecarManager.LOCK){
                             version.check(app);
+                            verify(app,plan.ids(),scope,confirmed);
                             return StackConvergeCoordinator.submit(app,plan.ids(),scope,destination.ref(),numberConflicts);
                         }
                     },
-                    ()->BaseGalleryActivity.clearSubmittedSelection(activity,plan.ids()));
+                    ()->{
+                        BaseGalleryActivity.clearSubmittedSelection(activity,plan.ids());
+                        if(activity instanceof GalleryActivity gallery)gallery.continueMerging();
+                    }),()->{});
         });
+    }
+
+    // Both the primary-image and manual-directory routes move only explicitly selected IDs.
+    private static void confirmLinked(Activity a,List<Long> ids,LibraryQuery query,
+                                      java.util.function.Consumer<StackRepository.MergeScope> submit,Runnable cancel){
+        if(query==null||!"globalSearch".equals(query.mode)||!a.getIntent().getBooleanExtra("searchManage",false)){
+            submit.accept(null);
+            return;
+        }
+        TaskUi.interactionWorker.execute(()->{
+            try{
+                var linked=new StackRepository(AppDatabase.get(a)).previewMerge(ids,query);
+                a.runOnUiThread(()->{
+                    if(a.isFinishing()||a.isDestroyed())return;
+                    if(linked.outside()==0){submit.accept(linked);return;}
+                    new GalleryDialogBuilder(a).setTitle("移动并堆叠")
+                            .setMessage("原堆叠中有 "+linked.outside()+" 张图片在搜索结果外。只移动所选图片，结果外的图片只会改变堆叠关系。")
+                            .setNegativeButton(android.R.string.cancel,(d,i)->cancel.run())
+                            .setOnCancelListener(d->cancel.run())
+                            .setPositiveButton("继续",(d,i)->submit.accept(linked)).show();
+                });
+            }catch(Exception e){
+                a.runOnUiThread(()->{
+                    if(a.isFinishing()||a.isDestroyed())return;
+                    cancel.run();
+                    Ui.toast(a,SidecarManager.message(e));
+                });
+            }
+        });
+    }
+
+    private static void verify(Context app,List<Long> ids,LibraryQuery query,StackRepository.MergeScope confirmed)
+            throws java.io.IOException{
+        if(confirmed!=null&&!confirmed.equals(new StackRepository(AppDatabase.get(app)).previewMerge(ids,query)))
+            throw BatchStore.changed();
     }
 
     private StackConvergeDialog(){}

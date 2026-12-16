@@ -74,7 +74,7 @@ final class SessionSort {
     private Button choice(SearchWrap row,String key,String label,BooleanSupplier selected,Runnable choose){
         Button b=ui.action(row,label,()->{choose.run();bind();});b.setTag(key);
         bindings.add(()->{boolean on=selected.getAsBoolean();ui.tool(b,null,on);b.setSelected(on);
-            b.setSingleLine(false);b.setMaxLines(3);b.setMinimumHeight(ui.dp(48));});
+            b.setSingleLine(false);b.setMaxLines(3);});
         return b;
     }
     private void bind(){bindings.forEach(Runnable::run);}

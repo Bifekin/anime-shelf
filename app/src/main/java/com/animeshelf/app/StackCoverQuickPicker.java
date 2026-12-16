@@ -92,8 +92,10 @@ final class StackCoverQuickPicker {
         saveButton=Ui.button(owner,"完成并保存");
         ActionStyle.primary(saveButton);
         saveButton.setOnClickListener(v->save());
-        for(Button action:List.of(previous,skip,saveButton))
+        for(Button action:List.of(previous,skip,saveButton)){
+            ActionStyle.compactSize(action,48,36);
             actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
+        }
     }
 
     private void show(){

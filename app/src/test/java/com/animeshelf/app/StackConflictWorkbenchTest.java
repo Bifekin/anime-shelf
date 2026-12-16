@@ -247,12 +247,14 @@ public class StackConflictWorkbenchTest {
                 assertTrue(action.isShown()&&action.isEnabled());
                 android.graphics.Rect visible=new android.graphics.Rect();
                 assertTrue(action.getGlobalVisibleRect(visible));
-                assertTrue(visible.height()>=44);
+                assertTrue(visible.height()>=36);
+                assertEquals(action.getHeight(),visible.height());
                 list.scrollToPosition(count-1);
                 GalleryInteractionTest.layout(list,list.getWidth(),list.getHeight());
                 assertNotNull(list.findViewHolderForAdapterPosition(count-1));
                 assertTrue(action.getGlobalVisibleRect(visible));
-                assertTrue(visible.height()>=44);
+                assertTrue(visible.height()>=36);
+                assertEquals(action.getHeight(),visible.height());
                 dialogClose();
             }
         }

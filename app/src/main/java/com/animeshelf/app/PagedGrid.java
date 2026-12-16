@@ -543,6 +543,10 @@ public final class PagedGrid implements AutoCloseable {
 
     private long[] pendingSelection;
     private String pendingSelectionToken;
+    private boolean managingSearch(){
+        return activity.getIntent().getBooleanExtra("searchManage",false);
+    }
+
     void restoreSelection(long[] small,String token){
         pendingSelection=small;pendingSelectionToken=token;
     }
@@ -837,7 +841,7 @@ public final class PagedGrid implements AutoCloseable {
             updateInlineOrder();
             installWindow(baseWindow);
         }
-        if(adapter.isSelectionMode()&&adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
+        if(adapter.isSelectionMode()&&adapter.getSelected().isEmpty()&&!managingSearch())adapter.setSelectionMode(false);
         grid.restoreAnchor(anchor);
         changed.accept(total);
     }
@@ -1051,9 +1055,12 @@ public final class PagedGrid implements AutoCloseable {
                             }
                             updateInlineOrder();
                         }
-                        adapter.getSelected().removeIf(id->displayOrder().position(id)<0&&!retainedPicks.contains(id));
-                        if(adapter.getSelected().isEmpty())adapter.setSelectionMode(false);
-                        else if(!reselect.isEmpty())adapter.setSelectionMode(true);
+                        boolean removed=adapter.getSelected().removeIf(id->displayOrder().position(id)<0&&!retainedPicks.contains(id));
+                        if(removed&&managingSearch())Ui.toast(activity,"已更新选区，部分图片已不可用或已折叠");
+                        if(adapter.getSelected().isEmpty()){
+                            boolean keep=count>0&&managingSearch()&&(adapter.isSelectionMode()||small!=null);
+                            adapter.setSelectionMode(keep);
+                        }else if(!reselect.isEmpty())adapter.setSelectionMode(true);
                         installWindow(page);
                         if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});

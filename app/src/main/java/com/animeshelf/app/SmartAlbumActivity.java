@@ -250,6 +250,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     }
     class GroupEditor {
         final LinearLayout root=new LinearLayout(SmartAlbumActivity.this),children=new LinearLayout(SmartAlbumActivity.this);
+        final SearchWrap conditions=new SearchWrap(SmartAlbumActivity.this);
         final RuleChoice mode=new RuleChoice(style,"全部满足","任意满足");
         final Button add=Ui.button(SmartAlbumActivity.this,"添加新的条件");
         final ImageButton more=ToolbarIcons.button(SmartAlbumActivity.this,"moreHorizontal","条件组操作",()->{});
@@ -259,7 +260,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             mode.setSelection("any".equals(g.match)?1:0);logicLabels();LinearLayout top=new LinearLayout(SmartAlbumActivity.this);top.setGravity(Gravity.CENTER_VERTICAL);top.addView(mode,new LinearLayout.LayoutParams(0,-2,1));top.addView(more);root.addView(top);more.setOnClickListener(v->menu());
             mode.onChange(index->changed());
             LinearLayout actions=style.row();actions.setTag("smartGroupActions");
-            add.setTextSize(14);add.setMinimumHeight(style.dp(48));
+            add.setTextSize(14);ActionStyle.compactSize(add,48,34);
             add.setOnClickListener(v->{
                 openCondition(this,null,new SmartRule.Condition("folder","in",""));
                 activeForm.field.expand(true);
@@ -272,6 +273,8 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 for(String field:List.of("tag","tagGroup","stack","pending","mediaText"))
                     style.tool(style.action(nested,SmartRule.fieldLabel(field),()->addField(this,field)),null,false);
             }
+            conditions.setPadding(0,style.dp(6),0,0);
+            root.addView(conditions,new LinearLayout.LayoutParams(-1,-2));
             children.setOrientation(LinearLayout.VERTICAL);root.addView(children);
             for(SmartRule.Condition c:g.conditions)add(c);for(SmartRule.Group sub:g.groups)addGroup(sub);
         }
@@ -281,7 +284,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             more.setContentDescription(excluded?"排除条件组操作":"条件组操作");
         }
         PopupMenu menu(){PopupMenu menu=new PopupMenu(SmartAlbumActivity.this,more);SubMenu groups=menu.getMenu().addSubMenu(0,1,0,"添加条件组");groups.add(1,11,0,"全部满足（且）");groups.add(1,12,1,"任意满足（或）");groups.add(1,13,2,"排除条件组");groups.getItem().setEnabled(depth<8);menu.getMenu().add(0,2,1,"排除符合本组的图片").setCheckable(true).setChecked(excluded);if(parent!=null)menu.getMenu().add(0,3,2,"删除条件组");menu.setOnMenuItemClickListener(item->{int id=item.getItemId();if(id>=11&&id<=13){if(depth>=8)return true;SmartRule.Group group=new SmartRule.Group();group.match=id==12?"any":"all";group.not=id==13;addGroup(group);changed();}else if(id==2){excluded=!excluded;logicLabels();changed();}else if(id==3&&parent!=null){Runnable remove=()->{parent.gs.remove(this);parent.children.removeView(root);changed();};if(cs.isEmpty()&&gs.isEmpty())remove.run();else TagUi.confirm(SmartAlbumActivity.this,"删除条件组？","本组及其中条件将从当前草稿移除，保存后才更新相册。",remove);}else return false;return true;});menu.show();return menu;}
-        void add(SmartRule.Condition c){ConditionEditor row=new ConditionEditor(c,this);cs.add(row);children.addView(row.root);}
+        void add(SmartRule.Condition c){ConditionEditor row=new ConditionEditor(c,this);cs.add(row);conditions.addView(row.root);}
         void addGroup(SmartRule.Group g){GroupEditor sub=new GroupEditor(g,depth+1,this);gs.add(sub);LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);size.topMargin=Ui.dp(SmartAlbumActivity.this,8);children.addView(sub.root,size);}
         SmartRule.Group value(){SmartRule.Group g=new SmartRule.Group();g.match=mode.getSelectedItemPosition()==0?"all":"any";g.not=excluded;g.libraryScoped=libraryScoped;for(ConditionEditor c:cs)g.conditions.add(c.value());for(GroupEditor sub:gs)g.groups.add(sub.value());return g;}
     }
@@ -290,21 +293,26 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         ConditionEditor(SmartRule.Condition c,GroupEditor parent){
             this.parent=parent;condition=new SmartRule.Condition(c.field,c.op,c.value);
             root.setGravity(Gravity.CENTER_VERTICAL);
-            var size=new LinearLayout.LayoutParams(-1,-2);size.topMargin=style.dp(6);root.setLayoutParams(size);
-            style.surface(root,style.bg,4,style.outline);
-            root.setPadding(style.dp(12),style.dp(5),0,style.dp(5));root.setMinimumHeight(style.dp(56));
-            summary.setTypeface(android.graphics.Typeface.DEFAULT);summary.setTextSize(14);
-            summary.setTextColor(style.ink);summary.setMinimumHeight(style.dp(48));
+            root.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+            style.surface(root,style.bg,3,style.outline);
+            root.setPaddingRelative(style.dp(9),0,0,0);root.setMinimumHeight(style.dp(34));
+            summary.setTypeface(android.graphics.Typeface.DEFAULT);summary.setTextSize(13);
+            summary.setTextColor(style.ink);summary.setIncludeFontPadding(false);
+            summary.setPadding(0,style.dp(4),0,style.dp(4));
             summary.setGravity(Gravity.CENTER_VERTICAL);
+            // Measure the label at its natural width, then shrink only it when the menu needs space.
             root.addView(summary,new LinearLayout.LayoutParams(0,-2,1));
             Runnable edit=()->{if(editable()&&parent.cs.contains(this))openCondition(parent,this,condition);};
             summary.setOnClickListener(v->edit.run());root.setOnClickListener(v->edit.run());
             more=ToolbarIcons.button(SmartAlbumActivity.this,"moreHorizontal","条件操作",()->menu());
             more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",style.accent));
-            root.addView(more);root.setOnLongClickListener(v->{menu();return true;});render();
+            more.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            more.setPadding(style.dp(6),style.dp(6),style.dp(6),style.dp(6));
+            root.addView(more,new LinearLayout.LayoutParams(style.dp(30),style.dp(32)));
+            root.setOnLongClickListener(v->{menu();return true;});render();
         }
         boolean editable(){return !"unavailable".equals(condition.field);}
-        PopupMenu menu(){PopupMenu menu=new PopupMenu(SmartAlbumActivity.this,more);if(editable()){menu.getMenu().add(0,1,0,"编辑条件");menu.getMenu().add(0,3,1,"复制条件");}menu.getMenu().add(0,2,2,"删除条件");menu.setOnMenuItemClickListener(item->{if(!parent.cs.contains(this))return true;if(item.getItemId()==1&&editable())openCondition(parent,this,condition);else if(item.getItemId()==3&&editable()){int csIndex=parent.cs.indexOf(this),viewIndex=parent.children.indexOfChild(root);ConditionEditor copy=new ConditionEditor(value(),parent);if(csIndex>=0)parent.cs.add(csIndex+1,copy);else parent.cs.add(copy);if(viewIndex>=0)parent.children.addView(copy.root,viewIndex+1);else parent.children.addView(copy.root);changed();}else if(item.getItemId()==2){parent.cs.remove(this);parent.children.removeView(root);changed();}else return false;return true;});menu.show();return menu;}
+        PopupMenu menu(){PopupMenu menu=new PopupMenu(SmartAlbumActivity.this,more);if(editable()){menu.getMenu().add(0,1,0,"编辑条件");menu.getMenu().add(0,3,1,"复制条件");}menu.getMenu().add(0,2,2,"删除条件");menu.setOnMenuItemClickListener(item->{if(!parent.cs.contains(this))return true;if(item.getItemId()==1&&editable())openCondition(parent,this,condition);else if(item.getItemId()==3&&editable()){int csIndex=parent.cs.indexOf(this),viewIndex=parent.conditions.indexOfChild(root);ConditionEditor copy=new ConditionEditor(value(),parent);if(csIndex>=0)parent.cs.add(csIndex+1,copy);else parent.cs.add(copy);if(viewIndex>=0)parent.conditions.addView(copy.root,viewIndex+1);else parent.conditions.addView(copy.root);changed();}else if(item.getItemId()==2){parent.cs.remove(this);parent.conditions.removeView(root);changed();}else return false;return true;});menu.show();return menu;}
         void render(){
             String field=editorField(condition),operator=condition.op,label=SmartValues.display(condition),title=SmartRule.fieldLabel(field),op=SmartRule.opLabel(operator);
             if("origin".equals(field)){
@@ -327,13 +335,13 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             if("favorite".equals(field)){title="收藏夹";boolean yes="1".equals(condition.value)||"true".equalsIgnoreCase(condition.value);if("neq".equals(operator))yes=!yes;op="";label=yes?"属于收藏夹":"不属于收藏夹";}
             if("dateModified".equals(field)){title="最后修改日期";if("eq".equals(operator)&&condition.value.matches("\\d{4}-\\d{2}-\\d{2}"))op="当天";else if("lt".equals(operator))op="之前";else if("gt".equals(operator))op="之后";else if(operator.startsWith("last"))op="最近";}
             try{if(SmartTagRules.matches(condition))label=SmartTagRules.label(db,condition.value);else if("queryScope".equals(field)){op="";label=SmartSource.describe(SmartSource.parse(condition.value));}else if("unavailable".equals(field)){title="条件暂不可用";op="";label=condition.value;}else if("tagId".equals(field)){title="标签";Models.Tag tag=db.getTag(Long.parseLong(condition.value));label=tag==null?"已删除的标签":tag.name;}else if("albumId".equals(field)||"albumRef".equals(field)){Models.Album album=AlbumRules.definition(db,Long.parseLong(condition.value));label=album==null?"已删除的相册":album.name;}}catch(Exception ignored){}
-            String heading=title+(op.isEmpty()?"":" · "+op),text=heading+(label.isEmpty()?"":"\n"+label);
+            String heading=title+(op.isEmpty()?"":" · "+op),text=heading+(label.isEmpty()?"":" "+label);
             android.text.SpannableString styled=new android.text.SpannableString(text);
             styled.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),0,title.length(),0);
             if(!op.isEmpty())styled.setSpan(new android.text.style.ForegroundColorSpan(style.accent),title.length(),heading.length(),0);
             if(!label.isEmpty())styled.setSpan(new android.text.style.ForegroundColorSpan(style.muted),heading.length(),text.length(),0);
-            summary.setMaxLines(5);summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            summary.setLineSpacing(style.dp(3),1);summary.setText(styled);summary.setContentDescription(text);
+            summary.setMaxLines(3);summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            summary.setLineSpacing(style.dp(2),1);summary.setText(styled);summary.setContentDescription(text);
             more.setContentDescription("条件操作："+heading);
         }
         SmartRule.Condition value(){return new SmartRule.Condition(condition.field,condition.op,condition.value);}

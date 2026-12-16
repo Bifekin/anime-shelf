@@ -29,7 +29,6 @@ final class AssistImageSheet {
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
     private final LinearLayout quickRow;
-    private final HorizontalScrollView quickBar;
     private final LinearLayout quickActions;
     private final Button more;
     private int filterMode=FILTER_ALL;
@@ -47,14 +46,11 @@ final class AssistImageSheet {
         quickRow.setGravity(Gravity.CENTER_VERTICAL);
         quickRow.setPadding(0,0,0,Ui.dp(activity,6));
         quickRow.setVisibility(View.GONE);
-        quickBar=new HorizontalScrollView(activity);
-        quickBar.setHorizontalScrollBarEnabled(false);
-        quickBar.setVisibility(View.INVISIBLE);
-        quickActions=new LinearLayout(activity);
-        quickActions.setGravity(Gravity.CENTER_VERTICAL);
-        quickBar.addView(quickActions,new FrameLayout.LayoutParams(-2,-2));
-        quickRow.addView(quickBar,new LinearLayout.LayoutParams(0,-2,1));
+        quickActions=new SearchWrap(activity);
+        quickActions.setVisibility(View.GONE);
+        quickRow.addView(quickActions,new LinearLayout.LayoutParams(0,-2,1));
         more=AssistDialogs.button(activity,"查看其余图片");
+        ActionStyle.compactSize(more,0,32);
         more.setVisibility(View.GONE);
         quickRow.addView(more,new LinearLayout.LayoutParams(-2,-2));
         body.addView(quickRow,new LinearLayout.LayoutParams(-1,-2));
@@ -123,11 +119,11 @@ final class AssistImageSheet {
         if(quickBuilt)return;
         quickBuilt=true;
         if(checked==null||images.size()<=1){
-            quickBar.setVisibility(View.INVISIBLE);
+            quickActions.setVisibility(View.GONE);
             updateQuickRow();
             return;
         }
-        quickBar.setVisibility(View.VISIBLE);
+        quickActions.setVisibility(View.VISIBLE);
         updateQuickRow();
         quickChip("全选",()->selectVisible(true));
         quickChip("清空",()->selectVisible(false));
@@ -144,11 +140,9 @@ final class AssistImageSheet {
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(label);
-        ActionStyle.secondary(chip);
+        ActionStyle.choice(chip,false);
         chip.setOnClickListener(v->onClick.run());
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2);
-        params.rightMargin=Ui.dp(activity,6);
-        quickActions.addView(chip,params);
+        quickActions.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         return chip;
     }
 
@@ -223,7 +217,7 @@ final class AssistImageSheet {
     }
 
     private void updateQuickRow(){
-        quickRow.setVisibility(quickBar.getVisibility()==View.VISIBLE||more.getVisibility()==View.VISIBLE
+        quickRow.setVisibility(quickActions.getVisibility()==View.VISIBLE||more.getVisibility()==View.VISIBLE
                 ?View.VISIBLE:View.GONE);
     }
 

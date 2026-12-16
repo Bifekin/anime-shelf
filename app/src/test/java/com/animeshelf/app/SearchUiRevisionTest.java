@@ -133,6 +133,113 @@ public class SearchUiRevisionTest {
             assertFalse(a.isFinishing());assertEquals("外部",AlbumRules.definition(db,id).name);
         }
     }
+    private static void settleStack(PagedGrid pager)throws Exception{
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        for(int i=0;i<2;i++){
+            TaskUi.interactionWorker.submit(()->{}).get();main.idle();
+            TaskUi.worker.submit(()->{}).get();main.idle();
+        }
+        drain(pager);
+    }
+
+    @Test public void managementOnlyPrunesUnavailableItemsAndReleasesItsSnapshot()throws Exception{
+        long a=add("pick-a.jpg"),b=add("pick-b.jpg"),c=add("pick-c.jpg"),d=add("pick-d.jpg");
+        var scope=GlobalSearch.snapshotIds(db,List.of(a,b,c,d));
+        scope.foldStacks=false;
+        var intent=new android.content.Intent(db.context(),GalleryActivity.class).putExtra("query",scope.json())
+                .putExtra("searchManage",true).putExtra("searchPick",a);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET offline=1 WHERE id="+a);
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            var screen=host.get();PagedGrid pager=field(screen,"pager");drain(pager);
+            assertFalse(screen.isFinishing());assertEquals(3,pager.total);
+            MediaAdapter adapter=field(screen,"adapter");
+            adapter.setSelectionMode(true);adapter.toggleFromTap(b);adapter.toggleFromTap(c);
+            add("pick-new.jpg");
+            sql.execSQL("UPDATE media SET name='changed.jpg',rating=4 WHERE id="+b);
+            sql.execSQL("UPDATE media SET deleted=1 WHERE id="+c);
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id="+d);
+            LibrarySchema.bumpLibraryRevision(sql);
+            List<Long> submitted=new ArrayList<>();
+            StackUi.withScope(screen,adapter.getSelectedList(),pager.query,submitted::addAll);
+            settleStack(pager);
+            assertTrue(submitted.isEmpty());assertFalse(screen.isFinishing());
+            assertEquals(List.of(b),pager.searchOrder());
+            assertEquals(Set.of(b),adapter.getSelected());
+            StackUi.withScope(screen,adapter.getSelectedList(),pager.query,submitted::addAll);
+            settleStack(pager);assertEquals(List.of(b),submitted);
+            screen.finish();
+        }
+        TaskUi.worker.submit(()->{}).get();
+        assertTrue(scope.ids(db).isEmpty());
+    }
+
+    @Test public void outsideMembersNeedConfirmationAndNeverJoinFileSelection()throws Exception{
+        var repo=new StackRepository(db);
+        long a=add("in-1.jpg"),b=add("in-2.jpg"),out=add("out.jpg"),c=add("in-3.jpg");
+        long stack=repo.group(List.of(a,b,out),new LibraryQuery());
+        var scope=GlobalSearch.snapshotIds(db,List.of(a,b,c));scope.foldStacks=true;
+        var intent=new android.content.Intent(db.context(),GalleryActivity.class).putExtra("query",scope.json())
+                .putExtra("searchManage",true);
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            var screen=host.get();PagedGrid pager=field(screen,"pager");drain(pager);
+            MediaAdapter adapter=field(screen,"adapter");adapter.setSelectionMode(true);
+            for(long id:pager.searchOrder())adapter.toggleFromTap(id);
+            var selected=adapter.getSelectedList();
+            assertEquals(1,repo.previewDissolve(StackUi.targets(selected),scope).outside());
+            List<Long> chosen=new ArrayList<>();
+            StackUi.withScope(screen,selected,pager.query,chosen::addAll);settleStack(pager);
+            assertEquals(Set.of(a,b,c),new HashSet<>(chosen));
+            var preview=repo.previewMerge(chosen,scope);
+            assertEquals(1,preview.outside());assertEquals(4,preview.membership().size());
+            for(int button:new int[]{-2,-1}){
+                StackUi.form(screen,chosen,pager.query,screen::refreshSelection);settleStack(pager);
+                var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertTrue(dialog.isShowing());dialog.getButton(button).performClick();
+                Shadows.shadowOf(Looper.getMainLooper()).idle();settleStack(pager);
+                if(button==-2){assertTrue(repo.exists(stack));assertEquals(2,pager.total);}
+                else{assertEquals(1,pager.total);assertEquals(3,pager.rawSearchCount());}
+            }
+            assertEquals(db.getMedia(c).stackId,db.getMedia(out).stackId);
+            assertThrows(java.io.IOException.class,()->repo.groupConfirmed(chosen,scope,preview));
+        }
+    }
+
+    @Test public void tenMergesInOneManagementSession()throws Exception{
+        var repo=new StackRepository(db);
+        List<Long> raw=new ArrayList<>();
+        for(int i=0;i<11;i++){
+            long a=add(i+"-a.jpg"),b=add(i+"-b.jpg");
+            repo.group(List.of(a,b),new LibraryQuery());raw.add(a);raw.add(b);
+        }
+        var scope=GlobalSearch.snapshotIds(db,raw);
+        scope.foldStacks=true;scope.sort="name";scope.grouping="none";
+        var intent=new android.content.Intent(db.context(),GalleryActivity.class).putExtra("query",scope.json())
+                .putExtra("searchManage",true).putExtra("searchRevision",BrowseIndexCache.revision(db))
+                .putExtra("searchCount",raw.size()).putExtra("searchPick",0L);
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            for(int round=0;round<10;round++){
+                var screen=host.get();PagedGrid pager=field(screen,"pager");drain(pager);
+                MediaAdapter adapter=field(screen,"adapter");
+                assertEquals(11-round,pager.total);
+                if(round>0){
+                    assertTrue(adapter.isSelectionMode());
+                    assertTrue(adapter.getSelected().isEmpty());
+                }
+                if(round==0)adapter.setSelectionMode(true);
+                adapter.toggleFromTap(pager.searchOrder().get(0));
+                adapter.toggleFromTap(pager.searchOrder().get(1));
+                StackUi.withScope(screen,adapter.getSelectedList(),pager.query,chosen->
+                        StackUi.form(screen,chosen,pager.query,()->org.robolectric.util.ReflectionHelpers.callInstanceMethod(screen,"load")));
+                settleStack(pager);
+                assertEquals("round "+(round+1)+" "+org.robolectric.shadows.ShadowToast.getTextOfLatestToast(),10-round,pager.total);
+                assertEquals(raw.size(),pager.rawSearchCount());
+                assertFalse(screen.isFinishing());
+                if(round==4)host.recreate();
+            }
+        }
+    }
+
     @Test public void managementKeepsSnapshotAndPicksAcrossEverySortAndRotation()throws Exception{
         long a=add("A.jpg"),b=add("B.jpg"),c=add("C.jpg");
         var scope=GlobalSearch.snapshotIds(db,List.of(a,b));scope.sort="modified";scope.grouping="none";scope.foldStacks=false;

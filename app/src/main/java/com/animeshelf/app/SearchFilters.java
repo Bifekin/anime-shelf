@@ -195,7 +195,7 @@ final class SearchFilters {
             boolean detail=ADVANCED.contains(key);
             int x=ui.dp(ui.narrow?7:12);
             if(detail){box.setBackground(ui.shape(ui.tone,6,0));box.setPadding(x,ui.dp(9),x,ui.dp(6));}
-            var lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(ui.side,0,ui.side,ui.dp(10));
+            var lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(ui.side,ui.dp(6),ui.side,ui.dp(10));
             header.root.addView(box,lp);editors.open(box,key);
         }
         refresh();

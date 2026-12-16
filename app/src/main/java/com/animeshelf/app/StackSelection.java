@@ -77,14 +77,22 @@ final class StackSelection extends AbstractSet<Long> {
     }
 
     List<Long> snapshot(List<Long> ordered) {
-        return selectedStacks.isEmpty() ? ordered : new Targets(ordered, selectedStacks.values(), expandedSize());
+        return selectedStacks.isEmpty() ? ordered : new Targets(ordered, selectedStacks, expandedSize());
     }
 
     static final class Targets extends ArrayList<Long> {
         final List<Long> stacks;
         final int expandedSize;
+        final Map<Long, Card> representatives;
+        Targets(List<Long> ids, Map<Long,Card> cards, int expandedSize) {
+            this(ids,cards.values(),expandedSize,Map.copyOf(cards));
+        }
         Targets(List<Long> ids, Collection<Card> cards, int expandedSize) {
+            this(ids,cards,expandedSize,Map.of());
+        }
+        private Targets(List<Long> ids, Collection<Card> cards, int expandedSize, Map<Long,Card> representatives) {
             super(ids);
+            this.representatives=representatives;
             LinkedHashSet<Long> stacks = new LinkedHashSet<>();
             for (Card card : cards) stacks.add(card.stack);
             this.stacks = List.copyOf(stacks);

@@ -171,7 +171,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         ActionStyle.primary(scan);
         scan.setVisibility(View.GONE);
         LinearLayout.LayoutParams scanSize = new LinearLayout.LayoutParams(-2, -2);
-        scanSize.gravity = android.view.Gravity.END;
+        scanSize.gravity = android.view.Gravity.CENTER_HORIZONTAL;
         scanSize.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 8));
         introduction.addView(scan, scanSize);
         scan.setOnClickListener(v -> scan());

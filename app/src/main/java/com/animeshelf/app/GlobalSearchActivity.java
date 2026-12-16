@@ -144,7 +144,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
         page.addView(bar);
         tabs=strip(page);chips=strip(page);
-        shortcutsBar=strip(page);shortcutsBar.setPadding(ui.dp(9),0,ui.dp(6),0);
+        shortcutsBar=new SearchWrap(this);
+        shortcutsBar.setPadding(ui.dp(13),ui.dp(6),ui.dp(13),ui.dp(6));
+        page.addView(shortcutsBar,new LinearLayout.LayoutParams(-1,-2));
         suggestions=strip(page);
         ((HorizontalScrollView)tabs.getParent()).setFillViewport(true);
         tabs.setPadding(ui.dp(5),0,ui.dp(5),ui.dp(1));
@@ -153,8 +155,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         divider.setLayerHeight(0,1);divider.setLayerGravity(0,Gravity.BOTTOM|Gravity.FILL_HORIZONTAL);
         tabs.setBackground(divider);
         for(LinearLayout rail:List.of(chips,suggestions)){
-            rail.setPadding(ui.dp(13),ui.dp(1),ui.dp(6),ui.dp(1));
-            rail.setMinimumHeight(ui.dp(46));
+            rail.setPadding(ui.dp(13),rail==chips?ui.dp(6):0,ui.dp(6),0);
+            rail.setMinimumHeight(ui.dp(32));
         }
         LinearLayout actions=ui.row();actions.setMinimumHeight(ui.dp(45));
         status=ui.text("",ui.narrow?12:13,ui.muted,false);status.setPadding(ui.dp(14),0,0,0);
@@ -335,7 +337,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                     });
                 });
             }
-            ui.icon(pair,"close","移除组合条件",ui.accent,16,38,()->TagUi.confirm(this,"移除组合条件？","将从当前草稿移除整个组合。",()->{spec.advanced="";changed();}));
+            ui.pillIcon(pair,"close","移除组合条件",ui.accent,()->TagUi.confirm(this,"移除组合条件？","将从当前草稿移除整个组合。",()->{spec.advanced="";changed();}));
         }
         if(!items.isEmpty()){
             SearchDraft draft=new SearchDraft(spec);
@@ -348,7 +350,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                         spec.filters.put(other,spec.filters.remove(key));changed();
                     }else showFilters(SearchDraft.group(key));
                 }).setTextColor(ui.accent);
-                ui.icon(pair,"close",getString(R.string.live_search_remove)+label,ui.accent,16,38,()->{
+                ui.pillIcon(pair,"close",getString(R.string.live_search_remove)+label,ui.accent,()->{
                     SearchDraft.remove(spec,key);changed();
                 }).setTag("remove:"+key);
             }
@@ -421,7 +423,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             row.addView(ui.glyph(glyph,ui.accent));
             button(row,hit.label(),visit).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         }
-        ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,16,38,()->add(hit));
+        ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
     }
     private void add(SearchCandidates.Hit hit){
         spec.filters.put(hit.key(),hit.label());spec.term="";apply(spec);MediaBrowseUi.focusSearch(input);
@@ -486,7 +488,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                     SearchSpec recent=SearchSpec.parse(entry.query());
                     String title=ui.summary(recent);
                     ui.split(row,title,null,false,true,()->apply(recent));
-                    ui.icon(row,"close",getString(R.string.live_search_remove)+title,ui.muted,16,48,()->{
+                    ui.pillIcon(row,"close",getString(R.string.live_search_remove)+title,ui.muted,()->{
                         history.recent.remove(entry);history.persist();home();
                     });
                 }
@@ -501,9 +503,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 case "收藏"->"heart";case "无标签"->"tag";case "五星"->"starOutline";
                 case "未评分"->"unrated";case "已堆叠"->"stack";default->"wide";
             };
-            LinearLayout item=ui.row();item.setMinimumHeight(ui.dp(48));
+            LinearLayout item=ui.row();item.setMinimumHeight(ui.dp(30));
             ui.surface(item,ui.bg,2,ui.outline);
-            item.setPadding(ui.dp(8),ui.dp(9),ui.dp(9),ui.dp(9));
+            item.setPadding(ui.dp(8),ui.dp(3),ui.dp(9),ui.dp(3));
             item.addView(ui.glyph(glyph,ui.accent,16,16));
             String label=shortcutLabel(key);
             TextView text=ui.text(label,13,ui.ink,false);text.setPadding(ui.dp(5),0,0,0);
@@ -787,9 +789,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             cancel.setOnCancelListener(()->TaskUi.worker.execute(()->GlobalSearch.discardSnapshot(db,q.rule)));
             return ()->{
                 cancel.setOnCancelListener(null);record();
-                startActivity(new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title","搜索结果 · "+count+" 张")
-                        .putExtra("searchManage",true).putExtra("searchRevision",revision).putExtra("searchCount",count)
-                        .putExtra("searchPick",pick).putExtra("searchInline",inlineStacks&&q.foldStacks).putExtra("searchAnchor",at));
+                startActivityForResult(new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title","搜索结果")
+                        .putExtra("searchManage",true).putExtra("searchPick",pick)
+                        .putExtra("searchInline",inlineStacks&&q.foldStacks).putExtra("searchAnchor",at),54);
             };
         });
     }
@@ -803,6 +805,12 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==54){
+            // Always re-evaluate the live query after closing the independent result set.
+            if(stopped)ready=false;
+            else{changed();loadHistory();}
+            return;
+        }
         if(request==55&&result==RESULT_OK&&data!=null){
             SmartRule tree=SmartRule.fromJson(data.getStringExtra("tree"));
             if(tree.error==null){spec.replaceTree(tree);apply(spec);}else Ui.toast(this,tree.error);

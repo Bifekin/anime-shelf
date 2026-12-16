@@ -29,7 +29,13 @@ public class SmartEditorHomeTest {
  @Test public void rowTapAndAnchoredMenuEditOrRemoveOnlyTheDraft(){
   SmartRule original=new SmartRule();original.conditions.add(new SmartRule.Condition("rating","gte","4"));long id=f.db.createAlbum("智能",null,true,original.toJson());
   try(ActivityController<SmartAlbumActivity> host=Robolectric.buildActivity(SmartAlbumActivity.class,new Intent(f.c,SmartAlbumActivity.class).putExtra("albumId",id)).setup()){
-   SmartAlbumActivity a=quiet(host.get());SmartAlbumActivity.ConditionEditor row=a.editor.cs.get(0);assertEquals(2,row.root.getChildCount());assertEquals("评级 · 大于等于\n4",row.summary.getText().toString());row.root.performClick();assertNotNull(a.activeForm);a.activeForm.value.setCursorVisible(false);a.activeForm.value.setText("5");a.activeDialog.close.performClick();assertEquals("4",row.condition.value);PopupMenu menu=row.menu();assertEquals("编辑条件",menu.getMenu().getItem(0).getTitle());menu.getMenu().performIdentifierAction(1,0);assertNotNull(a.activeForm);a.activeForm.value.setCursorVisible(false);a.activeDialog.close.performClick();menu=row.menu();menu.getMenu().performIdentifierAction(2,0);assertTrue(a.draft().conditions.isEmpty());menu.getMenu().performIdentifierAction(1,0);assertNull(a.activeForm);assertEquals(original.toJson(),f.db.getAlbum(id).ruleJson);
+   SmartAlbumActivity a=quiet(host.get());SmartAlbumActivity.ConditionEditor row=a.editor.cs.get(0);assertEquals(2,row.root.getChildCount());assertEquals("评级 · 大于等于 4",row.summary.getText().toString());row.root.performClick();assertNotNull(a.activeForm);a.activeForm.value.setCursorVisible(false);a.activeForm.value.setText("5");a.activeDialog.close.performClick();assertEquals("4",row.condition.value);assertSame(a.editor.conditions,row.root.getParent());
+   row.menu().getMenu().performIdentifierAction(3,0);
+   assertEquals(2,a.editor.conditions.getChildCount());
+   assertSame(a.editor.cs.get(1).root,a.editor.conditions.getChildAt(1));
+   a.editor.cs.get(1).menu().getMenu().performIdentifierAction(2,0);
+   assertEquals(1,a.editor.conditions.getChildCount());
+   PopupMenu menu=row.menu();assertEquals("编辑条件",menu.getMenu().getItem(0).getTitle());menu.getMenu().performIdentifierAction(1,0);assertNotNull(a.activeForm);a.activeForm.value.setCursorVisible(false);a.activeDialog.close.performClick();menu=row.menu();menu.getMenu().performIdentifierAction(2,0);assertTrue(a.draft().conditions.isEmpty());menu.getMenu().performIdentifierAction(1,0);assertNull(a.activeForm);assertEquals(original.toJson(),f.db.getAlbum(id).ruleJson);
   }
  }
  @Test public void groupMenuKeepsBooleanMeaningAndConfirmsRemovalOfNonemptyGroups(){

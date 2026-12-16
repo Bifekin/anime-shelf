@@ -188,7 +188,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryCard.setMargins(dp(12),dp(12),dp(12),dp(10));
         root.addView(queryRow,queryCard);
 
-        tabs=new LinearLayout(this);
+        tabs=new SearchWrap(this);
         tabs.setPadding(dp(12),dp(6),dp(12),dp(6));
         similarButton=addTabButton(tabs,"相似图片",()->switchTab(false),()->openResultsInGallery(false));
         copiesButton=addTabButton(tabs,"同图版本",()->switchTab(true),()->openResultsInGallery(true));
@@ -256,11 +256,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private Button addTabButton(LinearLayout row,String label,Runnable action,Runnable longPressAction) {
         Button button=button(label,action);
-        if(row.getChildCount()>0){
-            LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)row.getChildAt(row.getChildCount()-1).getLayoutParams();
-            params.setMarginEnd(dp(6));
-        }
-        row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+        button.setSingleLine(false);
+        row.addView(button,new LinearLayout.LayoutParams(-2,-2));
         button.setTooltipText(getString(R.string.image_search_tab_long_press_hint));
         button.setOnLongClickListener(view->{
             longPressAction.run();

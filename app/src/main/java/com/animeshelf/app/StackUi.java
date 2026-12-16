@@ -97,18 +97,18 @@ public final class StackUi {
         if(search){
             if(ids.isEmpty())return;
             LibraryQuery frozen=LibraryQuery.parse(query.json());
-            String revision=activity.getIntent().getStringExtra("searchRevision");
             boolean expand=whole&&selection!=null;
             int expected=expand?selection.expandedSize:ids.size();
             TaskUi.interactionWorker.execute(()->{
                 try{
                     AppDatabase db=AppDatabase.get(activity);
                     var resolved=new StackRepository(db).expand(ids,expand?selection.stacks:List.of(),frozen);
-                    boolean valid=revision!=null&&revision.equals(BrowseIndexCache.revision(db));
+                    boolean valid=resolved.size()==expected&&new java.util.HashSet<>(resolved).containsAll(ids);
                     activity.runOnUiThread(()->{
                         if(activity.isFinishing()||activity.isDestroyed()||!sameScope(activity,whole))return;
-                        if(!valid||resolved.size()!=expected){
-                            Ui.toast(activity,"选区已变化，原 "+expected+" 张，现可操作 "+resolved.size()+" 张，请返回搜索重新核对");
+                        if(!valid){
+                            if(activity instanceof GalleryActivity gallery)gallery.refreshSelection();
+                            Ui.toast(activity,"所选图片或堆叠已变化，已刷新当前页，请核对后继续");
                             return;
                         }
                         action.accept(resolved);
@@ -156,7 +156,7 @@ public final class StackUi {
         var repo=new StackRepository(AppDatabase.get(a));
         String title=a.getString(R.string.stack_dissolve);
         TaskUi.loadRead(a,title,()->repo.previewDissolve(selected,query),target->
-                Ui.confirm(a,title,a.getString(R.string.stack_dissolve_confirm,target.stacks().size(),target.total()),
+                Ui.confirm(a,title,a.getString(R.string.stack_dissolve_confirm,target.stacks().size(),target.total())+outsideNotice(target.outside()),
                         ()->TaskUi.load(a,title,()->{
                             repo.dissolveConfirmed(target);
                             StackRepository.changed(a);
@@ -210,14 +210,35 @@ public final class StackUi {
         });
     }
 
+    private static String outsideNotice(int count){
+        return count==0?"":"\n其中 "+count+" 张在当前搜索结果之外。仅调整这些图片的堆叠关系，不移动或删除文件。";
+    }
+
     static void form(Activity a, List<Long> ids, LibraryQuery query, Runnable done) {
-        TaskUi.load(a, "堆叠为版本组", () -> {
-            long stack = new StackRepository(AppDatabase.get(a)).group(ids, query);
+        boolean manage=query!=null&&"globalSearch".equals(query.mode)&&a.getIntent().getBooleanExtra("searchManage",false);
+        var repo=new StackRepository(AppDatabase.get(a));
+        String title="堆叠为版本组";
+        Runnable completed=()->{
+            Ui.toast(a,"已组成版本堆叠");
+            if(a instanceof GalleryActivity gallery)gallery.continueMerging();
+            if(done!=null)done.run();
+        };
+        TaskUi.load(a,title,()->{
+            if(manage){
+                var scope=repo.previewMerge(ids,query);
+                if(scope.outside()>0)return scope;
+                repo.groupConfirmed(ids,query,scope);
+            }else repo.group(ids,query);
             StackRepository.changed(a);
-            return stack;
-        }, result -> {
-            Ui.toast(a, "已组成版本堆叠");
-            if (done != null) done.run();
+            return null;
+        },scope->{
+            if(scope==null){completed.run();return;}
+            Ui.confirm(a,title,"将合并 "+scope.membership().size()+" 张图片的堆叠关系。"
+                    +outsideNotice(scope.outside()),()->TaskUi.load(a,title,()->{
+                        long stack=repo.groupConfirmed(ids,query,scope);
+                        StackRepository.changed(a);
+                        return stack;
+                    },ignored->completed.run()));
         });
     }
 

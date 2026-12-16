@@ -461,7 +461,7 @@ public class ImageSearchFlowTest {
     }
 
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void fullWidthResultTabsOpenGalleryWithQueryImage() throws Exception {
+    public void compactResultTabsOpenGalleryWithQueryImage() throws Exception {
         Models.MediaItem query=readableImage("lp-query","Pictures/原图/"),
                 copy=readableImage("lp-copy","Download/副本/"),
                 similar=readableImage("lp-similar","Pictures/相似/");
@@ -476,8 +476,13 @@ public class ImageSearchFlowTest {
             android.widget.Button copiesButton=ReflectionHelpers.getField(activity,"copiesButton");
             ImageSearchPreview originalPreview=ReflectionHelpers.getField(activity,"queryPreview");
             assertEquals(Ui.dp(activity,82),originalPreview.getLayoutParams().width);
-            assertEquals(1f,((android.widget.LinearLayout.LayoutParams)similarButton.getLayoutParams()).weight,0f);
-            assertEquals(1f,((android.widget.LinearLayout.LayoutParams)copiesButton.getLayoutParams()).weight,0f);
+            assertTrue(similarButton.getParent() instanceof SearchWrap);
+            for(var button:new android.widget.Button[]{similarButton,copiesButton}){
+                var params=(android.widget.LinearLayout.LayoutParams)button.getLayoutParams();
+                assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT,params.width);
+                assertEquals(0f,params.weight,0f);
+                assertEquals(Math.max(Ui.dp(activity,30),button.getLineHeight()+Ui.dp(activity,6)),button.getMinimumHeight());
+            }
             assertTrue(originalPreview.performClick());
             Intent original=Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(ViewerActivity.class.getName(),original.getComponent().getClassName());

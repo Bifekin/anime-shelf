@@ -100,7 +100,8 @@ public final class ActionStyle {
         int accent=GalleryPalette.action(c);
         int ink=positive?accent:c.getColor(R.color.text);
         int line=positive?Ui.alpha(accent,185):Ui.alpha(c.getColor(R.color.muted),130);
-        face(b,Color.TRANSPARENT,ink,line,4,12);
+        face(b,Color.TRANSPARENT,ink,line,4,10);
+        compactSize(b,48,34);
         if(!positive)b.setTypeface(Typeface.DEFAULT);
     }
 
@@ -110,7 +111,8 @@ public final class ActionStyle {
 
     public static void danger(TextView b,boolean confirm){
         int red=SettingsUi.dangerColor(b.getContext());
-        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,12);
+        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,10);
+        if(confirm)compactSize(b,48,34);
     }
 
     /** Only the short controls on a colored review bar use solid contrast. */
@@ -120,7 +122,7 @@ public final class ActionStyle {
                 primary?p.fill:Ui.alpha(Color.WHITE,140),4,8);
     }
 
-    private static void compactSize(TextView b,int minWidth,int minHeight){
+    static void compactSize(TextView b,int minWidth,int minHeight){
         Context c=b.getContext();
         int height=Math.max(Ui.dp(c,minHeight),b.getLineHeight()+Ui.dp(c,6));
         b.setMinHeight(height);
@@ -168,7 +170,7 @@ public final class ActionStyle {
                 active?p.fill:p.outline,compact?2:3,9);
         b.setTextSize(13);
         b.setTypeface(TagChipStyle.TYPEFACE);
-        if(compact)compactSize(b,0,30);
+        compactSize(b,0,30);
     }
 
     static void tinted(TextView b,int accent,boolean filled,boolean emphasize){
@@ -177,6 +179,7 @@ public final class ActionStyle {
                 filled?GalleryPalette.foreground(accent):emphasize?accent:c.getColor(R.color.text),
                 emphasize||filled?accent:GalleryPalette.of(c).outline,3,9);
         b.setTextSize(13);
+        compactSize(b,0,30);
     }
 
     /** Icon-only controls keep their original glyphs, sizing and accessible names. */

@@ -99,7 +99,7 @@ public class Interaction116Test {
             render(bar,"15-buttons");
             for(int i=0;i<bar.getChildCount();i++){
                 View b=bar.getChildAt(i);
-                assertTrue(b.getHeight()>=48);
+                assertEquals(i==0?48:i==3?30:34,b.getHeight());
                 RippleDrawable ripple=(RippleDrawable)b.getBackground();
                 Rect area=new Rect(0,0,b.getWidth(),b.getHeight());
                 GradientDrawable face=(GradientDrawable)ripple.getDrawable(0);

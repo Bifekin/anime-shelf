@@ -70,7 +70,7 @@ public class Controls114Test {
         if(v instanceof Button b){
             boolean dialogAction=b.getId()==android.R.id.button1||b.getId()==android.R.id.button2
                     ||b.getId()==android.R.id.button3;
-            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),dialogAction?36:48));
+            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),dialogAction?36:b instanceof CompoundButton?48:34));
             if(dialogAction){
                 var lp=(ViewGroup.MarginLayoutParams)b.getLayoutParams();
                 assertTrue(b.getHeight()+lp.topMargin+lp.bottomMargin>=Ui.dp(b.getContext(),48));

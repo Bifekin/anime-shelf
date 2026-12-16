@@ -11,7 +11,7 @@ public final class SearchWrap extends LinearLayout {
     private int[] widths=new int[0],heights=new int[0];
 
     public SearchWrap(Context c){this(c,Gravity.START);}
-    SearchWrap(Context c,int gravity){this(c,gravity,gravity==Gravity.END?8:4);}
+    SearchWrap(Context c,int gravity){this(c,gravity,gravity==Gravity.END?8:6);}
     SearchWrap(Context c,int gravity,int gapDp){
         super(c);
         setGravity(gravity|Gravity.CENTER_VERTICAL);

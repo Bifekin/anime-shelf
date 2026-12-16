@@ -566,15 +566,9 @@ public class GalleryActivity extends BaseGalleryActivity {
                 if(pager.ready()&&getIntent().hasExtra("searchPick")){
                     long pick=getIntent().getLongExtra("searchPick",0);
                     getIntent().removeExtra("searchPick");
-                    int expected=getIntent().getIntExtra("searchCount",-1);
-                    if(expected!=pager.rawSearchCount()||!java.util.Objects.equals(getIntent().getStringExtra("searchRevision"),pager.searchRevision())){
-                        Ui.toast(this,"结果已变化，原 "+expected+" 张，当前 "+pager.rawSearchCount()+" 张，请重新核对");
-                        finish();
-                        return;
-                    }
-                    if(count>0&&pick>0){
+                    if(pick>0){
                         if(pager.hasSearchId(pick)){adapter.setSelectionMode(true);adapter.toggleFromTap(pick);}
-                        else Ui.toast(this,"结果已变化，请重新选择");
+                        else Ui.toast(this,"原图片已不可用，可在当前页继续选择");
                     }
                 }
                 if(managing()&&pager.ready()){restoredSelection=null;restoredToken=null;}
@@ -589,6 +583,8 @@ public class GalleryActivity extends BaseGalleryActivity {
                         empty.setVisibility(View.GONE);
                         grid.setVisibility(View.VISIBLE);
                     }
+                }else if(managing()&&pager.ready()&&count==0){
+                    duplicateStatus("当前范围内没有可显示的图片","可返回搜索刷新结果");
                 }else{
                     empty.setVisibility(View.GONE);
                     grid.setVisibility(count==0&&!grid.hasPrefix()?View.GONE:View.VISIBLE);
@@ -647,6 +643,17 @@ public class GalleryActivity extends BaseGalleryActivity {
     private long[] restoredSelection;
     private String restoredToken;
     private PagedGrid.Position restoredAnchor;
+
+    void refreshSelection(){
+        if(managing()&&pager!=null)pager.reorder(effectiveQuery());
+    }
+
+    void continueMerging(){
+        if(!managing()||isFinishing()||isDestroyed())return;
+        adapter.clearSelection();
+        adapter.setSelectionMode(true);
+        updateSelection();
+    }
 
     private boolean managing(){return getIntent().getBooleanExtra("searchManage",false);}
     private LibraryQuery effectiveQuery(){
@@ -775,7 +782,11 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override protected void onDestroy(){
         if(isFinishing()&&managing()&&sessionView!=null){
             String key=CustomOrder.scope(sessionView);
-            TaskUi.worker.execute(()->db.getWritableDatabase().delete("custom_media_order","scope=?",new String[]{key}));
+            String token=sessionView.rule;
+            TaskUi.worker.execute(()->{
+                db.getWritableDatabase().delete("custom_media_order","scope=?",new String[]{key});
+                if("globalSearch".equals(mode)&&!token.startsWith("live:"))GlobalSearch.discardSnapshot(db,token);
+            });
         }
         childrenGeneration++;if(pager!=null)pager.close();io.shutdownNow();super.onDestroy();
     }

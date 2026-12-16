@@ -68,13 +68,13 @@ final class QueryTagPicker {
         header.setPadding(ui.side,ui.dp(12),ui.side,ui.dp(6));header.setBackgroundColor(ui.bg);
         page.root.addView(header,1);
         search=new EditText(host);search.setHint("搜索标签或别名");ui.searchField(search);header.addView(search);
-        SearchWrap modes=new SearchWrap(host);header.addView(modes);
+        SearchWrap modes=new SearchWrap(host);modes.setPadding(0,ui.dp(8),0,ui.dp(8));header.addView(modes);
         Runnable mark=()->{for(int n=0;n<3;n++)ui.mark((Button)modes.getChildAt(n),n==mode);};
         String[] titles={"全部包含","至少一个","全部排除"};
         for(int n=0;n<3;n++){
             int index=n;
             Button b=ui.action(modes,titles[n],()->{mode=index;mark.run();});
-            b.setTextSize(13);b.setMinimumHeight(ui.dp(48));b.setSingleLine(false);b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+            b.setTextSize(13);b.setSingleLine(false);b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         }
         mark.run();
         LinearLayout filters=ui.row();header.addView(filters);

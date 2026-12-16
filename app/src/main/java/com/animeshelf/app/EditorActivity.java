@@ -67,7 +67,7 @@ public class EditorActivity extends BaseGalleryActivity {
         for (int i = 0; i < RATIOS.length; i++) {
             int index = i;
             Button button = Ui.button(this, RATIOS[i]);
-            var lp = new LinearLayout.LayoutParams(-2, Ui.dp(this, 48));
+            var lp = new LinearLayout.LayoutParams(-2, -2);
             if (index > 0) lp.setMarginStart(Ui.dp(this, 6));
             ratios.addView(button, lp);
             ratioButtons[index] = button;

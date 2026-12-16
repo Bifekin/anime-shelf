@@ -100,7 +100,10 @@ public final class StackConflictWorkbenchDialog {
             }
             Host host=new Host(){
                 @Override public void onChanged(boolean clearSelection){
-                    if(clearSelection)BaseGalleryActivity.clearSubmittedSelection(activity,ids);
+                    if(clearSelection){
+                        BaseGalleryActivity.clearSubmittedSelection(activity,ids);
+                        if(activity instanceof GalleryActivity gallery)gallery.continueMerging();
+                    }
                     if(changed!=null)changed.run();
                 }
                 @Override public void openPreview(MediaItem image){preview(activity,image);}
@@ -332,6 +335,7 @@ public final class StackConflictWorkbenchDialog {
         }else if(!host.canIgnore()&&!queue.mergeOnly)ignore.setVisibility(View.GONE);
         for(Button b:List.of(previous,skip,ignore))navigation.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
         actions=new SearchWrap(owner,Gravity.END);
+        actions.setPadding(0,dp(6),0,dp(6));
         body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         merge=action(owner.getString(R.string.stack_merge),()->{
             if(queue.mergeOnly&&queue.groups.size()>1)confirmBatch();else confirmOne();
@@ -340,8 +344,10 @@ public final class StackConflictWorkbenchDialog {
         if(queue.mergeOnly)move.setVisibility(View.GONE);
         ActionStyle.danger(merge,true);
         ActionStyle.primary(move);
-        actions.addView(merge,new LinearLayout.LayoutParams(-2,dp(48)));
-        actions.addView(move,new LinearLayout.LayoutParams(-2,dp(48)));
+        for(Button action:List.of(merge,move)){
+            ActionStyle.compactSize(action,48,36);
+            actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
+        }
         compact=action(owner.getString(R.string.stack_actions),this::allActions);
         body.addView(compact,new LinearLayout.LayoutParams(-1,-2));
     }
@@ -368,7 +374,7 @@ public final class StackConflictWorkbenchDialog {
             int controls=measureFixed(actions,spec),menu=measureFixed(compact,spec);
             int info=hint.length()==0?0:measureFixed(hint,spec);
             int space=cap-pad-h-s-controls-dp(1);
-            boolean simple=space-nav<dp(142)||!fits(navigation)||!fits(actions)
+            boolean simple=windowHeight<=dp(320)||space-nav<dp(142)||!fits(navigation)||!fits(actions)
                     ||(other.getVisibility()==VISIBLE&&other.getMeasuredWidth()>inner*0.63f)
                     ||(bulk.getVisibility()==VISIBLE&&bulk.getMeasuredWidth()>inner*0.70f);
             boolean tiny=simple&&cap-pad-h-s-menu<dp(135);

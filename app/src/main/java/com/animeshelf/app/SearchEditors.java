@@ -73,8 +73,8 @@ final class SearchEditors {
         p.leftMargin=ui.dp(gap);v.setLayoutParams(p);
     }
     private void compact(Button b,int size){
-        b.setPadding(0,ui.dp(2),0,ui.dp(2));b.setMinHeight(0);b.setMinimumHeight(ui.dp(44));
-        b.setTextSize(size);
+        b.setPadding(0,ui.dp(2),0,ui.dp(2));b.setTextSize(size);
+        ActionStyle.compactSize(b,0,32);
     }
     private SearchWrap section(LinearLayout box,String title){
         if(title!=null)caption(box,title);
@@ -86,14 +86,13 @@ final class SearchEditors {
         CompoundButton b=multiple?new CheckBox(host):new RadioButton(host);
         b.setTag(tag);b.setText(label);b.setTextSize(13);b.setGravity(Gravity.CENTER);
         b.setButtonDrawable(null);b.setStateListAnimator(null);b.setIncludeFontPadding(false);
-        b.setMinimumWidth(ui.dp(48));b.setMinimumHeight(ui.dp(48));
         b.setOnClickListener(v->{change.run();refresh();});
         row.addView(b,new LinearLayout.LayoutParams(-2,-2));
         bindings.add(()->ui.choice(b,selected.getAsBoolean()));
         return b;
     }
     private void flag(LinearLayout box,String key){
-        CheckBox check=new CheckBox(host);check.setText(ui.title(key));check.setMinHeight(ui.dp(48));
+        CheckBox check=new CheckBox(host);check.setText(ui.title(key));
         check.setOnClickListener(v->{d.edit(key,check.isChecked()?"1":"");refresh();});
         bindings.add(()->{
             boolean active=spec.filters.containsKey(key);
@@ -103,7 +102,7 @@ final class SearchEditors {
             }
             ui.choice(check,active);
         });
-        box.addView(check);
+        box.addView(check,new LinearLayout.LayoutParams(-2,-2));
     }
     void open(LinearLayout box,String key){
         presets=null;
@@ -132,7 +131,8 @@ final class SearchEditors {
                 refresh();
             });
             clear.setTag("clear:"+key);clear.setTextColor(ui.accent);compact(clear,12);
-            clear.setMinWidth(ui.dp(42));
+            clear.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+            clear.setPadding(ui.dp(8),0,ui.dp(8),0);
         }
         refresh();
     }
@@ -226,8 +226,10 @@ final class SearchEditors {
     }
     private LinearLayout presets;
     private void preset(LinearLayout box,String title,String group,String min,String max){
-        if(presets==null||ui.large&&presets.getChildCount()==2){
-            presets=line(box);presets.setPadding(0,ui.dp(2),0,0);
+        if(presets==null){
+            presets=new SearchWrap(host);
+            presets.setPadding(0,ui.dp(6),0,0);
+            box.addView(presets);
         }
         var keys=keys(group);
         Button b=ui.action(presets,title,()->{
@@ -236,7 +238,9 @@ final class SearchEditors {
             if(group.equals("Date"))month=YearMonth.from(LocalDate.parse(max));
             refresh();
         });
-        equal(b,presets.getChildCount()==1?0:6);compact(b,12);
+        compact(b,13);
+        b.setPadding(ui.dp(9),ui.dp(3),ui.dp(9),ui.dp(3));
+        b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         bindings.add(()->{
             boolean match=group.equals("Extension")?min.equals(spec.filters.get("extension")):
                     min.equals(d.input(keys.get(0)))&&max.equals(d.input(keys.get(1)));
@@ -406,6 +410,7 @@ final class SearchEditors {
     private void scope(LinearLayout box){
         LinearLayout types=choices(box);
         SearchWrap flags=choices(box);flags.setTag("scopeFlags");
+        flags.setPadding(0,ui.dp(6),0,0);
         flag(flags,"children");flag(flags,"any");
         TextView selected=ui.text("",13,ui.muted,false);selected.setMaxLines(4);
         selected.setEllipsize(TextUtils.TruncateAt.END);box.addView(selected);

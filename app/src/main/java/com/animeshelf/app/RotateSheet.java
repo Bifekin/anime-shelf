@@ -85,10 +85,12 @@ final class RotateSheet {
         LinearLayout actions = new SearchWrap(activity, Gravity.END);
         Button cancel = Ui.button(activity, "取消");
         ActionStyle.outline(cancel, false);
+        ActionStyle.compactSize(cancel,48,36);
         cancel.setOnClickListener(v -> dialog.dismiss());
         actions.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
         Button apply = Ui.button(activity, "应用");
         ActionStyle.primary(apply);
+        ActionStyle.compactSize(apply,48,36);
         apply.setOnClickListener(v -> apply());
         actions.addView(apply, new LinearLayout.LayoutParams(-2, -2));
         sheet.addView(actions, new LinearLayout.LayoutParams(-1, -2));

@@ -78,11 +78,11 @@ final class SearchStyle {
     }
     LinearLayout pill(LinearLayout parent){return pill(parent,false,false);}
     LinearLayout pill(LinearLayout parent,boolean applied,boolean recent){
-        LinearLayout row=row();row.setMinimumHeight(dp(recent?48:44));
+        LinearLayout row=row();row.setMinimumHeight(dp(32));
         row.setBackground(shape(applied?tint:bg,2,applied?accent:outline));
         row.setPadding(0,0,0,0);
         var lp=new LinearLayout.LayoutParams(-2,-2);
-        if(!recent)lp.rightMargin=dp(7);
+        if(!recent)lp.setMarginEnd(dp(6));
         parent.addView(row,lp);
         return row;
     }
@@ -94,13 +94,19 @@ final class SearchStyle {
         b.setPadding(dp(symbol!=null?0:10),0,dp(8),0);
         if(symbol!=null)row.getChildAt(0).setOnClickListener(v->click.run());
         if(recent){
-            b.setMinimumHeight(dp(48));b.setMinHeight(dp(48));b.setTextSize(14);
+            b.setTextSize(14);
             surface(b,Color.TRANSPARENT,2,0);b.setPadding(dp(10),0,dp(4),0);
         }else{
             View separator=new View(a);separator.setBackgroundColor(Ui.alpha(accent,60));
             row.addView(separator,new LinearLayout.LayoutParams(dp(1),dp(15)));
         }
+        ActionStyle.compactSize(b,0,32);
         return b;
+    }
+    ImageButton pillIcon(LinearLayout row,String key,String label,int color,Runnable action){
+        ImageButton icon=icon(row,key,label,color,16,32,action);
+        icon.getLayoutParams().height=dp(32);
+        return icon;
     }
     ImageButton icon(LinearLayout row,String key,String label,int color,Runnable action){
         return icon(row,key,label,color,21,44,action);
@@ -163,21 +169,22 @@ final class SearchStyle {
     }
     Button action(LinearLayout parent,String title,Runnable click){
         Button b=Ui.button(a,title);b.setStateListAnimator(null);b.setLetterSpacing(0);
-        b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(dp(48));
         b.setIncludeFontPadding(false);b.setTextSize(14);
-        b.setPadding(dp(7),0,dp(7),0);
+        ActionStyle.compactSize(b,0,34);
+        b.setPadding(dp(8),0,dp(8),0);
         b.setOnClickListener(v->click.run());parent.addView(b);return b;
     }
     void tool(Button b,String icon,boolean selected){
         choice(b,selected);
-        b.setTextSize(13);b.setSingleLine();b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
-        b.setPadding(dp(9),dp(9),dp(9),dp(9));
+        b.setSingleLine(false);
+        b.setPadding(dp(9),dp(3),dp(9),dp(3));
         if(icon!=null){
             Drawable mark=drawable(icon,selected?onFill:accent);mark.setBounds(0,0,dp(14),dp(14));
             b.setCompoundDrawables(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
         }
         var lp=new LinearLayout.LayoutParams(-2,-2);
-        lp.setMarginEnd(dp(7));b.setLayoutParams(lp);
+        if(!(b.getParent() instanceof SearchWrap))lp.setMarginEnd(dp(6));
+        b.setLayoutParams(lp);
     }
     SearchWrap footer(){
         SearchWrap bar=new SearchWrap(a,Gravity.END);
@@ -187,6 +194,7 @@ final class SearchStyle {
     Button footerAction(SearchWrap bar,String title,boolean positive,Runnable click){
         Button b=action(bar,title,click);
         ActionStyle.outline(b,positive);
+        ActionStyle.compactSize(b,48,36);
         b.setSingleLine(false);
         b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         return b;

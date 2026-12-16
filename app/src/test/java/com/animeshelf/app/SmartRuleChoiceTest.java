@@ -73,7 +73,7 @@ public class SmartRuleChoiceTest {
                 count++;
                 if (enlarge) button.setTextSize(21);
                 else {
-                    assertTrue(button.getHeight() >= 48);
+                    assertEquals(Math.max(30,button.getLineHeight()+6),button.getHeight());
                     assertTrue(button.getLeft() >= 0 && button.getRight() <= parent.getWidth());
                     assertTrue(button.getBottom() <= parent.getHeight());
                 }

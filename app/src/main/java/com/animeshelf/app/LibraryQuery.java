@@ -237,6 +237,7 @@ public final class LibraryQuery {
                     a.addAll(search.args);
                     return search instanceof GlobalSearch.IdFilter?new GlobalSearch.IdFilter(w,a):new SmartRule.Sql(w,a);
                 }
+                w+=" AND m.offline=0";
                 w+=byId?" AND EXISTS(SELECT 1 FROM global_search_media g WHERE g.token=? AND g.media_id=m.id)"
                         :" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
                 a.add(rule);
