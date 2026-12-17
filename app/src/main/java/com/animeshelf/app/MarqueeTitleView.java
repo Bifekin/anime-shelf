@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextPaint;
@@ -13,13 +14,14 @@ import android.widget.TextView;
 
 /**
  * Controllable marquee title view with readable pacing:
- * 1.8s initial hold -> 40dp/s constant scroll -> 56dp pure blank gap -> 1.2s loop pause.
+ * 1.8s initial hold -> 40dp/s scroll -> four em of blank space (at least 56dp) -> 1.2s pause.
  * Short titles and disabled/reduced-motion states remain completely IDLE with zero frame callbacks.
  */
 public class MarqueeTitleView extends TextView {
     static final long INITIAL_HOLD_MS = 1800L;
     static final long LOOP_PAUSE_MS = 1200L;
-    static final float GAP_DP = 56f;
+    static final float MIN_GAP_DP = 56f;
+    static final float GAP_EM = 4f;
     static final float SPEED_DP_PER_SEC = 40f;
     static final float EDGE_FADE_DP = 12f;
     private static final long MAX_DT_MS = 64L;
@@ -31,7 +33,9 @@ public class MarqueeTitleView extends TextView {
         HOLD_LOOP
     }
 
-    private final float gapPx;
+    private final float minGapPx;
+    private final Rect ink = new Rect();
+    private float gapPx;
     private final float speedPxPerSec;
     private final boolean initialized;
 
@@ -87,7 +91,7 @@ public class MarqueeTitleView extends TextView {
     public MarqueeTitleView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         float density = context.getResources().getDisplayMetrics().density;
-        gapPx = GAP_DP * density;
+        minGapPx = MIN_GAP_DP * density;
         speedPxPerSec = SPEED_DP_PER_SEC * density;
         initialized = true;
         super.setSingleLine(true);
@@ -184,6 +188,13 @@ public class MarqueeTitleView extends TextView {
         textWidth = paint.measureText(text, 0, text.length());
         int avail = availWidth();
         overflowing = avail > 0 && textWidth > avail + 0.5f;
+        gapPx = Math.max(minGapPx, GAP_EM * paint.getTextSize());
+        if (overflowing) {
+            // Keep the blank space between visible glyphs even when the ink extends
+            // past the advance (italic text, punctuation or a fallback font).
+            paint.getTextBounds(text, 0, text.length(), ink);
+            gapPx += Math.max(0, -ink.left) + Math.max(0f, ink.right - textWidth);
+        }
     }
 
     private boolean isSystemAnimationsDisabled() {
@@ -203,7 +214,7 @@ public class MarqueeTitleView extends TextView {
                 && marqueeEnabled
                 && overflowing
                 && attached
-                && getVisibility() == VISIBLE
+                && isShown()
                 && getWindowVisibility() == VISIBLE
                 && !isSystemAnimationsDisabled();
     }
@@ -247,9 +258,13 @@ public class MarqueeTitleView extends TextView {
         postOnAnimation(frameTicker);
     }
 
+    private float cycleWidth() {
+        return textWidth + gapPx;
+    }
+
     void advanceScroll(long dtMs) {
         if (state != State.SCROLLING) return;
-        float cycle = textWidth + gapPx;
+        float cycle = cycleWidth();
         if (cycle <= 0f) {
             enterIdle();
             return;
@@ -364,7 +379,7 @@ public class MarqueeTitleView extends TextView {
         canvas.clipRect(padLeft, 0, clipRight, getHeight());
         float x1 = padLeft - offsetPx;
         canvas.drawText(text, 0, text.length(), x1, baseline, paint);
-        float x2 = x1 + textWidth + gapPx;
+        float x2 = x1 + cycleWidth();
         if (x2 < clipRight) {
             canvas.drawText(text, 0, text.length(), x2, baseline, paint);
         }

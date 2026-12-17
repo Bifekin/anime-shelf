@@ -23,7 +23,6 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -59,7 +58,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     TextView backBtn;
     TextView titleView;
     LinearLayout groupSlot;
-    Button groupBtn;
+    TagGroupTitle groupBtn;
     LinearLayout searchContainer;
     EditText searchInput;
     ImageButton clearSearchBtn;
@@ -130,32 +129,16 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         top.addView(backBtn, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)));
         backBtn.setOnClickListener(v -> onBackPressed());
 
-        titleView = new TextView(this);
+        titleView = new MarqueeTitleView(this);
         titleView.setId(R.id.title);
         titleView.setTextColor(Color.WHITE);
         titleView.setTextSize(18);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setOnClickListener(v -> {
             if (selectionMode) toggleSelectAll();
         });
         top.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
 
-        groupBtn = new Button(this, null, 0);
-        groupBtn.setTextColor(Color.WHITE);
-        groupBtn.setTextSize(18);
-        groupBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        groupBtn.setMinimumWidth(0);
-        groupBtn.setMinWidth(0);
-        groupBtn.setPadding(0, 0, 0, 0);
-        groupBtn.setSingleLine(true);
-        groupBtn.setEllipsize(TextUtils.TruncateAt.END);
-        ActionStyle.icon(groupBtn);
-        ToolbarIcons.Icon downArrow = new ToolbarIcons.Icon("down", Color.WHITE);
-        int arrowSize = Ui.dp(this, 14);
-        downArrow.setBounds(0, 0, arrowSize, arrowSize);
-        groupBtn.setCompoundDrawablesRelative(null, null, downArrow, null);
-        groupBtn.setCompoundDrawablePadding(Ui.dp(this, 4));
+        groupBtn = new TagGroupTitle(this);
         groupBtn.setOnClickListener(v -> chooseGroup());
         groupSlot = new LinearLayout(this);
         groupSlot.setOrientation(LinearLayout.HORIZONTAL);
@@ -551,6 +534,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             backBtn.setTooltipText("返回");
             if (groups) {
                 titleView.setText("标签组管理");
+                MarqueeTitleUi.enable(titleView);
                 titleView.setContentDescription(null);
                 titleView.setOnClickListener(null);
                 titleView.setClickable(false);

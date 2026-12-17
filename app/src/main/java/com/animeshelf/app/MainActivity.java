@@ -488,6 +488,7 @@ public class MainActivity extends BaseGalleryActivity {
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
+        MarqueeTitleUi.enable(title);
         title.setText(switch(index){
             case 1->R.string.nav_dest_albums;
             case 2->R.string.nav_dest_tags;
@@ -751,7 +752,14 @@ public class MainActivity extends BaseGalleryActivity {
             case "trash"->R.string.nav_dest_trash;
             default->R.string.nav_dest_all;
         });
-        if(mode)SelectionUi.count(title,photosAdapter.selected,photosPager==null?photoTotal:photosPager.displayedTotal());else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
+        if(mode){
+            MarqueeTitleUi.disable(title);
+            SelectionUi.count(title,photosAdapter.selected,photosPager==null?photoTotal:photosPager.displayedTotal());
+        }else{
+            title.setText(label+" · "+photoTotal);
+            title.setContentDescription(null);
+            MarqueeTitleUi.enable(title);
+        }
         TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
         nav.setContentDescription(mode?"取消选择":"分类导航");nav.setTooltipText(nav.getContentDescription());
         if (mode && photosAdapter.getSelected().isEmpty()) {

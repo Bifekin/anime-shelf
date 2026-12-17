@@ -543,6 +543,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             SelectionUi.bindCountButton(titleView, selectedTagIds.size(), total, "项", this::toggleSelectAllVisible);
         } else {
             titleView.setText("图库-模型标签映射");
+            MarqueeTitleUi.enable(titleView);
             titleView.setContentDescription(null);
             titleView.setOnClickListener(null);
             titleView.setClickable(false);

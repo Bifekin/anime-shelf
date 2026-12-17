@@ -36,7 +36,7 @@ public class TitleCountLayoutTest {
         try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = host.get();
             TitleCountLayout layout = new TitleCountLayout(activity);
-            TextView title = new TextView(activity);
+            TextView title = new MarqueeTitleView(activity);
             title.setId(R.id.title);
             title.setTextSize(18);
             MarqueeTitleUi.enable(title);
@@ -64,9 +64,9 @@ public class TitleCountLayoutTest {
             assertEquals(240 - fullCountWidth, title.getMeasuredWidth());
             assertEquals(title.getRight(), count.getLeft());
             assertEquals(240, count.getRight());
-            assertEquals(TextUtils.TruncateAt.MARQUEE, title.getEllipsize());
-            assertEquals(-1, title.getMarqueeRepeatLimit());
-            assertTrue(title.isSelected());
+            assertEquals(TextUtils.TruncateAt.END, title.getEllipsize());
+            assertTrue(MarqueeTitleUi.isEnabled(title));
+            assertTrue(((MarqueeTitleView) title).isOverflowing());
             assertTrue(title.isHorizontalFadingEdgeEnabled());
         }
     }

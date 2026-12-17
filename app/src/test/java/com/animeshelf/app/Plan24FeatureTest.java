@@ -154,7 +154,8 @@ public class Plan24FeatureTest {
             assertEquals(2, activity.rows.size());
 
             // M2: groupBtn uses WRAP_CONTENT inside weight=1 groupSlot so down arrow hugs group name
-            Button groupBtn = activity.groupBtn;
+            TextView groupBtn = activity.groupBtn;
+            assertEquals(Button.class.getName(), groupBtn.getAccessibilityClassName());
             LinearLayout groupSlot = activity.groupSlot;
             assertNotNull(groupSlot);
             assertSame(groupSlot, groupBtn.getParent());

@@ -33,6 +33,7 @@ public final class SelectionUi {
     }
 
     static void bindCountButton(TextView view,int selected,int total,String unit,Runnable onToggleAll){
+        MarqueeTitleUi.disable(view);
         view.setText(selected+" / "+total+" ▾");
         view.setTextColor(Color.WHITE);
         view.setTextSize(16);

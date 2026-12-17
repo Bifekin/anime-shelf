@@ -6,7 +6,6 @@ import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
-import android.text.TextUtils;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -21,7 +20,7 @@ public final class DestinationPickerActivity extends BaseGalleryActivity {
  ImageButton button(String icon,String label,Runnable action){ImageButton b=ToolbarIcons.button(this,icon,label,action);b.setImageDrawable(new ToolbarIcons.Icon(icon,Color.WHITE));b.setPadding(Ui.dp(this,8),Ui.dp(this,16),Ui.dp(this,8),Ui.dp(this,16));b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,56)));return b;}
  @Override public void onCreate(Bundle state){Ui.prepare(this);super.onCreate(state);if(state==null){android.content.SharedPreferences prefs=getSharedPreferences("display",0);nested=prefs.getBoolean("destinationNested",false);imagesOnly=prefs.getBoolean("destinationImagesOnly",false);}if(state!=null){nested=state.getBoolean("nested");imagesOnly=state.getBoolean("imagesOnly");creating=state.getBoolean("creating");selected=state.getString("selected");query=state.getString("query","");current=state.getInt("current",-1);addAll(trail,state.getStringArrayList("trail"));addAll(temporary,state.getStringArrayList("temporary"));originNested=state.getBoolean("originNested");originSelected=state.getString("originSelected");originCurrent=state.getInt("originCurrent",-1);addAll(originTrail,state.getStringArrayList("originTrail"));}
   if("migration".equals(getIntent().getStringExtra("action"))&&state==null){nested=true;imagesOnly=false;}
-  LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(GalleryPalette.toolbar(this));bar.addView(button("back","返回",this::onBackPressed));title=new TextView(this);title.setTextColor(Color.WHITE);title.setTextSize(18);title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));search=button("search","搜索文件夹",()->{});confirm=button("check","确认选择",this::confirm);add=button("add","新建文件夹",this::beginCreate);view=button("folder","切换文件夹视图",this::toggleView);bar.addView(search);bar.addView(confirm);bar.addView(add);bar.addView(view);page.addView(bar);
+  LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setBackgroundColor(GalleryPalette.toolbar(this));bar.addView(button("back","返回",this::onBackPressed));title=new MarqueeTitleView(this);title.setTextColor(Color.WHITE);title.setTextSize(18);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));search=button("search","搜索文件夹",()->{});confirm=button("check","确认选择",this::confirm);add=button("add","新建文件夹",this::beginCreate);view=button("folder","切换文件夹视图",this::toggleView);bar.addView(search);bar.addView(confirm);bar.addView(add);bar.addView(view);page.addView(bar);
   boolean expanded=state!=null&&state.getBoolean("searchExpanded",!query.isEmpty());
   browse=new MediaBrowseUi(this,title,search,query,expanded,"文件夹","按文件夹名称或路径实时搜索",text->{
    query=text;

@@ -36,6 +36,7 @@ public final class AlbumMemberPickerActivity extends BaseGalleryActivity {
             SelectionUi.bindCountButton(title,chosen.size(),total,"张",this::toggleAll);
         }else{
             title.setText("选择图片");
+            MarqueeTitleUi.enable(title);
             title.setContentDescription("点击全选当前结果");
             title.setOnClickListener(v->toggleAll());
         }

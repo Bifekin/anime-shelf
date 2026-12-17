@@ -32,7 +32,7 @@ public final class TagBrowser extends LinearLayout {
     final RecyclerView grid;
     final TagAdapter adapter;
     final TextView count, empty;
-    final Button groupButton;
+    final TagGroupTitle groupButton;
     final EditText search;
 
     long catalogGroup = TagGroups.ALL;
@@ -90,23 +90,7 @@ public final class TagBrowser extends LinearLayout {
         groupLabel = initialLabel(group);
         searchExpanded = searchVisible || !initialSearch.isEmpty();
 
-        groupButton = Ui.button(a, "");
-        groupButton.setAllCaps(false);
-        groupButton.setTextSize(18);
-        groupButton.setTypeface(android.graphics.Typeface.DEFAULT);
-        groupButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        groupButton.setTextColor(android.graphics.Color.WHITE);
-        groupButton.setMinWidth(0);
-        groupButton.setMinimumWidth(0);
-        groupButton.setPadding(0, 0, 0, 0);
-        groupButton.setSingleLine(true);
-        groupButton.setEllipsize(TextUtils.TruncateAt.END);
-        ActionStyle.icon(groupButton);
-        ToolbarIcons.Icon arrow = new ToolbarIcons.Icon("down", android.graphics.Color.WHITE);
-        int arrowSize = Ui.dp(a, 14);
-        arrow.setBounds(0, 0, arrowSize, arrowSize);
-        groupButton.setCompoundDrawablesRelative(null, null, arrow, null);
-        groupButton.setCompoundDrawablePadding(Ui.dp(a, 4));
+        groupButton = new TagGroupTitle(a);
         groupButton.setOnClickListener(v -> chooseGroup());
 
         search = MediaBrowseUi.localizedInput(a, R.string.studio_tags_hint, R.string.studio_tags_desc, initialSearch);
