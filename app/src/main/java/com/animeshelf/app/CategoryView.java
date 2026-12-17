@@ -24,14 +24,14 @@ enum CategoryView {
     int configure(GridView grid){
         SharedPreferences prefs=preferences(grid.getContext());
         int mode=mode(prefs);
-        grid.setNumColumns(mode==GRID?columns(prefs):1);
+        grid.setNumColumns(mode==GRID?columns(prefs,grid.getContext()):1);
         return mode;
     }
 
     int configure(androidx.recyclerview.widget.RecyclerView grid){
         SharedPreferences prefs=preferences(grid.getContext());
         int mode=mode(prefs);
-        int span=mode==GRID?columns(prefs):1;
+        int span=mode==GRID?columns(prefs,grid.getContext()):1;
         androidx.recyclerview.widget.RecyclerView.LayoutManager lm=grid.getLayoutManager();
         if(lm instanceof androidx.recyclerview.widget.GridLayoutManager){
             androidx.recyclerview.widget.GridLayoutManager glm=(androidx.recyclerview.widget.GridLayoutManager)lm;
@@ -44,7 +44,7 @@ enum CategoryView {
 
     int columnCount(Context context){
         SharedPreferences prefs=preferences(context);
-        return mode(prefs)==GRID?columns(prefs):1;
+        return mode(prefs)==GRID?columns(prefs,context):1;
     }
 
     PopupWindow show(Activity a,Runnable changed){
@@ -55,7 +55,7 @@ enum CategoryView {
         int current=mode(prefs);
         String[] modes={"网格视图",this==TAGS?"增强列表视图":"列表视图","大缩略图"};
         ToolbarChoices.Submenu grid=new ToolbarChoices.Submenu(GRID,new String[]{"2 列","3 列","4 列"},
-                current==GRID?columns(prefs)-2:-1,choice->{
+                current==GRID?columns(prefs,a)-2:-1,choice->{
                     prefs.edit().putInt(key+"View",GRID).putInt(key+"Columns",choice+2).apply();
                     changed.run();
                 });
@@ -76,7 +76,8 @@ enum CategoryView {
         return stored==LIST||stored==LARGE?stored:GRID;
     }
 
-    private int columns(SharedPreferences prefs){
+    private int columns(SharedPreferences prefs,Context context){
+        if(!prefs.contains(key+"Columns")&&context.getResources().getConfiguration().screenWidthDp>=720)return 4;
         return Math.min(4,Math.max(2,prefs.getInt(key+"Columns",defaultColumns)));
     }
 

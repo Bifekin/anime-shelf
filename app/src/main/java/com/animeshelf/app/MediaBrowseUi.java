@@ -16,18 +16,26 @@ public final class MediaBrowseUi {
     final View titleSlot;
     final ImageButton button;
     final EditText input;
-    private final String subject;
     private boolean expanded, selecting;
 
     public MediaBrowseUi(Activity a, TextView title, ImageButton button, String value, boolean expanded, Consumer<String> changed) {
-        this(a,title,button,value,expanded,"文件名","按文件名实时搜索",changed);
+        this(a,title,button,value,expanded,R.string.action_search_filename,R.string.studio_files_desc,changed);
         input.setId(R.id.mediaFilenameFilter);
     }
 
     public MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,String subject,
                   String description,Consumer<String> changed) {
+        this(a,title,button,expanded,searchInput(a,subject,description,value),changed);
+    }
+
+    MediaBrowseUi(Activity a,TextView title,ImageButton button,String value,boolean expanded,
+                  int hint,int description,Consumer<String> changed) {
+        this(a,title,button,expanded,localizedInput(a,hint,description,value),changed);
+    }
+
+    private MediaBrowseUi(Activity a,TextView title,ImageButton button,boolean expanded,EditText field,Consumer<String> changed) {
         this.title=title;this.titleSlot=TitleCountLayout.slotOf(title);this.button=button;this.expanded=expanded;
-        this.subject=subject;input=searchInput(a,subject,description,value);
+        input=field;
         LinearLayout row=(LinearLayout)titleSlot.getParent();row.addView(input,row.indexOfChild(titleSlot)+1,new LinearLayout.LayoutParams(0,Ui.dp(a,40),1));
         input.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -39,11 +47,25 @@ public final class MediaBrowseUi {
     }
 
     static EditText searchInput(Activity a,String subject,String description,String value){
+        return field(a,"搜索"+subject,description,value);
+    }
+
+    static EditText localizedInput(Activity a,int hint,int description,String value){
+        return field(a,a.getString(hint),a.getString(description),value);
+    }
+
+    private static EditText field(Activity a,String hint,String description,String value){
         EditText input=new EditText(a);input.setSingleLine(true);
         input.setTextSize(14);input.setTextColor(Color.WHITE);input.setHintTextColor(0xffdce2ff);
-        input.setHint("搜索"+subject);input.setContentDescription(description);
-        input.setPadding(Ui.dp(a,4),0,Ui.dp(a,4),0);input.setMinimumWidth(0);
-        input.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffdce2ff));
+        input.setHint(hint);input.setContentDescription(description);
+        input.setBackgroundTintList(null);
+        var field=Ui.roundRect(0x24ffffff,Ui.dp(a,5));
+        field.setStroke(Ui.dp(a,1),new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_focused},{android.R.attr.state_hovered},{}},
+                new int[]{0xb3ffffff,0x80ffffff,0x38ffffff}));
+        input.setBackground(field);
+        input.setPaddingRelative(Ui.dp(a,10),0,Ui.dp(a,10),0);
+        input.setMinimumWidth(0);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         input.setText(value);
@@ -79,7 +101,7 @@ public final class MediaBrowseUi {
         titleSlot.setVisibility(expanded&&!selecting?View.GONE:View.VISIBLE);
         input.setVisibility(expanded&&!selecting?View.VISIBLE:View.GONE);
         button.setVisibility(selecting?View.GONE:View.VISIBLE);
-        ToolbarIcons.searchToggle(button,expanded,subject);
+        ToolbarIcons.searchAction(button,expanded,input.getHint().toString());
     }
     public void close(){hideKeyboard();titleSlot.setVisibility(View.VISIBLE);((ViewGroup)input.getParent()).removeView(input);}
 

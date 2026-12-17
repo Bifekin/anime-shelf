@@ -9,10 +9,14 @@ public final class ToolbarIcons {
         ImageButton b=new ImageButton(a);b.setImageDrawable(new Icon(icon,a.getColor(R.color.text)));ActionStyle.icon(b);b.setContentDescription(label);b.setTooltipText(label);b.setPadding(Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12),Ui.dp(a,12));b.setOnClickListener(v->action.run());b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));return b;
     }
     static void searchToggle(ImageButton button,boolean expanded,String subject){
+        searchAction(button,expanded,"搜索"+subject);
+    }
+    static void searchAction(ImageButton button,boolean expanded,String hint){
         button.setImageDrawable(new Icon(expanded?"close":"search",Color.WHITE));
-        String description=expanded?"关闭搜索":"搜索"+subject;
+        String description=expanded?button.getContext().getString(R.string.studio_close_search):hint;
         button.setContentDescription(description);
-        button.setTooltipText(description);
+        button.setTooltipText(button.getContext() instanceof MainActivity&&!expanded
+                ?button.getContext().getString(R.string.studio_search_tip):description);
     }
     public static final class Icon extends Drawable {
         final String type;final Paint p=new Paint(3);public Icon(String t,int color){type=t;p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);}

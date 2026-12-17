@@ -216,7 +216,7 @@ public class Controls114Test {
             assertTrue(cancel.getWidth()<buttons.getWidth()/3);
             assertTrue(apply.getWidth()<buttons.getWidth()/3);
             assertEquals(buttons.getWidth(),apply.getRight());
-            assertEquals(GalleryPalette.action(a),apply.getCurrentTextColor());
+            assertEquals(GalleryPalette.of(a).onFill,apply.getCurrentTextColor());
             toggle.setChecked(false);
             assertEquals(2,callbacks[0]);
             assertEquals(a.getColor(R.color.text),toggle.getCurrentTextColor());

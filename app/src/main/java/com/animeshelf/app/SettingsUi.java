@@ -50,51 +50,62 @@ public final class SettingsUi {
         new GalleryDialogBuilder(a).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show();
     }
 
-    public static TextView section(Context c,String text){TextView title=Ui.muted(c,text);title.setTextSize(13);title.setTextColor(GalleryPalette.action(c));title.setPadding(Ui.dp(c,16),Ui.dp(c,14),Ui.dp(c,16),Ui.dp(c,6));return title;}
+    public static TextView section(Context c,String text){
+        TextView title=Ui.muted(c,text);
+        title.setAccessibilityHeading(true);
+        title.setTextSize(13);
+        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        title.setTextColor(GalleryPalette.readable(GalleryPalette.action(c),GalleryTone.of(c).settings,Ui.isLight(c)));
+        title.setPaddingRelative(Ui.dp(c,16),Ui.dp(c,12),Ui.dp(c,16),Ui.dp(c,4));
+        return title;
+    }
 
     public static LinearLayout row(Context c,String title,String hint,Runnable action){
-        LinearLayout row=new LinearLayout(c);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(Ui.dp(c,52));row.setPadding(Ui.dp(c,16),Ui.dp(c,10),Ui.dp(c,16),Ui.dp(c,10));
-        TextView name=Ui.title(c,title,16);name.setTypeface(name.getTypeface(),Typeface.NORMAL);name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(name);
-        if(hint!=null&&!hint.isEmpty()){TextView detail=Ui.muted(c,hint);detail.setTextSize(13);detail.setTextColor(c.getColor(R.color.settings_secondary));detail.setPadding(0,Ui.dp(c,2),0,0);detail.setLineSpacing(Ui.dp(c,2),1);detail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(detail);}
-        android.util.TypedValue ripple=new android.util.TypedValue();c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);row.setBackgroundResource(ripple.resourceId);row.setFocusable(true);row.setContentDescription(title+(hint==null||hint.isEmpty()?"":"，"+hint));row.setOnClickListener(v->action.run());return row;
+        return textRow(c,title,hint,0,false,false,action);
     }
 
     public static LinearLayout compactRow(Context c,String title,String subtitle,int subtitleColor,boolean boldSubtitle,Runnable action){
+        return textRow(c,title,subtitle,subtitleColor,boldSubtitle,true,action);
+    }
+
+    // Keep name and detail as direct children. Backup and model summaries update in place.
+    private static LinearLayout textRow(Context c,String title,String subtitle,int subtitleColor,
+                                        boolean boldSubtitle,boolean compact,Runnable action){
         LinearLayout row=new LinearLayout(c);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(Ui.dp(c,44));
-        row.setPadding(Ui.dp(c,16),Ui.dp(c,6),Ui.dp(c,16),Ui.dp(c,6));
+        row.setMinimumHeight(Ui.dp(c,48));
+        int inset=Ui.dp(c,compact?6:8);
+        row.setPaddingRelative(Ui.dp(c,16),inset,Ui.dp(c,16),inset);
 
         TextView name=Ui.title(c,title,15);
-        name.setTypeface(name.getTypeface(),Typeface.NORMAL);
-        name.setSingleLine(true);
-        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setTypeface(Typeface.DEFAULT);
+        name.setIncludeFontPadding(false);
         name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(name);
-
-        if(subtitle!=null&&!subtitle.isEmpty()){
+        if(!TextUtils.isEmpty(subtitle)){
             TextView detail=Ui.muted(c,subtitle);
             detail.setTextSize(13);
             detail.setTextColor(subtitleColor!=0?subtitleColor:c.getColor(R.color.settings_secondary));
-            detail.setTypeface(detail.getTypeface(),boldSubtitle?Typeface.BOLD:Typeface.NORMAL);
+            if(boldSubtitle)detail.setTypeface(Typeface.DEFAULT_BOLD);
+            detail.setIncludeFontPadding(false);
             detail.setPadding(0,Ui.dp(c,2),0,0);
-            detail.setSingleLine(true);
-            detail.setEllipsize(TextUtils.TruncateAt.END);
+            detail.setLineSpacing(Ui.dp(c,2),1);
             detail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(detail);
         }
-
-        android.util.TypedValue ripple=new android.util.TypedValue();
-        c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);
-        row.setBackgroundResource(ripple.resourceId);
-        row.setContentDescription(title+(subtitle==null||subtitle.isEmpty()?"":"，"+subtitle));
+        if(compact)for(int i=0;i<row.getChildCount();i++){
+            TextView line=(TextView)row.getChildAt(i);
+            line.setSingleLine(true);
+            line.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        row.setContentDescription(title+(TextUtils.isEmpty(subtitle)?"":"，"+subtitle));
         if(action!=null){
+            int accent=GalleryPalette.action(c);
+            row.setBackground(ActionStyle.feedback(Ui.roundRect(Color.TRANSPARENT,0),Color.TRANSPARENT,accent,0));
             row.setFocusable(true);
+            row.setPointerIcon(PointerIcon.getSystemIcon(c,PointerIcon.TYPE_HAND));
             row.setOnClickListener(v->action.run());
-        }else{
-            row.setClickable(false);
-            row.setFocusable(false);
         }
         return row;
     }

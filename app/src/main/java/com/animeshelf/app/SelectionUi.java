@@ -64,23 +64,66 @@ public final class SelectionUi {
         else ready.accept(read.get());
     }
 
+    /** Sized from the parent's content width, including in split windows and floating panels. */
+    private static final class SelectionBar extends LinearLayout {
+        private final int cell,edge;
+        SelectionBar(Activity a){
+            super(a);
+            cell=Ui.dp(a,48);
+            edge=Ui.dp(a,4);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER);
+            setBaselineAligned(false);
+            setPadding(edge,0,edge,0);
+            GradientDrawable background=new GradientDrawable();
+            background.setColor(GalleryPalette.toolbar(a));
+            background.setCornerRadius(Ui.dp(a,8));
+            setBackground(background);
+            setElevation(Ui.dp(a,4));
+            setClipToOutline(true);
+        }
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int available=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?Integer.MAX_VALUE:
+                    Math.max(0,MeasureSpec.getSize(widthSpec)-2*edge);
+            int count=getChildCount();
+            boolean album=available>=count*cell;
+            int iconWidth=Math.min(cell,available/(album?count:count-1));
+            int needed=0;
+            boolean labels=album;
+            for(int i=0;i<count;i++){
+                ViewerButton item=(ViewerButton)getChildAt(i);
+                needed+=item.labelledWidth();
+                if(item.getLineHeight()>cell-edge*2)labels=false;
+            }
+            labels&=available>=Math.max(Ui.dp(getContext(),480),needed);
+            for(int i=0;i<count;i++){
+                ViewerButton item=(ViewerButton)getChildAt(i);
+                if(item.getId()==R.id.btnAddAlbum)item.setVisibility(album?VISIBLE:GONE);
+                item.labelVisible(labels);
+                item.getLayoutParams().width=labels?item.labelledWidth():iconWidth;
+            }
+            super.onMeasure(widthSpec,heightSpec);
+        }
+    }
+
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
-        LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        GradientDrawable capsule=new GradientDrawable();
-        capsule.setColor(GalleryPalette.toolbar(a));
-        capsule.setCornerRadius(Ui.dp(a,26));
-        capsule.setStroke(Ui.dp(a,1),0x33ffffff);
-        row.setBackground(capsule);
-        row.setElevation(Ui.dp(a,8));
-        row.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-        row.setClipToOutline(true);
+        LinearLayout row=new SelectionBar(a);
         row.setTag(ids);
-        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
-        String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","more"},labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","更多操作"};
-        for(int i=0;i<keys.length;i++){final int n=i;ViewerButton button=button(a,icons[i],labels[i]);button.setId(keys[i]);row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,a.getResources().getConfiguration().screenWidthDp/keys.length)),Ui.dp(a,52)));
+        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
+        String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","album","more"};
+        String[] labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","添加到普通相册","更多操作"};
+        String[] shortLabels={"重命名","保存标注","标签","评分","收藏","加入相册","更多"};
+        for(int i=0;i<keys.length;i++){
+            final int n=i;
+            ViewerButton button=button(a,icons[i],labels[i]);
+            button.setId(keys[i]);
+            button.caption(shortLabels[i]);
+            if(keys[i]==R.id.btnAddAlbum)button.setVisibility(View.GONE);
+            row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             button.setOnClickListener(v->{
+                if(!button.isEnabled()||button.getVisibility()!=View.VISIBLE)return;
                 LibraryQuery current=query.get();
-                if(n==5){
+                if(button.getId()==R.id.btnMoreViewer){
                     List<Long> selection=ids.get();
                     if(!selection.isEmpty())menu(a,button,selection,current,changed);
                     return;
@@ -93,8 +136,14 @@ public final class SelectionUi {
                         case 0:FileActionUi.perform(a,resolved,"rename");break;
                         case 1:SelectionActions.metadata(a,resolved,false,changed);break;
                         case 2:TagEditorActivity.open(a,resolved);break;
-                        case 3:rating(a,button,resolved,changed);break;
-                        case 4:favorite(a,resolved,()->{enabled(row,!ids.get().isEmpty());changed.run();});break;
+                        case 3:if(button.isAttachedToWindow())rating(a,button,resolved,changed);break;
+                        case 4:favorite(a,resolved,()->{
+                            // The user can switch sections while the write is in progress.
+                            if(!row.isAttachedToWindow())return;
+                            enabled(row,!ids.get().isEmpty());
+                            changed.run();
+                        });break;
+                        case 5:AsyncBatch.album(a,resolved,changed);break;
                     }
                 });
                 if("smart".equals(scope.mode)){
@@ -124,6 +173,16 @@ public final class SelectionUi {
         },changed);
     }
     static ViewerButton button(Activity a,String icon,String label){ViewerButton b=new ViewerButton(a);b.glyph(icon,false);b.setContentDescription(label);b.setTooltipText(label);return b;}
+    private static void markDelete(ViewerButton button){
+        Context c=button.getContext();
+        int radius=Ui.dp(c,6);
+        // Both appearance modes use the same dark toolbar.
+        int ink=0xffffaaa3,color=Ui.alpha(0xffff746b,30);
+        Drawable mark=ActionStyle.feedback(Ui.roundRect(color,radius),color,ink,radius);
+        button.setBackground(new android.graphics.drawable.InsetDrawable(mark,Ui.dp(c,6)));
+        button.icon=new ToolbarIcons.Icon("trash",ink);
+    }
+
     public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}
     public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,boolean trash){
         LinearLayout row=new LinearLayout(a);
@@ -131,6 +190,7 @@ public final class SelectionUi {
         row.setGravity(Gravity.CENTER_VERTICAL);
         if(trash){
             ViewerButton restore=button(a,"restore","恢复所选图片"),purge=button(a,"trash","永久删除所选图片");
+            markDelete(purge);
             row.addView(restore,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             row.addView(purge,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             restore.setOnClickListener(v->TrashUi.restore(a,ids.get()));
@@ -142,21 +202,26 @@ public final class SelectionUi {
             ViewerButton share=button(a,"share","分享所选图片"),delete=button(a,"trash","删除所选图片"),
                     slideshow=button(a,"play","播放所选图片");
             share.setId(R.id.btnShare);delete.setId(R.id.btnDelete);slideshow.setId(R.id.btnSlideshow);
-            for(View b:new View[]{share,delete,slideshow})row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
+            markDelete(delete);
+            for(View b:new View[]{share,slideshow,delete})row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
             delete.setOnClickListener(v->{
                 List<Long> selected=ids.get();
                 Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
                 StackUi.withScope(a,selected,query.get(),chosen->TrashUi.confirm(a,chosen,whole));
             });
-            slideshow.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->{
-                if(chosen.isEmpty())return;
-                String spec=query.get().json();
-                Context app=a.getApplicationContext();
-                TaskUi.loadRead(a,"准备播放",()->SelectionStore.save(app,chosen),token->
-                        a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",token)
-                                .putExtra("query",spec).putExtra("slideshow",true)));
-            }));
+            slideshow.setOnClickListener(v->{
+                LibraryQuery current=query.get();
+                String spec=current.json();
+                StackUi.withScope(a,ids.get(),current,chosen->{
+                    if(chosen.isEmpty()||!row.isAttachedToWindow())return;
+                    Context app=a.getApplicationContext();
+                    TaskUi.loadRead(a,"准备播放",()->SelectionStore.save(app,chosen),token->{
+                        if(row.isAttachedToWindow())a.startActivity(new Intent(a,ViewerActivity.class)
+                                .putExtra("selection",token).putExtra("query",spec).putExtra("slideshow",true));
+                    });
+                });
+            });
         }
         row.setVisibility(View.GONE);
         return row;
@@ -248,14 +313,21 @@ public final class SelectionUi {
         }
     }
 
+    private static void bindFavorite(ViewerButton button,boolean selected){
+        button.glyph("favoriteAction",selected);
+        String action=selected?"取消收藏所选图片":"收藏所选图片";
+        button.setContentDescription(action);
+        button.setTooltipText(action);
+    }
+
     public static void enabled(LinearLayout row,boolean enabled){
         if(row.getTag() instanceof java.util.function.Supplier){
             @SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=new ArrayList<>(source.get());
             Models.MediaItem single=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;
             View rating=row.findViewById(R.id.btnRating);if(rating instanceof ViewerButton)((ViewerButton)rating).glyph("ratingAction",single!=null&&single.rating>0);
             ViewerButton favorite=row.findViewById(R.id.btnFav);if(favorite!=null){
-                Object token=new Object();favorite.setTag(token);favorite.glyph("favoriteAction",single!=null&&single.favorite);favorite.setContentDescription(single!=null&&single.favorite?"取消收藏所选图片":"收藏所选图片");
-                if(chosen.size()>1)TaskUi.worker.execute(()->{boolean all=allFavorite(AppDatabase.get(row.getContext()),chosen);favorite.post(()->{if(favorite.getTag()==token){favorite.glyph("favoriteAction",all);favorite.setContentDescription(all?"取消收藏所选图片":"收藏所选图片");}});});
+                Object token=new Object();favorite.setTag(token);bindFavorite(favorite,single!=null&&single.favorite);
+                if(chosen.size()>1)TaskUi.worker.execute(()->{boolean all=allFavorite(AppDatabase.get(row.getContext()),chosen);favorite.post(()->{if(favorite.getTag()==token){bindFavorite(favorite,all);}});});
             }
         }
         buttonsEnabled(row,enabled);

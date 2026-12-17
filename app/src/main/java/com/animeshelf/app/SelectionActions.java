@@ -80,7 +80,7 @@ final class SelectionActions {
         if(options.archived>0){
             if(options.archived==ids.size()){
                 menu.add(1,20,1,"恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
-                menu.add(1,21,2,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
+                menu.add(6,21,50,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
             }
             menu.add(2,7,10,"详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
             popup.show();
@@ -109,9 +109,9 @@ final class SelectionActions {
         menu.add(2,14,13,"旋转").setEnabled(canEdit);
         if(canEdit&&!"hidden".equals(q.filter)&&!"trash".equals(q.filter)&&!"offline".equals(q.filter))
             menu.add(3,48,19,R.string.origin_set);
-        menu.add(3,5,20,"还原磁盘上的元数据").setEnabled(hasAny);
+        menu.add(6,5,49,"还原磁盘上的元数据").setEnabled(hasAny);
         menu.add(3,3,21,"添加到普通相册").setEnabled(hasAny);
-        if("album".equals(q.mode))menu.add(3,44,22,"移出当前相册");
+        if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
         if(!groupedMode)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
@@ -125,23 +125,23 @@ final class SelectionActions {
             if(selected!=null)viewedStack=selected.stackId;
         }
         if(stackGrid){
-            if(single)menu.add(5,45,40,"设为主图");
-            menu.add(5,46,41,"移出此版本组");
+            if(single)menu.add(5,45,5,"设为主图");
+            menu.add(5,46,6,"移出此版本组");
         }else{
-            if(options.target!=null)menu.add(5,50,43,R.string.similar_unstack);
+            if(options.target!=null)menu.add(5,50,8,R.string.similar_unstack);
             else if(options.images>=2){
                 boolean similar="similarClusters".equals(q.mode);
-                if(options.sameDirectory)menu.add(5,40,40,similar?"合并为版本堆叠":"堆叠为版本组");
+                if(options.sameDirectory)menu.add(5,40,4,similar?"合并为版本堆叠":"堆叠为版本组");
                 else if(!"hidden".equals(q.filter)&&!options.canRestore&&options.images==ids.size())
-                    menu.add(5,47,40,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
+                    menu.add(5,47,4,similar?"汇聚并合并为堆叠":StackConvergeCoordinator.TITLE);
             }
             if(viewedStack>0){
-                menu.add(5,45,40,"设为主图");
-                menu.add(5,41,41,"查看版本组");
+                menu.add(5,45,5,"设为主图");
+                menu.add(5,41,6,"查看版本组");
             }
             if(stacks!=null&&!q.similarClusters()){
-                menu.add(5,42,42,"逐组快选主图");
-                menu.add(5,43,43,R.string.stack_dissolve);
+                menu.add(5,42,7,"逐组快选主图");
+                menu.add(6,43,47,R.string.stack_dissolve);
             }
         }
         long openStack=viewedStack;

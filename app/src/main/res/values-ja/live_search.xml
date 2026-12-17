@@ -123,4 +123,19 @@
     <plurals name="sf_star_count">
         <item quantity="other">%1$sつ星</item>
     </plurals>
+    <string name="studio_rated">評価済み</string>
+    <string name="studio_empty">履歴なし</string>
+    <string name="studio_paused">履歴オフ</string>
+    <string name="studio_search_tip">タップして絞り込み、長押しで全体検索 (Ctrl+K)</string>
+    <string name="studio_scope">範囲</string>
+    <string name="studio_rules">複合条件</string>
+    <string name="studio_still">静止画</string>
+    <string name="studio_close_search">検索を閉じる</string>
+    <string name="studio_files_desc">ファイル名で絞り込む</string>
+    <string name="studio_folders_hint">フォルダを検索</string>
+    <string name="studio_folders_desc">フォルダ名またはパスで絞り込む</string>
+    <string name="studio_albums_hint">アルバムを検索</string>
+    <string name="studio_albums_desc">アルバム名で絞り込む</string>
+    <string name="studio_tags_hint">タグを検索</string>
+    <string name="studio_tags_desc">タグまたは別名で絞り込む</string>
 </resources>

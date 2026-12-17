@@ -28,7 +28,7 @@ final class SortPanel {
         host=a;
         this.keys=keys;
         body=TagUi.column(a);
-        body.setPadding(dp(9),dp(6),dp(9),dp(8));
+        body.setPadding(dp(12),dp(4),dp(12),dp(10));
         ScrollView scroll=new ScrollView(a);
         scroll.addView(body);
         Rect frame=new Rect();
@@ -69,7 +69,9 @@ final class SortPanel {
 
     TextView section(String label){
         TextView title=Ui.title(host,label,14);
-        title.setPadding(dp(4),dp(8),dp(4),dp(2));
+        title.setPadding(dp(4),dp(10),dp(4),dp(6));
+        title.setTextSize(13);
+        title.setTextColor(host.getColor(R.color.muted));
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setAccessibilityHeading(true);
         body.addView(title,new LinearLayout.LayoutParams(-1,-2));

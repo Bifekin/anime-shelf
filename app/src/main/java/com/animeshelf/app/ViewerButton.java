@@ -10,10 +10,43 @@ public final class ViewerButton extends Button {
     Drawable icon;String kind="more";
     public ViewerButton(Context c){this(c,null);}public ViewerButton(Context c,AttributeSet attrs){super(c,attrs);setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);ActionStyle.icon(this);}
     void glyph(String type,boolean selected){kind=type;icon=new Glyph(type,selected);invalidate();}
-    @Override protected void onDraw(Canvas canvas){if(icon==null)icon=new Glyph(kind,false);int side=Ui.dp(getContext(),kind.startsWith("quick")?30:(kind.equals("favoriteAction")?22:24)),x=(getWidth()-side)/2,y=(getHeight()-side)/2;icon.setBounds(x,y,x+side,y+side);icon.setAlpha(isEnabled()?255:90);icon.draw(canvas);}
+    private String caption;
+    private int captionWidth;
+    private boolean showCaption;
+
+    // Only the batch bar supplies captions. The viewer keeps its original glyph metrics.
+    void caption(String label){
+        caption=label;
+        setTextSize(13);
+        setAllCaps(false);
+        setLetterSpacing(0);
+        setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        captionWidth=(int)Math.ceil(getPaint().measureText(label));
+    }
+    int labelledWidth(){return Math.max(Ui.dp(getContext(),48),Ui.dp(getContext(),44)+captionWidth);}
+    void labelVisible(boolean visible){
+        if(showCaption!=visible){showCaption=visible;invalidate();}
+    }
+
+    @Override protected void onDraw(Canvas canvas){
+        if(icon==null)icon=new Glyph(kind,false);
+        int side=Ui.dp(getContext(),showCaption?20:kind.startsWith("quick")?30:kind.equals("favoriteAction")?22:24);
+        int x=(getWidth()-side)/2,y=(getHeight()-side)/2;
+        int alpha=isEnabled()?255:90;
+        if(showCaption){
+            int gap=Ui.dp(getContext(),6);
+            int start=(getWidth()-side-captionWidth-gap)/2;
+            boolean rtl=getLayoutDirection()==LAYOUT_DIRECTION_RTL;
+            x=rtl?start+captionWidth+gap:start;
+            Paint p=getPaint();
+            p.setColor(Color.WHITE);p.setAlpha(alpha);
+            canvas.drawText(caption,rtl?start:x+side+gap,(getHeight()-p.ascent()-p.descent())/2f,p);
+        }
+        icon.setBounds(x,y,x+side,y+side);icon.setAlpha(alpha);icon.draw(canvas);
+    }
     static final class Glyph extends Drawable {
         final String type;final boolean selected;final Paint p=new Paint(3);int alpha=255;final Drawable delegate;final MediaSymbols symbol;
-        Glyph(String type,boolean selected){this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon(type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
+        Glyph(String type,boolean selected){this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon("rename".equals(type)?"edit":type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
         public void draw(Canvas c){if(symbol!=null){symbol.setBounds(getBounds());symbol.setAlpha(alpha);symbol.draw(c);return;}int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(("favoriteAction".equals(type)||"ratingAction".equals(type))?Color.WHITE:("quickHeart".equals(type)&&selected?0xff963e49:(selected?0xffffd166:(type.startsWith("quick")?0xff686868:Color.WHITE))));p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
             switch(type){
                 case "trash":p.setStyle(Paint.Style.FILL);c.drawRect(5,7,19,21,p);c.drawRect(3,4,21,6,p);c.drawRect(9,2,15,4,p);break;
@@ -27,7 +60,6 @@ public final class ViewerButton extends Button {
                 case "pause":p.setStyle(Paint.Style.FILL);c.drawRect(5,3,10,21,p);c.drawRect(14,3,19,21,p);break;
                 case "favoriteAction":case "quickHeart":case "heart":Path heart=new Path();heart.moveTo(12,21);heart.cubicTo(8,17,2,13,2,7);heart.cubicTo(2,1,9,1,12,6);heart.cubicTo(15,1,22,1,22,7);heart.cubicTo(22,13,16,17,12,21);if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(heart,p);break;
                 case "ratingAction":case "quickStar":case "star":Path star=new Path();for(int n=0;n<10;n++){double a=n*Math.PI/5-Math.PI/2;float r=n%2==0?10:4.5f,x=12+(float)Math.cos(a)*r,y=12+(float)Math.sin(a)*r;if(n==0)star.moveTo(x,y);else star.lineTo(x,y);}star.close();if(selected)p.setStyle(Paint.Style.FILL_AND_STROKE);c.drawPath(star,p);break;
-                case "rename":p.setStyle(Paint.Style.FILL);p.setTextSize(10);p.setTypeface(Typeface.DEFAULT_BOLD);c.drawText("abc",3,16,p);break;
                 case "more":p.setStyle(Paint.Style.FILL);for(int y=4;y<23;y+=8)c.drawCircle(12,y,1.6f,p);break;
                 default:delegate.setAlpha(alpha);delegate.setBounds(0,0,24,24);delegate.draw(c);
             }c.restoreToCount(save);

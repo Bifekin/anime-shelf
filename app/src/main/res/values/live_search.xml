@@ -123,4 +123,19 @@
     <plurals name="sf_star_count">
         <item quantity="other">%1$s 星</item>
     </plurals>
+    <string name="studio_rated">已评分</string>
+    <string name="studio_empty">暂无记录</string>
+    <string name="studio_paused">记录已关闭</string>
+    <string name="studio_search_tip">单击筛选当前页，长按全局搜索 (Ctrl+K)</string>
+    <string name="studio_scope">范围</string>
+    <string name="studio_rules">组合条件</string>
+    <string name="studio_still">普通图片</string>
+    <string name="studio_close_search">关闭搜索</string>
+    <string name="studio_files_desc">按文件名实时搜索</string>
+    <string name="studio_folders_hint">搜索文件夹</string>
+    <string name="studio_folders_desc">按文件夹名称或路径实时搜索</string>
+    <string name="studio_albums_hint">搜索相册</string>
+    <string name="studio_albums_desc">按相册名称实时搜索</string>
+    <string name="studio_tags_hint">搜索标签</string>
+    <string name="studio_tags_desc">按标签或别名实时搜索</string>
 </resources>

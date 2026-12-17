@@ -76,6 +76,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         Ui.setVectorIcon(backBtn, R.drawable.ic_nav_back);
         backBtn.setOnClickListener(v -> onBackPressed());
         TextView title = findViewById(R.id.title);
+        title.setAccessibilityHeading(true);
         if (titleText != null) title.setText(titleText);
         MarqueeTitleUi.enable(title);
 
@@ -101,6 +102,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         });
         drag=new SelectionDrag(grid,adapter,this::updateSelection);
+        drag.bindContextMenu(this::load);
         ((PullScanLayout)grid.getParent()).bind(this,grid,()->adapter.isSelectionMode()
                 ||(folderSelection!=null&&folderSelection.active())||(albumSelection!=null&&albumSelection.active()));
 
@@ -137,7 +139,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             filename=value;load();
         });
         selectBtn.setOnClickListener(v->viewMenu());
-        android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));sort.setOnClickListener(v->{
+        android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));ActionStyle.icon(sort);ActionStyle.icon(findViewById(R.id.btnSearch));sort.setOnClickListener(v->{
             if(managing()){
                 if(pager==null||!pager.ready()){Ui.toast(this,"正在准备管理结果");return;}
                 new SessionSort(this,pager.activeQuery(),this::sortSession,this::editCustomOrder);
@@ -717,7 +719,18 @@ public class GalleryActivity extends BaseGalleryActivity {
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.buttonsEnabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
         findViewById(R.id.btnSort).setVisibility((mode&&!managing())||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
-        back.setContentDescription(mode?"取消选择":"返回");
+        back.setContentDescription(mode?"取消选择":"返回");back.setTooltipText(back.getContentDescription());selectBtn.setTooltipText(selectBtn.getContentDescription());
+    }
+
+    @Override public boolean onKeyShortcut(int key,android.view.KeyEvent event){
+        if(event.hasModifiers(android.view.KeyEvent.META_CTRL_ON)&&!(getCurrentFocus() instanceof android.widget.EditText)){
+            if(key==android.view.KeyEvent.KEYCODE_F&&findViewById(R.id.btnSearch).isShown())
+                return findViewById(R.id.btnSearch).performClick();
+            if(key==android.view.KeyEvent.KEYCODE_A&&adapter.isSelectionMode()&&pager!=null){
+                pager.toggleAll();return true;
+            }
+        }
+        return super.onKeyShortcut(key,event);
     }
 
     @Override public void onBackPressed(){

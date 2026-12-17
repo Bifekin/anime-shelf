@@ -145,7 +145,7 @@ final class SearchEditors {
         for(String key:SearchSets.KEYS){
             SearchWrap row=section(box,key.equals("type")?str(R.string.sv_media):ui.title(key));
             for(String value:SearchSets.options(key)){
-                String label=key.equals("rating")?ui.rating(value):value.equals("image")?"普通图片":value.equals("gif")?"GIF":ui.title(value);
+                String label=key.equals("rating")?ui.rating(value):value.equals("image")?str(R.string.studio_still):value.equals("gif")?"GIF":ui.title(value);
                 option(row,key+":"+value,label,true,()->SearchSets.selected(spec,key).contains(value),
                         ()->SearchSets.toggle(spec,key,value));
             }

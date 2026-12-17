@@ -4,7 +4,7 @@ import android.content.*;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.graphics.Typeface;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.*;
 import android.widget.*;
@@ -143,19 +143,22 @@ public final class NavigationMenu {
         String dest=label(activity,index);
         int description=index==IMAGE_STACKS?R.string.nav_desc_pending_groups
                 :index==FILE_TASKS||index==MODEL_TASKS?R.string.nav_desc_pending_tasks:R.string.nav_desc_count;
-        dialog.findViewById(IDS[index]).setContentDescription(activity.getString(description,dest,value));
+        View item=dialog.findViewById(IDS[index]);
+        item.setContentDescription(activity.getString(description,dest,value));
+        item.setTooltipText(item.getContentDescription());
     }
 
     private static void section(Activity activity,LinearLayout root,String title,int[] destinations,int columns,
                                 int selected,Map<Integer,TextView> badges,IntConsumer open){
-        divider(activity,root);
         TextView heading=Ui.muted(activity,title);
-        heading.setTextColor(activity.getColor(R.color.drawer_muted));
+        heading.setTextColor(GalleryPalette.readable(activity.getColor(R.color.drawer_muted),
+                GalleryTone.of(activity).drawer,Ui.isLight(activity)));
         heading.setTextSize(12);
+        heading.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         heading.setAccessibilityHeading(true);
-        heading.setPadding(Ui.dp(activity,3),0,0,Ui.dp(activity,7));
+        heading.setPaddingRelative(Ui.dp(activity,8),Ui.dp(activity,12),Ui.dp(activity,8),Ui.dp(activity,6));
         root.addView(heading);
-        int gap=Ui.dp(activity,7);
+        int gap=Ui.dp(activity,8);
         for(int offset=0;offset<destinations.length;offset+=columns){
             LinearLayout row=new LinearLayout(activity);
             LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,-2);
@@ -193,11 +196,14 @@ public final class NavigationMenu {
         button.setId(IDS[index]);
         button.setOrientation(tile?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
         button.setGravity(tile?Gravity.TOP:Gravity.CENTER_VERTICAL);
-        button.setPadding(Ui.dp(activity,tile?8:12),Ui.dp(activity,8),Ui.dp(activity,tile?8:12),Ui.dp(activity,8));
-        button.setMinimumHeight(Ui.dp(activity,tile?61:48));
+        int inset=Ui.dp(activity,8);
+        button.setPadding(inset,Ui.dp(activity,6),inset,Ui.dp(activity,6));
+        button.setMinimumHeight(Ui.dp(activity,tile?56:48));
         button.setFocusable(true);
         button.setSelected(active);
-        button.setContentDescription(label(activity,index));
+        String title=label(activity,index);
+        button.setContentDescription(title);
+        button.setPointerIcon(PointerIcon.getSystemIcon(activity,PointerIcon.TYPE_HAND));
         button.setAccessibilityDelegate(new View.AccessibilityDelegate(){
             @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
                 super.onInitializeAccessibilityNodeInfo(host,info);
@@ -205,46 +211,55 @@ public final class NavigationMenu {
             }
         });
 
-        GradientDrawable fill=new GradientDrawable();
-        fill.setColor(palette.menuFill(activity,palette.tone,active));
-        fill.setCornerRadius(Ui.dp(activity,8));
-        fill.setStroke(Ui.dp(activity,1),palette.menuBorder(activity,palette.tone,active));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(activity.getColor(R.color.drawer_ripple)),fill,null));
+        int radius=Ui.dp(activity,4);
+        int color=palette.menuFill(activity,palette.tone,active);
+        int edge=palette.menuBorder(activity,palette.tone,active);
+        GradientDrawable fill=Ui.roundRect(color,radius);
+        fill.setStroke(Ui.dp(activity,1),new ColorStateList(
+                new int[][]{{android.R.attr.state_focused},{}},new int[]{accent,edge}));
+        button.setBackground(ActionStyle.feedback(fill,color,accent,radius));
 
         LinearLayout iconRow=new LinearLayout(activity);
         iconRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon=new ImageView(activity);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         icon.setImageDrawable(new ToolbarIcons.Icon(ICONS[index],iconColor));
-        int iconSize=Ui.dp(activity,tile?20:22);
+        int iconSize=Ui.dp(activity,20);
         iconRow.addView(icon,new LinearLayout.LayoutParams(iconSize,iconSize));
         button.addView(iconRow,new LinearLayout.LayoutParams(tile?-1:-2,-2));
         TextView label=new TextView(activity);
-        label.setText(label(activity,index));
+        label.setText(title);
+        label.setIncludeFontPadding(false);
+        if(active)label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setTextColor(textColor);
         label.setTextSize(tile?TILE_LABEL_SP:15);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams labelSize=new LinearLayout.LayoutParams(tile?-1:0,-2,tile?0:1);
-        if(tile)labelSize.topMargin=Ui.dp(activity,5);
-        else labelSize.setMarginStart(Ui.dp(activity,12));
+        if(tile)labelSize.topMargin=Ui.dp(activity,4);
+        else labelSize.setMarginStart(Ui.dp(activity,10));
         button.addView(label,labelSize);
 
+        button.setOnClickListener(view->open.accept(index));
+        if(index==SETTINGS){
+            ImageView arrow=new ImageView(activity);
+            arrow.setImageDrawable(new ToolbarIcons.Icon("submenu",iconColor));
+            if(activity.getResources().getConfiguration().getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)arrow.setScaleX(-1f);
+            arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            button.addView(arrow,new LinearLayout.LayoutParams(Ui.dp(activity,18),Ui.dp(activity,18)));
+            return button;
+        }
         TextView count=new TextView(activity);
-        count.setTextColor(countColor);
-        count.setTextSize(tile?10:13);
+        count.setTextColor(GalleryPalette.readable(countColor,color,Ui.isLight(activity)));
+        count.setTextSize(tile?11:13);
+        count.setFontFeatureSettings("tnum");
         count.setSingleLine(true);
         count.setEllipsize(android.text.TextUtils.TruncateAt.END);
         count.setGravity(Gravity.END);
         count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        if(tile)iconRow.addView(count,new LinearLayout.LayoutParams(0,-2,1));
-        else {
-            // Keep the count in the right column of the full-width bookmark row.
-            LinearLayout.LayoutParams countSize=new LinearLayout.LayoutParams(-2,-2);
-            countSize.setMarginStart(Ui.dp(activity,8));
-            button.addView(count,countSize);
-        }
+        LinearLayout.LayoutParams countSize=new LinearLayout.LayoutParams(tile?0:-2,-2,tile?1:0);
+        countSize.setMarginStart(Ui.dp(activity,tile?3:8));
+        (tile?iconRow:button).addView(count,countSize);
         badges.put(index,count);
-        button.setOnClickListener(view->open.accept(index));
         return button;
     }
 }

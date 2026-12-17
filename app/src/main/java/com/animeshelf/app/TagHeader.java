@@ -41,7 +41,7 @@ final class TagHeader {
         browser.search.setVisibility(filter?View.VISIBLE:View.GONE);spacer.setVisibility(filter||selecting?View.GONE:View.VISIBLE);
         selectionMenu.setVisibility(selecting?View.VISIBLE:View.GONE);for(int id:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})activity.findViewById(id).setVisibility(selecting?View.GONE:View.VISIBLE);
         activity.findViewById(R.id.btnView).setVisibility(View.GONE);
-        ImageButton button=activity.findViewById(R.id.btnSearch);ToolbarIcons.searchToggle(button,browser.searchExpanded,"标签");
+        ImageButton button=activity.findViewById(R.id.btnSearch);ToolbarIcons.searchAction(button,browser.searchExpanded,browser.search.getHint().toString());
     }
     void detach(){
         if(detached)return;detached=true;row.removeView(browser.groupButton);row.removeView(browser.search);row.removeView(spacer);row.removeView(selectionMenu);

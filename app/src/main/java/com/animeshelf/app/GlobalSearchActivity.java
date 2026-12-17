@@ -109,9 +109,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         baseline=state==null?spec.json():state.getString("baseline");
         LinearLayout page=TagUi.column(this);page.setFitsSystemWindows(true);
         ui=new SearchStyle(this);
-        LinearLayout bar=ui.row();bar.setBackgroundColor(ui.head);bar.setPadding(ui.dp(2),ui.dp(4),ui.dp(5),ui.dp(10));
+        LinearLayout bar=ui.row();bar.setBackgroundColor(ui.head);bar.setPadding(ui.dp(2),ui.dp(6),ui.dp(5),ui.dp(6));
         ui.icon(bar,"back",getString(R.string.live_search_back),android.graphics.Color.WHITE,this::onBackPressed);
-        LinearLayout field=ui.row();field.setBackground(ui.shape(ui.field,14,0));
+        LinearLayout field=ui.row();field.setBackground(ui.shape(ui.field,5,ui.rule));
         field.setPadding(ui.dp(ui.narrow?3:6),0,0,0);
         if(!ui.narrow)field.addView(ui.glyph("search",ui.muted,17,31));
         input=new EditText(this);input.setSingleLine(true);input.setHint(getString(R.string.live_search_hint));
@@ -119,6 +119,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         input.setPadding(ui.narrow?ui.dp(8):0,0,0,0);input.setTextSize(16);input.setMinHeight(ui.dp(44));
         SpannableString hint=new SpannableString(input.getHint());
         hint.setSpan(new android.text.style.RelativeSizeSpan(.875f),0,hint.length(),0);input.setHint(hint);
+        input.setContentDescription(getString(R.string.live_search_hint));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         field.addView(input,new LinearLayout.LayoutParams(0,-2,1));
@@ -132,10 +133,12 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             filters.addView(ui.text(getString(R.string.live_search_filter),14,android.graphics.Color.WHITE,false));
         }
         badge=ui.text("",11,ui.accent,true);badge.setGravity(Gravity.CENTER);badge.setMinWidth(ui.dp(17));badge.setMinHeight(ui.dp(16));
-        badge.setBackground(ui.shape(ui.bg,12,0));badge.setPadding(ui.dp(3),0,ui.dp(3),0);
+        badge.setBackground(ui.shape(ui.bg,4,0));badge.setPadding(ui.dp(3),0,ui.dp(3),0);
         var countParams=new LinearLayout.LayoutParams(-2,-2);countParams.leftMargin=ui.dp(4);
         filters.addView(badge,countParams);bar.addView(filters);
+        ActionStyle.icon(filters);
         filters.setOnClickListener(v->showFilters(null));
+        filters.setTooltipText(getString(R.string.live_search_filter));
         filters.setOnLongClickListener(v->{
             if(!spec.filters.isEmpty()||!spec.fields.equals(new SearchSpec().fields)){
                 spec.filters.clear();spec.fields.clear();spec.fields.addAll(new SearchSpec().fields);changed();
@@ -305,11 +308,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         badge.setText(ui.number(count));badge.setVisibility(count==0?View.GONE:View.VISIBLE);
         shortcutsBar.removeAllViews();
         if(spec.legacy)ui.tool(button(shortcutsBar,"旧范围 · 切换新版",this::switchVersion),null,true);
-        else ui.tool(button(shortcutsBar,"标签",this::tags),"tag",false);
-        ui.tool(button(shortcutsBar,"范围",()->showFilters(SearchDraft.SCOPE)),null,false);
-        ui.tool(button(shortcutsBar,"评分",()->showFilters(SearchDraft.COMMON)),null,items.contains("rating"));
-        ui.tool(button(shortcutsBar,"堆叠",()->showFilters(SearchDraft.COMMON)),null,items.contains("stack"));
-        ui.tool(button(shortcutsBar,"组合条件",this::advanced),"fields",!spec.advanced.isEmpty());
+        else ui.tool(button(shortcutsBar,getString(R.string.sf_tag),this::tags),"tag",false);
+        ui.tool(button(shortcutsBar,getString(R.string.studio_scope),()->showFilters(SearchDraft.SCOPE)),null,false);
+        ui.tool(button(shortcutsBar,getString(R.string.sf_score),()->showFilters(SearchDraft.COMMON)),null,items.contains("rating"));
+        ui.tool(button(shortcutsBar,getString(R.string.sf_stack),()->showFilters(SearchDraft.COMMON)),null,items.contains("stack"));
+        ui.tool(button(shortcutsBar,getString(R.string.studio_rules),this::advanced),"fields",!spec.advanced.isEmpty());
         filters.setContentDescription(getString(R.string.live_search_filter)+" "+count+" · "+getString(R.string.sf_reset_hint));
         tabs.removeAllViews();chips.removeAllViews();
         showStrip(tabs,spec.active());showStrip(chips,count>0);
@@ -423,7 +426,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             row.addView(ui.glyph(glyph,ui.accent));
             button(row,hit.label(),visit).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         }
-        ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
+        if(tab==0)ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
+        else ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
     }
     private void add(SearchCandidates.Hit hit){
         spec.filters.put(hit.key(),hit.label());spec.term="";apply(spec);MediaBrowseUi.focusSearch(input);
@@ -452,14 +456,16 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void record(){if(history!=null)history.record(spec);}
     private LinearLayout section(int label){
-        LinearLayout row=ui.row();row.setMinimumHeight(ui.dp(46));list.addView(row);
-        row.addView(ui.text(getString(label),16,ui.ink,true),new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout row=ui.row();row.setMinimumHeight(ui.dp(40));list.addView(row);
+        TextView heading=ui.text(getString(label),15,ui.ink,true);
+        heading.setAccessibilityHeading(true);
+        row.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         return row;
     }
     private void historyMenu(View anchor){
         PopupMenu menu=new PopupMenu(this,anchor);
         menu.getMenu().add(getString(R.string.live_search_history)).setCheckable(true).setChecked(history.enabled)
-                .setOnMenuItemClickListener(item->{history.enabled=!history.enabled;history.persist();return true;});
+                .setOnMenuItemClickListener(item->{history.enabled=!history.enabled;history.persist();home();return true;});
         if(!history.recent.isEmpty())menu.getMenu().add(getString(R.string.live_search_clear_recent))
                 .setOnMenuItemClickListener(item->{history.recent.clear();history.persist();home();return true;});
         menu.show();
@@ -479,6 +485,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         list.setPadding(ui.side,ui.dp(7),ui.side,ui.dp(20));
         if(normal){
             LinearLayout recentTitle=section(R.string.live_search_recent);
+            if(history.recent.isEmpty()){
+                TextView state=ui.text(getString(history.enabled?R.string.studio_empty:R.string.studio_paused),12,ui.muted,false);
+                state.setMaxLines(2);
+                recentTitle.addView(state);
+            }
             ui.icon(recentTitle,"moreHorizontal",getString(R.string.live_search_history),ui.ink,19,48,()->historyMenu(recentTitle));
             if(!history.recent.isEmpty()){
                 LinearLayout recentRow=new SearchWrap(this);
@@ -493,7 +504,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                     });
                 }
             }
-            list.addView(new View(this),new LinearLayout.LayoutParams(-1,ui.dp(15)));
+            if(!history.recent.isEmpty())list.addView(new View(this),new LinearLayout.LayoutParams(-1,ui.dp(10)));
         }
         LinearLayout header=section(R.string.live_search_shortcuts);
         SearchWrap shortcuts=new SearchWrap(this);

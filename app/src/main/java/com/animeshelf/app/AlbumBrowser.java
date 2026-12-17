@@ -132,7 +132,7 @@ final class AlbumBrowser extends LinearLayout {
 
     void attachHeader(TextView title, boolean expanded) {
         header = new MediaBrowseUi(activity, title, activity.findViewById(R.id.btnSearch), text, expanded,
-                "相册", "按相册名称实时搜索", value -> {
+                R.string.studio_albums_hint, R.string.studio_albums_desc, value -> {
             text = value;
             filterRows();
             if (adapter.getCount() > 0) grid.scrollToPosition(0);

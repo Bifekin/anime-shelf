@@ -14,7 +14,7 @@ public final class TaskUi {
     }
     private static <T> void loadOn(ExecutorService executor,Activity a,String title,Load<T> task,
                                    java.util.function.Consumer<T> result){
-        ProgressDialog dialog=ProgressDialog.show(a,title,"正在读取…",true,false);
+        ProgressDialog dialog=loading(a,title,"正在读取…",null);
         executor.execute(()->{
             try{T value=task.run();a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();result.accept(value);}});}
             catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new GalleryDialogBuilder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}
@@ -63,9 +63,41 @@ public final class TaskUi {
     public interface Work{String run(Progress p)throws Exception;}
     public interface ResultWork<T>{T run(Progress p)throws Exception;}
     public static <T> void result(Activity a,String title,ResultWork<T> work,java.util.function.Consumer<T> completed){
-        ProgressDialog dialog=new ProgressDialog(a);dialog.setTitle(title);dialog.setMessage("正在准备…");dialog.setCancelable(false);dialog.setButton(-2,"安全停止",(d,w)->{});dialog.show();ActionStyle.dialog(dialog,false);Progress p=new Progress(a,dialog);dialog.getButton(-2).setOnClickListener(v->{p.cancelled=true;dialog.setMessage("正在停止，已完成部分保留…");});
+        Progress p=stoppable(a,title,"安全停止","正在停止，已完成部分保留…");
+        ProgressDialog dialog=p.dialog;
         worker.execute(()->{try{T value=work.run(p);a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();completed.accept(value);}});}catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()){dialog.dismiss();new GalleryDialogBuilder(a).setTitle(title).setMessage(SidecarManager.message(e)).setPositiveButton("关闭",null).show();}});}});
     }
+    private static ProgressDialog loading(Activity a,String title,String message,String stop){
+        ProgressDialog dialog=new ProgressDialog(a);
+        dialog.setTitle(title);
+        dialog.setMessage(message);
+        dialog.setIndeterminate(true);
+        dialog.setCancelable(false);
+        if(stop!=null)dialog.setButton(AlertDialog.BUTTON_NEGATIVE,stop,(d,w)->{});
+        dialog.show();
+        if(stop!=null)ActionStyle.dialog(dialog,false);
+        // Spinner layouts can share android.R.id.message with a hidden AlertDialog placeholder.
+        var matches=new java.util.ArrayList<android.view.View>();
+        dialog.getWindow().getDecorView().findViewsWithText(matches,message,android.view.View.FIND_VIEWS_WITH_TEXT);
+        for(var view:matches)if(view instanceof android.widget.TextView detail&&detail.isShown()
+                &&message.contentEquals(detail.getText())){
+            detail.setTextSize(14);
+            detail.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        }
+        return dialog;
+    }
+
+    private static Progress stoppable(Activity a,String title,String stop,String stopping){
+        var dialog=loading(a,title,"正在准备…",stop);
+        Progress progress=new Progress(a,dialog);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{
+            v.setEnabled(false);
+            progress.cancelled=true;
+            dialog.setMessage(stopping);
+        });
+        return progress;
+    }
+
     public static final class Progress {
         public volatile boolean cancelled;
         final Activity activity;final ProgressDialog dialog;
@@ -73,15 +105,14 @@ public final class TaskUi {
         Progress(Activity a,ProgressDialog d){activity=a;dialog=d;listener=null;}
         Progress(java.util.function.Consumer<String> listener){this.listener=listener;activity=null;dialog=null;}
         public void check()throws Exception{if(cancelled)throw new Exception("操作已取消，已完成的部分已保留");}
-        public void set(String text){if(listener!=null)listener.accept(text);else if(activity!=null)activity.runOnUiThread(()->{if(!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
+        public void set(String text){if(listener!=null)listener.accept(text);else if(activity!=null)activity.runOnUiThread(()->{if(!cancelled&&!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
     }
     public static void run(Activity a,String title,Work work,Runnable refresh){
         run(a,title,work,refresh,null);
     }
     public static void run(Activity a,String title,Work work,Runnable refresh,Runnable closed){
-        ProgressDialog dialog=new ProgressDialog(a);dialog.setTitle(title);dialog.setMessage("正在准备…");
-        dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,w)->{});dialog.show();ActionStyle.dialog(dialog,false);
-        Progress p=new Progress(a,dialog);dialog.getButton(-2).setOnClickListener(v->{p.cancelled=true;dialog.setMessage("正在安全停止…");});
+        Progress p=stoppable(a,title,"取消","正在安全停止…");
+        ProgressDialog dialog=p.dialog;
         worker.execute(()->{
             String result;
             try{result=work.run(p);}catch(Exception e){result=SidecarManager.message(e);}

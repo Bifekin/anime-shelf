@@ -24,11 +24,17 @@ public final class ActionStyle {
     private static final int[][] STATES={
             {-android.R.attr.state_enabled},{android.R.attr.state_focused},{}
     };
+    private static final int[][] FEEDBACK={
+            {-android.R.attr.state_enabled},
+            {android.R.attr.state_enabled,android.R.attr.state_pressed},
+            {android.R.attr.state_enabled,android.R.attr.state_focused},
+            {android.R.attr.state_enabled,android.R.attr.state_hovered},{}
+    };
     private static final Typeface MEDIUM=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private ActionStyle(){}
 
     private static ColorStateList colors(int normal,int focus){
-        return new ColorStateList(STATES,new int[]{Ui.alpha(normal,105),focus,normal});
+        return new ColorStateList(STATES,new int[]{Ui.alpha(normal,Math.round(Color.alpha(normal)*.48f)),focus,normal});
     }
 
     private static void prepare(TextView b){
@@ -51,9 +57,11 @@ public final class ActionStyle {
 
     static RippleDrawable feedback(GradientDrawable base,int fill,int ink,int radiusPx){
         // Keep the entire face highlighted even while a long press holds the ripple.
-        base.setColor(new ColorStateList(new int[][]{
-                {android.R.attr.state_enabled,android.R.attr.state_pressed},{}},
-                new int[]{ColorUtils.compositeColors(Ui.alpha(ink,24),fill),fill}));
+        base.setColor(new ColorStateList(FEEDBACK,new int[]{
+                Ui.alpha(fill,Math.round(Color.alpha(fill)*.32f)),
+                ColorUtils.compositeColors(Ui.alpha(ink,40),fill),
+                ColorUtils.compositeColors(Ui.alpha(ink,30),fill),
+                ColorUtils.compositeColors(Ui.alpha(ink,18),fill),fill}));
         return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ink,43)),base,Ui.roundRect(Color.WHITE,radiusPx));
     }
 
@@ -62,7 +70,8 @@ public final class ActionStyle {
         prepare(b);
         b.setTextColor(colors(ink,ink));
         GradientDrawable d=Ui.roundRect(fill,Ui.dp(c,radius));
-        if(line!=Color.TRANSPARENT)d.setStroke(Math.max(1,Ui.dp(c,1)),colors(line,ink));
+        d.setStroke(Math.max(1,Ui.dp(c,1)),colors(line,ink));
+        b.setFocusable(true);
         b.setBackground(feedback(d,fill,ink,Ui.dp(c,radius)));
         int horizontal=Ui.dp(c,padding);
         b.setPadding(horizontal,0,horizontal,0);
@@ -81,6 +90,7 @@ public final class ActionStyle {
                     ?new android.widget.RadioButton(c):new android.widget.CheckBox(c);
             b.setButtonDrawable(stock.getButtonDrawable());
         }
+        b.setBackground(feedback(Ui.roundRect(Color.TRANSPARENT,Ui.dp(c,4)),Color.TRANSPARENT,accent,Ui.dp(c,4)));
         b.setButtonTintList(new ColorStateList(new int[][]{
                 {-android.R.attr.state_enabled},{android.R.attr.state_checked},{}},
                 new int[]{Ui.alpha(c.getColor(R.color.muted),105),accent,c.getColor(R.color.muted)}));
@@ -97,21 +107,24 @@ public final class ActionStyle {
 
     public static void outline(TextView b,boolean positive){
         Context c=b.getContext();
-        int accent=GalleryPalette.action(c);
-        int ink=positive?accent:c.getColor(R.color.text);
-        int line=positive?Ui.alpha(accent,185):Ui.alpha(c.getColor(R.color.muted),130);
+        if(positive){primary(b);return;}
+        int ink=c.getColor(R.color.text);
+        int line=Ui.alpha(c.getColor(R.color.muted),128);
         face(b,Color.TRANSPARENT,ink,line,4,10);
         compactSize(b,48,34);
-        if(!positive)b.setTypeface(Typeface.DEFAULT);
+        b.setTypeface(Typeface.DEFAULT);
     }
 
     public static void primary(TextView b){
-        outline(b,true);
+        GalleryPalette p=GalleryPalette.of(b.getContext());
+        face(b,p.fill,p.onFill,Color.TRANSPARENT,4,10);
+        compactSize(b,48,34);
     }
 
     public static void danger(TextView b,boolean confirm){
         int red=SettingsUi.dangerColor(b.getContext());
-        face(b,Color.TRANSPARENT,red,confirm?Ui.alpha(red,195):Color.TRANSPARENT,4,10);
+        int fill=confirm?Ui.alpha(red,26):Color.TRANSPARENT;
+        face(b,fill,red,confirm?Ui.alpha(red,160):Color.TRANSPARENT,4,10);
         if(confirm)compactSize(b,48,34);
     }
 
@@ -148,9 +161,10 @@ public final class ActionStyle {
     static void sortChoice(TextView b,boolean active){
         Context c=b.getContext();
         GalleryPalette p=GalleryPalette.of(c);
-        int ink=active?GalleryPalette.readable(p.accent,p.soft,Ui.isLight(c)):c.getColor(R.color.text);
+        int ink=active?p.onSoft:c.getColor(R.color.text);
         b.setSelected(active);
-        face(b,active?p.soft:Color.TRANSPARENT,ink,Color.TRANSPARENT,4,10);
+        face(b,active?p.soft:Color.TRANSPARENT,ink,active?p.outline:Color.TRANSPARENT,4,9);
+        compactSize(b,0,34);
         if(!active)b.setTypeface(Typeface.DEFAULT);
     }
 
@@ -165,9 +179,9 @@ public final class ActionStyle {
             box.setChecked(active);
         }
         b.setSelected(active);
-        int normal=compact?Color.TRANSPARENT:p.tone.card;
-        face(b,active?p.fill:normal,active?p.onFill:b.getContext().getColor(R.color.text),
-                active?p.fill:p.outline,compact?2:3,9);
+        int fill=active?(compact?p.fill:p.soft):Color.TRANSPARENT;
+        int ink=active?(compact?p.onFill:p.onSoft):b.getContext().getColor(R.color.text);
+        face(b,fill,ink,active?(compact?p.fill:Ui.alpha(p.accent,174)):Ui.alpha(b.getContext().getColor(R.color.muted),130),compact?2:4,9);
         b.setTextSize(13);
         b.setTypeface(TagChipStyle.TYPEFACE);
         compactSize(b,0,30);
@@ -188,9 +202,13 @@ public final class ActionStyle {
         v.setBackgroundTintList(null);
         v.setStateListAnimator(null);
         v.setElevation(0);
-        android.util.TypedValue value=new android.util.TypedValue();
-        if(v.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground,value,true))
-            v.setBackgroundResource(value.resourceId);
+        int radius=Ui.dp(v.getContext(),4);
+        int stroke=v.getContext().getColor(R.color.muted);
+        GradientDrawable face=Ui.roundRect(Color.TRANSPARENT,radius);
+        face.setStroke(Math.max(1,Ui.dp(v.getContext(),1)),colors(Color.TRANSPARENT,stroke));
+        v.setBackground(feedback(face,Color.TRANSPARENT,stroke,radius));
+        v.setFocusable(true);
+        if(v.getContentDescription()!=null)v.setTooltipText(v.getContentDescription());
         v.setPadding(left,top,right,bottom);
     }
 

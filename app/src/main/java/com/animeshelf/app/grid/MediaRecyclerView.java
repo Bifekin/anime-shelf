@@ -4,11 +4,15 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.database.DataSetObserver;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -18,10 +22,12 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
+import com.animeshelf.app.GalleryPalette;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
 import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
+import com.animeshelf.app.R;
 import com.animeshelf.app.ThumbnailLoader;
 import com.animeshelf.app.Ui;
 import java.util.Collections;
@@ -122,6 +128,14 @@ public final class MediaRecyclerView extends RecyclerView {
 
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
+    private BiConsumer<View, Integer> onContextRequest;
+    private boolean secondaryDown;
+    private int contextKey;
+    private long contextId;
+    private final Rect visibleBounds = new Rect();
+    private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int markerColor, markerEdge;
+    private View hoveredTile;
     private Runnable onSelectionChanged;
     private BiConsumer<String, View> groupAction;
     private GestureDetector groupGestures;
@@ -167,6 +181,9 @@ public final class MediaRecyclerView extends RecyclerView {
         super(context, attrs);
         this.loader = ThumbnailLoader.get(context);
         this.gapPx = Ui.dp(context, 2);
+        marker.setStyle(Paint.Style.STROKE);
+        markerColor = GalleryPalette.accent(context);
+        markerEdge = Color.luminance(markerColor) < .25f ? 0xe6ffffff : 0x99000000;
         android.content.SharedPreferences displayPrefs = context.getSharedPreferences("display", 0);
         this.columns = adaptiveColumns(context, displayPrefs.getInt("columns", 3));
         this.layoutMode = normalizeLayoutMode(displayPrefs.getString("layoutMode", LAYOUT_GRID));
@@ -409,6 +426,10 @@ public final class MediaRecyclerView extends RecyclerView {
 
     public void setOnMediaLongClickListener(IntConsumer listener) {
         onMediaLongClick = listener;
+    }
+
+    public void setOnMediaContextRequest(BiConsumer<View, Integer> listener) {
+        onContextRequest = listener;
     }
 
     public void setOnSelectionChangedListener(Runnable listener) {
@@ -835,9 +856,103 @@ public final class MediaRecyclerView extends RecyclerView {
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         super.dispatchDraw(canvas);
+        View focused = isInTouchMode() ? null : getFocusedChild();
+        if (hoveredTile != null && hoveredTile != focused) drawMarker(canvas, hoveredTile, false);
+        if (focused != null && focused.getId() == R.id.mediaTile) drawMarker(canvas, focused, true);
         if (touchOverlay != null) {
             touchOverlay.onDraw(canvas);
         }
+    }
+
+    // Draw only the two active frames. A tile's own foreground belongs to its stack.
+    private void drawMarker(Canvas canvas, View tile, boolean focused) {
+        float stroke = focused ? gapPx : Math.max(1, gapPx / 2f);
+        float inset = gapPx + stroke;
+        float left = tile.getX() + inset, top = tile.getY() + inset;
+        float right = tile.getX() + tile.getWidth() - inset;
+        float bottom = tile.getY() + tile.getHeight() - inset;
+        marker.setStrokeWidth(stroke + gapPx);
+        marker.setColor(focused ? markerEdge : 0x99000000);
+        canvas.drawRect(left, top, right, bottom, marker);
+        marker.setStrokeWidth(stroke);
+        marker.setColor(focused ? markerColor : 0xe6ffffff);
+        canvas.drawRect(left, top, right, bottom, marker);
+    }
+
+    @Override protected boolean dispatchHoverEvent(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            View hit = event.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT ? null
+                    : findChildViewUnder(event.getX(), event.getY());
+            if (hit != null && hit.getId() != R.id.mediaTile) hit = null;
+            if (hit != hoveredTile) {
+                hoveredTile = hit;
+                invalidate();
+            }
+        }
+        return super.dispatchHoverEvent(event);
+    }
+
+    @Override public void onChildDetachedFromWindow(@NonNull View child) {
+        if (child == hoveredTile) hoveredTile = null;
+        super.onChildDetachedFromWindow(child);
+    }
+
+    // A page can change between a pointer press and a recycled holder's next layout.
+    private int contextPosition(View tile) {
+        if (onContextRequest == null || !selectOnLongPress || media == null || tile == null
+                || tile.getParent() != this || !tile.isEnabled() || !tile.isShown()
+                || tile.getId() != R.id.mediaTile || !tile.getLocalVisibleRect(visibleBounds)
+                || pinching || dragSelecting || (dragSelectHandler != null && dragSelectHandler.isActive())
+                || (touchOverlay != null && touchOverlay.isDragging())) return -1;
+        int row = getChildAdapterPosition(tile);
+        if (row < 0 || row >= recyclerAdapter.getItemCount()) return -1;
+        var entry = recyclerAdapter.getItem(row);
+        int index = entry.mediaIndex;
+        return entry.isMedia() && index >= 0 && index < media.getCount()
+                && tile.getTag() instanceof Long id && id == entry.media.id && id == media.getItem(index).id
+                ? index : -1;
+    }
+
+    private boolean openAt(MotionEvent event) {
+        View tile = findChildViewUnder(event.getX(), event.getY());
+        if (tile == null || tile.getId() != R.id.mediaTile) return false;
+        int index = contextPosition(tile);
+        if (index < 0) return true; // Never turn a secondary click into a thumbnail tap.
+        stopScroll();
+        onContextRequest.accept(tile, index);
+        return true;
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS
+                && event.isFromSource(InputDevice.SOURCE_MOUSE)
+                && event.getActionButton() == MotionEvent.BUTTON_SECONDARY
+                && !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)
+                && (secondaryDown || openAt(event))) return true;
+        return super.onGenericMotionEvent(event);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event == null) return false;
+        int key = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (key == KeyEvent.KEYCODE_MENU || key == KeyEvent.KEYCODE_F10 && event.isShiftPressed())) {
+            if (event.getRepeatCount() > 0) return key == contextKey;
+            int index = contextPosition(getFocusedChild());
+            if (index >= 0) {
+                contextKey = key;
+                contextId = media.getItem(index).id;
+                return true;
+            }
+        } else if (contextKey != 0 && event.getAction() == KeyEvent.ACTION_UP && key == contextKey) {
+            contextKey = 0;
+            View tile = getFocusedChild();
+            int index = contextPosition(tile);
+            if (!event.isCanceled() && index >= 0 && contextId == media.getItem(index).id)
+                onContextRequest.accept(tile, index);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private MediaRecyclerAdapter.HeaderHolder groupHeaderAt(MotionEvent event) {
@@ -856,6 +971,14 @@ public final class MediaRecyclerView extends RecyclerView {
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            secondaryDown = event.isFromSource(InputDevice.SOURCE_MOUSE)
+                    && event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) && openAt(event);
+        }
+        if (secondaryDown) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) secondaryDown = false;
+            return true;
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             MediaRecyclerAdapter.HeaderHolder header = groupAction == null ? null : groupHeaderAt(event);
             if (header != null && recyclerAdapter.isGroupReviewActive()

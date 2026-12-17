@@ -89,7 +89,7 @@ public class StackCoverQuickPickerTest {
                 assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,button.getLayoutParams().width);
                 assertTrue(button.getWidth()>=Ui.dp(activity,48));
                 assertEquals(Math.max(Ui.dp(activity,36),button.getLineHeight()+Ui.dp(activity,6)),button.getHeight());
-                if(button.isEnabled())assertEquals(GalleryPalette.action(activity),button.getCurrentTextColor());
+                if(button.isEnabled())assertEquals(button==save?GalleryPalette.of(activity).onFill:GalleryPalette.action(activity),button.getCurrentTextColor());
                 assertTrue(button.getBackground() instanceof android.graphics.drawable.RippleDrawable);
             }
             View actions=(View)save.getParent();

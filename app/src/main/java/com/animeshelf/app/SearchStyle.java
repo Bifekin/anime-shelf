@@ -24,9 +24,9 @@ final class SearchStyle {
         tint=colors.classic&&surface.original?(dark?0xff202938:0xffe7effa):colors.soft;
         tone=surface.original?(dark?0xff202731:0xfff2f5f9):surface.raised;
         rule=surface.original?(dark?0xff303946:0xffe6ebf2):surface.edge;
-        head=colors.classic?(dark?0xff164b97:0xff2769c7):colors.bar;
+        head=colors.bar;
         bg=surface.original?(dark?0xff11151c:Color.WHITE):surface.page;
-        field=surface.original?(dark?0xff192738:Color.WHITE):surface.card;
+        field=surface.original?(dark?0xff10151d:Color.WHITE):surface.card;
         var cfg=a.getResources().getConfiguration();
         narrow=cfg.screenWidthDp<356;
         large=cfg.fontScale>1.18f;
@@ -46,7 +46,10 @@ final class SearchStyle {
         input.setBackgroundTintList(null);
         input.setSingleLine(true);input.setTextSize(15);
         input.setTextColor(ink);input.setHintTextColor(muted);
-        input.setBackground(shape(tone,6,0));
+        GradientDrawable background=shape(tone,4,0);
+        background.setStroke(dp(1),new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_focused},{android.R.attr.state_hovered},{}},new int[]{accent,outline,rule}));
+        input.setBackground(background);
         input.setPadding(dp(12),0,dp(12),0);input.setMinimumHeight(dp(48));
     }
     void choice(TextView b,boolean active){
@@ -179,7 +182,7 @@ final class SearchStyle {
         b.setSingleLine(false);
         b.setPadding(dp(9),dp(3),dp(9),dp(3));
         if(icon!=null){
-            Drawable mark=drawable(icon,selected?onFill:accent);mark.setBounds(0,0,dp(14),dp(14));
+            Drawable mark=drawable(icon,selected?b.getCurrentTextColor():accent);mark.setBounds(0,0,dp(14),dp(14));
             b.setCompoundDrawables(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
         }
         var lp=new LinearLayout.LayoutParams(-2,-2);

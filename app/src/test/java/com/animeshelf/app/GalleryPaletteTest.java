@@ -46,7 +46,7 @@ public class GalleryPaletteTest {
             assertTrue(score.isChecked());assertNull(score.getButtonDrawable());
             for(var drawable:score.getCompoundDrawablesRelative())assertNull(drawable);
             score.measure(0,0);int size=score.getMeasuredWidth();
-            assertTrue(score.getMeasuredHeight()>=Ui.dp(a,48));
+            assertEquals(Math.max(Ui.dp(a,30),score.getLineHeight()+Ui.dp(a,6)),score.getMeasuredHeight());
             int text=score.getCurrentTextColor();
             score.performClick();score.measure(0,0);
             assertFalse(score.createAccessibilityNodeInfo().isChecked());

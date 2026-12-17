@@ -84,6 +84,7 @@ public class MainActivity extends BaseGalleryActivity {
     private PagedGrid photosPager;
     private final Map<String, TextView> filterChips = new LinkedHashMap<>();
     private View bottomNavContainer;
+    private StudioNavigation shortcuts;
     private boolean bottomNavAutoHidden;
     private boolean bottomNavDragging;
     private int bottomNavLastDy;
@@ -109,6 +110,7 @@ public class MainActivity extends BaseGalleryActivity {
         lastHideHomeShortcuts = hideHomeShortcuts();
         lastShowGroupHeaders = DisplayOptions.showGroupHeaders(this);
         title = findViewById(R.id.title);
+        title.setAccessibilityHeading(true);
         TextView navBtn = findViewById(R.id.btnNavigation);
         Ui.setVectorIcon(navBtn, R.drawable.ic_nav_menu);
         navBtn.setOnClickListener(v->{if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
@@ -120,6 +122,12 @@ public class MainActivity extends BaseGalleryActivity {
         moreBtn.setOnClickListener(v->moreCurrent());
         toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
         bindBottomNav();
+        shortcuts=new StudioNavigation(this,()->navigate(NavigationMenu.SEARCH));
+        findViewById(R.id.btnSearch).setOnLongClickListener(v->{
+            if(recoveringStartup||isPhotoSelectionMode())return false;
+            navigate(NavigationMenu.SEARCH);
+            return true;
+        });
         getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
         getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility()&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
@@ -229,6 +237,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private void startupControls(boolean enabled){
+        if(shortcuts!=null)shortcuts.enabled(enabled);
         for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabMetadata})
             findViewById(id).setEnabled(enabled);
     }
@@ -362,7 +371,7 @@ public class MainActivity extends BaseGalleryActivity {
             deferredStartupState.putInt("tab",section);
         }else showSection(section);
     }
-    private void toolbarIcon(int id,String icon,String label,Runnable action){android.widget.ImageButton b=findViewById(id);b.setImageDrawable(new ToolbarIcons.Icon(icon,android.graphics.Color.WHITE));b.setContentDescription(label);b.setTooltipText(label);b.setOnClickListener(v->action.run());}
+    private void toolbarIcon(int id,String icon,String label,Runnable action){android.widget.ImageButton b=findViewById(id);b.setImageDrawable(new ToolbarIcons.Icon(icon,android.graphics.Color.WHITE));b.setContentDescription(label);b.setTooltipText(label);ActionStyle.icon(b);b.setOnClickListener(v->action.run());}
     private void searchCurrent(){
         if(tab==0&&browseUi!=null){browseUi.toggle();return;}
         if(tab==2&&tagBrowser!=null){tagBrowser.toggleSearch();return;}if(folderBrowser!=null){folderBrowser.search();return;}
@@ -435,7 +444,7 @@ public class MainActivity extends BaseGalleryActivity {
         boolean pending=activeTab==0&&"pending".equals(filter);
         View metadata=findViewById(R.id.navTabMetadata);
         metadata.setSelected(pending);
-        metadata.setBackgroundResource(pending?R.drawable.bg_nav_pill:0);
+        shortcuts.mark(metadata,pending);
         int activeColor=GalleryPalette.accent(this);
         int mutedColor=getColor(R.color.muted);
         int iconSize=Ui.dp(this,20);
@@ -446,8 +455,7 @@ public class MainActivity extends BaseGalleryActivity {
             int tint=active?activeColor:mutedColor;
             tv.setTextColor(tint);
             tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
-            if(active&&!GalleryPalette.of(this).classic)tv.setBackground(Ui.roundRect(GalleryPalette.of(this).soft,Ui.dp(this,4)));
-            else tv.setBackgroundResource(active?R.drawable.bg_nav_pill:0);
+            shortcuts.mark(tv,active);
             tv.setSelected(active);
             android.graphics.drawable.Drawable d=getDrawable(icons[i]);
             if(d!=null){
@@ -461,7 +469,9 @@ public class MainActivity extends BaseGalleryActivity {
     void showSection(int index){
         MediaBrowseUi.saveAction(this,false);
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
-        toolbarIcon(R.id.btnSearch,"search","搜索",this::searchCurrent);toolbarIcon(R.id.btnSort,"sort","排序",this::sortCurrent);toolbarIcon(R.id.btnView,"grid","展示方式",this::viewCurrent);
+        toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
+        toolbarIcon(R.id.btnSort,"sort",getString(R.string.action_sort),this::sortCurrent);
+        toolbarIcon(R.id.btnView,"grid",getString(R.string.action_view_mode),this::viewCurrent);
         if(photoSelectionTop!=null){((ViewGroup)photoSelectionTop.getParent()).removeView(photoSelectionTop);photoSelectionTop=null;}
         if(index<0||index>(BuildConfig.AUTO_TAG?6:5))index=3;
         if(albumBrowser!=null){albumSearch=albumBrowser.text;albumSearchExpanded=albumBrowser.header.expanded();albumBrowser.selection.cancel();albumBrowser.header.close();}
@@ -474,17 +484,40 @@ public class MainActivity extends BaseGalleryActivity {
         lastPhotoSelectionMode=false;bottomNavDragging=false;bottomNavLastDy=0;bottomNavRunDy=0;
         if(index!=0)setBottomNavAutoHidden(false,false);
         applyBottomChromePadding();
-        TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,R.drawable.ic_nav_menu);nav.setContentDescription("分类导航");
+        TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,R.drawable.ic_nav_menu);nav.setContentDescription(getString(R.string.nav_drawer_desc));nav.setTooltipText(nav.getContentDescription());
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
         findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
-        title.setText(new String[]{"全部媒体","相册","标签组","文件夹","嵌套文件夹","评分","模型推荐标签"}[index]);
+        title.setText(switch(index){
+            case 1->R.string.nav_dest_albums;
+            case 2->R.string.nav_dest_tags;
+            case 3->R.string.nav_dest_folders;
+            case 4->R.string.nav_dest_nested;
+            case 5->R.string.nav_dest_ratings;
+            case 6->R.string.nav_dest_model_recommendations;
+            default->R.string.nav_dest_all;
+        });
         updateBottomNav(index);
         if(foreground)StartupView.home(this,selectedNavigation());
         if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else if(index==5)showRatings();else{
             modelRecommendations=new ModelRecommendationBrowser(this);
             content.addView(modelRecommendations,new FrameLayout.LayoutParams(-1,-1));
         }
+    }
+
+    @Override public boolean onKeyShortcut(int key,android.view.KeyEvent event){
+        if(event.hasModifiers(android.view.KeyEvent.META_CTRL_ON)&&!recoveringStartup
+                &&!(getCurrentFocus() instanceof EditText)){
+            if(key==android.view.KeyEvent.KEYCODE_K&&!isPhotoSelectionMode()){
+                navigate(NavigationMenu.SEARCH);return true;
+            }
+            if(key==android.view.KeyEvent.KEYCODE_F&&findViewById(R.id.btnSearch).isShown()&&findViewById(R.id.btnSearch).isEnabled())
+                return findViewById(R.id.btnSearch).performClick();
+            if(key==android.view.KeyEvent.KEYCODE_A&&isPhotoSelectionMode()&&photosPager!=null){
+                photosPager.toggleAll();return true;
+            }
+        }
+        return super.onKeyShortcut(key,event);
     }
 
     private boolean hideHomeShortcuts(){
@@ -503,6 +536,8 @@ public class MainActivity extends BaseGalleryActivity {
     private void applyBottomChromePadding(){
         if(content==null)return;
         boolean navEnabled=!hideHomeShortcuts();
+        shortcuts.present(navEnabled);
+        if(shortcuts.rail)navEnabled=false;
         int nonPhotoBottom=navEnabled&&tab!=0?Ui.dp(this,59):0;
         content.setPadding(0,0,0,nonPhotoBottom);
         if(photosGrid!=null){
@@ -513,6 +548,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     void setBottomNavAutoHidden(boolean hidden,boolean animate){
+        if(shortcuts!=null&&shortcuts.rail)return;
         bottomNavAutoHidden=hidden;
         if(bottomNavContainer==null)return;
         bottomNavContainer.animate().cancel();
@@ -574,7 +610,7 @@ public class MainActivity extends BaseGalleryActivity {
         });
         photosGrid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener(){
             @Override public void onScrollStateChanged(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int newState){
-                if(hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null)return;
+                if(shortcuts.rail||hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null)return;
                 if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING){
                     bottomNavDragging=true;
                     bottomNavRunDy=0;
@@ -596,7 +632,7 @@ public class MainActivity extends BaseGalleryActivity {
                 }
             }
             @Override public void onScrolled(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int dx,int dy){
-                if(hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null||dy==0)return;
+                if(shortcuts.rail||hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null||dy==0)return;
                 if((dy>0&&bottomNavRunDy<0)||(dy<0&&bottomNavRunDy>0))bottomNavRunDy=0;
                 bottomNavRunDy+=dy;
                 bottomNavLastDy=dy;
@@ -614,6 +650,7 @@ public class MainActivity extends BaseGalleryActivity {
             }
         });
         photosDrag=new SelectionDrag(photosGrid,photosAdapter,this::updateSelectionBar);
+        photosDrag.bindContextMenu(this::loadPhotos);
         frame.bind(this,photosGrid,photosAdapter::isSelectionMode);
         frame.addView(photosGrid, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -704,10 +741,19 @@ public class MainActivity extends BaseGalleryActivity {
         if(photoSelectionTop!=null){SelectionUi.updateScope(photoSelectionTop,photosAdapter.selected);photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(photoSelectionTop,!photosAdapter.getSelected().isEmpty());}
         SelectionUi.buttonsEnabled(selectionBar,!photosAdapter.getSelected().isEmpty());
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
-        String label="favorites".equals(filter)?"收藏夹":"videos".equals(filter)?"视频":"untagged".equals(filter)?"无标签":"rated".equals(filter)?"已评分":"offline".equals(filter)?"离线媒体":"pending".equals(filter)?"更新元数据":"trash".equals(filter)?"回收站":"全部媒体";
+        String label=getString(switch(filter==null?"all":filter){
+            case "favorites"->R.string.nav_dest_favorites;
+            case "videos"->R.string.nav_dest_videos;
+            case "untagged"->R.string.nav_dest_untagged;
+            case "rated"->R.string.studio_rated;
+            case "offline"->R.string.nav_dest_offline;
+            case "pending"->R.string.nav_dest_pending;
+            case "trash"->R.string.nav_dest_trash;
+            default->R.string.nav_dest_all;
+        });
         if(mode)SelectionUi.count(title,photosAdapter.selected,photosPager==null?photoTotal:photosPager.displayedTotal());else{title.setText(label+" · "+photoTotal);title.setContentDescription(null);}
         TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
-        nav.setContentDescription(mode?"取消选择":"分类导航");
+        nav.setContentDescription(mode?"取消选择":"分类导航");nav.setTooltipText(nav.getContentDescription());
         if (mode && photosAdapter.getSelected().isEmpty()) {
             // keep bar visible so user can cancel
         }
@@ -749,7 +795,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void showTags(){tagBrowser=new TagBrowser(this,db,tagGroup,tagSearch,tagSearchVisible,id->{tagGroup=id;StartupView.tagGroup(this,id);});tagBrowser.selectionChanged=()->{
         boolean selecting=tagBrowser.isSelecting();
-        if(!selecting)title.setText("标签组");
+        if(!selecting)title.setText(R.string.nav_dest_tags);
         TextView nav=findViewById(R.id.btnNavigation);
         Ui.setVectorIcon(nav,selecting?R.drawable.ic_nav_close:R.drawable.ic_nav_menu);
         nav.setContentDescription(selecting?"取消标签选择":"分类导航");

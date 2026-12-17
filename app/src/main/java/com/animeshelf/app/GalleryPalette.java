@@ -22,6 +22,7 @@ public final class GalleryPalette {
             new Preset("iris","鸢尾紫",0xff9b7ce9,0xff49366f),
             new Preset("rose","山茶红",0xffef7288,0xff673344));
     public final int bar,accent,fill,onFill,soft,outline;
+    final int onSoft;
     final String key,label;
     final GalleryTone tone;
     final boolean classic;
@@ -60,7 +61,8 @@ public final class GalleryPalette {
         key=preset.key;label=preset.title;classic=key.equals(DEFAULT);
         boolean light=Ui.isLight(c);
         int surface=c.getColor(R.color.surface2);
-        bar=classic?c.getColor(R.color.toolbar):preset.toolbar;
+        // Keep the frame quieter than the media. Presets still supply their own toolbar hue.
+        bar=classic?opaqueBlend(0xff1c222c,preset.toolbar,light?.48f:.17f):preset.toolbar;
         accent=classic?c.getColor(R.color.accent):readable(preset.seed,surface,light);
         // Keep the selected swatch close to the chosen hue, but distinguish it from the page.
         int selected=preset.seed;
@@ -70,6 +72,7 @@ public final class GalleryPalette {
         onFill=foreground(fill);
         soft=opaqueBlend(tone.page,accent,light?.11f:.17f);
         outline=opaqueBlend(tone.raised,accent,light?.52f:.48f);
+        onSoft=readable(accent,soft,light);
     }
 
     int menuFill(Context c, GalleryTone background, boolean selected) {

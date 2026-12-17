@@ -39,6 +39,26 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         });
     }
 
+    /** Explicitly enabled by browsing pages. Pickers and live search keep their own gestures. */
+    public void bindContextMenu(Runnable reload) {
+        grid.setOnMediaContextRequest((tile, position) -> {
+            PagedGrid pager = pagedGrid();
+            if (grid.dragSelectHandler() != this || pager == null || !pager.ready()
+                    || pager.adapter != adapter || pager.activity.isFinishing()
+                    || pager.activity.isDestroyed()) return;
+            long id = adapter.getItem(position).id;
+            tapped(position);
+            if (!adapter.isSelectionMode() || !adapter.isSelected(id)) {
+                adapter.getSelected().clear();
+                adapter.getSelected().add(id);
+                adapter.setSelectionMode(true);
+                changed.run();
+            }
+            if (!grid.recyclerAdapter().isGroupReviewActive() && !"trash".equals(pager.query.filter))
+                SelectionUi.menu(pager.activity, tile, adapter.getSelectedList(), pager.query, reload);
+        });
+    }
+
     @Override
     public boolean isActive() {
         return active;

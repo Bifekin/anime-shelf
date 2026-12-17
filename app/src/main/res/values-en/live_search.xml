@@ -124,4 +124,19 @@
         <item quantity="one">%1$s star</item>
         <item quantity="other">%1$s stars</item>
     </plurals>
+    <string name="studio_rated">Rated</string>
+    <string name="studio_empty">No history</string>
+    <string name="studio_paused">History off</string>
+    <string name="studio_search_tip">Click to filter here, hold for global search (Ctrl+K)</string>
+    <string name="studio_scope">Scope</string>
+    <string name="studio_rules">Rules</string>
+    <string name="studio_still">Photos</string>
+    <string name="studio_close_search">Close search</string>
+    <string name="studio_files_desc">Filter by file name as you type</string>
+    <string name="studio_folders_hint">Search folders</string>
+    <string name="studio_folders_desc">Filter by folder name or path</string>
+    <string name="studio_albums_hint">Search albums</string>
+    <string name="studio_albums_desc">Filter by album name</string>
+    <string name="studio_tags_hint">Search tags</string>
+    <string name="studio_tags_desc">Filter by tag or alias</string>
 </resources>

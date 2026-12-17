@@ -741,6 +741,11 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         ThumbnailDecorations.initialize(v);
         MediaHolder holder = new MediaHolder(v);
         ThumbnailPress.attach(v, holder.image);
+        v.setFocusable(true);
+        v.setDefaultFocusHighlightEnabled(false);
+        v.setOnFocusChangeListener((tile, focused) -> {
+            if (tile.getParent() instanceof MediaRecyclerView grid) grid.invalidate();
+        });
         v.setOnClickListener(view -> {
             MediaRecyclerAdapter owner = holder.owner;
             if (owner != null) owner.handleMediaClick(holder);

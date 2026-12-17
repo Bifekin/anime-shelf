@@ -525,7 +525,7 @@ public final class FolderBrowser extends LinearLayout {
 
     void attachHeader(TextView title, boolean expanded) {
         header = new MediaBrowseUi(activity, title, activity.findViewById(R.id.btnSearch), text, expanded,
-                "文件夹", "按文件夹名称或路径实时搜索", this::setSearch);
+                R.string.studio_folders_hint, R.string.studio_folders_desc, this::setSearch);
         selection = new FolderSelection(activity, title, adapter::refreshSelection, this::reload, nested);
         if (selectionDrag != null) {
             selection.setOnExitSelection(selectionDrag::resetAnchor);

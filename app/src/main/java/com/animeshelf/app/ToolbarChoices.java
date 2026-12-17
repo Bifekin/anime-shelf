@@ -187,9 +187,9 @@ final class ToolbarChoices {
     static PopupWindow panel(Activity a,View body,int width){
         width=Math.min(width,a.getResources().getDisplayMetrics().widthPixels-Ui.dp(a,16));
         PopupWindow popup=new PopupWindow(body,width,-2,true);
-        popup.setBackgroundDrawable(Ui.roundRect(GalleryTone.of(a).card,Ui.dp(a,8)));
+        popup.setBackgroundDrawable(Ui.roundRect(GalleryTone.of(a).card,Ui.dp(a,6)));
         popup.setOutsideTouchable(true);
-        popup.setElevation(Ui.dp(a,8));
+        popup.setElevation(Ui.dp(a,5));
         return popup;
     }
 

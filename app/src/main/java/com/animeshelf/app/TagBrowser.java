@@ -109,7 +109,7 @@ public final class TagBrowser extends LinearLayout {
         groupButton.setCompoundDrawablePadding(Ui.dp(a, 4));
         groupButton.setOnClickListener(v -> chooseGroup());
 
-        search = MediaBrowseUi.searchInput(a, "标签", "按标签或别名实时搜索", initialSearch);
+        search = MediaBrowseUi.localizedInput(a, R.string.studio_tags_hint, R.string.studio_tags_desc, initialSearch);
         search.setOnEditorActionListener((v, action, event) -> {
             ((android.view.inputmethod.InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE))
                     .hideSoftInputFromWindow(search.getWindowToken(), 0);

@@ -219,6 +219,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             selectGroup(groupKey);
         });
         drag = new SelectionDrag(grid, adapter, this::updateSelection);
+        drag.bindContextMenu(() -> reload(true));
         ((PullScanLayout) grid.getParent()).bind(this, grid, adapter::isSelectionMode);
 
         if (savedState != null) {

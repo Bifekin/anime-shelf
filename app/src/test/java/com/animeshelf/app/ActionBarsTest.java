@@ -23,9 +23,38 @@ public class ActionBarsTest {
         for(int n=0;n<expected.length;n++){assertEquals(expected[n],row.getChildAt(n).getId());assertEquals(52,row.getChildAt(n).getWidth());assertTrue(row.getChildAt(n).getHeight()>=48);}
         assertEquals(width,row.getChildAt(expected.length-1).getRight());
     }
+    private void checkSelection(LinearLayout row,int width,boolean hasAlbum,boolean hasLabels){
+        // Match the floating bar's wrap-content constraints without a host relayout replacing them.
+        row.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(48,View.MeasureSpec.EXACTLY));
+        row.layout(0,0,row.getMeasuredWidth(),row.getMeasuredHeight());
+        assertTrue(row.getWidth()<=width);
+        int iconWidth=Math.min(48,(width-8)/(hasAlbum?7:6));
+        int count=0,right=0;
+        for(int i=0;i<row.getChildCount();i++){
+            ViewerButton b=(ViewerButton)row.getChildAt(i);
+            if(b.getVisibility()!=View.VISIBLE)continue;
+            assertTrue(b.getLeft()>=right);
+            assertTrue(b.getRight()<=row.getWidth()-row.getPaddingRight());
+            assertEquals(48,b.getHeight());
+            assertEquals("available="+width+" "+b.getContentDescription(),hasLabels?b.labelledWidth():iconWidth,b.getWidth());
+            if(width>=296)assertTrue(b.getWidth()>=48);
+            assertNotNull(b.getTooltipText());
+            if(b.getId()!=R.id.btnAddAlbum)assertEquals(order[count++],b.getId());
+            right=b.getRight();
+        }
+        assertEquals(order.length,count);
+        assertEquals(hasAlbum,row.findViewById(R.id.btnAddAlbum).getVisibility()==View.VISIBLE);
+        assertEquals(row.getPaddingLeft(),row.getChildAt(0).getLeft());
+        assertEquals(row.getPaddingRight(),row.getWidth()-right);
+    }
     @Test public void selectionAndViewerKeepTheirOwnFrequentActionsWithoutDuplicateMenuEntries()throws Exception{
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
-            LinearLayout row=SelectionUi.bar(host.get(),()->List.of(f.first,f.second),LibraryQuery::new,()->{});host.get().setContentView(row);check(row,800,order);check(row,320,order);
+            LinearLayout row=SelectionUi.bar(host.get(),()->List.of(f.first,f.second),LibraryQuery::new,()->{});
+            checkSelection(row,800,true,true);checkSelection(row,296,false,false);checkSelection(row,280,false,false);
+            checkSelection(row,336,false,false);checkSelection(row,344,true,false);
+            checkSelection(row,366,true,false);checkSelection(row,800,true,true);
+            host.get().setContentView(row);
             row.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(4));
             for(int n=0;n<menu.getMenu().size();n++)assertFalse(List.of("重命名","保存元数据","编辑标签","设置评分","收藏所选图片").contains(menu.getMenu().getItem(n).getTitle().toString()));
         }
@@ -33,6 +62,24 @@ public class ActionBarsTest {
             settle();ViewerActivity viewer=host.get();GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),800,1000);check(viewer.findViewById(R.id.viewerActions),800,new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav});
             assertNull(viewer.findViewById(R.id.btnFileTools));assertNull(viewer.findViewById(R.id.btnViewerSave));assertSame(viewer.findViewById(R.id.viewerToolbar),viewer.findViewById(R.id.btnMoreViewer).getParent());
             viewer.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(8));assertNull(menu.getMenu().findItem(11));assertNotNull(menu.getMenu().findItem(2));assertNotNull(menu.getMenu().findItem(5));
+        }
+    }
+    @Test public void favoriteCompletesWithoutReadingDetachedSection(){
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity a=host.get();
+            boolean before=f.db.getMedia(f.first).favorite;
+            LinearLayout row=SelectionUi.bar(a,()->{
+                assertNotNull(a.findViewById(R.id.btnFav));
+                return List.of(f.first);
+            },LibraryQuery::new,()->fail("Old section received a refresh"));
+            a.setContentView(row);
+            SelectionUi.enabled(row,true);
+            settle();
+            assertTrue(row.findViewById(R.id.btnFav).performClick());
+            a.setContentView(new FrameLayout(a));
+            assertFalse(row.isAttachedToWindow());
+            settle();
+            assertEquals(!before,f.db.getMedia(f.first).favorite);
         }
     }
     @Test public void mixedFavoritesBecomeAllFavoriteAndThenClearOnlyTheSelectedImages()throws Exception{
