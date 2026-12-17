@@ -35,7 +35,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private ScrollView scroll;
     private TextView status;
     private Button open;
-    private ImageButton clear;
+    private ImageButton clear,more;
     private LinearLayout filters;
     TextView badge;
     SearchFilters panel;
@@ -172,7 +172,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         open.setTextColor(ui.accent);
         var mark=ui.drawable("select",ui.accent);mark.setBounds(0,0,ui.dp(17),ui.dp(17));
         open.setCompoundDrawables(mark,null,null,null);open.setCompoundDrawablePadding(ui.dp(5));
-        ui.icon(actions,"more",getString(R.string.live_search_more),ui.ink,this::menu);
+        more=ui.icon(actions,"more",getString(R.string.live_search_more),ui.ink,this::menu);
         page.addView(actions);
         scroll=new ScrollView(this);list=TagUi.column(this);scroll.addView(list);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -676,40 +676,34 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             };
         });
     }
-    private record MenuEntry(String label,Runnable action){}
     private void menu(){
-        List<MenuEntry> actions=new ArrayList<>();
-        actions.add(new MenuEntry(getString(R.string.sf_display),()->showFilters(SearchDraft.DISPLAY)));
-        boolean stacks=ready&&tab<=1&&pager.stackActionsReady();
-        actions.add(new MenuEntry("堆叠显示 · "+(stacks?pager.stackLabel():ready?"无可展开的堆叠":"等待图片结果"),
-                stacks?this::stackMenu:null));
-        actions.add(new MenuEntry(getString(R.string.live_search_why),this::explain));
-        actions.add(new MenuEntry("组合条件",this::advanced));
-        actions.add(new MenuEntry(returnDraft?"应用到相册草稿":"保存为智能相册",this::saveQuery));
-        if(editing!=null)actions.add(new MenuEntry("更新旧搜索",()->name(editing.name(),value->{
-            history.save(editing,value,spec);editing=null;Ui.toast(this,"已更新旧搜索");
-        })));
-        var menu=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1){
-            @Override public boolean areAllItemsEnabled(){return false;}
-            @Override public boolean isEnabled(int i){return actions.get(i).action()!=null;}
-            @Override public View getView(int i,View reuse,ViewGroup parent){
-                View v=super.getView(i,reuse,parent);v.setEnabled(isEnabled(i));v.setAlpha(isEnabled(i)?1f:.45f);return v;
-            }
-        };
-        for(MenuEntry entry:actions)menu.add(entry.label());
-        new GalleryDialogBuilder(this).setAdapter(menu,(d,i)->{if(menu.isEnabled(i))actions.get(i).action().run();}).show();
-    }
-    private void stackMenu(){
-        if(!ready||!pager.stackActionsReady())return;
-        new GalleryDialogBuilder(this).setTitle("堆叠显示")
-                .setSingleChoiceItems(new String[]{"收起所有堆叠","原地展开所有堆叠","按原位置平铺堆叠"},pager.stackMode(),(d,i)->{
-                    d.dismiss();
-                    if(!ready||!pager.stackActionsReady())return;
-                    viewerToken=null;
-                    if(i==0)pager.collapseAllStacks();
-                    else if(i==1)pager.expandAllInlineStacks();
-                    else pager.expandAllFlatStacks();
-                }).show();
+        PopupMenu popup=new PopupMenu(this,more);
+        Menu items=popup.getMenu();
+        items.setGroupDividerEnabled(true);
+        items.add(1,1,1,R.string.sf_display).setOnMenuItemClickListener(item->{
+            showFilters(SearchDraft.DISPLAY);return true;
+        });
+        if(ready&&tab<=1&&pager.stackActionsReady()){
+            int request=generation;
+            MediaBrowseUi.stackMenu(items,pager,action->{
+                if(!valid(request)||!ready||tab>1||!pager.stackActionsReady())return;
+                viewerToken=null;
+                action.run();
+            });
+        }else{
+            items.add(4,94,5,ready?"无可展开的堆叠":"等待图片结果").setEnabled(false);
+        }
+        items.add(2,2,10,R.string.live_search_why).setOnMenuItemClickListener(item->{explain();return true;});
+        items.add(2,3,11,"组合条件").setOnMenuItemClickListener(item->{advanced();return true;});
+        items.add(3,4,20,returnDraft?"应用到相册草稿":"保存为智能相册")
+                .setOnMenuItemClickListener(item->{saveQuery();return true;});
+        if(editing!=null)items.add(3,5,21,"更新旧搜索").setOnMenuItemClickListener(item->{
+            name(editing.name(),value->{
+                history.save(editing,value,spec);editing=null;Ui.toast(this,"已更新旧搜索");
+            });
+            return true;
+        });
+        popup.show();
     }
     private void explain(){
         int at=grid.firstMediaPosition();

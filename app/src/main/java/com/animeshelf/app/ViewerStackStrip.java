@@ -38,6 +38,7 @@ final class ViewerStackStrip {
     private final android.widget.Button previous,next;
     private int requested=-1;
     private boolean controls = true;
+    private boolean enabled = true;
 
     ViewerStackStrip(Activity activity, LinearLayout bottom, LibraryQuery query, SwitchVersion switchVersion) {
         this.activity = activity;
@@ -151,7 +152,7 @@ final class ViewerStackStrip {
     void onGroupReady(Runnable callback){groupReady=callback;}
 
     List<Models.MediaItem> neighborVersions(int radius){
-        if(current==null||selected<0||radius<=0)return List.of();
+        if(!enabled||current==null||selected<0||radius<=0)return List.of();
         var images=current.images();
         List<Models.MediaItem> result=new java.util.ArrayList<>();
         for(int step=1;step<=radius&&step<images.size();step++){
@@ -207,11 +208,14 @@ final class ViewerStackStrip {
         return RecyclerView.NO_POSITION;
     }
 
-    void controls(boolean visible) {
-        controls = visible;
-        if (visible && pending != null) load(pending, RecyclerView.NO_POSITION,pendingOrder);
-        // ViewerChrome keeps the row measured until the collapsing animation ends.
-        if(visible)updateVisibility();
+    void controls(boolean visible, boolean enabled) {
+        boolean changed = this.enabled != enabled;
+        this.enabled = enabled;
+        controls = visible && enabled;
+        if (controls && pending != null) load(pending, RecyclerView.NO_POSITION, pendingOrder);
+        // Only a transient controls collapse keeps the row measured for its animation.
+        if (controls || !enabled) updateVisibility();
+        if (changed && current != null && groupReady != null) groupReady.run();
     }
 
     private void updateVisibility() { shell.setVisibility(controls && current != null ? View.VISIBLE : View.GONE); }

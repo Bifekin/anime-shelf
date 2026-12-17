@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -110,6 +111,18 @@ public final class MediaBrowseUi {
         if(save==null&&visible){save=ToolbarIcons.button(a,"metadataUpdate","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
         if(save!=null)save.setVisibility(visible?View.VISIBLE:View.GONE);
     }
+    /** The two expansion modes share a submenu. Collapsing is always a direct action. */
+    static void stackMenu(Menu items,PagedGrid pager,Consumer<Runnable> dispatch){
+        var expand=items.addSubMenu(4,94,5,"展开所有堆叠");
+        expand.getItem().setContentDescription("展开所有堆叠，当前"+pager.stackLabel());
+        expand.add(4,90,1,"原地展开所有堆叠").setEnabled(!pager.isInlineExpandAll())
+                .setOnMenuItemClickListener(item->{dispatch.accept(pager::expandAllInlineStacks);return true;});
+        expand.add(4,93,2,"按原位置平铺堆叠").setEnabled(pager.query.foldStacks)
+                .setOnMenuItemClickListener(item->{dispatch.accept(pager::expandAllFlatStacks);return true;});
+        items.add(4,91,6,"收起所有堆叠").setEnabled(pager.hasExpandedStacks())
+                .setOnMenuItemClickListener(item->{dispatch.accept(pager::collapseAllStacks);return true;});
+    }
+
     public static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){
         return menu(a,anchor,query,presentation,customOrder,null);
     }
@@ -119,18 +132,15 @@ public final class MediaBrowseUi {
     static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder,
                           PagedGrid pager,Consumer<PopupMenu> customize){
         PopupMenu popup=new PopupMenu(a,anchor);
-        android.view.Menu items=popup.getMenu();
+        Menu items=popup.getMenu();
         items.setGroupDividerEnabled(true);
         items.add(1,0,1,"更改视图");
         items.add(1,1,2,"切换文件名可见");
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
-        if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions()){
-            items.add(1,90,5,"原地展开所有堆叠").setEnabled(!pager.isInlineExpandAll());
-            items.add(1,93,6,"按原位置平铺堆叠").setEnabled(query.foldStacks);
-            items.add(1,91,7,"收起所有堆叠").setEnabled(pager.hasExpandedStacks());
-        }
+        if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions())
+            stackMenu(items,pager,Runnable::run);
         if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){
@@ -139,14 +149,12 @@ public final class MediaBrowseUi {
         if(query.id>0&&("album".equals(query.mode)||"smart".equals(query.mode)))
             items.add(3,6,32,"保存为智能相册");
         popup.setOnMenuItemClickListener(item->{
+            if(item.hasSubMenu())return false;
             int n=item.getItemId();
             if(n==0)DisplayOptions.views(a,anchor,presentation);
             else if(n==1){boolean visible=a.getSharedPreferences("display",0).getBoolean("showFilenames",false);a.getSharedPreferences("display",0).edit().putBoolean("showFilenames",!visible).apply();presentation.run();}
             else if(n==2)customOrder.run();
             else if(n==8)com.animeshelf.app.hidden.HiddenUi.toggle(a);
-            else if(n==90&&pager!=null)pager.expandAllInlineStacks();
-            else if(n==93&&pager!=null)pager.expandAllFlatStacks();
-            else if(n==91&&pager!=null)pager.collapseAllStacks();
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
             else if(n==7)a.startActivity(new android.content.Intent().setClassName(a,"com.animeshelf.app.AutoTagActivity").putExtra("tag",query.id));

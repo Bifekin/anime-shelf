@@ -418,7 +418,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void rememberChrome(){
         getSharedPreferences("viewer",0).edit().putBoolean("controlsVisible",controlsVisible).putBoolean("informationVisible",informationVisible).apply();
     }
-    void showControls(boolean visible){controlsVisible=visible;if(stackStrip!=null)stackStrip.controls(visible);if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
+    void showControls(boolean visible){controlsVisible=visible;if(stackStrip!=null)stackStrip.controls(visible,chrome.stackStripEnabled());if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
 
     static List<Models.MediaItem> buildPreviewWindow(Models.MediaItem current,Models.MediaItem prev1,
             Models.MediaItem next1,Models.MediaItem prev2,Models.MediaItem next2,ViewerStackStrip strip,int direction){
@@ -474,7 +474,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             });
             stackStrip.onCoverChanged(this::onFilesChanged);
             stackStrip.onGroupReady(this::retainPreviews);
-            stackStrip.controls(controlsVisible);
+            stackStrip.controls(controlsVisible,chrome.stackStripEnabled());
         }
         if(stackStrip!=null)stackStrip.load(media,stackGrid?index:clickedVersion,stackGrid?ids:inlineOrder);
         inlineOrder=null;

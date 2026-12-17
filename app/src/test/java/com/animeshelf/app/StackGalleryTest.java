@@ -62,6 +62,71 @@ public class StackGalleryTest {
         }
     }
 
+    @Test public void expansionOptionsShareOneSubmenuAndCollapseStaysOnTop() throws Exception {
+        var fixture=new StackRepositoryTest();
+        fixture.prepare();
+        var a=fixture.image("one.jpg","Menu/",10,8,8,10);
+        var b=fixture.image("two.jpg","Menu/",20,8,8,10);
+        fixture.stacks.group(List.of(a.id,b.id),null);
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            var grid=new MediaRecyclerView(activity);
+            var adapter=new MediaAdapter(activity);
+            grid.setMediaAdapter(adapter);
+            activity.setContentView(grid);
+            try(PagedGrid pager=new PagedGrid(activity,grid,adapter,ignored->{})){
+                pager.load(new LibraryQuery());
+                idlePager(pager);
+                java.util.function.Supplier<android.widget.PopupMenu> show=()->MediaBrowseUi.menu(
+                        activity,grid,pager.query,()->{},()->{},pager,null);
+                var popup=show.get();
+                var items=popup.getMenu();
+                assertEquals(6,items.size());
+                var expand=items.getItem(4);
+                var collapse=items.getItem(5);
+                assertEquals("展开所有堆叠",expand.getTitle());
+                assertEquals("收起所有堆叠",collapse.getTitle());
+                assertNotEquals(items.getItem(3).getGroupId(),expand.getGroupId());
+                assertEquals(expand.getGroupId(),collapse.getGroupId());
+                assertFalse(collapse.isEnabled());
+                var children=expand.getSubMenu();
+                assertNotNull(children);
+                assertEquals(2,children.size());
+                assertEquals("原地展开所有堆叠",children.getItem(0).getTitle());
+                assertEquals("按原位置平铺堆叠",children.getItem(1).getTitle());
+                assertTrue(children.getItem(1).isEnabled());
+                assertTrue(children.performIdentifierAction(90,0));
+                popup.dismiss();idlePager(pager);
+                assertTrue(pager.isInlineExpandAll());
+
+                popup=show.get();
+                children=popup.getMenu().getItem(4).getSubMenu();
+                assertNotNull(children);
+                assertFalse(children.getItem(0).isEnabled());
+                assertTrue(children.performIdentifierAction(93,0));
+                popup.dismiss();idlePager(pager);
+                assertFalse(pager.query.foldStacks);
+                popup=show.get();
+                children=popup.getMenu().getItem(4).getSubMenu();
+                assertNotNull(children);
+                assertTrue(children.getItem(0).isEnabled());
+                assertFalse(children.getItem(1).isEnabled());
+                assertTrue(popup.getMenu().performIdentifierAction(91,0));
+                popup.dismiss();idlePager(pager);
+                assertEquals(0,pager.stackMode());
+
+                var flat=new LibraryQuery();
+                flat.filter="videos";
+                pager.load(flat);
+                idlePager(pager);
+                popup=show.get();
+                assertNull(popup.getMenu().findItem(94));
+                assertNull(popup.getMenu().findItem(91));
+                popup.dismiss();
+            }
+        }
+    }
+
     @Test public void individualAndAllStackModesCanBeSwitchedAndCollapsed() throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();

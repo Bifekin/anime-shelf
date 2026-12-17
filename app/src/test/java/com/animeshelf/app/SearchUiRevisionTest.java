@@ -300,6 +300,42 @@ public class SearchUiRevisionTest {
             }
         }
     }
+    @Test public void searchMoreUsesSameStackActionsAndRejectsAStaleMenu()throws Exception{
+        long a=add("匹配一.jpg"),b=add("匹配二.jpg");
+        new StackRepository(db).group(List.of(a,b,add("其他.jpg")),new LibraryQuery());
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            var spec=new SearchSpec();spec.term="匹配";
+            screen.apply(spec);
+            PagedGrid pager=field(screen,"pager");
+            drain(pager);
+            android.widget.ImageButton more=field(screen,"more");
+            more.performClick();
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            var expand=popup.getMenu().getItem(1);
+            assertEquals("展开所有堆叠",expand.getTitle());
+            var children=expand.getSubMenu();
+            assertNotNull(children);
+            assertEquals(2,children.size());
+            assertFalse(popup.getMenu().getItem(2).isEnabled());
+            assertTrue(children.performIdentifierAction(93,0));
+            popup.dismiss();drain(pager);
+            assertEquals(2,pager.stackMode());
+            assertEquals(Set.of(a,b),new HashSet<>(pager.searchOrder()));
+
+            more.performClick();
+            popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            var collapse=popup.getMenu().getItem(2);
+            assertEquals("收起所有堆叠",collapse.getTitle());
+            assertTrue(collapse.isEnabled());
+            var next=new SearchSpec();next.term="配";next.fold=false;
+            screen.apply(next);drain(pager);
+            popup.getMenu().performIdentifierAction(collapse.getItemId(),0);
+            popup.dismiss();drain(pager);
+            assertEquals(2,pager.stackMode());
+        }
+    }
+
     @Test public void liveStackTogglesOnlyMatchedMembers()throws Exception{
         long a=add("命中1.jpg"),b=add("命中2.jpg");
         new StackRepository(db).group(List.of(a,b,add("未选3.jpg"),add("未选4.jpg"),add("未选5.jpg")),new LibraryQuery());

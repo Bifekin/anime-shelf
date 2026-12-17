@@ -169,6 +169,13 @@ public final class StorageAccess {
         try{list(ref);}catch(SecurityException error){throw new DirectoryAccessRequired();}return ref;
     }
     public LinkedHashMap<String,Ref> list(Ref directory)throws Exception{
+        return list(directory,null);
+    }
+    LinkedHashMap<String,Ref> listForRestore(Ref directory,String mediaName)throws Exception{
+        if(mediaName==null||mediaName.isEmpty())throw new IOException("无法核对原文件名");
+        return list(directory,mediaName);
+    }
+    private LinkedHashMap<String,Ref> list(Ref directory,String expectedMedia)throws Exception{
         directory=resolved(directory);
         LinkedHashMap<String,Ref> out=new LinkedHashMap<>();
         if(directory.file!=null){
@@ -179,9 +186,17 @@ public final class StorageAccess {
             try(Cursor c=context.getContentResolver().query(children,new String[]{
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_LAST_MODIFIED,DocumentsContract.Document.COLUMN_SIZE},null,null,null)){
                 if(c==null)throw new IOException("目录不可读取");
+                if(expectedMedia!=null){
+                    android.os.Bundle extras=c.getExtras();
+                    if(extras!=null&&(extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+                            ||extras.containsKey(DocumentsContract.EXTRA_ERROR)))
+                        throw new IOException("目录尚未完整读取，请稍后重试");
+                }
                 while(c.moveToNext()){Ref ref=new Ref(DocumentsContract.buildDocumentUriUsingTree(directory.uri,c.getString(0)),null);ref.modified=c.getLong(2);ref.size=c.getLong(3);out.put(c.getString(1),ref);}
             }
         }
+        if(expectedMedia!=null&&!out.containsKey(expectedMedia))
+            throw new IOException("目录中未找到原文件，请检查目录授权或重新扫描");
         return out;
     }
     public Ref create(Ref dir,String name,String mime)throws Exception{

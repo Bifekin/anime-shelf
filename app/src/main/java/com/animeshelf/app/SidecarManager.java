@@ -111,8 +111,16 @@ public final class SidecarManager {
     }
     private void checkOwnership(Models.MediaItem m){} // Same stem formats intentionally share one XMP.
     private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m)throws Exception{
+        return existing(dir,m,false);
+    }
+    private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m,boolean restoring)throws Exception{
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
-        if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){files=new IndexedSidecars(access.list(dir));directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());}
+        if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){
+            files=new IndexedSidecars(restoring&&dir.file==null?access.listForRestore(dir,m.name):access.list(dir));
+            directoryListings++;
+            listing.put(token,files);
+            listedAt.put(token,System.currentTimeMillis());
+        }
         StorageAccess.Ref a=named(files,canonicalName(m)),b=named(files,legacyName(m));
         return paired(access,a,b);
     }
@@ -144,7 +152,7 @@ public final class SidecarManager {
                     :java.nio.file.Files.getLastModifiedTime(localDirectory);
             if(localDirectory==null||!token.equals(externalDirectoryToken)||!directoryModified.equals(externalDirectoryModified))
                 listing.remove(token);
-            StorageAccess.Ref ref=existing(dir,media);
+            StorageAccess.Ref ref=existing(dir,media,true);
             java.nio.file.Path localSidecar=ref==null||ref.file==null?null:ref.file.toPath();
             java.nio.file.attribute.FileTime before=localSidecar==null?null:java.nio.file.Files.getLastModifiedTime(localSidecar);
             byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
@@ -153,6 +161,13 @@ public final class SidecarManager {
             if(raw==null&&skipIfDeleted)return false;
             XmpCodec.Data data;
             if(raw==null){
+                // A mounted parent directory can outlive the original media file.
+                if(dir.file!=null){
+                    String name=media.hidden?new java.io.File(media.path).getName():media.name;
+                    java.io.File source=new java.io.File(dir.file,name);
+                    if(!source.isFile()||!source.canRead())
+                        throw new java.io.IOException("原文件不可读取，请检查文件位置或重新扫描");
+                }
                 data=new XmpCodec.Data();
                 data.tagsPresent=true;
                 data.rating=0;

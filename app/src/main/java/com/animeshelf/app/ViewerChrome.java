@@ -12,9 +12,10 @@ import java.util.*;
 /** Compact viewer panels and independently persisted information rows. */
 final class ViewerChrome {
     final ViewerActivity owner;final SharedPreferences prefs;final List<ViewerButton> stars=new ArrayList<>();final ViewerButton quickFavorite;
-    final String[] keys={"filename","path","resolution","size","megapixels","tags","quickRating","filmstrip","arrows"};
-    final String[] labels={"文件名","显示完整路径","分辨率","文件大小","百万像素","标签","快捷评分与收藏","缩略图条","左右翻页按钮"};
-    final boolean[] defaults={true,true,true,true,true,true,true,false,false};
+    private static final int FILMSTRIP=7, STACK_STRIP=8, ARROWS=9;
+    final String[] keys={"filename","path","resolution","size","megapixels","tags","quickRating","filmstrip","stackStrip","arrows"};
+    final String[] labels={"文件名","显示完整路径","分辨率","文件大小","百万像素","标签","快捷评分与收藏","缩略图条","堆叠缩略图条","左右翻页按钮"};
+    final boolean[] defaults={true,true,true,true,true,true,true,false,true,false};
     Models.MediaItem media;long[] ids;int index;
     ViewerChrome(ViewerActivity a){owner=a;prefs=a.getSharedPreferences("viewer",0);int[] buttons={R.id.btnBack,R.id.btnViewerPanel,R.id.btnMoreViewer,R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnPrev,R.id.btnNext};String[] icons={"back","panel","more","trash","info","tag","ratingAction","favoriteAction","previous","next"};for(int n=0;n<buttons.length;n++)((ViewerButton)a.findViewById(buttons[n])).glyph(icons[n],false);
         LinearLayout quick=a.findViewById(R.id.viewerQuickRating);
@@ -81,14 +82,15 @@ final class ViewerChrome {
         for(int i=0;i<stars.size();i++)stars.get(i).glyph("quickStar",i<rating);
     }
 
-    boolean on(int n){return prefs.getBoolean(keys[n],defaults[n]||owner.comparingGroup()&&(n==7||n==8));}
+    boolean on(int n){return prefs.getBoolean(keys[n],defaults[n]||owner.comparingGroup()&&(n==FILMSTRIP||n==ARROWS));}
+    boolean stackStripEnabled(){return on(STACK_STRIP);}
     void settings(){if(owner.readOnly())return;boolean[] draft=new boolean[keys.length];for(int n=0;n<draft.length;n++)draft[n]=on(n);new GalleryDialogBuilder(owner).setTitle("大图面板显示").setMultiChoiceItems(labels,draft,(d,n,checked)->draft[n]=checked).setPositiveButton("应用",(d,n)->{SharedPreferences.Editor e=prefs.edit();for(int k=0;k<keys.length;k++)e.putBoolean(keys[k],draft[k]);e.apply();if(media!=null){update(media,ids,index);owner.refreshChrome();}}).setNeutralButton("恢复默认",(d,n)->{SharedPreferences.Editor e=prefs.edit();for(String key:keys)e.remove(key);e.apply();if(media!=null){update(media,ids,index);owner.refreshChrome();}}).setNegativeButton("取消",null).show();}
     void visibility(int id,boolean show){owner.findViewById(id).setVisibility(show?View.VISIBLE:View.GONE);}
     void update(Models.MediaItem m,long[] all,int at){media=m;ids=all;index=at;
         TextView filename=owner.findViewById(R.id.viewerFilename),specs=owner.findViewById(R.id.viewerSpecs),tags=owner.findViewById(R.id.viewerTags);filename.setText(on(1)&&m.path!=null&&!m.path.isEmpty()?m.path:m.name);visibility(R.id.viewerFilename,on(0));
         List<String> details=new ArrayList<>();if(on(2))details.add(m.width+" × "+m.height);if(on(3))details.add(Ui.size(m.size));if(on(4)&&m.width>0&&m.height>0)details.add(String.format(Locale.ROOT,"%.1f MP",(double)m.width*m.height/1000000));specs.setText(String.join(", ",details));visibility(R.id.viewerSpecs,!details.isEmpty());
-        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());showStars(m.rating);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");((ViewerButton)owner.findViewById(R.id.btnFav)).glyph("favoriteAction",m.favorite);((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0);owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");owner.findViewById(R.id.btnFav).setContentDescription(m.favorite?"取消收藏":"收藏");visibility(R.id.btnPrev,on(8));visibility(R.id.btnNext,on(8));owner.findViewById(R.id.btnPrev).setEnabled(at>0);owner.findViewById(R.id.btnNext).setEnabled(at+1<all.length);
-        if(on(7)&&!owner.readOnly()){
+        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());showStars(m.rating);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");((ViewerButton)owner.findViewById(R.id.btnFav)).glyph("favoriteAction",m.favorite);((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0);owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");owner.findViewById(R.id.btnFav).setContentDescription(m.favorite?"取消收藏":"收藏");visibility(R.id.btnPrev,on(ARROWS));visibility(R.id.btnNext,on(ARROWS));owner.findViewById(R.id.btnPrev).setEnabled(at>0);owner.findViewById(R.id.btnNext).setEnabled(at+1<all.length);
+        if(on(FILMSTRIP)&&!owner.readOnly()){
             ViewerFilmstrip strip=owner.findViewById(R.id.viewerFilmstrip);
             strip.showImage(owner,m,all,at);
         }
@@ -116,14 +118,14 @@ final class ViewerChrome {
         boolean present=owner.hasCurrentMedia(),info=owner.informationVisible&&present,bars=visible&&present;
         boolean browse=!owner.readOnly();
         boolean showActionBar=bars&&browse;
-        boolean stripArea=on(7)||owner.comparingGroup()&&on(8);
+        boolean stripArea=on(FILMSTRIP)||owner.comparingGroup()&&on(ARROWS);
         boolean showFilmstrip=bars&&stripArea&&browse;
         boolean showBottom=present&&(info||showActionBar);
 
         View infoView=owner.findViewById(R.id.viewerInformation);
         View filmstrip=owner.findViewById(R.id.viewerFilmstrip);
         if(owner.comparingGroup()){
-            filmstrip.setVisibility(on(7)?View.VISIBLE:View.INVISIBLE);
+            filmstrip.setVisibility(on(FILMSTRIP)?View.VISIBLE:View.INVISIBLE);
             filmstrip=(View)filmstrip.getParent();
         }
         View actionBar=owner.findViewById(R.id.viewerActionBar);
@@ -140,8 +142,8 @@ final class ViewerChrome {
 
         SlideChrome.vertical(owner.findViewById(R.id.viewerToolbar),visible,-1);
         SlideChrome.vertical(bottom,showBottom,1);
-        visibility(R.id.btnPrev,bars&&on(8)&&browse);
-        visibility(R.id.btnNext,bars&&on(8)&&browse);
+        visibility(R.id.btnPrev,bars&&on(ARROWS)&&browse);
+        visibility(R.id.btnNext,bars&&on(ARROWS)&&browse);
 
         if(info&&wasBottom&&wasActionBar!=showActionBar){
             animateBottomStack(infoView,stack,filmstrip,actionBar,bottom,showActionBar,stripArea&&browse);

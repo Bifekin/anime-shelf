@@ -101,7 +101,7 @@ public class ViewerTabletTest {
             a.showControls(true);
             a.findViewById(R.id.btnViewerPanel).performClick();
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals(9,dialog.getListView().getCount());
+            assertEquals(10,dialog.getListView().getCount());
             dialog.getButton(-3).performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals(View.VISIBLE,a.findViewById(R.id.viewerFilename).getVisibility());
@@ -112,6 +112,71 @@ public class ViewerTabletTest {
             assertEquals(View.GONE,c.get().findViewById(R.id.viewerFilmstrip).getVisibility());
         }
     }
+    private static AlertDialog panel(ViewerActivity viewer){
+        viewer.findViewById(R.id.btnViewerPanel).performClick();
+        AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        GalleryInteractionTest.layout(dialog.getWindow().getDecorView(),736,1120);
+        return dialog;
+    }
+
+    private static void toggleStackOption(ViewerActivity viewer,int action){
+        AlertDialog dialog=panel(viewer);
+        ListView list=dialog.getListView();
+        assertEquals("堆叠缩略图条",list.getItemAtPosition(8));
+        assertTrue(list.isItemChecked(8));
+        list.performItemClick(null,8,list.getItemIdAtPosition(8));
+        dialog.getButton(action).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    @Test public void stackPanelIsIndependentOfFilmstripAndRestoresAfterReopening() throws Exception {
+        var query=new LibraryQuery();
+        new StackRepository(db).group(java.util.List.of(ids[14],ids[15]),query);
+        var prefs=context.getSharedPreferences("viewer",0);
+        prefs.edit().putBoolean("filmstrip",true).putBoolean("arrows",true).apply();
+        var intent=new Intent(context,ViewerActivity.class)
+                .putExtra("ids",ids).putExtra("index",14).putExtra("query",query.json());
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            var viewer=host.get();
+            ActionBarsTest.settle();
+            var root=viewer.findViewById(android.R.id.content);
+            GalleryInteractionTest.layout(root,736,1120);
+            View stack=viewer.findViewById(R.id.viewerStackStrip);
+            assertEquals(View.VISIBLE,stack.getVisibility());
+            int bottomHeight=viewer.findViewById(R.id.viewerBottom).getHeight();
+            int rowHeight=stack.getHeight();
+            assertTrue(rowHeight>0);
+            toggleStackOption(viewer,AlertDialog.BUTTON_NEGATIVE);
+            assertEquals(View.VISIBLE,stack.getVisibility());
+            toggleStackOption(viewer,AlertDialog.BUTTON_POSITIVE);
+            GalleryInteractionTest.layout(root,736,1120);
+            assertEquals(View.GONE,stack.getVisibility());
+            assertEquals(bottomHeight-rowHeight,viewer.findViewById(R.id.viewerBottom).getHeight());
+            assertEquals(View.VISIBLE,viewer.findViewById(R.id.viewerFilmstrip).getVisibility());
+            assertEquals(View.VISIBLE,viewer.findViewById(R.id.btnNext).getVisibility());
+            assertFalse(prefs.getBoolean("stackStrip",true));
+            viewer.jumpTo(12);
+            viewer.jumpTo(15);
+            viewer.showControls(false);
+            viewer.showControls(true);
+            ActionBarsTest.settle();
+            assertEquals(View.GONE,stack.getVisibility());
+        }
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            var viewer=host.get();
+            ActionBarsTest.settle();
+            View stack=viewer.findViewById(R.id.viewerStackStrip);
+            assertEquals(View.GONE,stack.getVisibility());
+            var dialog=panel(viewer);
+            assertFalse(dialog.getListView().isItemChecked(8));
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            ActionBarsTest.settle();
+            assertFalse(prefs.contains("stackStrip"));
+            assertEquals(View.VISIBLE,stack.getVisibility());
+            assertEquals(View.GONE,viewer.findViewById(R.id.viewerFilmstrip).getVisibility());
+        }
+    }
+
     @Test public void viewerRecallsTheLastUserSelectedChrome(){
         try(var host=open()){
             ViewerActivity viewer=host.get();

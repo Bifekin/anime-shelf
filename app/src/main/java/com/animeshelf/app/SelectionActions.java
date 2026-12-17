@@ -210,7 +210,8 @@ final class SelectionActions {
 
     static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){
         if(!restore){Ui.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP。外部冲突保留供核对。",()->MetadataSave.start(a,ids,false));return;}
-        Ui.confirm(a,"还原磁盘上的元数据","将以磁盘 XMP 中的标签、评分和收藏替换所选图片的图库标注。",()->{
+        Ui.confirmDanger(a,"还原磁盘上的元数据","将按磁盘 XMP 还原所选 "+ids.size()+" 项的标签、评分和收藏。"
+                +"\n\n没有外部 XMP 的项目会清空这三项，未保存的修改将丢失。读取失败的项目保留原标注。",()->{
             android.content.Context context=a.getApplicationContext();
             String task=UUID.randomUUID().toString();
             TaskFeedback.started(a,task,"正在还原元数据");
@@ -224,14 +225,15 @@ final class SelectionActions {
                     SidecarManager sidecar=new SidecarManager(context,db);
                     for(long id:ids){
                         p.check();
-                        Models.MediaItem media=db.getMedia(id);
-                        if(media!=null&&sidecar.importSidecar(media,true))saved++;
-                        else if(errors.size()<10){
-                            String error="图片已变化或无法读取附带文件";
-                            try(Cursor c=db.getReadableDatabase().rawQuery("SELECT error FROM sidecar_jobs WHERE media_id=?",new String[]{""+id})){
-                                if(c.moveToFirst()&&!c.isNull(0))error=c.getString(0);
+                        try{
+                            // An explicitly accepted deletion is a successful restore, too.
+                            sidecar.acceptCurrentExternal(id);
+                            saved++;
+                        }catch(Exception failure){
+                            if(errors.size()<10){
+                                Models.MediaItem media=db.getMedia(id);
+                                errors.add((media==null?"图片 "+id:media.name)+"："+SidecarManager.message(failure));
                             }
-                            errors.add((media==null?"图片 "+id:media.name)+"："+error);
                         }
                         processed++;
                         long now=android.os.SystemClock.elapsedRealtime();
